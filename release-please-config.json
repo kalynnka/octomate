@@ -15,9 +15,9 @@
         "trunkline",
         ".github",
         ".vscode",
-        "mkdocs.yml",
         "AGENTS.md",
-        "claude.md"
+        "claude.md",
+        "README.zh-CN.md"
       ]
     },
     "cli": {

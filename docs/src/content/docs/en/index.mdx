@@ -1,0 +1,125 @@
+---
+title: Welcome to Octomate
+description: A self-hosted hub for AI agents — Teleport local tasks onto your server inside isolated Habitats with REH access, browse remote files in Trunkline, and collaborate across chat channels.
+tableOfContents: false
+---
+
+import DossierHero from '../../../components/docs/DossierHero.astro';
+import DossierGrid from '../../../components/docs/DossierGrid.astro';
+import DossierCard from '../../../components/docs/DossierCard.astro';
+import DossierLinkCard from '../../../components/docs/DossierLinkCard.astro';
+
+<DossierHero
+  eyebrow="Self-Hosted Agent Hub · Local to Server"
+  code="OCTOMATE"
+  title="Your agents. Your channels. Your workspaces — wherever you need them"
+  actions={[
+    { label: 'Get Started', href: '/en/get-started/quickstart/', variant: 'accent' },
+    { label: 'Usage Guide', href: '/en/usage/', variant: 'outline' },
+    { label: 'Extend Octomate', href: '/en/extend/', variant: 'outline' },
+  ]}
+>
+  <p>
+    Octomate brings Claude Code, Codex, DeepSeek, ACP, and built-in Inkling into one self-hosted
+    hub. Keep your local workflow, Teleport active tasks onto your server inside isolated Habitats,
+    inspect remote files in Trunkline, and stay in sync from any chat channel.
+  </p>
+</DossierHero>
+
+> *One brain, eight arms, many minds — and a memory of every session, even the ones you ran without it.* 🐙
+
+## Octomate
+
+Agents tied to a single laptop stop the moment you step away, leaving your context, files, and tool permissions scattered across terminals and apps.
+
+Octomate keeps the agents you already use and adds the layer between local and remote work: Gateway (especially Teleport) moves active tasks onto your server or across channels, while Habitat gives both your agent and you one shared remote workspace.
+
+## Core capabilities
+
+<DossierGrid columns={3}>
+  <DossierCard
+    eyebrow="Gateway · Teleport"
+    title="Remote Execution"
+    icon="waypoints"
+  >
+    Move an active local Claude Code or Codex session — with its history, model, and permissions —
+    onto your server via Teleport to keep running asynchronously while leaving the local session untouched.
+  </DossierCard>
+  <DossierCard
+    eyebrow="Gateway · Summon"
+    title="Cross-Agent Handoff"
+    icon="arrowRightLeft"
+  >
+    Summon another agent to take over or handle a parallel thread, and keep context flowing
+    smoothly between Trunkline and your chat channels.
+  </DossierCard>
+  <DossierCard
+    eyebrow="Habitat · Sandbox IDE"
+    title="Isolated Habitats & Sandbox IDE"
+    icon="folder"
+  >
+    Give agents a persistent Project Volume inside an isolated Sandbox (native, SRT, or SBX) with
+    credential boundaries — and launch a one-click Sandbox IDE (VS Code Remote-SSH over OAuth WebSocket) straight inside that exact sandbox with zero exposed SSH ports.
+  </DossierCard>
+  <DossierCard
+    eyebrow="Trunkline Workbench"
+    title="Remote File & Diff Review"
+    icon="fileDiff"
+  >
+    Inspect remote Habitat workspaces in Trunkline over REH without SSH: browse directories,
+    search workspace text, review Git diffs with inline comments, and jump into the Sandbox IDE whenever you want to edit deeply.
+  </DossierCard>
+  <DossierCard
+    eyebrow="Surfaces · History"
+    title="Multi-Channel & History"
+    icon="message"
+  >
+    Keep using your native clients while building one searchable History across sessions, and
+    follow live progress or approve actions from Trunkline, Slack, Lark / Feishu, Discord, or NapCat.
+  </DossierCard>
+  <DossierCard
+    eyebrow="MCP Proxy"
+    title="Unified MCP Proxy"
+    icon="wrench"
+  >
+    Connect GitHub, Linear, Slack, or custom remote MCP servers once with per-user OAuth and
+    tokens, shared across both local and server-hosted agents.
+  </DossierCard>
+</DossierGrid>
+
+<div class="deco-dotband deco-dotband--ghost" style="margin: 1.75rem 0;"></div>
+
+## Documentation guide
+
+<DossierGrid>
+  <DossierLinkCard
+    index="01"
+    icon="terminal"
+    title="Get Started"
+    description="Deploy an Octomate server on macOS, Linux, or Docker and connect your local agents."
+    href="/en/get-started/quickstart/"
+  />
+  <DossierLinkCard
+    index="02"
+    icon="waypoints"
+    title="Usage"
+    description="Enable built-in Agents, Channels, and MCP connectors, and explore Teleport, Gateway, Habitats, and Approvals."
+    href="/en/usage/"
+  />
+  <DossierLinkCard
+    index="03"
+    icon="spokes"
+    title="Concepts"
+    description="Understand the system architecture, Habitat and credential isolation boundaries, and Tentacle protocol principles."
+    href="/en/concepts/"
+  />
+  <DossierLinkCard
+    index="04"
+    icon="code"
+    title="Extend"
+    description="Follow focused Quick Guides to build custom Agents, Channels, UI Clients, MCP Connectors, or Habitat Providers."
+    href="/en/extend/"
+  />
+</DossierGrid>
+
+Looking for Python class signatures, configuration schemas, or CLI options? Go directly to the [API Reference](/en/api/).

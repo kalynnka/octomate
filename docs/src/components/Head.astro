@@ -1,0 +1,14 @@
+---
+import { ClientRouter } from 'astro:transitions';
+import Default from '@astrojs/starlight/components/Head.astro';
+---
+
+<Default><slot /></Default>
+<ClientRouter />
+{/* Load Noto Serif SC directly in <head> so cached CJK subsets paint on frame 0 without post-load reflow */}
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link
+  rel="stylesheet"
+  href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;500;700;900&display=swap"
+/>

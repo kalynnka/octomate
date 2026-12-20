@@ -1,0 +1,111 @@
+---
+title: Build an Agent Tentacle
+description: Build a minimal working Agent Tentacle with AgentInk, model discovery, streaming events, and a smoke test in ~15 minutes.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+This quick guide builds a minimal, runnable `AgentTentacle` from scratch. Read [Tentacle Principles](/en/concepts/protocols/principles/) and the [Agent Tentacle Protocol](/en/concepts/protocols/agent/) before adding production features like commands, native tailers, or compaction.
+
+## What you will build
+
+1. A typed `AgentConfig` variant for `tentacles.yaml`.
+2. An `AgentInk` wrapper isolating upstream SDK / protocol I/O.
+3. An `AgentTentacle` subclass implementing `discover_models`, `run`, and `run_stream_events`.
+4. Registration + a unit test driven through `tests/support/agents.py`.
+
+## Step-by-step skeleton
+
+<Steps>
+
+1. **Define the config model**
+
+   Add a Pydantic config model inheriting `AgentConfig` (which provides `enabled` and `gateway`):
+
+   ```python
+   from typing import Literal
+   from octomate.config.agents.common import AgentConfig
+
+   class MyAgentConfig(AgentConfig):
+       type: Literal["myagent"] = "myagent"
+       binary_path: str | None = None
+   ```
+
+2. **Isolate upstream I/O in `AgentInk`**
+
+   Keep vendor SDK clients, subprocess transport, and external session fork/relocation inside `ink.py`. Never touch managers or approval policy here:
+
+   ```python
+   from octomate.tentacles.agent import AgentInk
+
+   class MyAgentInk(AgentInk):
+       supports_session_fork = False  # Declare honestly if upstream cannot fork
+   ```
+
+3. **Implement `AgentTentacle`**
+
+   Enter and exit `super().__aenter__` / `super().__aexit__` so the base signal receiver, sensing task, and active reflexes start and drain cleanly:
+
+   ```python
+   from dataclasses import dataclass
+   from typing import ClassVar, Self
+   from rich.style import Style
+   from pydantic_ai import AgentRunResultEvent
+   from octomate.base import Octomate
+   from octomate.tentacles.agent import AgentTentacle
+   from octomate.tentacles.stream import ReactEventStream
+
+   @dataclass
+   class MyAgentTentacle(AgentTentacle[str, None]):
+       brand_color: ClassVar[Style | None] = Style(color="#D4621A", bold=True)
+       description: str = "My custom agent runtime."
+
+       def __init__(self, id: str, octomate: Octomate, *, config: MyAgentConfig) -> None:
+           super().__init__(id=id, octomate=octomate, ink=MyAgentInk())
+           self.gateway = config.gateway
+
+       async def discover_models(self) -> None:
+           models, model_meta = await self.probe_catalog()
+           self.set_model_catalog(models, model_meta)
+
+       async def __aenter__(self) -> Self:
+           await self.discover_models()
+           return await super().__aenter__()
+
+       async def run(self, user_prompt=None, *, conversation_address, invocation, **kwargs):
+           result = None
+           async with self.run_stream_events(
+               user_prompt,
+               conversation_address=conversation_address,
+               invocation=invocation,
+               **kwargs,
+           ) as events:
+               async for event in events:
+                   if isinstance(event, AgentRunResultEvent):
+                       result = event.result
+           if result is None:
+               raise RuntimeError("Run completed without a result")
+           return result
+
+       def run_stream_events(self, user_prompt=None, *, conversation_address, invocation, **kwargs):
+           return ReactEventStream(
+               self.iter_events(
+                   user_prompt,
+                   conversation_address=conversation_address,
+                   invocation=invocation,
+                   **kwargs,
+               )
+           )
+   ```
+
+4. **Register & smoke test**
+
+   Wire `MyAgentConfig` into `TentacleConfigVariant` (`octomate/config/tentacles.py`) and the factory `match` (`octomate/app.py`), keeping the concrete import lazy. Verify streaming, interruption, and run persistence with a fake `MyAgentInk` client.
+
+</Steps>
+
+## Deep-dives when you are ready
+
+- [Agent Commands & Skills](/en/extend/deep-dives/agent-commands/) — `probe_commands`, `CommandDescriptor` subclasses, and idempotent receipts.
+- [Native Hooks & Tailers](/en/extend/deep-dives/native-ingest/) — hook routers, transcript streaming WebSockets, and `ExternalAgentRun` offsets.
+- [Sessions, Compaction & Subagents](/en/extend/deep-dives/agent-sessions/) — `AsleepSignal` drain, independent forks, compaction, and child runs.

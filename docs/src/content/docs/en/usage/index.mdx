@@ -1,0 +1,54 @@
+---
+title: Usage
+description: Configure built-in Agents, Channels, and MCP Connectors, and learn Octomate's everyday workflows.
+---
+
+import DossierGrid from '../../../../components/docs/DossierGrid.astro';
+import DossierLinkCard from '../../../../components/docs/DossierLinkCard.astro';
+
+Once your Octomate server is running, use this tab to enable built-in integrations and work across channels day to day.
+
+:::tip[New to Tentacles, Habitats, or Group Chats?]
+Read [Core Concepts](/en/get-started/core-concepts/) first for a 3-minute overview of `Tentacle`, `DM` vs `Group Chat` vs `Thread`, `Habitat` & `Volume`, `Project`, and `Gateway` — or hover any dotted-underlined term on these pages.
+:::
+
+## Built-in Integrations
+
+<DossierGrid columns={3}>
+  <DossierLinkCard
+    index="01"
+    icon="terminal"
+    title="Agents"
+    description="Claude Code, Codex, DeepSeek Harness, ACP, and built-in Inkling — comparison matrix, Routes, model metadata, and Habitat compatibility."
+    href="/en/usage/agents/"
+  />
+  <DossierLinkCard
+    index="02"
+    icon="message"
+    title="Channels"
+    description="Trunkline workbench, Slack, Lark / Feishu, Discord, and NapCat — render matrix, DM strategies, and mention gates."
+    href="/en/usage/channels/"
+  />
+  <DossierLinkCard
+    index="03"
+    icon="wrench"
+    title="MCP Connectors"
+    description="Connect GitHub, Linear, Slack, or custom remote MCP servers once with per-user OAuth or operator tokens."
+    href="/en/usage/mcp/"
+  />
+</DossierGrid>
+
+## Everyday Workflows
+
+<DossierGrid>
+  <DossierLinkCard index="W1" icon="pulse" title="Sessions" description="Native CLI collection vs server-driven channel runs." href="/en/usage/workflows/sessions/" />
+  <DossierLinkCard index="W2" icon="listChecks" title="Permission Modes" description="Control how much oversight an agent requires." href="/en/usage/workflows/permissions/" />
+  <DossierLinkCard index="W3" icon="comment" title="Threads & Chat Rooms" description="Continuous DMs vs isolated Group Chat tasks and quoted continuations." href="/en/usage/workflows/threads/" />
+  <DossierLinkCard index="W4" icon="waypoints" title="Gateway" description="Teleport, Summon, Scheme, Commission, Whisper, and Send." href="/en/usage/workflows/gateway/" />
+  <DossierLinkCard index="W5" icon="checkCheck" title="Approvals & Questions" description="Answer pending batches from chat or Trunkline." href="/en/usage/workflows/approvals/" />
+  <DossierLinkCard index="W6" icon="gitBranch" title="Projects & Workspaces" description="User-owned persistent Project Volumes, optional Git Worktrees, Habitats, REH, and SSH." href="/en/usage/workflows/workspaces/" />
+  <DossierLinkCard index="W7" icon="fileDiff" title="Artifacts" description="Persist owner-scoped files, sandboxed HTML reports, and interactive MCP Apps." href="/en/usage/workflows/artifacts/" />
+  <DossierLinkCard index="W8" icon="layers" title="Skill Packs" description="Install reusable Agent Skill Packs from GitHub, Vercel, or ZIP archives." href="/en/usage/workflows/skills/" />
+  <DossierLinkCard index="W9" icon="search" title="History" description="Cross-channel, cross-agent history search with indexed Chinese & English support." href="/en/usage/workflows/history/" />
+  <DossierLinkCard index="W10" icon="spokes" title="Octomate MCP & Proxy" description="Bring Gateway, Projects, Skills, Artifacts, History, and proxied MCP tools into your agent." href="/en/usage/workflows/octomate-mcp/" />
+</DossierGrid>

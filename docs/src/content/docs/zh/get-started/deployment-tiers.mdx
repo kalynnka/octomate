@@ -1,0 +1,39 @@
+---
+title: 部署分层
+description: 了解 Octomate 的三个部署层级，以及为什么多节点集群属于后续里程碑。
+---
+
+Octomate 采用同一套代码库与可替换的运行时边界，按复杂度分为三个部署层级。
+
+:::caution[当前仅支持单实例部署]
+现阶段请直接使用 **Tier 2** 并保持单实例运行（`replicas: 1`）。多节点集群（Tier 3）属于后续里程碑。
+:::
+
+## 部署矩阵
+
+| 层级 | 状态 | 运行拓扑 | Web 控制台（`Trunkline`） | 状态与存储 | 默认 `Habitat` |
+|---|---|---|---|---|---|
+| **Tier 1 — Local Desktop** | *规划中* | 桌面壳（`Electron`）+ 本地后台 Daemon | 内嵌 / 本地 WebView + 浏览器共用 | `SQLite` (WAL) + 本地 `opendal` fs | `srt`（或 `native`） |
+| **Tier 2a — 单机系统服务** | **可用（macOS 已验证）** | 单进程 `octomate` 服务（`LaunchAgent` / `systemd --user`） | 内嵌或配合 `Tailscale` / `Caddy` | `SQLite` (WAL) + 本地 `opendal` fs | `srt` 或 `native` |
+| **Tier 2b — Compose / 单节点 K3s** | **可用（`Docker Compose`）** | `replicas: 1` 服务 + 可选 Profile | 独立 Nginx / Ingress 或内嵌 | 宿主机目录或 RWO PVC 上的 `SQLite` | `sbx`（或带权限的 `srt`） |
+| **Tier 3 — Multi-Pod Cluster** | *远期里程碑* | 拆分 `Core` · `Bots` · `Agent Workers` · `Habitat Plane` | CDN / Ingress 静态资源 | `Postgres` + `Redis` / `NATS` + `opendal` S3 | `sbx` / microVM 集群 |
+
+## 为什么当前仅支持单实例？
+
+现阶段请**不要**将 `octomate` 扩容为多个 Replica。当前仍有若干关键协调状态保存在单进程内存中：
+
+- **活跃运行与轮次锁**（`active_reflexes` 与会话级 Turn Guard）
+- **内存态 `Nerve` Pub/Sub 流**（`Nerves.signals` 与 `Nerves.events`）
+- **进程内 `Interruption` 控制句柄与 Deferred Response 等待者**
+- **本地磁盘或 RWO Volume 上的 `SQLite` (WAL)**
+
+同时运行两个实例连接同一个数据库，可能导致同一个 `Thread` 被重复唤醒，或中断信号无法送达实际持有运行的进程。
+
+## 如何选择 Tier 2a 与 Tier 2b
+
+- **选择 Tier 2a（macOS / Linux 原生系统服务）**：如果你部署在 Mac mini、主力 Mac 或 Linux VPS 上，希望获得低开销的 `srt`（Seatbelt / bubblewrap）或 `native` Habitat，并直接复用宿主账号的 Agent 登录态。
+- **选择 Tier 2b（Docker Compose）**：如果你需要容器化交付、运行在 **Windows**（通过 Docker Desktop Linux 容器）上，或者希望将 Python / Node / Agent 运行时依赖全部隔离在镜像内。
+
+:::caution[容器内的 SRT 限制]
+在 Docker 或 K3s 容器内运行 `srt`（Linux bubblewrap）通常需要开启 unprivileged user namespaces 或 `SYS_ADMIN`，受限容器运行时往往会拦截该能力。容器部署建议优先使用 `sbx`（进程外 microVM），或显式配置所需 Linux Capabilities。
+:::

@@ -1,0 +1,418 @@
+---
+import Default from '@astrojs/starlight/components/PageFrame.astro';
+import { GLOSSARY } from '../data/glossary.mjs';
+
+const { locale, siteTitleHref, entry, sidebar } = Astro.locals.starlightRoute;
+const topics = Astro.locals.starlightSidebarTopics?.topics ?? [];
+const activeTopic = topics.find((t) => t.isCurrent);
+const isZh = locale === 'zh';
+const langTag = isZh ? 'ZH-CN' : 'EN';
+
+type SidebarNode = (typeof sidebar)[number];
+const findTrail = (nodes: SidebarNode[]): string[] | null => {
+  for (const node of nodes) {
+    if (node.type === 'link') {
+      if (node.isCurrent) return [node.label];
+    } else {
+      const child = findTrail(node.entries);
+      if (child) return [node.label, ...child];
+    }
+  }
+  return null;
+};
+
+const rawTrail = findTrail(sidebar) ?? (entry?.data?.title ? [entry.data.title] : []);
+const trail =
+  activeTopic && rawTrail.length > 1 && rawTrail[0] === activeTopic.label
+    ? rawTrail.slice(1)
+    : rawTrail;
+const currentPage = trail.join(' / ');
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const withBase = (href: string) =>
+  base && href.startsWith('/') && !href.startsWith(`${base}/`) ? `${base}${href}` : href;
+
+const glossaryPayload = Object.fromEntries(
+  GLOSSARY.map((item) => [
+    item.id,
+    {
+      term: item.term,
+      category: isZh ? item.category.zh : item.category.en,
+      summary: isZh ? item.summary.zh : item.summary.en,
+      href: withBase(isZh ? item.href.zh : item.href.en),
+    },
+  ]),
+);
+const moreLabel = isZh ? '查看详情 →' : 'Learn more →';
+---
+
+<Default>
+  <slot name="header" slot="header" />
+  <slot name="sidebar" slot="sidebar" />
+  <slot />
+</Default>
+
+<div
+  id="lt-glossary-popover"
+  class="lt-glossary-pop not-content print:hidden"
+  role="tooltip"
+  data-more-label={moreLabel}
+  hidden
+>
+  <div class="lt-glossary-pop-head">
+    <span class="lt-glossary-pop-cat" data-pop-cat></span>
+    <span class="lt-glossary-pop-term" data-pop-term></span>
+  </div>
+  <p class="lt-glossary-pop-body" data-pop-body></p>
+  <a class="lt-glossary-pop-link" data-pop-link href="#">{moreLabel}</a>
+</div>
+<script
+  type="application/json"
+  id="lt-glossary-data"
+  set:html={JSON.stringify(glossaryPayload).replaceAll('<', '\\u003c')}
+/>
+
+<footer class="lt-statusbar print:hidden" aria-label="Documentation status bar">
+  <a href={siteTitleHref} class="lt-sbar-brand" translate="no">
+    <span aria-hidden="true">⌗</span> Octomate
+  </a>
+
+  {activeTopic && (
+    <span class="lt-sbar-chip">
+      <i class="lt-sbar-dot" aria-hidden="true"></i>
+      <span>{activeTopic.label}</span>
+    </span>
+  )}
+
+  {currentPage && (
+    <span class="lt-sbar-chip lt-sbar-page" title={currentPage}>
+      <span class="lt-sbar-page-text">{currentPage}</span>
+    </span>
+  )}
+
+  <span class="lt-sbar-spacer"></span>
+
+  <span class="lt-sbar-chip lt-sbar-locale" translate="no">{langTag}</span>
+
+  <a
+    href="https://github.com/kalynnka/octomate"
+    target="_blank"
+    rel="noopener noreferrer"
+    class="lt-sbar-chip lt-sbar-link hov-wash"
+  >
+    GitHub ↗
+  </a>
+</footer>
+
+<script>
+  interface GlossaryItem {
+    term: string;
+    category: string;
+    summary: string;
+    href: string;
+  }
+
+  (() => {
+    let dict: Record<string, GlossaryItem> = {};
+    let pop: HTMLElement | null = null;
+    let catEl: HTMLElement | null = null;
+    let termEl: HTMLElement | null = null;
+    let bodyEl: HTMLElement | null = null;
+    let linkEl: HTMLAnchorElement | null = null;
+    let activeAnchor: HTMLElement | null = null;
+    let hideTimer: number | null = null;
+    let savedSidebarScroll: number | null = null;
+
+    const clearTimer = () => {
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    };
+
+    const hide = () => {
+      clearTimer();
+      if (pop) {
+        pop.hidden = true;
+        pop.removeAttribute('data-open');
+      }
+      if (activeAnchor) {
+        activeAnchor.removeAttribute('aria-describedby');
+        activeAnchor = null;
+      }
+    };
+
+    const scheduleHide = () => {
+      clearTimer();
+      hideTimer = window.setTimeout(hide, 140);
+    };
+
+    const bindGlossary = () => {
+      hide();
+      const dataEl = document.getElementById('lt-glossary-data');
+      const nextPop = document.getElementById('lt-glossary-popover');
+      if (!dataEl || !nextPop) {
+        dict = {};
+        pop = null;
+        return;
+      }
+      try {
+        dict = JSON.parse(dataEl.textContent || '{}');
+      } catch {
+        dict = {};
+        pop = null;
+        return;
+      }
+      pop = nextPop;
+      catEl = pop.querySelector<HTMLElement>('[data-pop-cat]');
+      termEl = pop.querySelector<HTMLElement>('[data-pop-term]');
+      bodyEl = pop.querySelector<HTMLElement>('[data-pop-body]');
+      linkEl = pop.querySelector<HTMLAnchorElement>('[data-pop-link]');
+      if (!pop.dataset.ltBound) {
+        pop.dataset.ltBound = '1';
+        pop.addEventListener('pointerenter', clearTimer);
+        pop.addEventListener('pointerleave', scheduleHide);
+      }
+    };
+
+    const position = (anchor: HTMLElement) => {
+      if (!pop) return;
+      const rect = anchor.getBoundingClientRect();
+      const popRect = pop.getBoundingClientRect();
+      const gap = 8;
+      const margin = 12;
+
+      let top = rect.bottom + gap;
+      if (top + popRect.height > window.innerHeight - 36 && rect.top - gap - popRect.height > margin) {
+        top = rect.top - gap - popRect.height;
+      }
+      let left = rect.left + rect.width / 2 - popRect.width / 2;
+      left = Math.max(margin, Math.min(left, window.innerWidth - popRect.width - margin));
+
+      pop.style.top = `${Math.round(top)}px`;
+      pop.style.left = `${Math.round(left)}px`;
+    };
+
+    const show = (anchor: HTMLElement) => {
+      if (!pop || !catEl || !termEl || !bodyEl || !linkEl) return;
+      const id = anchor.getAttribute('data-term');
+      const entry = id ? dict[id] : undefined;
+      if (!entry) return;
+
+      clearTimer();
+      if (activeAnchor && activeAnchor !== anchor) {
+        activeAnchor.removeAttribute('aria-describedby');
+      }
+      activeAnchor = anchor;
+      anchor.setAttribute('aria-describedby', 'lt-glossary-popover');
+
+      catEl.textContent = entry.category;
+      termEl.textContent = entry.term;
+      bodyEl.textContent = entry.summary;
+      linkEl.href = entry.href;
+
+      pop.hidden = false;
+      position(anchor);
+      pop.setAttribute('data-open', '');
+    };
+
+    document.addEventListener('pointerover', (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('.lt-term');
+      if (target) show(target);
+    });
+
+    document.addEventListener('pointerout', (e) => {
+      const from = (e.target as HTMLElement | null)?.closest<HTMLElement>('.lt-term');
+      if (!from) return;
+      const to = e.relatedTarget as HTMLElement | null;
+      if (to && ((pop && (to === pop || pop.contains(to))) || to.closest('.lt-term') === from)) return;
+      scheduleHide();
+    });
+
+    document.addEventListener('focusin', (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('.lt-term');
+      if (target) show(target);
+    });
+
+    document.addEventListener('focusout', (e) => {
+      const next = e.relatedTarget as HTMLElement | null;
+      if (next && ((pop && pop.contains(next)) || next.closest('.lt-term'))) return;
+      scheduleHide();
+    });
+
+    document.addEventListener('click', (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('.lt-term');
+      if (target) {
+        if (activeAnchor === target && pop && !pop.hidden) hide();
+        else show(target);
+        return;
+      }
+      if (pop && !pop.contains(e.target as Node)) hide();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && pop && !pop.hidden) hide();
+    });
+
+    window.addEventListener('scroll', hide, { passive: true });
+    window.addEventListener('resize', hide, { passive: true });
+
+    document.addEventListener('astro:before-preparation', () => {
+      hide();
+      document.querySelectorAll<HTMLElement>('.lt-dropdown-menu[data-open]').forEach((menu) => {
+        menu.removeAttribute('data-open');
+        menu.closest('.lt-dropdown')?.querySelector('.lt-dropdown-trigger')?.setAttribute('aria-expanded', 'false');
+      });
+      document.querySelectorAll<HTMLDialogElement>('site-search dialog[open]').forEach((dialog) => {
+        dialog.close();
+      });
+    });
+
+    document.addEventListener('astro:before-swap', (event) => {
+      savedSidebarScroll = null;
+      const newDocument = (event as Event & { newDocument?: Document }).newDocument;
+      if (!newDocument || !matchMedia('(min-width: 50em)').matches) return;
+
+      const curScroller = document.getElementById('starlight__sidebar');
+      const curPersist = curScroller?.querySelector<HTMLElement>('sl-sidebar-state-persist');
+      const nextPersist = newDocument.querySelector<HTMLElement>('#starlight__sidebar sl-sidebar-state-persist');
+      if (!curScroller || !curPersist || !nextPersist) return;
+
+      const curHash = curPersist.dataset.hash;
+      if (!curHash || curHash !== nextPersist.dataset.hash) return;
+
+      savedSidebarScroll = curScroller.scrollTop;
+      const curDetails = [...curPersist.querySelectorAll('details')];
+      const nextDetails = [...nextPersist.querySelectorAll('details')];
+      const openStates = curDetails.map((el) => el.open);
+
+      nextDetails.forEach((el, idx) => {
+        if (typeof openStates[idx] === 'boolean' && !el.querySelector('[aria-current="page"]')) {
+          el.open = openStates[idx];
+        }
+      });
+
+      try {
+        sessionStorage.setItem(
+          'sl-sidebar-state',
+          JSON.stringify({ hash: curHash, open: openStates, scroll: savedSidebarScroll }),
+        );
+      } catch {}
+    });
+
+    document.addEventListener('astro:after-swap', () => {
+      if (savedSidebarScroll !== null) {
+        const scroller = document.getElementById('starlight__sidebar');
+        if (scroller) scroller.scrollTop = savedSidebarScroll;
+        savedSidebarScroll = null;
+      }
+    });
+
+    document.addEventListener('astro:page-load', bindGlossary);
+    bindGlossary();
+  })();
+</script>
+
+<style>
+  /* Mirrors trunkline/src/features/shell/StatusBar.tsx */
+  .lt-statusbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: var(--lt-statusbar-h);
+    z-index: calc(var(--sl-z-index-navbar) + 1);
+    display: flex;
+    align-items: stretch;
+    box-sizing: border-box;
+    background: var(--panel);
+    color: var(--on-panel);
+    border-top: 1px solid var(--info);
+    border-bottom: 2px solid var(--color-accent);
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    overflow: hidden;
+  }
+
+  .lt-sbar-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0 0.75rem;
+    flex-shrink: 0;
+    background: var(--color-accent);
+    color: var(--trk-on-fill);
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .lt-sbar-brand:hover {
+    filter: brightness(1.06);
+  }
+
+  .lt-sbar-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0 0.7rem;
+    white-space: nowrap;
+    flex-shrink: 0;
+    color: var(--fg-2);
+    border-inline-end: 1px solid var(--line-color);
+  }
+
+  .lt-sbar-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 9999px;
+    background: var(--color-teal);
+    display: block;
+    flex-shrink: 0;
+  }
+
+  .lt-sbar-page {
+    min-width: 0;
+    flex-shrink: 1;
+    text-transform: none;
+    letter-spacing: 0.04em;
+    color: var(--fg-1);
+  }
+
+  .lt-sbar-page-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lt-sbar-spacer {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .lt-sbar-locale {
+    border-inline-start: 1px solid var(--line-color);
+    color: var(--fg-3);
+  }
+
+  .lt-sbar-link {
+    border-inline-end: 0;
+    color: var(--info-strong);
+    font-weight: 700;
+    text-decoration: none;
+    transition: color var(--motion-fast), background var(--motion-fast);
+  }
+
+  .lt-sbar-link:hover {
+    color: var(--color-accent);
+  }
+
+  @media (max-width: 34rem) {
+    .lt-sbar-page {
+      display: none;
+    }
+  }
+</style>

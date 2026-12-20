@@ -1,0 +1,27 @@
+---
+title: API Reference
+description: Static Python API Reference for Octomate Core, Tentacle contracts, Nerve, Reflex, Habitats, Managers, Schemas, Config, Protocol, and CLI.
+---
+
+The Python API Reference documents Octomate's core contracts, managers, schemas, configuration models, protocol payloads, and CLI commands directly from source docstrings and `Field(description=...)` annotations via static `Griffe` + `griffe-pydantic` extraction.
+
+:::note[HTTP / REST API Reference]
+Static REST API documentation is intentionally postponed while `/api/trunkline/...` evolves into a generalized Client API. A running Octomate server exposes its live OpenAPI schema at `/docs`. For UI & client integration architecture, see [UI & Client Protocol](/en/concepts/protocols/ui-client/).
+:::
+
+## Package Map
+
+| Section | Coverage |
+|---|---|
+| [Core](/en/api/core/) | `octomate.base`, `octomate.dependencies`, `octomate.database` |
+| [Nerve & Events](/en/api/nerve/) | `octomate.nerve`, `octomate.signals`, `octomate.events`, `octomate.fibers`, `octomate.tentacles.siphon` |
+| [Tentacle Contracts](/en/api/tentacles/) | Shared `Tentacle`, `AgentTentacle`, `AgentInk`, `ChannelTentacle`, `Chromo`, `ChannelInk`, `McpTentacle`, `Feelers`, `Hooks`, `Tailer`, `ACP` |
+| [Reflex Graph](/en/api/reflex/) | Graph, state, suspender, crossing, and node transitions |
+| [Habitats & Volumes](/en/api/habitats/) | `native`, `srt`, `sbx`, `ssh`, `reh` providers and `HabitatManager` / `VolumeManager` / `StorageManager` |
+| [Managers](/en/api/managers/) | Thread, conversation, command, user, auth, project, file, artifact, skill, MCP, and OAuth managers |
+| [Schemas & Types](/en/api/schemas/) | Domain Pydantic models, discriminated unions, and shared literal types |
+| [Configuration](/en/api/config/) | Deployment, habitat, agent, channel, MCP, auth, provider, artifact, and observability settings |
+| [MCP & OAuth](/en/api/mcp/) | Served MCP server, proxy, apps, and OAuth flows |
+| [Capabilities](/en/api/capabilities/) | Built-in `Inkling` tools and harness |
+| [Protocol](/en/api/protocol/) | Shared `octomate_protocol` wire contracts |
+| [CLI](/en/api/cli/) | `octomate_cli` operator commands, native integrations, streaming, and wizard |

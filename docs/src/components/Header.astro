@@ -1,0 +1,121 @@
+---
+import Default from '@astrojs/starlight/components/Header.astro';
+
+const topics = Astro.locals.starlightSidebarTopics?.topics ?? [];
+---
+
+<div class="lt-header-shell">
+  <div class="lt-header-top lt-header-controls">
+    <Default />
+  </div>
+
+  {topics.length > 0 && (
+    <nav class="lt-bracket-nav print:hidden" aria-label="Documentation sections">
+      <ul class="lt-bracket-nav-list">
+        {topics.map((topic) => (
+          <li>
+            <a
+              href={topic.link}
+              class:list={['lt-bracket-tab', { 'is-active': topic.isCurrent }]}
+              aria-current={topic.isCurrent ? 'page' : undefined}
+            >
+              <span class="lt-bracket-glyph" aria-hidden="true">[</span>
+              <span class="lt-bracket-label">{topic.label}</span>
+              <span class="lt-bracket-glyph" aria-hidden="true">]</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  )}
+</div>
+
+<style>
+  .lt-header-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    width: 100%;
+    max-width: var(--lt-shell-max);
+    margin-inline: auto;
+    padding-inline: var(--sl-sidebar-pad-x);
+  }
+
+  .lt-header-top {
+    height: var(--lt-topbar-h);
+    flex-shrink: 0;
+  }
+
+  .lt-bracket-nav {
+    display: none;
+  }
+
+  @media (min-width: 50rem) {
+    .lt-bracket-nav {
+      display: flex;
+      align-items: stretch;
+      height: var(--lt-tabbar-h);
+      border-top: 1px solid var(--line-color);
+      background: transparent;
+    }
+
+    .lt-bracket-nav-list {
+      display: flex;
+      align-items: stretch;
+      gap: 0.2rem;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .lt-bracket-nav-list > li {
+      display: flex;
+      align-items: stretch;
+    }
+
+    /* Modeled directly on trunkline/src/components/BracketTabs.tsx */
+    .lt-bracket-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0 0.75rem;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--fg-3);
+      text-decoration: none;
+      transition: color var(--motion-fast), background var(--motion-fast);
+    }
+
+    .lt-bracket-glyph {
+      opacity: 0;
+      transition: opacity var(--motion-fast);
+    }
+
+    .lt-bracket-tab:hover {
+      color: var(--fg-1);
+      background: var(--trk-wash);
+    }
+
+    .lt-bracket-tab.is-active {
+      color: var(--color-accent);
+    }
+
+    .lt-bracket-tab.is-active .lt-bracket-glyph {
+      opacity: 1;
+    }
+
+    .lt-bracket-tab.is-active::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: 2px;
+      background: var(--color-accent);
+    }
+  }
+</style>

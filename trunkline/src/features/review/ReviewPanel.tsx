@@ -4,7 +4,6 @@ import { useConsole } from '@/state/console'
 import { useRailDrag } from '@/lib/useRailDrag'
 import { display, ellipsis, fieldLabel, label, mono, serif } from '@/components/text'
 import { Disclose, Fold } from '@/components/Fold'
-import { TriStripe } from '@/components/TriStripe'
 import type { DocLine, ReviewDoc } from '@/lib/api/types'
 
 /** Per-kind typography for one dossier line — a faithful port of the comp. */
@@ -789,7 +788,6 @@ export function ReviewPanel() {
             struck lines = last turn · outdated notes fold at their anchor
           </span>
         </div>
-        <TriStripe />
       </div>
       <span
         onMouseDown={dragPv}

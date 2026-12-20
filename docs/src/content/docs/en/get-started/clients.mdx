@@ -1,0 +1,119 @@
+---
+title: Connect Local Agents
+description: Connect native Claude Code, Codex, and DeepSeek Harness sessions on your machine to Octomate via Hooks, transcript Tailers, and MCP.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Install `octomate-cli` on each machine where you run local agents. The server never reads transcripts from disk — your client machine pushes prompts, live transcripts, and MCP calls over HTTPS and WebSockets.
+
+Two independent integrations work together:
+
+- **Hooks + Tailer** — forwards prompts and streams full session transcripts over WebSocket so every local session becomes a searchable thread in `Trunkline` and can be **Teleported** onto your server at any time.
+- **MCP** — exposes `Octomate MCP` tools (`Gateway`, `History`, `Projects`, `Artifacts`) and your authorized `MCP Proxy` connectors inside your local agent.
+
+The matching agent tentacle must be enabled on the server so `/hooks/<runtime>` is mounted.
+
+## 1. Configure and sign in with `octomate-cli`
+
+**OAuth** is the recommended way to authenticate the CLI (requires `auth.oauth_issuer_url` in `config/auth.yaml`; see [Accounts & Tokens](/en/get-started/operations/accounts/#client-oauth-authorization)):
+
+```sh
+uv tool install octomate-cli
+octomate configure --url https://octomate.example.com
+octomate login
+```
+
+- `octomate login` runs a browser OAuth 2.0 PKCE flow for `hooks acp` scopes (pass `--no-browser` on headless terminals to print the URL) and stores auto-refreshing credentials per server origin under `~/.config/octomate/oauth/`.
+- For direct remote `Habitat` access, run `octomate login --ssh` to obtain a dedicated `habitat:ssh` grant and configure `~/.ssh/config`.
+- Configuration resolves independently per setting (strongest first): explicit CLI flags → `OCTOMATE_CLI_URL` / `OCTOMATE_CLI_TOKEN` env vars → `./.octomate/cli.toml` (`configure --scope project`) → `~/.config/octomate/cli.toml`. The CLI never reads the server's `.env`.
+
+:::note[Headless / API key mode (optional)]
+In non-interactive environments (such as CI) or servers without `auth.oauth_issuer_url`, issue an API key with `hooks` and `mcp` scopes in `Trunkline` (**Account**), save it below, and pass `--api-key` to `mcp install` (or set `mcp_auth = "apikey"` in `cli.toml`):
+
+```sh
+octomate configure --url https://octomate.example.com --token '<api-token>'
+```
+
+Note that an explicit `token` or `OCTOMATE_CLI_TOKEN` takes precedence over `octomate login` OAuth credentials for hooks and ACP.
+:::
+
+## 2. Install hooks and MCP per agent
+
+<Tabs>
+<TabItem label="Claude Code">
+
+```sh
+octomate claude hooks install
+octomate claude mcp install --scope user
+octomate claude mcp show --scope user
+```
+
+- **Hooks** merge into `~/.claude/settings.json` (`--scope user`, default), `./.claude/settings.json` (`--scope project`), or `--settings <path>`. Installs `UserPromptSubmit`, `Stop`, `SessionEnd`, `SubagentStart`, `SubagentStop`, the transcript launcher, and a `PreToolUse` matcher for self-`Teleport`. (`SessionStart` is intentionally omitted.)
+- **MCP (OAuth by default)** registers an HTTP server named `octomate` pointing at `/mcp` (`X-Octomate-Client: claude`, with no embedded static token) and automatically launches `claude mcp login octomate` so `Claude Code` owns and refreshes its own OAuth credentials. Supports scopes: `local` (default, current directory in `~/.claude.json`), `user` (every project in `~/.claude.json`), or `project` (`./.mcp.json`; OAuth login requires a standard scope without custom `--file`). Pass `--api-key` to embed a static API key instead (keep tokens out of Git when using `--scope project`). Tools appear as `mcp__octomate__<tool>`.
+- Requires the server's Claude tentacle ID to be `claude`. Restart `Claude Code` after installing.
+
+</TabItem>
+<TabItem label="Codex">
+
+```sh
+octomate codex hooks install
+octomate codex mcp install
+octomate codex mcp show
+```
+
+- **Hooks** write to `~/.codex/hooks.json` (or `--scope project` / `--hooks-file`) for `SessionStart`, `UserPromptSubmit`, `Stop`, `SubagentStart`, and `SubagentStop`, launching rollout tails for both main and subagent transcripts.
+- **Trust the hooks:** open `/hooks` inside `Codex` and explicitly trust the new command hooks — writing the file on disk is not enough.
+- **MCP (OAuth by default)** writes `[mcp_servers.octomate]` into `~/.codex/config.toml` (preserving comments, adding `scopes = ["mcp"]`, and setting `gateway_teleport` to `prompt` approval mode) and automatically runs `codex mcp login octomate` (OAuth uses the default config path; pass `--api-key` to embed a static key instead). Tools appear under `mcp__octomate`. Restart `Codex` after installing.
+
+</TabItem>
+<TabItem label="DeepSeek Harness (Experimental)">
+
+`dsh` relies on a Claude-dialect bridge plugin outside its bundle:
+
+```sh
+octomate deepseek hooks install \
+  --bridge /path/to/deepseek-harness/packages/experimental/hooks-claude-code
+octomate deepseek mcp install
+octomate deepseek mcp show
+```
+
+Save your local `dsh` web gateway launch URL (including `?token=`) so the tail can poll events:
+
+```sh
+octomate configure --dsh-url 'http://127.0.0.1:3080/?token=YOUR_DSH_LAUNCH_TOKEN'
+```
+
+- **Hooks** write `octomate-hooks.json` and marker-delimited entries in `cordis.patch.yml` inside `--home` / `$DSH_HOME` / `~/.dsh` (only `UserPromptSubmit` and `Stop` are emitted by the bridge).
+- **MCP (OAuth by default)** installs the `@octomate/dsh-connector` OAuth connector into your DSH profile (default `--profile web`) and starts `octomate deepseek mcp login`; pass `--api-key` to write an embedded bearer row into `cordis.patch.yml` instead.
+- **Restart every `dsh` process (including its web daemon)** after installing. Keep the local gateway on port `3080` (Octomate's driven `dsh` uses `3081`).
+
+</TabItem>
+</Tabs>
+
+## 3. Verify both integrations
+
+1. Start a fresh local session and send a distinctive prompt. Both the prompt and full answer should appear as a thread in `Trunkline`.
+2. Ask the agent to call `gateway_inspect` with `reveal: "routes"` (read-only) to confirm MCP auth and connectivity.
+
+## How the transcript tail works
+
+- Fires detached on `UserPromptSubmit` (`octomate <runtime> tail`), shipping raw lines with byte offsets over `/hooks/<runtime>/stream` so the server assembles turns and resumes cleanly without duplicates.
+- Guarded by a per-session lock; exits on turn finalization, 5 minutes of silence, or protocol/auth refusal.
+- Backfill an offline session manually with `octomate claude tail --session <id> --path <transcript>`.
+- Requires a POSIX environment (on Windows, run the native agent and `octomate-cli` inside WSL).
+
+## Rotate, move, or troubleshoot
+
+- **Re-authorize or switch servers:** run `octomate logout`, `octomate configure --url ...`, and `octomate login`, then re-run `octomate <runtime> mcp install` (or refresh MCP OAuth directly with `claude mcp login octomate`, `codex mcp login octomate`, or `octomate deepseek mcp login`). Under `--api-key` mode, update `octomate configure --token ...` and re-run `octomate <runtime> mcp install --api-key` with the original scope.
+- **Reinstalled CLI environment:** re-run `octomate <runtime> hooks install` because hook entries store absolute executable paths.
+- **Retire a client:** run `octomate logout` (plus `octomate logout --ssh` if used), `hooks uninstall`, and `mcp uninstall`, and revoke any issued API keys in `Trunkline`.
+
+| Symptom | What to check |
+|---|---|
+| Hooks return `401` | Run `octomate logout && octomate login` if the grant expired or was revoked; ensure the active `cli.toml` does not hold a stale `token` (explicit API keys override OAuth) |
+| `octomate login` fails | Confirm `auth.oauth_issuer_url` is configured in `config/auth.yaml` and uses HTTPS for non-loopback origins |
+| Hook path returns `404` | Matching agent tentacle enabled on the server; proxy forwards `/hooks/...` |
+| Prompts arrive, answers do not | WebSocket upgrade at `/hooks/<runtime>/stream`, proxy idle timeouts, transcript readability |
+| MCP returns `401` | Re-run the harness OAuth login (`claude mcp login octomate` / `codex mcp login octomate` / `octomate deepseek mcp login`); in `--api-key` mode, verify `mcp` scope and reinstall after rotation |
+| Works in terminal, not in IDE | Absolute paths in hook config, Codex `/hooks` trust, IDE shell environment |

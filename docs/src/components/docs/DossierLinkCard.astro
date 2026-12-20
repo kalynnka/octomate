@@ -1,0 +1,112 @@
+---
+import { Brackets } from '@trunkline/components/Brackets';
+import { Icon, type IconName } from '@trunkline/components/Icon';
+
+interface Props {
+  title: string;
+  description: string;
+  href: string;
+  index?: string;
+  icon?: IconName;
+}
+
+const { title, description, href, index, icon } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const resolvedHref =
+  base && href.startsWith('/') && !href.startsWith(`${base}/`) ? `${base}${href}` : href;
+---
+
+<a href={resolvedHref} class="lt-link-card not-content">
+  <Brackets size={8} />
+  <div class="lt-link-card-top">
+    <span class="lt-link-card-meta">
+      {index && <span class="lt-link-card-index">{index}</span>}
+      {icon && (
+        <span class="lt-link-card-icon" aria-hidden="true">
+          <Icon name={icon} size={14} strokeWidth={1.8} />
+        </span>
+      )}
+    </span>
+    <span class="lt-link-card-arrow" aria-hidden="true">→</span>
+  </div>
+  <span class="lt-link-card-title">{title}</span>
+  <span class="lt-link-card-desc">{description}</span>
+</a>
+
+<style>
+  .lt-link-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 1.1rem 1.2rem;
+    background: var(--card-bg);
+    border: 1px solid var(--line-divider);
+    box-shadow: var(--shadow-soft);
+    text-decoration: none;
+    transition: background var(--motion-fast), border-color var(--motion-fast),
+      box-shadow var(--motion-fast);
+  }
+
+  .lt-link-card:hover {
+    background: var(--card-bg-hover);
+    border-color: var(--color-accent);
+    box-shadow: var(--shadow-card);
+  }
+
+  .lt-link-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .lt-link-card-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .lt-link-card-index {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    color: var(--color-accent);
+  }
+
+  .lt-link-card-icon {
+    display: inline-flex;
+    color: var(--fg-3);
+  }
+
+  .lt-link-card:hover .lt-link-card-icon {
+    color: var(--color-accent);
+  }
+
+  .lt-link-card-arrow {
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    color: var(--fg-3);
+    transition: transform var(--motion-fast) var(--ease-out), color var(--motion-fast);
+  }
+
+  .lt-link-card:hover .lt-link-card-arrow {
+    color: var(--color-accent);
+    transform: translateX(3px);
+  }
+
+  .lt-link-card-title {
+    font-family: var(--lt-font-display-cjk);
+    font-size: 1.02rem;
+    font-weight: 700;
+    line-height: 1.25;
+    color: var(--color-ink);
+  }
+
+  .lt-link-card-desc {
+    font-size: 0.85rem;
+    line-height: 1.6;
+    color: var(--fg-2);
+  }
+</style>

@@ -1,0 +1,65 @@
+---
+const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
+---
+
+<a href={siteTitleHref} class="lt-brand" translate="no">
+  <span class="lt-brand-mark" aria-hidden="true">⌗</span>
+  <span class="lt-brand-name">{siteTitle}</span>
+  <span class="lt-brand-sep" aria-hidden="true">/</span>
+  <span class="lt-brand-sub">DOCS</span>
+</a>
+
+<style>
+  .lt-brand {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    text-decoration: none;
+    white-space: nowrap;
+    line-height: 1;
+    padding: 0.2rem 0;
+  }
+
+  .lt-brand-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.22rem 0.35rem;
+    background: var(--color-accent);
+    color: var(--trk-on-fill);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1;
+    border-radius: var(--radius-small);
+    transform: translateY(-1px);
+  }
+
+  .lt-brand-name {
+    font-family: var(--font-display);
+    font-size: 1.02rem;
+    font-weight: 900;
+    letter-spacing: -0.01em;
+    text-transform: uppercase;
+    color: var(--color-ink);
+  }
+
+  .lt-brand-sep {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--color-border);
+  }
+
+  .lt-brand-sub {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--fg-3);
+  }
+
+  .lt-brand:hover .lt-brand-name {
+    color: var(--color-accent);
+  }
+</style>

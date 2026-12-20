@@ -1,0 +1,29 @@
+---
+title: 核心概念
+description: 深入理解 Octomate 的系统架构（Nerve、Reflex、Siphon、Feelers、Habitat、Persistence）以及所有集成必须遵守的原则与协议。
+---
+
+import DossierGrid from '../../../../components/docs/DossierGrid.astro';
+import DossierLinkCard from '../../../../components/docs/DossierLinkCard.astro';
+
+本节聚焦 **Why & What**：解释 Octomate 的核心抽象，并明确每一类 `Tentacle`、`UI Client` 与 `Habitat` 必须遵守的规范协议。如果你想直接跟着代码骨架动手实现，请前往 [扩展开发](/zh/extend/)。
+
+## 系统架构
+
+<DossierGrid>
+  <DossierLinkCard index="A1" icon="spokes" title="系统总览" description="Channel、Core、Nerve、Reflex、Agent 与 Habitat 的端到端数据流。" href="/zh/concepts/architecture/overview/" />
+  <DossierLinkCard index="A2" icon="panelLeft" title="模块边界" description="单向依赖方向、延迟导入与当前/规划中的模块化包结构。" href="/zh/concepts/architecture/boundaries/" />
+  <DossierLinkCard index="A3" icon="radio" title="Nerve & Reflex" description="入站 Signal 与出站 Event/Impulse，以及声明式 Reflex Graph。" href="/zh/concepts/architecture/nerve-and-reflex/" />
+  <DossierLinkCard index="A4" icon="arrowRightLeft" title="Siphon & Feelers" description="按 Thread 保序消费出站事件与各平台渲染 Hook。" href="/zh/concepts/architecture/siphon-and-feelers/" />
+  <DossierLinkCard index="A5" icon="folder" title="Habitats & Volumes" description="native / SRT / SBX 隔离边界与 profiles/ vs shared/home/ 凭据隔离。" href="/zh/concepts/architecture/habitats-and-volumes/" />
+  <DossierLinkCard index="A6" icon="archive" title="Persistence & Vocabulary" description="Arcanus Transmuter、SQLite/Postgres 兼容约束与术语表。" href="/zh/concepts/architecture/persistence/" />
+</DossierGrid>
+
+## 原则与协议
+
+<DossierGrid>
+  <DossierLinkCard index="P1" icon="bookmark" title="Tentacle Principles" description="所有集成必须遵守的 7 条通用架构原则。" href="/zh/concepts/protocols/principles/" />
+  <DossierLinkCard index="P2" icon="terminal" title="Agent Tentacle Protocol" description="AgentTentacle + AgentInk 契约与 13 项能力 Checklist。" href="/zh/concepts/protocols/agent/" />
+  <DossierLinkCard index="P3" icon="message" title="Channel Tentacle Protocol" description="Chromo、Ink、Siphon、Feelers、ChannelAddress 与隐私不变量。" href="/zh/concepts/protocols/channel/" />
+  <DossierLinkCard index="P4" icon="globe" title="UI & Client Protocol" description="Transport 与 Channel Identity 分离、鉴权模型与 Ledger-first + Live WebSocket Nerve。" href="/zh/concepts/protocols/ui-client/" />
+</DossierGrid>

@@ -1,0 +1,125 @@
+---
+title: 欢迎使用 Octomate
+description: 自托管的 Agent 协作与远端执行中枢：支持本地任务 Teleport 至 Server 继续执行、基于 Habitat 的隔离运行与 REH 接入、远程文件浏览与多端 Channel 协作。
+tableOfContents: false
+---
+
+import DossierHero from '../../../components/docs/DossierHero.astro';
+import DossierGrid from '../../../components/docs/DossierGrid.astro';
+import DossierCard from '../../../components/docs/DossierCard.astro';
+import DossierLinkCard from '../../../components/docs/DossierLinkCard.astro';
+
+<DossierHero
+  eyebrow="Your agents · Your channels · Your workspaces"
+  code="OCTOMATE"
+  title="让你常用的 Agent，在每个工作场景触手可及"
+  actions={[
+    { label: '快速开始', href: '/zh/get-started/quickstart/', variant: 'accent' },
+    { label: '使用指南', href: '/zh/usage/', variant: 'outline' },
+    { label: '扩展开发', href: '/zh/extend/', variant: 'outline' },
+  ]}
+>
+  <p>
+    Octomate 将 Claude Code、Codex、DeepSeek、ACP 与内置 Inkling 接入同一个自托管服务。
+    你既可以保持原有的本地工作流，也可以随时把本地任务 Teleport 到 Server 的隔离 Habitat
+    中继续执行，并在 Trunkline 或聊天工具中浏览文件、检索历史、处理审批。
+  </p>
+</DossierHero>
+
+> *One brain, eight arms, many minds — and a memory of every session, even the ones you ran without it.* 🐙
+
+## Octomate
+
+仅运行在本机的 Agent 往往受限于单台设备与当前终端：离开电脑任务便会中断，各工具之间的上下文、文件与权限也难以互通。
+
+Octomate 不取代原有的 Agent，而是在本地与 Server 之间补上一层协作与执行环境：通过 Gateway（特别是 Teleport）把任务平滑转移到 Server 或其他 Channel，依托 Habitat 提供人机共用的远端 Workspace，让 Agent 安全执行、让人随时查看和介入。
+
+## 核心能力
+
+<DossierGrid columns={3}>
+  <DossierCard
+    eyebrow="Gateway · Teleport"
+    title="本地任务远程执行"
+    icon="waypoints"
+  >
+    把本地 Claude Code 或 Codex Session 连同对话历史、Model 与权限通过 Teleport
+    迁移到 Server 异步执行，本地原会话保持独立可用。
+  </DossierCard>
+  <DossierCard
+    eyebrow="Gateway · Summon"
+    title="跨 Agent 协同"
+    icon="arrowRightLeft"
+  >
+    在当前对话中通过 Summon 调度其他 Agent 接手或并行处理子任务，并在 Trunkline
+    与各聊天 Channel 间保持上下文衔接。
+  </DossierCard>
+  <DossierCard
+    eyebrow="Habitat · Sandbox IDE"
+    title="环境隔离与沙箱 IDE"
+    icon="folder"
+  >
+    为 Agent 提供持久化 Project Volume 与隔离 Sandbox（native / SRT / SBX），保护运行环境与凭据；
+    同时支持零暴露端口的沙箱 IDE（Habitat SSH），随时用本机 VS Code 一键直连同一个隔离沙箱。
+  </DossierCard>
+  <DossierCard
+    eyebrow="Trunkline Workbench"
+    title="远程文件浏览与审查"
+    icon="fileDiff"
+  >
+    无需配置 SSH，在 Trunkline 中依托 REH 直接浏览远端 Habitat 目录、全文搜索、
+    审查 Git Diff 并发送行内批注；需要深度编辑时一键切入沙箱 IDE。
+  </DossierCard>
+  <DossierCard
+    eyebrow="Surfaces · History"
+    title="多端接入与历史"
+    icon="message"
+  >
+    继续使用原有的本地客户端，对话自动汇入跨端可检索的 History；也可以随时在
+    Trunkline、Slack、Lark / Feishu、Discord、NapCat 上查看进度并处理审批。
+  </DossierCard>
+  <DossierCard
+    eyebrow="MCP Proxy"
+    title="统一 MCP 代理"
+    icon="wrench"
+  >
+    统一接入 GitHub、Linear、Slack 或自定义远程 MCP Server，按用户管理 OAuth
+    与 Token，本地和远端 Agent 共用同一套工具。
+  </DossierCard>
+</DossierGrid>
+
+<div class="deco-dotband deco-dotband--ghost" style="margin: 1.75rem 0;"></div>
+
+## 阅读导览
+
+<DossierGrid>
+  <DossierLinkCard
+    index="01"
+    icon="terminal"
+    title="快速开始"
+    description="在 macOS、Linux 或 Docker 上部署 Octomate Server，并接入你的本地 Agent。"
+    href="/zh/get-started/quickstart/"
+  />
+  <DossierLinkCard
+    index="02"
+    icon="waypoints"
+    title="使用指南"
+    description="启用内置 Agent、Channel 与 MCP，查阅 Teleport、Gateway、Habitat、远程文件浏览与审批流程。"
+    href="/zh/usage/"
+  />
+  <DossierLinkCard
+    index="03"
+    icon="spokes"
+    title="核心概念"
+    description="理解系统架构、Habitat 与凭据隔离模型，以及所有 Tentacle 需要遵循的设计原则与协议。"
+    href="/zh/concepts/"
+  />
+  <DossierLinkCard
+    index="04"
+    icon="code"
+    title="扩展开发"
+    description="面向开发者的快速指南：接入自定义 Agent、Channel、UI Client、MCP Connector 或 Habitat Provider。"
+    href="/zh/extend/"
+  />
+</DossierGrid>
+
+如需查阅 Python 类型定义、配置项字段或 CLI 参数说明，请前往 [API Reference](/zh/api/)。

@@ -1,0 +1,98 @@
+---
+title: Quickstart
+description: Launch an Octomate server in five minutes on macOS, Linux, or Docker Compose.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import { CommandTabs } from '../../../../components/docs/CommandTabs.tsx';
+
+Get your Octomate server running with `Trunkline` (the web workbench) and your first agent (`Claude Code` or `Codex`). You can add `Slack`, `Lark`, `Discord`, `NapCat`, and `MCP` connectors right after your first working conversation.
+
+:::caution[One server instance per database]
+Octomate currently runs as one server instance per database (`replicas: 1`). **macOS** is tested end to end with live agents; **Linux** (`systemd --user`) and **Docker Compose** (recommended for **Windows**) follow the same CLI workflow. See [Deployment Tiers](/en/get-started/deployment-tiers/) for details.
+:::
+
+## TL;DR — Let your agent set it up
+
+Paste this brief directly into `Claude Code`, `Codex`, or any other local agent to bootstrap your server:
+
+```text
+Help me set up an Octomate server so I can keep using my agents normally,
+collect their sessions, and reach them from Trunkline.
+
+Read the installation docs first and match commands to the installed CLI --version / --help.
+Confirm with me before creating files:
+- Where the server will run and which directory to use.
+- Which agent I use (Claude Code, Codex, or DeepSeek Harness).
+- Local loopback only, or private access via Tailscale.
+
+Use `uv tool install octomate-cli` and `octomate service init --prepare`
+(--target systemd on Linux, --target docker for Docker Compose).
+Keep OCTOMATE_HOME and OCTOMATE_DB_URL explicit, keep secrets out of logs,
+validate configuration before running migrations, and verify a real Trunkline reply
+plus native hook/MCP connectivity before finishing.
+```
+
+## Manual setup (4 steps)
+
+<Steps>
+
+1. **Install the operator CLI and prepare an installation directory**
+
+   <CommandTabs
+     client:load
+     items={[
+       {
+         id: 'macos',
+         label: 'macOS',
+         command: 'uv tool install octomate-cli\noctomate service init --prepare',
+         note: 'Choose a fresh installation directory, port, agent (claude or codex), and trunkline.',
+       },
+       {
+         id: 'linux',
+         label: 'Linux (systemd)',
+         command: 'uv tool install octomate-cli\noctomate service init --prepare --target systemd',
+         note: 'Generates your installation directory alongside a systemd --user service unit.',
+       },
+       {
+         id: 'docker',
+         label: 'Docker Compose',
+         command: 'uv tool install octomate-cli\noctomate service init --prepare --target docker',
+         note: 'Windows users without the host wizard can follow the PowerShell commands in Docker Deployment.',
+       },
+     ]}
+   />
+
+2. **Review and validate the generated configuration**
+
+   Open the generated `CONFIGURATION.md` inside your installation directory. For your first local loopback session (`http://127.0.0.1:8000`), set `auth.cookie_secure: false` in `config/auth.yaml`, then recheck your saved config without modifying files:
+
+   ```sh
+   octomate service init --prepare --root "$OCTOMATE_INSTALL_ROOT"
+   ```
+
+3. **Initialize the SQLite database and start the server**
+
+   Export `OCTOMATE_HOME` and `OCTOMATE_DB_URL`, run `Alembic` migrations against your new database, build `Trunkline` (or use the `trunkline` container in Docker), and start the server in the foreground first:
+
+   ```sh
+   "$OCTOMATE_INSTALL_ROOT/app/.venv/bin/alembic" \
+     -c "$OCTOMATE_INSTALL_ROOT/app/octomate/migrations/alembic.ini" upgrade head
+   "$OCTOMATE_INSTALL_ROOT/app/.venv/bin/octomate" service serve
+   ```
+
+4. **Create your account and send your first prompt**
+
+   Issue an invitation link, open `http://127.0.0.1:8000` in your browser, register, and start a `Trunkline` thread with your chosen agent:
+
+   ```sh
+   octomate service invite --url http://127.0.0.1:8000
+   ```
+
+</Steps>
+
+## Next steps
+
+- Follow the full OS walkthrough: [macOS](/en/get-started/deploy/macos/), [Linux](/en/get-started/deploy/linux/), or [Docker](/en/get-started/deploy/docker/).
+- Connect your local CLI sessions (`hooks` + `MCP`): [Connect Local Agents](/en/get-started/clients/).
+- Access your server privately from other devices: [Networking (Tailscale / Caddy)](/en/get-started/operations/networking/).

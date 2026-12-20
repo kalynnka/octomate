@@ -183,9 +183,8 @@
   --ce-raised: 246 241 229; /* @kind color */ /* #F6F1E5 lifted layers: dropdown, modal, row-hover-top */
   --ce-sunken: 220 210 188; /* @kind color */ /* #DCD2BC recessed wells: inputs, code beds, tracks */
 
-  /* Secondary "Rhine Lab" accents — used ONLY as the stripe footer, the "P"
-     stamp block, and small status dots. Never as large fills.
-     Sage joins the canonical teal/gold/red as an extended option. */
+  /* Secondary earthen accents — used for small status dots, badges, and
+     semantic feedback (ready/warning/danger). Never as large fills. */
   --rl-sage: 92 127 113; /* @kind color */      /* #5C7F71  green-blue */
   --rl-teal: 75 141 158; /* @kind color */      /* #4B8D9E */
   --rl-gold: 194 145 69; /* @kind color */      /* #C29145 */
@@ -260,8 +259,7 @@
 
   /* INFO BLUE — the cool functional accent: links, info banners, tooltips,
      metadata tags, selected-inactive rows, progress fills. NEVER
-     success/warning/error/CTA — one color, one job. Tri-stripe (teal-gold-red)
-     is brand decorator only, never UI semantics. */
+     success/warning/error/CTA — one color, one job. */
   --blue-50:  #EAEEF2;
   --blue-100: #D2DAE2;
   --blue-300: #9DACBA;
@@ -337,8 +335,8 @@
    NOTE: Lonetrail's source ships LIGHT-ONLY; this is an addition for the design
    system. It keeps the warm "darkroom / developed-negative" character — never a
    cool gray. Page + surfaces go dark; inverted "panel" chips become an ELEVATED
-   dark surface (not a swap), so avatars/bars/buttons stay legible. Accents and
-   the teal·gold·red stripe are brightened a step for contrast on dark.
+   dark surface (not a swap), so avatars/bars/buttons stay legible. Accents
+   and status colors are brightened a step for contrast on dark.
    ========================================================================== */
 [data-theme="dark"] {
   --fg-1: var(--color-ink);
@@ -353,7 +351,7 @@
   --ce-raised: 63 59 52;    /* @kind color */ /* #3F3B34 lifted layers (dark) */
   --ce-sunken: 38 36 32;    /* @kind color */ /* #262420 recessed wells (dark) */
 
-  /* tri-color + extended — brightened for legibility on dark */
+  /* secondary + extended accents — brightened for legibility on dark */
   --rl-teal: 91 163 181; /* @kind color */      /* #5BA3B5 */
   --rl-gold: 212 164 90; /* @kind color */      /* #D4A45A */
   --rl-red:  199 84 80; /* @kind color */       /* #C75450 */

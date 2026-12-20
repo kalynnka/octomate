@@ -1,0 +1,58 @@
+---
+title: Extend Octomate
+description: 15-minute Quick Guides to build Agent Tentacles, Channel Tentacles, Custom UI Clients, MCP Connectors, and Habitat Providers.
+---
+
+import DossierGrid from '../../../../components/docs/DossierGrid.astro';
+import DossierLinkCard from '../../../../components/docs/DossierLinkCard.astro';
+
+Every Quick Guide gets you to a minimal, tested integration fast (~150 lines) and links to focused Protocol Deep-Dives only when you need advanced capabilities.
+
+## 15-Minute Quick Guides
+
+<DossierGrid>
+  <DossierLinkCard
+    index="G1"
+    icon="terminal"
+    title="Build an Agent Tentacle"
+    description="Minimal AgentConfig, AgentInk, AgentTentacle streaming skeleton, and unit test."
+    href="/en/extend/guides/agent-tentacle/"
+  />
+  <DossierLinkCard
+    index="G2"
+    icon="message"
+    title="Build a Channel Tentacle"
+    description="Minimal ChannelConfig, Chromo, ChannelInk, ChannelTentacle, and canonical scenario test."
+    href="/en/extend/guides/channel-tentacle/"
+  />
+  <DossierLinkCard
+    index="G3"
+    icon="globe"
+    title="Build a UI / Client"
+    description="Authenticate, hydrate ledger history, subscribe to the live WebSocket Nerve, and answer actions."
+    href="/en/extend/guides/ui-client/"
+  />
+  <DossierLinkCard
+    index="G4"
+    icon="wrench"
+    title="Build an MCP Connector"
+    description="YAML-first remote MCP servers vs bespoke OAuthMcpTentacle with profile linking."
+    href="/en/extend/guides/mcp-tentacle/"
+  />
+  <DossierLinkCard
+    index="G5"
+    icon="folder"
+    title="Build a Habitat Provider"
+    description="Implement Habitat, Invocation, Interruption, volume mounts, and profiles/ credential exclusion."
+    href="/en/extend/guides/habitat/"
+  />
+</DossierGrid>
+
+## Protocol Deep-Dives
+
+<DossierGrid>
+  <DossierLinkCard index="D1" icon="code" title="Agent Commands & Skills" description="probe_commands, CommandDescriptor subclasses, validation & receipt idempotency." href="/en/extend/deep-dives/agent-commands/" />
+  <DossierLinkCard index="D2" icon="radio" title="Native Hooks & Tailers" description="Hook routers, transcript streaming WebSockets, and ExternalAgentRun offsets." href="/en/extend/deep-dives/native-ingest/" />
+  <DossierLinkCard index="D3" icon="gitBranch" title="Sessions, Compaction & Subagents" description="AsleepSignal drain, independent forks, compaction boundaries, and child runs." href="/en/extend/deep-dives/agent-sessions/" />
+  <DossierLinkCard index="D4" icon="waypoints" title="Channel Feelers & Gateway" description="Custom streaming timelines, interactive cards, and Gateway address discovery." href="/en/extend/deep-dives/channel-feelers-gateway/" />
+</DossierGrid>

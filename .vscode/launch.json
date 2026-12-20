@@ -31,13 +31,15 @@
       "justMyCode": true
     },
     {
-      "name": "MkDocs (reload)",
-      "type": "debugpy",
+      "name": "Docs (reload)",
+      "type": "node",
       "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
-      "module": "mkdocs",
-      "args": ["serve", "--livereload", "--dev-addr", "127.0.0.1:8001"],
-      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["dev"],
+      "cwd": "${workspaceFolder}/docs",
+      "env": {
+        "ASTRO_DEV_BACKGROUND": "0"
+      },
       "console": "integratedTerminal"
     },
     {

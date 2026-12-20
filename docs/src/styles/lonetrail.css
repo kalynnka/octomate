@@ -1,0 +1,1115 @@
+/* ============================================================================
+   OCTOMATE DOCS — TRUNKLINE / LONETRAIL DESIGN SYSTEM BRIDGE
+   Trunkline's lonetrail.css, decorators.css, and motion.css are prepended
+   directly into this stylesheet by `trunklineStylesPlugin` in astro.config.mjs,
+   so this file always ships as one atomic CSS bundle with live Trunkline tokens.
+   ========================================================================== */
+
+/* ----------------------------------------------------------------------------
+   1. TRUNKLINE COMPONENT SHARED TOKENS & HOVER UTILITIES
+      Mirrors the small set of primitives from trunkline/src/styles/console.css
+      consumed by Brackets, BracketTabs, Button, and Table.
+   -------------------------------------------------------------------------- */
+:root {
+  color-scheme: light;
+  --surface-raised: #f2ecdd;
+  --trk-bracket: color-mix(in srgb, var(--color-ink) 42%, transparent);
+  --trk-vline: color-mix(in srgb, var(--color-ink) 14%, transparent);
+  --trk-wash: color-mix(in srgb, var(--color-ink) 3%, transparent);
+  --trk-wash-strong: color-mix(in srgb, var(--color-ink) 6%, transparent);
+  --trk-on-fill: #f6f1e5;
+
+  --lt-topbar-h: 3.125rem;
+  --lt-tabbar-h: 2.375rem;
+  --lt-statusbar-h: 1.625rem;
+  --lt-shell-max: 84rem;
+  --lt-shell-inset: max(0px, calc((100% - var(--lt-shell-max)) / 2));
+  --lt-font-display-cjk: "Novecento Sans Wide", "Noto Serif SC", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+
+  /* Starlight typography & layout */
+  --sl-font: var(--font-sans);
+  --sl-font-mono: var(--font-mono);
+  --sl-nav-height: var(--lt-topbar-h);
+  --sl-nav-pad-y: 0rem;
+  --sl-nav-pad-x: 1.25rem;
+  --sl-sidebar-width: 15rem;
+  --lt-toc-width: 14rem;
+  --sl-content-width: 55rem;
+  --sl-content-pad-x: clamp(1.25rem, 2.5vw, 2.25rem);
+  --sl-text-body: 0.9375rem;
+  --sl-line-height: 1.75;
+}
+
+@media (min-width: 50rem) {
+  :root {
+    --sl-nav-height: calc(var(--lt-topbar-h) + var(--lt-tabbar-h));
+  }
+}
+
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --surface-raised: rgb(var(--ce-raised));
+  --trk-bracket: rgb(236 228 212 / 0.38);
+  --trk-vline: rgb(236 228 212 / 0.13);
+}
+
+/* Trunkline BracketTabs active hairline + Button/control hover utilities */
+.trk-tab-indicator {
+  position: absolute;
+  top: -1px;
+  left: 0;
+  height: 2px;
+  background: var(--color-accent);
+  transition: transform var(--motion-base) var(--ease-out);
+}
+.hov-wash:hover {
+  background: var(--hover);
+}
+.hov-accent:hover {
+  color: var(--color-accent);
+}
+.hov-border-accent:hover {
+  border-color: var(--color-accent);
+}
+.hov-panel:hover {
+  background: var(--panel);
+  color: var(--on-panel);
+}
+.hov-accent-fill:hover {
+  background: var(--color-accent);
+  color: var(--trk-on-fill);
+}
+.trk-accent-button:hover {
+  --trk-action-fill: color-mix(in srgb, var(--color-accent) 90%, black);
+}
+.trk-copy-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-soft-sm);
+  background: transparent;
+  color: var(--fg-2);
+  font: var(--meta);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.trk-copy-button > svg { display: block; flex-shrink: 0; }
+.trk-copy-button > [role='status'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.trk-copy-button:hover { background: var(--hover); color: var(--fg-1); }
+.trk-copy-button[data-state='copied'] { color: var(--color-sage); }
+.trk-copy-button[data-state='failed'] { color: var(--color-red); }
+
+/* ----------------------------------------------------------------------------
+   2. STARLIGHT SEMANTIC BRIDGE (100% derived from Trunkline tokens)
+   -------------------------------------------------------------------------- */
+:root,
+:root[data-theme='light'],
+:root[data-theme='dark'] {
+  --sl-color-white: var(--color-ink);
+  --sl-color-gray-1: var(--fg-1);
+  --sl-color-gray-2: var(--fg-2);
+  --sl-color-gray-3: var(--fg-3);
+  --sl-color-gray-4: var(--color-border);
+  --sl-color-gray-5: var(--color-surface);
+  --sl-color-gray-6: var(--surface-raised);
+  --sl-color-gray-7: var(--surface-raised);
+  --sl-color-black: var(--page-bg);
+
+  --sl-color-bg: var(--page-bg);
+  --sl-color-bg-nav: var(--surface-raised);
+  --sl-color-bg-sidebar: var(--page-bg);
+  --sl-color-bg-inline-code: var(--trk-wash-strong);
+  --sl-color-bg-accent: var(--color-accent);
+  --sl-color-hairline: var(--line-divider);
+  --sl-color-hairline-light: var(--line-color);
+  --sl-color-hairline-shade: var(--line-divider);
+
+  --sl-color-accent-low: color-mix(in srgb, var(--color-accent) 12%, var(--page-bg));
+  --sl-color-accent: var(--color-accent);
+  --sl-color-accent-high: color-mix(in srgb, var(--color-accent) 78%, var(--color-ink));
+  --sl-color-text: var(--fg-1);
+  --sl-color-text-accent: var(--info-strong);
+  --sl-color-text-invert: var(--trk-on-fill);
+
+  --sl-shadow-sm: var(--shadow-soft);
+  --sl-shadow-md: var(--shadow-soft);
+  --sl-shadow-lg: var(--shadow-card);
+
+  /* Admonition tokens mapped to Rhine Lab accents */
+  --sl-color-blue: var(--color-teal);
+  --sl-color-blue-low: color-mix(in srgb, var(--color-teal) 9%, var(--page-bg));
+  --sl-color-blue-high: color-mix(in srgb, var(--color-teal) 65%, var(--fg-1));
+  --sl-color-purple: var(--color-accent);
+  --sl-color-purple-low: color-mix(in srgb, var(--color-accent) 9%, var(--page-bg));
+  --sl-color-purple-high: color-mix(in srgb, var(--color-accent) 68%, var(--fg-1));
+  --sl-color-orange: var(--color-gold);
+  --sl-color-orange-low: color-mix(in srgb, var(--color-gold) 10%, var(--page-bg));
+  --sl-color-orange-high: color-mix(in srgb, var(--color-gold) 65%, var(--fg-1));
+  --sl-color-red: var(--color-red);
+  --sl-color-red-low: color-mix(in srgb, var(--color-red) 9%, var(--page-bg));
+  --sl-color-red-high: color-mix(in srgb, var(--color-red) 68%, var(--fg-1));
+}
+
+:root[data-theme='dark'] {
+  --sl-color-bg-nav: var(--surface-sunken);
+  --sl-color-bg-sidebar: var(--surface-sunken);
+  --sl-color-accent-high: color-mix(in srgb, var(--color-accent) 85%, white);
+}
+
+/* ----------------------------------------------------------------------------
+   3. CANVAS & DOSSIER CHROME
+   -------------------------------------------------------------------------- */
+html {
+  scrollbar-gutter: stable;
+}
+
+html,
+body {
+  background-color: var(--page-bg);
+  color: var(--fg-1);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Trunkline thread micro dot-grid (verbatim from trunkline/src/styles/console.css .trk-dot-grid) */
+body {
+  --trk-grain: 3.2%;
+  background-image:
+    radial-gradient(color-mix(in srgb, var(--color-ink) var(--trk-grain), transparent) 0.5px, transparent 0.6px),
+    radial-gradient(color-mix(in srgb, var(--color-ink) calc(var(--trk-grain) * 0.75), transparent) 0.5px, transparent 0.6px);
+  background-size: 4px 4px, 7px 7px;
+  background-position: 0 0, 2px 3px;
+}
+html[data-theme='dark'] body {
+  --trk-grain: 1.6%;
+}
+
+::selection {
+  background: rgb(212 98 26 / 0.24);
+}
+
+/* Centered 3-column docs shell (~middle 2/3 on wide screens, matching Pydantic docs) */
+.sidebar-pane {
+  bottom: var(--lt-statusbar-h);
+  border-inline-end: 1px solid var(--line-divider);
+  background-color: var(--page-bg);
+}
+.main-frame {
+  padding-bottom: calc(var(--lt-statusbar-h) + 1.25rem);
+}
+.main-pane,
+.main-pane .sl-container,
+.sl-markdown-content {
+  min-width: 0;
+}
+.main-pane .sl-container {
+  max-width: var(--sl-content-width);
+  margin-inline: auto;
+}
+html:not([data-has-toc]) .main-pane .sl-container {
+  max-width: calc(var(--lt-shell-max) - var(--sl-sidebar-width));
+}
+
+@media (min-width: 50rem) {
+  .sidebar-pane {
+    inset-inline-start: var(--lt-shell-inset);
+    width: var(--sl-sidebar-width);
+    background-color: transparent;
+    border-inline-end: 1px solid var(--line-color);
+  }
+  .main-frame {
+    padding-inline-start: calc(var(--lt-shell-inset) + var(--sl-sidebar-width));
+    padding-inline-end: var(--lt-shell-inset);
+  }
+  html:not([data-has-sidebar]) .main-frame {
+    padding-inline-start: var(--lt-shell-inset);
+  }
+}
+
+@media (min-width: 72rem) {
+  [data-has-sidebar][data-has-toc] .main-pane {
+    --sl-content-margin-inline: auto;
+    flex: 1 1 0;
+    width: auto;
+    max-width: calc(100% - var(--lt-toc-width));
+  }
+  .right-sidebar-container {
+    width: var(--lt-toc-width);
+    flex-shrink: 0;
+  }
+  .right-sidebar {
+    inset-inline-end: var(--lt-shell-inset);
+    width: var(--lt-toc-width);
+    height: calc(100vh - var(--lt-statusbar-h));
+    border-inline-start: 1px solid var(--line-color);
+  }
+  .right-sidebar-panel .sl-container {
+    width: auto;
+    max-width: 100%;
+  }
+}
+
+/* Remove Starlight's awkward divider line between PageTitle panel & Markdown panel */
+.main-pane .content-panel {
+  padding-block: 1.75rem 0.5rem;
+}
+.main-pane .content-panel:has(> .sl-container:empty) {
+  display: none;
+}
+.main-pane .content-panel + .content-panel {
+  border-top: 0;
+  padding-top: 1.25rem;
+  padding-bottom: 2.5rem;
+}
+.main-pane .content-panel:has(> .sl-container:empty) + .content-panel {
+  padding-top: 1.75rem;
+}
+
+.sl-menu-button {
+  border-radius: var(--radius-small);
+  border: 1px solid var(--line-divider);
+  box-shadow: none;
+}
+
+/* Crisp header chrome */
+header.header {
+  background: var(--sl-color-bg-nav);
+  border-bottom: 1px solid var(--line-divider);
+  padding: 0;
+}
+@media (max-width: 49.999rem) {
+  [data-has-sidebar] header.header {
+    padding-inline-end: calc(var(--sl-nav-gap) + var(--sl-menu-button-size));
+  }
+}
+
+/* Header top bar layout & Search trigger matching Trunkline inputs */
+.lt-header-top .right-group {
+  gap: 0.5rem;
+}
+.lt-header-top .social-icons::after {
+  height: 1.15rem;
+  border-inline-end-color: var(--line-divider);
+}
+@media (min-width: 50rem) {
+  .lt-header-top .header {
+    grid-template-columns: auto minmax(16rem, 1fr) auto;
+    gap: 1.5rem;
+    align-items: center;
+  }
+  .lt-header-top .header > :nth-child(2) {
+    justify-content: center;
+  }
+}
+
+site-search button[data-open-modal] {
+  border-radius: var(--radius-small);
+  border: 1px solid var(--line-divider);
+  background: var(--page-bg);
+  color: var(--fg-2);
+  height: 2rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  transition: border-color var(--motion-fast), background var(--motion-fast), color var(--motion-fast);
+}
+@media (min-width: 50rem) {
+  site-search button[data-open-modal] {
+    width: 100%;
+    max-width: 28rem;
+    padding-inline: 0.75rem;
+  }
+}
+site-search button[data-open-modal]:hover {
+  border-color: var(--color-accent);
+  color: var(--fg-1);
+  background: var(--card-bg-hover);
+}
+site-search button > kbd,
+site-search kbd {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--fg-3);
+  gap: 0.12em;
+  align-items: center;
+}
+
+/* Custom Lonetrail dropdowns (replaces native OS <select> for Theme & Language) */
+.lt-dropdown {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.lt-dropdown-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  height: 2rem;
+  padding: 0 0.55rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--motion-fast), background var(--motion-fast), border-color var(--motion-fast);
+}
+.lt-dropdown-trigger:hover,
+.lt-dropdown-trigger[aria-expanded='true'] {
+  color: var(--fg-1);
+  background: var(--hover);
+  border-color: var(--line-divider);
+}
+.lt-dropdown-trigger:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.lt-dropdown-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  overflow: hidden;
+  color: var(--fg-3);
+  flex-shrink: 0;
+}
+.lt-dropdown-caret {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-3);
+  flex-shrink: 0;
+}
+starlight-theme-select .lt-theme-icon {
+  display: none;
+}
+starlight-theme-select[data-theme-choice='light'] .lt-theme-icon--light,
+starlight-theme-select[data-theme-choice='dark'] .lt-theme-icon--dark,
+starlight-theme-select[data-theme-choice='auto'] .lt-theme-icon--auto {
+  display: block;
+}
+.lt-dropdown-trigger:hover .lt-dropdown-icon,
+.lt-dropdown-trigger[aria-expanded='true'] .lt-dropdown-icon {
+  color: var(--fg-2);
+}
+.lt-dropdown-caret {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+.lt-dropdown-trigger[aria-expanded='true'] .lt-dropdown-caret {
+  transform: rotate(180deg);
+}
+.lt-dropdown-label {
+  flex: 1;
+  text-align: start;
+}
+starlight-theme-select .lt-dropdown-trigger {
+  min-width: 5.75rem;
+}
+starlight-lang-select .lt-dropdown-trigger {
+  min-width: 6.75rem;
+}
+.lt-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: calc(var(--sl-z-index-navbar) + 10);
+  min-width: 9.25rem;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--surface-raised);
+  border: 1px solid var(--line-divider);
+  border-radius: var(--radius-soft-md);
+  box-shadow: var(--shadow-card);
+}
+.lt-dropdown-menu:not([data-open]) {
+  pointer-events: none;
+}
+.mobile-preferences .lt-dropdown-menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+  inset-inline-end: auto;
+  inset-inline-start: 0;
+}
+.lt-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-fast), color var(--motion-fast);
+}
+.lt-dropdown-item:hover,
+.lt-dropdown-item:focus-visible {
+  background: var(--hover);
+  color: var(--fg-1);
+  outline: none;
+}
+.lt-dropdown-item[aria-selected='true'],
+.lt-dropdown-item[aria-checked='true'] {
+  color: var(--color-accent);
+  font-weight: 700;
+}
+.lt-dropdown-item-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-3);
+  flex-shrink: 0;
+}
+.lt-dropdown-item[aria-selected='true'] .lt-dropdown-item-icon {
+  color: var(--color-accent);
+}
+.lt-dropdown-item-label {
+  flex: 1;
+}
+.lt-dropdown-check {
+  opacity: 0;
+  color: var(--color-accent);
+  flex-shrink: 0;
+}
+.lt-dropdown-item[aria-selected='true'] .lt-dropdown-check,
+.lt-dropdown-item[aria-checked='true'] .lt-dropdown-check {
+  opacity: 1;
+}
+
+/* ----------------------------------------------------------------------------
+   4. SIDEBAR & RIGHT TOC RAIL (Trunkline .trk-sb voice)
+   -------------------------------------------------------------------------- */
+/* Hide redundant vertical topic list inside desktop sidebar (owned by top BracketTabs) */
+@media (min-width: 50rem) {
+  .starlight-sidebar-topics {
+    display: none !important;
+  }
+}
+
+nav.sidebar .top-level > li + li {
+  margin-top: 0.85rem;
+}
+
+nav.sidebar .top-level > li > details > summary {
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--line-color);
+  margin-bottom: 0.3rem;
+}
+
+nav.sidebar .top-level > li > details > summary .large,
+nav.sidebar .group-label .large {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+
+nav.sidebar summary .caret {
+  color: var(--fg-3);
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+nav.sidebar ul ul li {
+  margin-inline-start: 0.65rem;
+  padding-inline-start: 0.5rem;
+  border-inline-start: 1px solid var(--line-color);
+}
+
+nav.sidebar a {
+  border-radius: 0;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--fg-2);
+  padding: 0.32rem 0.6rem;
+  border-left: 2px solid transparent;
+  transition: color var(--motion-fast), background var(--motion-fast), border-color var(--motion-fast);
+}
+
+nav.sidebar a:hover,
+nav.sidebar a:focus {
+  color: var(--fg-1);
+  background: var(--trk-wash);
+}
+
+nav.sidebar a[aria-current='page'],
+nav.sidebar a[aria-current='page']:hover,
+nav.sidebar a[aria-current='page']:focus {
+  color: var(--color-accent);
+  background: var(--trk-wash-strong);
+  border-left-color: var(--color-accent);
+  font-weight: 600;
+}
+
+/* Right TOC — straight rail aligned across nested heading depths */
+starlight-toc h2 {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+  margin-bottom: 0.65rem;
+}
+starlight-toc a {
+  --pad-inline: 0.75rem;
+  border-radius: 0;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--fg-2);
+  border-inline-start: 1px solid var(--line-color);
+  transition: color var(--motion-fast), box-shadow var(--motion-fast), border-color var(--motion-fast);
+}
+starlight-toc a:hover {
+  color: var(--fg-1);
+  border-inline-start-color: var(--fg-3);
+}
+starlight-toc a[aria-current='true'] {
+  color: var(--color-accent);
+  border-inline-start-color: var(--color-accent);
+  box-shadow: inset 1px 0 0 var(--color-accent);
+}
+
+/* ----------------------------------------------------------------------------
+   5. PROSE, HEADINGS, LINKS, TABLES, CALLOUTS, CODE & MERMAID
+   -------------------------------------------------------------------------- */
+.sl-markdown-content {
+  color: var(--fg-1);
+  font-size: 0.9375rem;
+  line-height: 1.78;
+}
+
+.sl-markdown-content p,
+.sl-markdown-content li {
+  color: var(--fg-1);
+  text-wrap: pretty;
+}
+
+.sl-markdown-content .sl-heading-wrapper {
+  --sl-anchor-icon-size: 0.85rem;
+  --sl-anchor-icon-gap: 0.45rem;
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h2 {
+  font-size: 1.45rem;
+  margin-top: 2.4rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--line-divider);
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h3 {
+  font-size: 1.1rem;
+  margin-top: 1.8rem;
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h4 {
+  font-size: 0.8rem;
+  margin-top: 1.5rem;
+}
+
+.sl-markdown-content h2 {
+  font-family: var(--lt-font-display-cjk);
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--color-ink);
+  margin-top: 2.4rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--line-divider);
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h2 > h2 {
+  margin-top: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.sl-markdown-content h3 {
+  font-family: var(--lt-font-display-cjk);
+  font-size: 1.1rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--color-ink);
+  margin-top: 1.8rem;
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h3 > h3 {
+  margin-top: 0;
+}
+
+.sl-markdown-content h4 {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg-2);
+  margin-top: 1.5rem;
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h4 > h4 {
+  margin-top: 0;
+}
+
+.sl-markdown-content .sl-anchor-link {
+  color: var(--fg-3);
+  transition: opacity var(--motion-fast), color var(--motion-fast);
+}
+
+.sl-markdown-content .sl-anchor-link:hover {
+  color: var(--color-accent);
+}
+
+.sl-markdown-content .sl-anchor-icon > svg {
+  width: 0.85rem;
+  height: 0.85rem;
+  vertical-align: middle;
+  transform: translateY(-0.08em);
+}
+
+/* Info-blue links (orange reserved for actions and active navigation) */
+.sl-markdown-content a:not([class*='lt-']):not(.sl-link-button):not(.sl-anchor-link) {
+  color: var(--info-strong);
+  text-decoration: none;
+  border-bottom: 1px solid var(--info);
+  transition: color var(--motion-fast), border-color var(--motion-fast);
+}
+.sl-markdown-content a:not([class*='lt-']):not(.sl-link-button):not(.sl-anchor-link):hover {
+  color: var(--color-accent);
+  border-bottom-color: var(--color-accent);
+}
+
+/* Inline code (Trunkline .trk-md code voice) */
+.sl-markdown-content :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  background: var(--trk-wash-strong);
+  border: 1px solid var(--line-color);
+  border-radius: var(--radius-small);
+  padding: 0.08em 0.38em;
+  color: var(--color-ink);
+}
+
+/* Tables (modeled directly on trunkline/src/components/Table.tsx) */
+.sl-markdown-content table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin-block: 1.25rem;
+  font-size: 0.86rem;
+}
+.sl-markdown-content thead th {
+  background: var(--card-bg-hover);
+  font-family: var(--font-mono);
+  font-size: 0.675rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--fg-2);
+  text-align: left;
+  padding: 0.65rem 0.85rem;
+  border: 0;
+  border-bottom: 2px solid var(--color-ink);
+  white-space: nowrap;
+}
+.sl-markdown-content tbody td {
+  padding: 0.65rem 0.85rem;
+  border: 0;
+  border-bottom: 1px solid var(--line-divider);
+  vertical-align: top;
+  color: var(--fg-1);
+  overflow-wrap: break-word;
+}
+.sl-markdown-content tbody td code {
+  overflow-wrap: anywhere;
+}
+.sl-markdown-content tbody tr {
+  transition: background var(--motion-fast);
+}
+.sl-markdown-content tbody tr:hover {
+  background: var(--trk-wash);
+}
+
+/* Asides / Callouts (modeled directly on Trunkline's Notice component) */
+.starlight-aside {
+  border-radius: 0;
+  border: 1px solid var(--line-divider);
+  border-inline-start-width: 3px;
+  background: var(--trk-wash);
+  padding: 0.9rem 1.15rem;
+}
+.starlight-aside--note {
+  border-inline-start-color: var(--admon-note);
+}
+.starlight-aside--tip {
+  border-inline-start-color: var(--admon-tip);
+}
+.starlight-aside--caution {
+  border-inline-start-color: var(--admon-warning);
+}
+.starlight-aside--danger {
+  border-inline-start-color: var(--admon-important);
+}
+.starlight-aside__title {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  gap: 0.5rem;
+}
+.starlight-aside__content {
+  font-size: 0.88rem;
+  line-height: 1.68;
+  color: var(--fg-1);
+}
+
+/* Starlight Steps numbered markers — sharp Lonetrail index blocks */
+.sl-steps > li::before {
+  border-radius: var(--radius-small);
+  background: var(--surface-raised);
+  border: 1px solid var(--color-ink);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  box-shadow: none;
+}
+.sl-steps > li::after {
+  background: var(--line-divider);
+}
+
+/* Starlight native Tabs fallback (for pages not yet using DossierTabs) */
+starlight-tabs [role='tablist'] {
+  border-bottom: 1px solid var(--color-border);
+  gap: 0.25rem;
+}
+starlight-tabs [role='tab'] {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+  border-radius: 0;
+  padding: 0.5rem 0.9rem;
+}
+starlight-tabs [role='tab'][aria-selected='true'] {
+  --sl-tab-color-border: var(--color-accent);
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+  font-weight: 700;
+}
+
+/* Details / collapsible blocks (dossier disclosure) */
+.sl-markdown-content details {
+  border: 1px solid var(--line-divider);
+  background: var(--surface-raised);
+  padding: 0.75rem 1rem;
+}
+.sl-markdown-content details > summary {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--fg-1);
+  cursor: pointer;
+}
+
+/* Expressive Code frames & copy button — unified 1:1 with Trunkline .trk-copy-button */
+.expressive-code {
+  margin-block: 1.15rem;
+  --lt-copy-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='13' height='13' rx='1'/%3E%3Cpath d='M5 15H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v2'/%3E%3C/svg%3E");
+  --lt-check-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+.expressive-code .frame {
+  border-radius: 0;
+  border: 1px solid var(--line-divider);
+  box-shadow: none;
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) {
+  --button-spacing: 0.55rem;
+}
+.expressive-code .copy {
+  inset-inline-end: calc(var(--ec-brdWd) + 0.55rem);
+}
+.expressive-code .copy button {
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-soft-sm);
+  background: transparent;
+  opacity: 1;
+  transition: background var(--motion-fast), color var(--motion-fast);
+}
+.expressive-code .frame:hover .copy button:not(:hover),
+.expressive-code .frame:focus-within :focus-visible ~ .copy button:not(:hover),
+.expressive-code .frame .copy .feedback.show ~ button:not(:hover) {
+  opacity: 1;
+}
+.expressive-code .copy button div {
+  background: transparent;
+  opacity: 1;
+}
+.expressive-code .copy button::before {
+  display: none;
+}
+.expressive-code .copy button::after {
+  margin: 6px;
+  background-color: var(--fg-2);
+  -webkit-mask-image: var(--lt-copy-icon);
+  mask-image: var(--lt-copy-icon);
+  -webkit-mask-size: 12px 12px;
+  mask-size: 12px 12px;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
+.expressive-code .copy button:hover,
+.expressive-code .copy button:focus-visible {
+  background: var(--hover);
+  opacity: 1;
+}
+.expressive-code .copy button:hover::after,
+.expressive-code .copy button:focus-visible::after {
+  background-color: var(--fg-1);
+}
+.expressive-code .copy:has(.feedback.show) button::after {
+  background-color: var(--color-sage);
+  -webkit-mask-image: var(--lt-check-icon);
+  mask-image: var(--lt-check-icon);
+}
+.expressive-code .copy .feedback {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
+}
+.expressive-code .copy .feedback::after {
+  display: none;
+}
+
+/* Mermaid diagrams — framed as Lonetrail archival figure plates in both light & dark */
+.sl-markdown-content pre.mermaid,
+.sl-markdown-content .mermaid {
+  border: 1px solid var(--line-divider) !important;
+  border-radius: 0 !important;
+  background: var(--card-bg) !important;
+  padding: 1.25rem 1rem !important;
+  margin: 1.25rem 0 !important;
+  overflow-x: auto;
+}
+.sl-markdown-content pre.mermaid:not([data-processed]) {
+  color: transparent;
+  user-select: none;
+  animation: none !important;
+  background: var(--card-bg) !important;
+  min-height: 12rem;
+}
+.sl-markdown-content .mermaid svg {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  height: auto;
+}
+.sl-markdown-content .mermaid .cluster rect {
+  fill: var(--page-bg) !important;
+  stroke: var(--color-border) !important;
+  stroke-width: 1px !important;
+}
+.sl-markdown-content .mermaid .cluster-label .nodeLabel,
+.sl-markdown-content .mermaid .cluster-label span,
+.sl-markdown-content .mermaid .cluster-label p {
+  color: var(--fg-2) !important;
+  fill: var(--fg-2) !important;
+  font-family: var(--font-mono) !important;
+  font-weight: 700 !important;
+  font-size: 12px !important;
+}
+.sl-markdown-content .mermaid .node rect,
+.sl-markdown-content .mermaid .node polygon,
+.sl-markdown-content .mermaid .node circle,
+.sl-markdown-content .mermaid .node ellipse {
+  fill: var(--surface-raised) !important;
+  stroke: var(--color-border) !important;
+  stroke-width: 1px !important;
+}
+.sl-markdown-content .mermaid .node .nodeLabel,
+.sl-markdown-content .mermaid .node span,
+.sl-markdown-content .mermaid .node p,
+.sl-markdown-content .mermaid .node text {
+  color: var(--fg-1) !important;
+  fill: var(--fg-1) !important;
+  font-family: var(--font-sans) !important;
+  font-size: 12.5px !important;
+}
+.sl-markdown-content .mermaid .edgePath .path,
+.sl-markdown-content .mermaid .flowchart-link {
+  stroke: var(--fg-2) !important;
+  stroke-width: 1.25px !important;
+}
+.sl-markdown-content .mermaid marker path,
+.sl-markdown-content .mermaid .arrowheadPath {
+  fill: var(--fg-2) !important;
+  stroke: var(--fg-2) !important;
+}
+.sl-markdown-content .mermaid .edgeLabel,
+.sl-markdown-content .mermaid .edgeLabel p,
+.sl-markdown-content .mermaid .edgeLabel span {
+  background-color: var(--card-bg) !important;
+  color: var(--fg-2) !important;
+  font-family: var(--font-mono) !important;
+  font-size: 11px !important;
+}
+
+/* Starlight badges */
+.sl-badge {
+  border-radius: var(--radius-small);
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* Interactive Concept Glossary hover terms & floating archival tooltip */
+.sl-markdown-content .lt-term {
+  border-bottom: 1px dotted color-mix(in srgb, var(--color-accent) 60%, transparent);
+  cursor: help;
+  transition: color var(--motion-fast), border-color var(--motion-fast), background var(--motion-fast);
+}
+.sl-markdown-content .lt-term:hover,
+.sl-markdown-content .lt-term:focus-visible {
+  color: var(--color-accent);
+  border-bottom-style: solid;
+  border-bottom-color: var(--color-accent);
+  outline: none;
+}
+.sl-markdown-content code.lt-term--code {
+  border-bottom: 1px dotted color-mix(in srgb, var(--color-accent) 72%, transparent);
+}
+.sl-markdown-content code.lt-term--code:hover,
+.sl-markdown-content code.lt-term--code:focus-visible {
+  border-color: var(--color-accent);
+  border-bottom-style: solid;
+  color: var(--color-accent);
+}
+.lt-glossary-pop {
+  position: fixed;
+  z-index: calc(var(--sl-z-index-navbar) + 30);
+  width: min(21rem, calc(100vw - 1.5rem));
+  padding: 0.75rem 0.9rem;
+  background: var(--surface-raised);
+  border: 1px solid var(--line-divider);
+  border-top: 2px solid var(--color-accent);
+  box-shadow: var(--shadow-card);
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+.lt-glossary-pop[data-open] {
+  opacity: 1;
+}
+.lt-glossary-pop-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.45rem;
+  margin-bottom: 0.5rem;
+  border-bottom: 1px solid var(--line-color);
+}
+.lt-glossary-pop-term {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--color-ink);
+  order: -1;
+}
+.lt-glossary-pop-cat {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-accent);
+  white-space: nowrap;
+}
+.lt-glossary-pop-body {
+  margin: 0 0 0.55rem;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  line-height: 1.58;
+  color: var(--fg-1);
+}
+.lt-glossary-pop-link {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--info-strong);
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  transition: color var(--motion-fast), border-color var(--motion-fast);
+}
+.lt-glossary-pop-link:hover {
+  color: var(--color-accent);
+  border-bottom-color: var(--color-accent);
+}
+
+/* Instant, zero-flicker swaps under Astro ClientRouter */
+::view-transition-group(*),
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none !important;
+  mix-blend-mode: normal;
+}

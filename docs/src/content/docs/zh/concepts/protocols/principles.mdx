@@ -1,0 +1,61 @@
+---
+title: Tentacle Principles
+description: 所有 Agent Tentacle、Channel Tentacle、MCP Connector 与 UI Client 必须遵守的七项核心架构原则。
+---
+
+无论是内置集成还是外部扩展，接入 Octomate 都必须遵守以下七条核心原则。它们保证了 Core 保持轻量、各厂商集成彼此隔离，并确保在 `Habitat` 与未来 multi-replica 演进下安全可靠。
+
+## 1. 单向依赖方向
+
+```mermaid
+flowchart BT
+    Protocol["octomate_protocol (Wire Contracts)"]
+    Core["octomate (Core Contracts · Managers · Nerve · Reflex)"]
+    Tentacles["Concrete Tentacles (Agents · Channels · MCP)"]
+    App["App Assembly & Transports (REST / WS / Future RPC)"]
+
+    Core --> Protocol
+    Tentacles --> Core
+    App --> Core
+    App --> Tentacles
+```
+
+- **Concrete Tentacle 依赖 Core**：直接导入基类、Manager 与 Schema，不要额外包装重复的 SDK 或影子 Schema。
+- **Core 绝不反向导入具体 Tentacle**：不要在 Core Manager、`Reflex` 或 Auth 中通过 `isinstance(tentacle, ConcreteTentacle)` 分支判断。
+- **Tentacle 之间互不导入**：保持各厂商实现完全独立，并将重型 SDK 保持延迟导入，确保未启用的 Tentacle 不占用启动内存。
+
+## 2. 清晰的职责边界
+
+| 层级 | 负责 | 禁止负责 |
+|---|---|---|
+| **`AgentInk`** | 上游 SDK / 协议 I/O、Client 生命周期、外部 Session 复制与迁移 | 数据库持久化、审批策略、领域路由 |
+| **`AgentTentacle`** | 监听 `Signal`、执行 `Reflex`、调用 Manager、桥接审批、记录 Run | 渲染具体 Channel UI 或侵入其他 Tentacle 内部 |
+| **`Chromo`** | 平台原生负载与核心 `MessageEvent` / `Segment` 之间的双向转换 | 网络 I/O 或数据库查询 |
+| **`ChannelInk`** | 平台 API I/O（发送、编辑、上传媒体、开启 DM、地址发现） | Mention Gate、路由或执行 Reflex |
+| **`Siphon` 与 `Feelers`** | 按 `Thread` 顺序消费出站 `Nerve` 的 `Impulse` 并渲染到平台 | 伪造领域事件或直接调用 Agent |
+| **Managers** | 通过 `Arcanus` Transmuter 统一负责数据库读写 | 引入具体厂商 SDK 依赖 |
+
+## 3. 两条单向 Nerve，不做请求-响应
+
+- **入站（`Nerves.signals`）**：Core 向目标 `AgentTentacle` 投递 `Signal`（`AwakeSignal`、`AsleepSignal`、`CommandSignal`、`DeferredActionBatchResponse`）。
+- **出站（`Nerves.events`）**：Run 与 Native `Tailer` 发布 `Impulse` 事件；Channel 与 UI 按 Channel、Thread 或 User Topic 订阅。
+- **Nerve 不返回应答**，也不为不在线的订阅者缓存历史。晚加入的订阅者必须先从数据库 Ledger 读取历史，再订阅实时流；不要引入第二套 Event Bus。
+
+## 4. Habitat 与 Volume 路径无关性
+
+- 始终把 `Habitat` 视为可能运行在独立主机或 microVM 中的隔离环境，不要假设 Core 宿主文件系统能直接读写挂载在 `Habitat` 内的 `Volume`。
+- 跨边界传递文件与 Transcript 时，必须通过内容或带权限校验的存储引用完成，并在目标 `Habitat` 内部解析最终路径。
+
+## 5. 默认凭据隔离
+
+- 真实 Provider 凭据不得落入 `shared/home/` Volume。需要在 `Habitat` 内持久化的凭据应存放在独立的 `profiles/` Volume 中，并从 `SBX` 挂载及其他 Invocation 中物理排除。
+- 用户发起的写操作，绝不静默回退到 Server 或 Operator 凭据。
+
+## 6. Transport ≠ Channel Identity
+
+对于 UI 与外部 Client（`Trunkline`、未来的 Desktop App、Mobile、CLI），`REST + WebSocket` 和未来的本地 `RPC` 只是**传输方式（Transport）**，它们共享同一个 **Client Channel Identity**。用户在浏览器与桌面端之间切换时，必须停留在同一个 `Thread` 和 `Conversation` 上。
+
+## 7. 如实声明能力与 Fail-Fast
+
+- 显式声明真实支持的能力：`surfaces`、`thread_strategy`、`supports_session_fork`、`CommandDescriptor.unavailable_reason` 以及支持的 `Habitat` 类型。
+- 遇到不支持的场景直接 Fail-Fast 并给出清晰错误，绝不伪造独立 Fork、静默丢弃附件，或把无法识别的 Slash Command 当成普通 Prompt 发给模型。

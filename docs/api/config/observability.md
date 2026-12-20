@@ -1,3 +1,0 @@
-# Observability
-
-::: octomate.config.observability

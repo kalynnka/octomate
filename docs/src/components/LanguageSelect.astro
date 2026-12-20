@@ -1,0 +1,126 @@
+---
+const LOCALES = [
+  { code: 'en', label: 'English' },
+  { code: 'zh', label: '简体中文' },
+] as const;
+
+const currentLocale = Astro.locals.starlightRoute.locale ?? 'en';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const pathname = Astro.url.pathname;
+const withoutBase =
+  base && pathname.startsWith(base) ? pathname.slice(base.length) || '/' : pathname;
+
+const localePrefixPattern = new RegExp(`^/(${LOCALES.map((item) => item.code).join('|')})(/|$)`);
+const strippedPath = withoutBase.replace(localePrefixPattern, '/');
+
+function localizedHref(code: string): string {
+  if (strippedPath === '/404' || strippedPath === '/404/' || strippedPath === '/404.html') {
+    return `${base}/${code}/`;
+  }
+  const normalized = strippedPath.startsWith('/') ? strippedPath : `/${strippedPath}`;
+  return `${base}/${code}${normalized}`;
+}
+
+const activeLabel = LOCALES.find((item) => item.code === currentLocale)?.label ?? currentLocale;
+const accessibleLabel = Astro.locals.t('languageSelect.accessibleLabel');
+---
+
+<starlight-lang-select class="lt-dropdown">
+  <button
+    type="button"
+    class="lt-dropdown-trigger"
+    aria-label={accessibleLabel}
+    aria-haspopup="menu"
+    aria-expanded="false"
+  >
+    <span class="lt-dropdown-icon" aria-hidden="true">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"></circle>
+        <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path>
+        <path d="M2 12h20"></path>
+      </svg>
+    </span>
+    <span class="lt-dropdown-label">{activeLabel}</span>
+    <svg class="lt-dropdown-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="m6 9 6 6 6-6"></path>
+    </svg>
+  </button>
+
+  <div class="lt-menu lt-dropdown-menu" role="menu" aria-label={accessibleLabel}>
+    {LOCALES.map((locale) => {
+      const selected = locale.code === currentLocale;
+      return (
+        <a
+          href={localizedHref(locale.code)}
+          data-astro-reload
+          role="menuitemradio"
+          aria-checked={selected ? 'true' : 'false'}
+          aria-current={selected ? 'true' : undefined}
+          class="lt-dropdown-item"
+        >
+          <span class="lt-dropdown-item-label">{locale.label}</span>
+          <svg class="lt-dropdown-check" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 6 9 17l-5-5"></path>
+          </svg>
+        </a>
+      );
+    })}
+  </div>
+</starlight-lang-select>
+
+<script>
+  function closeAllMenus(except?: Element): void {
+    document.querySelectorAll<HTMLElement>('.lt-dropdown-menu[data-open]').forEach((menu) => {
+      if (except && menu === except) return;
+      menu.removeAttribute('data-open');
+      menu.closest('.lt-dropdown')?.querySelector('.lt-dropdown-trigger')?.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  document.addEventListener('click', (e) => {
+    const target = e.target as Node | null;
+    document.querySelectorAll<HTMLElement>('.lt-dropdown-menu[data-open]').forEach((menu) => {
+      const host = menu.closest('.lt-dropdown');
+      if (host && target && host.contains(target)) return;
+      menu.removeAttribute('data-open');
+      host?.querySelector('.lt-dropdown-trigger')?.setAttribute('aria-expanded', 'false');
+    });
+  });
+
+  class StarlightLanguageSelect extends HTMLElement {
+    constructor() {
+      super();
+      const trigger = this.querySelector<HTMLButtonElement>('.lt-dropdown-trigger');
+      const menu = this.querySelector<HTMLElement>('.lt-dropdown-menu');
+      if (!trigger || !menu) return;
+
+      const setOpen = (open: boolean) => {
+        if (open) {
+          closeAllMenus(menu);
+          menu.setAttribute('data-open', '');
+          trigger.setAttribute('aria-expanded', 'true');
+        } else {
+          menu.removeAttribute('data-open');
+          trigger.setAttribute('aria-expanded', 'false');
+        }
+      };
+
+      trigger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setOpen(!menu.hasAttribute('data-open'));
+      });
+
+      this.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && menu.hasAttribute('data-open')) {
+          setOpen(false);
+          trigger.focus();
+        }
+      });
+    }
+  }
+
+  if (!customElements.get('starlight-lang-select')) {
+    customElements.define('starlight-lang-select', StarlightLanguageSelect);
+  }
+</script>

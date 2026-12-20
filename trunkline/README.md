@@ -77,7 +77,7 @@ trunkline/
     │   ├── motion.css          # DS motion (verbatim): lt-* utilities, keyframes
     │   ├── decorators.css      # DS decorators (verbatim): gridpaper, dotband
     │   └── console.css         # console layer: trk-* tokens, rails, hover utilities
-    ├── components/             # DS primitives: Icon, Button, BarChart, TriStripe,
+    ├── components/             # DS primitives: Icon, Button, BarChart,
     │   └── …                   #   Fold/Disclose, text style helpers
     ├── lib/
     │   ├── api/

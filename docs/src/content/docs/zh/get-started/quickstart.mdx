@@ -1,0 +1,98 @@
+---
+title: Quickstart
+description: 5 分钟在 macOS、Linux 或 Docker Compose 上启动一个 Octomate 服务。
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import { CommandTabs } from '../../../../components/docs/CommandTabs.tsx';
+
+快速启动 Octomate 服务，开启 `Trunkline`（Web 控制台）并接入你的第一个 Agent（`Claude Code` 或 `Codex`）。跑通第一次对话后，再按需接入 `Slack`、`Lark`、`Discord`、`NapCat` 和 `MCP` Connector。
+
+:::caution[当前仅支持单实例部署]
+Octomate 目前按单实例模式运行（`replicas: 1`）。**macOS** 已通过真实 Agent 端到端验证；**Linux**（`systemd --user`）和 **Docker Compose**（**Windows** 推荐路径）遵循同一套 CLI 流程。详情见 [部署分层](/zh/get-started/deployment-tiers/)。
+:::
+
+## TL;DR — 直接交给你的 Agent 部署
+
+把下面这段提示词直接发给 `Claude Code`、`Codex` 或你常用的本地 Agent，由它按步骤完成初始化与校验：
+
+```text
+Help me set up an Octomate server so I can keep using my agents normally,
+collect their sessions, and reach them from Trunkline.
+
+Read the installation docs first and match commands to the installed CLI --version / --help.
+Confirm with me before creating files:
+- Where the server will run and which directory to use.
+- Which agent I use (Claude Code, Codex, or DeepSeek Harness).
+- Local loopback only, or private access via Tailscale.
+
+Use `uv tool install octomate-cli` and `octomate service init --prepare`
+(--target systemd on Linux, --target docker for Docker Compose).
+Keep OCTOMATE_HOME and OCTOMATE_DB_URL explicit, keep secrets out of logs,
+validate configuration before running migrations, and verify a real Trunkline reply
+plus native hook/MCP connectivity before finishing.
+```
+
+## 手动部署（4 步）
+
+<Steps>
+
+1. **安装 CLI 并初始化安装目录**
+
+   <CommandTabs
+     client:load
+     items={[
+       {
+         id: 'macos',
+         label: 'macOS',
+         command: 'uv tool install octomate-cli\noctomate service init --prepare',
+         note: '按向导选择一个独立的安装目录、端口、Agent（claude 或 codex）以及 trunkline。',
+       },
+       {
+         id: 'linux',
+         label: 'Linux (systemd)',
+         command: 'uv tool install octomate-cli\noctomate service init --prepare --target systemd',
+         note: '生成安装目录并附带 systemd --user 服务配置。',
+       },
+       {
+         id: 'docker',
+         label: 'Docker Compose',
+         command: 'uv tool install octomate-cli\noctomate service init --prepare --target docker',
+         note: 'Windows 用户可直接参考 Docker 部署页面中的 PowerShell 步骤。',
+       },
+     ]}
+   />
+
+2. **检查并校验生成的配置**
+
+   阅读安装目录下生成的 `CONFIGURATION.md`。首次通过本机 Loopback（`http://127.0.0.1:8000`）访问时，在 `config/auth.yaml` 中设置 `auth.cookie_secure: false`，然后复核配置（不会修改已有文件）：
+
+   ```sh
+   octomate service init --prepare --root "$OCTOMATE_INSTALL_ROOT"
+   ```
+
+3. **初始化 SQLite 数据库并启动服务**
+
+   设置 `OCTOMATE_HOME` 和 `OCTOMATE_DB_URL`，对新建数据库执行 `Alembic` Migration，构建 `Trunkline`（Docker 模式使用独立的 `trunkline` 容器），再以前台模式启动确认日志正常：
+
+   ```sh
+   "$OCTOMATE_INSTALL_ROOT/app/.venv/bin/alembic" \
+     -c "$OCTOMATE_INSTALL_ROOT/app/octomate/migrations/alembic.ini" upgrade head
+   "$OCTOMATE_INSTALL_ROOT/app/.venv/bin/octomate" service serve
+   ```
+
+4. **创建账号并发送第一条消息**
+
+   生成邀请链接，在浏览器打开 `http://127.0.0.1:8000` 完成注册，然后在 `Trunkline` 中向你的 Agent 发起对话：
+
+   ```sh
+   octomate service invite --url http://127.0.0.1:8000
+   ```
+
+</Steps>
+
+## 下一步
+
+- 查看对应平台的完整指南：[macOS](/zh/get-started/deploy/macos/)、[Linux](/zh/get-started/deploy/linux/) 或 [Docker](/zh/get-started/deploy/docker/)。
+- 接入本机 CLI 的 Native Session（`hooks` + `MCP`）：[接入本地 Agent](/zh/get-started/clients/)。
+- 跨设备私有网络访问：[网络配置（Tailscale / Caddy）](/zh/get-started/operations/networking/)。

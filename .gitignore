@@ -150,8 +150,10 @@ venv.bak/
 # Rope project settings
 .ropeproject
 
-# mkdocs documentation
-/site
+# Astro Starlight documentation
+docs/node_modules/
+docs/dist/
+docs/.astro/
 
 # mypy
 .mypy_cache/
