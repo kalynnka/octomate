@@ -18,6 +18,7 @@ from typing import TypedDict
 import discord
 import httpx2
 
+from octomate.managers.gateway import GatewayRefusal
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.files import OutboundAttachment
 from octomate.schemas.segments import FileData
@@ -39,6 +40,8 @@ type DiscordMessageable = discord.DMChannel | discord.TextChannel | discord.Thre
 type DiscordParent = discord.TextChannel | discord.ForumChannel
 
 logger = logging.getLogger(__name__)
+
+MAX_MESSAGE_REQUEST_BYTES = 25 * 1024 * 1024  # Includes multipart overhead.
 
 
 class DiscordSendKwargs(TypedDict, total=False):
@@ -137,18 +140,24 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
         )
         if not channel_id:
             raise ValueError("Discord requires a destination channel ID")
+        if attachment.size >= MAX_MESSAGE_REQUEST_BYTES:
+            raise GatewayRefusal(
+                "The file cannot fit in Discord's 25 MiB message request."
+            )
         destination = await self.resolve_messageable(channel_id)
         payload = DiscordSendKwargs(
             allowed_mentions=discord.AllowedMentions.none(), mention_author=False
         )
         if reply_to:
             payload["reference"] = destination.get_partial_message(int(reply_to))
-        with (
-            BytesIO(await attachment.read()) as data,
-            closing(discord.File(data, filename=attachment.name)) as file,
-        ):
-            payload["files"] = [file]
-            sent = await destination.send(**payload)
+        # discord.py rewinds the file before retrying a multipart request.
+        with BytesIO() as data:
+            async for chunk in attachment.chunks:
+                data.write(chunk)
+            data.seek(0)
+            with closing(discord.File(data, filename=attachment.name)) as file:
+                payload["files"] = [file]
+                sent = await destination.send(**payload)
         return str(sent.id)
 
     async def send_message(

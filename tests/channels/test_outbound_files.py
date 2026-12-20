@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
 import discord
@@ -11,6 +12,7 @@ import pytest
 from lark_oapi.core.token.manager import TokenManager
 from pydantic import SecretStr
 
+from octomate.managers.gateway import GatewayRefusal
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.files import OutboundAttachment
 from octomate.tentacles.discord import DiscordInk
@@ -141,6 +143,17 @@ async def test_lark_uploads_then_sends_the_returned_key(
         assert payload["reply_in_thread"] is True
 
 
+@pytest.mark.parametrize("size", [25 * 1024 * 1024, 25 * 1024 * 1024 + 1])
+async def test_discord_refuses_impossible_upload_before_reading(size: int) -> None:
+    client = discord.Client(intents=discord.Intents.none())
+    address = ChannelAddress("discord", "dm", "400", "1")
+    source = replace(attachment(), size=size)
+    async with DiscordInk(client) as ink:
+        with pytest.raises(GatewayRefusal, match="25 MiB"):
+            await ink.send_file(address, source)
+    assert await anext(source.chunks) == b"\x00"
+
+
 @pytest.mark.parametrize("accepted", [True, False])
 async def test_discord_thread_upload_closes_the_file(
     monkeypatch: pytest.MonkeyPatch, accepted: bool
@@ -167,6 +180,8 @@ async def test_discord_thread_upload_closes_the_file(
         [file] = files
         uploads.append(file)
         assert file.filename == "report.pdf"
+        assert file.fp.read(2) == b"\x00\xff"
+        file.reset(seek=1)
         assert file.fp.read() == b"\x00\xffabc"
         if not accepted:
             raise RuntimeError("upload rejected")
