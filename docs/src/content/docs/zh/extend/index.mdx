@@ -1,0 +1,58 @@
+---
+title: 扩展开发
+description: 15 分钟快速指南：开发自定义 Agent Tentacle、Channel Tentacle、UI / Client、MCP Connector 与 Habitat Provider。
+---
+
+import DossierGrid from '../../../../components/docs/DossierGrid.astro';
+import DossierLinkCard from '../../../../components/docs/DossierLinkCard.astro';
+
+每篇快速指南都控制在 150 行左右，先带你跑通最小可测试骨架；需要深入 Command、Native Tailer、Compaction 或自定义 Feeler 时，再按需阅读对应的协议深入说明。
+
+## 15 分钟快速指南
+
+<DossierGrid>
+  <DossierLinkCard
+    index="G1"
+    icon="terminal"
+    title="开发 Agent Tentacle"
+    description="最小 AgentConfig、AgentInk、AgentTentacle 事件流骨架与单元测试。"
+    href="/zh/extend/guides/agent-tentacle/"
+  />
+  <DossierLinkCard
+    index="G2"
+    icon="message"
+    title="开发 Channel Tentacle"
+    description="最小 ChannelConfig、Chromo、ChannelInk、ChannelTentacle 与标准场景测试。"
+    href="/zh/extend/guides/channel-tentacle/"
+  />
+  <DossierLinkCard
+    index="G3"
+    icon="globe"
+    title="开发 UI / Client"
+    description="鉴权登录、拉取 Ledger 历史、订阅实时 WebSocket Nerve 与审批回调。"
+    href="/zh/extend/guides/ui-client/"
+  />
+  <DossierLinkCard
+    index="G4"
+    icon="wrench"
+    title="开发 MCP Connector"
+    description="纯 YAML 远程 MCP 配置，以及带 Profile 绑定的自定义 OAuthMcpTentacle。"
+    href="/zh/extend/guides/mcp-tentacle/"
+  />
+  <DossierLinkCard
+    index="G5"
+    icon="folder"
+    title="开发 Habitat Provider"
+    description="实现 Habitat、Invocation、Interruption、Volume 挂载与 profiles/ 凭据隔离。"
+    href="/zh/extend/guides/habitat/"
+  />
+</DossierGrid>
+
+## 协议深入说明
+
+<DossierGrid>
+  <DossierLinkCard index="D1" icon="code" title="Agent Commands & Skills" description="probe_commands、CommandDescriptor 子类、校验与幂等 Receipt。" href="/zh/extend/deep-dives/agent-commands/" />
+  <DossierLinkCard index="D2" icon="radio" title="Native Hooks & Tailers" description="Hook Router、Transcript Streaming WebSocket 与 ExternalAgentRun 偏移量。" href="/zh/extend/deep-dives/native-ingest/" />
+  <DossierLinkCard index="D3" icon="gitBranch" title="Sessions, Compaction & Subagents" description="AsleepSignal 排空、独立 Fork、Compaction 边界与子 Agent Run。" href="/zh/extend/deep-dives/agent-sessions/" />
+  <DossierLinkCard index="D4" icon="waypoints" title="Channel Feelers & Gateway" description="自定义流式 Timeline、交互卡片与 Gateway 地址发现。" href="/zh/extend/deep-dives/channel-feelers-gateway/" />
+</DossierGrid>

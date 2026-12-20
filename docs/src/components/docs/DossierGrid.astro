@@ -1,0 +1,32 @@
+---
+interface Props {
+  columns?: 2 | 3;
+}
+
+const { columns = 2 } = Astro.props;
+---
+
+<div class:list={['lt-grid', 'not-content', columns === 3 && 'lt-grid--3']}>
+  <slot />
+</div>
+
+<style>
+  .lt-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1rem;
+    margin-block: 1.25rem;
+  }
+
+  @media (min-width: 40rem) {
+    .lt-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (min-width: 62rem) {
+    .lt-grid--3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+</style>

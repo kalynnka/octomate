@@ -1,0 +1,80 @@
+---
+import { Brackets } from '@trunkline/components/Brackets';
+
+const { dir, pagination } = Astro.locals.starlightRoute;
+const { prev, next } = pagination;
+---
+
+{(prev || next) && (
+  <nav class="lt-pagination print:hidden" dir={dir} aria-label="Pagination">
+    {prev ? (
+      <a href={prev.href} rel="prev" class="lt-page-link lt-page-link--prev">
+        <Brackets size={8} />
+        <span class="lt-page-dir">← {Astro.locals.t('page.previousLink')}</span>
+        <span class="lt-page-title">{prev.label}</span>
+      </a>
+    ) : <span />}
+    {next && (
+      <a href={next.href} rel="next" class="lt-page-link lt-page-link--next">
+        <Brackets size={8} />
+        <span class="lt-page-dir">{Astro.locals.t('page.nextLink')} →</span>
+        <span class="lt-page-title">{next.label}</span>
+      </a>
+    )}
+  </nav>
+)}
+
+<style>
+  .lt-pagination {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+    gap: 0.85rem;
+    margin-top: 2.25rem;
+  }
+
+  .lt-page-link {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.95rem 1.15rem;
+    background: var(--card-bg);
+    border: 1px solid var(--line-divider);
+    box-shadow: var(--shadow-soft);
+    text-decoration: none;
+    transition: background var(--motion-fast), border-color var(--motion-fast),
+      box-shadow var(--motion-fast);
+  }
+
+  .lt-page-link--next {
+    align-items: flex-end;
+    text-align: right;
+  }
+
+  .lt-page-link:hover {
+    background: var(--card-bg-hover);
+    border-color: var(--color-accent);
+    box-shadow: var(--shadow-card);
+  }
+
+  .lt-page-dir {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--fg-3);
+  }
+
+  .lt-page-link:hover .lt-page-dir {
+    color: var(--color-accent);
+  }
+
+  .lt-page-title {
+    font-family: var(--lt-font-display-cjk);
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.25;
+    color: var(--color-ink);
+  }
+</style>

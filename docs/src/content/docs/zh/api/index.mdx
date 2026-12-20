@@ -1,0 +1,27 @@
+---
+title: API 参考
+description: Octomate Core、Tentacle Contracts、Nerve、Reflex、Habitats、Managers、Schemas、Configuration、Protocol 与 CLI 的静态 Python API 参考文档。
+---
+
+本节通过 `Griffe` 与 `griffe-pydantic` 从源码 Docstring 和 `Field(description=...)` 静态生成 Octomate 的 Python API 参考文档。为保证与源码严格一致，各模块符号页直接复用英文源文档。
+
+:::note[关于 HTTP / REST API 文档]
+由于 `/api/trunkline/...` 正在演进为通用的 Client API，静态 REST API 文档暂缓生成。运行中的 Octomate 实例会在 `/docs` 暴露实时 OpenAPI Schema。自定义 UI 与 Client 接入请先阅读 [UI & Client Protocol](/zh/concepts/protocols/ui-client/)。
+:::
+
+## 模块索引
+
+| 分类 | 内容范围 |
+|---|---|
+| [Core](/zh/api/core/) | `octomate.base`、`octomate.dependencies`、`octomate.database` |
+| [Nerve & Events](/zh/api/nerve/) | `octomate.nerve`、`octomate.signals`、`octomate.events`、`octomate.fibers`、`octomate.tentacles.siphon` |
+| [Tentacle Contracts](/zh/api/tentacles/) | 共享 `Tentacle`、`AgentTentacle`、`AgentInk`、`ChannelTentacle`、`Chromo`、`ChannelInk`、`McpTentacle`、`Feelers`、`Hooks`、`Tailer`、`ACP` |
+| [Reflex Graph](/zh/api/reflex/) | Graph、State、Suspender、Crossing 与各 Node 转移 |
+| [Habitats & Volumes](/zh/api/habitats/) | `native`、`srt`、`sbx`、`ssh`、`reh` Provider 以及 `HabitatManager` / `VolumeManager` / `StorageManager` |
+| [Managers](/zh/api/managers/) | Thread、Conversation、Command、User、Auth、Project、File、Artifact、Skill、MCP 与 OAuth Manager |
+| [Schemas & Types](/zh/api/schemas/) | 领域 Pydantic Model、Discriminated Union 与公共 Literal 类型 |
+| [Configuration](/zh/api/config/) | Deployment、Habitat、Agent、Channel、MCP、Auth、Provider、Artifact 与 Observability 配置 |
+| [MCP & OAuth](/zh/api/mcp/) | 内置 MCP Server、Proxy、Apps 与 OAuth Flow |
+| [Capabilities](/zh/api/capabilities/) | 内置 `Inkling` 工具与 Harness |
+| [Protocol](/zh/api/protocol/) | 共享 `octomate_protocol` 线协议契约 |
+| [CLI](/zh/api/cli/) | `octomate_cli` 运维命令、Native 集成、Streaming 与 Wizard |

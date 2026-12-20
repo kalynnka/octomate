@@ -1,0 +1,61 @@
+---
+title: Tentacle Principles
+description: The seven architectural laws every Agent Tentacle, Channel Tentacle, MCP Connector, and UI Client must obey.
+---
+
+Every integration in Octomate — built-in or custom — must follow seven core principles. These rules keep core lightweight, prevent coupling across vendors, and preserve safety across habitats and replicas.
+
+## 1. One-way dependency direction
+
+```mermaid
+flowchart BT
+    Protocol["octomate_protocol (Wire Contracts)"]
+    Core["octomate (Core Contracts · Managers · Nerve · Reflex)"]
+    Tentacles["Concrete Tentacles (Agents · Channels · MCP)"]
+    App["App Assembly & Transports (REST / WS / Future RPC)"]
+
+    Core --> Protocol
+    Tentacles --> Core
+    App --> Core
+    App --> Tentacles
+```
+
+- **Concrete Tentacles depend on Core** — import base classes, managers, and schemas directly. Do not invent duplicate SDK wrappers or shadow schemas.
+- **Core never imports a concrete Tentacle.** Never branch on `isinstance(tentacle, ConcreteTentacle)` inside core managers, `Reflex`, or auth.
+- **Tentacles never import each other.** Keep vendor integrations isolated and import heavy vendor SDKs lazily so disabled tentacles cost zero startup memory.
+
+## 2. Strict ownership split
+
+| Layer | Owns | Must never own |
+|---|---|---|
+| **`AgentInk`** | Upstream SDK/protocol I/O, client lifecycle, external session copy/relocation | Database persistence, approval policy, domain routing |
+| **`AgentTentacle`** | Sensing signals, reflex execution, manager calls, approval bridging, run recording | Raw channel rendering or another tentacle's internals |
+| **`Chromo`** | Two-way translation between platform payloads and core `MessageEvent` / `Segment` schemas | Network I/O or database queries |
+| **`ChannelInk`** | Platform API I/O (send, edit, upload, open DM, address discovery) | Mention gating, triage, or reflex execution |
+| **`Siphon` & `Feelers`** | Per-thread ordered draining of outbound `Nerve` impulses and platform presentation | Building synthetic events or calling agents directly |
+| **Managers** | All database reads/writes through `Arcanus` transmuters | Vendor SDK dependencies |
+
+## 3. Two one-way nerves, never answered directly
+
+- **Inbound (`Nerves.signals`)**: Core dispatches `Signal` envelopes (`AwakeSignal`, `AsleepSignal`, `CommandSignal`, `DeferredActionBatchResponse`) to the owning `AgentTentacle`.
+- **Outbound (`Nerves.events`)**: Runs and native `Tailer`s publish `Impulse` events; channels and UIs subscribe per channel, thread, or user topic.
+- **Nothing is answered over a nerve**, and nothing is buffered for absent readers. Late readers hydrate from the database ledger first, then subscribe live. Never introduce a second event bus.
+
+## 4. Habitat & volume independence
+
+- Treat every `Habitat` as a potentially isolated host or microVM. Never assume core's local filesystem can directly read or write a habitat's mounted `Volume`.
+- Deliver files and transcripts by content or authorized storage reference, and resolve destination paths inside the destination `Habitat`.
+
+## 5. Credential isolation by default
+
+- Keep real provider credentials out of `shared/home/` volumes. Persistent habitat-side credentials belong in isolated `profiles/` volumes excluded from `SBX` mounts and other invocations.
+- Never silently fall back to server/operator credentials for user-initiated write operations.
+
+## 6. Transport ≠ Channel Identity
+
+For UI and external clients (`Trunkline`, future Desktop app, Mobile, CLI), `REST + WebSocket` and future local `RPC` are **transports** sharing one **client channel identity**. Switching from browser to desktop must keep the user on the same `Thread` and `Conversation`.
+
+## 7. Honest capability advertisement & fail-fast errors
+
+- Declare what your integration actually supports: `surfaces`, `thread_strategy`, `supports_session_fork`, `CommandDescriptor.unavailable_reason`, and supported `Habitat` kinds.
+- Fail fast with clear errors instead of silently faking an independent fork, dropping attachments, or falling back to an unrecognized slash prompt.

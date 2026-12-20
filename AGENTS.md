@@ -95,27 +95,32 @@ Always generate UUIDs with `uuid7` from `uuid_utils.compat`, including in tests.
 
 ## Documentation
 
-1. The manual lives in `docs/` and is published by `.github/workflows/pages.yml`; its
-   structure and the rules for changing it are in `docs/contributing/documentation.md`.
-   Read that page before touching `docs/` or `mkdocs.yml`.
+1. The bilingual Astro Starlight manual lives in `docs/` (`docs/src/content/docs/{en,zh}/`)
+   and is published by `.github/workflows/pages.yml`; its structure and the rules for
+   changing it are in `docs/src/content/docs/en/extend/contributing/documentation.md`.
+   Read that page before touching `docs/` or `docs/astro.config.mjs`.
 2. Do not create or update documentation unless the user explicitly requests or
    approves that documentation change. When documentation changes are appropriate
    during other work, suggest the affected pages and intended edits first, then
    wait for approval before editing. A code or behaviour change alone does not
    authorize documentation edits. After approval, the table on that page says
-   which page a kind of change lands on: a tentacle's behaviour on its usage page,
-   a gateway spell on `usage/gateway.md`, the graph on `concepts/reflex.md`, an
-   extension point on its Contributing page. A config field or CLI option needs no
-   prose unless it changes what a reader does; the API reference renders its description.
+   which page a kind of change lands on: a tentacle's behaviour on its usage page
+   (both `en` and `zh`), a gateway spell on `usage/workflows/gateway.md`, the graph on
+   `concepts/architecture/nerve-and-reflex.md`, an extension point on its `extend/` page.
+   A config field or CLI option needs no prose unless it changes what a reader does; the
+   static Griffe API reference renders its description.
 3. Every sentence about behaviour is checked against the code before it is written.
    Where an older note and the code disagree, the code wins and the note is fixed.
-4. A new page goes into `nav:` in `mkdocs.yml`, and `uv run --no-sync mkdocs build
-   --strict` must pass. Nothing is excluded from the site.
-5. The README is the pitch and the map. Steps and settings live on a docs page and
-   the README links to it, so the two cannot drift.
+4. Every new page goes into `starlightSidebarTopics` in `docs/astro.config.mjs` (in both
+   `en` and `zh`, except generated `en/api/` pages). `uv run --no-sync python
+   docs/scripts/generate_api.py --check`, `pnpm --dir docs check`, and `pnpm --dir docs
+   build` must pass. Nothing is excluded from the site.
+5. `README.md` and `README.zh-CN.md` are the pitch and the map. Steps and settings live on
+   docs pages and the READMEs link to them, so they cannot drift.
 6. A page says what a reader can do and what happens.
    Technical detail — endpoints, payload and event shapes, field and hook names,
-   lookup orders, fallbacks, the mechanics
-   behind a behaviour — belongs in the docstring or `Field(description=...)` that
-   the API reference renders; the page links there instead of restating it. A
-   module the reference does not render yet is added to a page under `docs/api/`.
+   lookup orders, fallbacks, the mechanics behind a behaviour — belongs in the docstring
+   or `Field(description=...)` that `docs/scripts/generate_api.py` renders into
+   `docs/src/content/docs/en/api/`; guide pages link there instead of restating it. A
+   public core module the reference does not render yet is registered in
+   `docs/scripts/generate_api.py` and `docs/astro.config.mjs`.

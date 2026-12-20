@@ -12,7 +12,8 @@ trunkline/*.tsbuildinfo
 .env.*
 state/
 agent-home/
-site/
+docs/dist/
+docs/.astro/
 *.db
 *.db-*
 /octomate.yaml

@@ -1,0 +1,119 @@
+---
+title: 接入本地 Agent
+description: 通过 Hooks、Transcript Tailer 与 MCP 将本机运行的 Claude Code、Codex 与 DeepSeek Harness 接入 Octomate。
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+在运行本地 Agent 的每台机器上安装 `octomate-cli`。Server 不会直接读取磁盘上的 Transcript —— 所有提示词、实时 Transcript 流与 MCP 调用均由本机客户端通过 HTTPS 与 WebSocket 推送到 Server。
+
+两项集成可独立安装、协同工作：
+
+- **Hooks + Tailer** — 转发提示词并通过 WebSocket 实时流式上传完整 Transcript，让本机 Session 自动汇入 `Trunkline` 可检索历史，并支持随时 **Teleport** 到 Server 继续执行。
+- **MCP** — 向本地 Agent 暴露 `Octomate MCP` 工具（`Gateway`、`History`、`Projects`、`Artifacts`）及已授权的 `MCP Proxy` 服务。
+
+服务端必须启用对应的 Agent Tentacle，以挂载 `/hooks/<runtime>` 路由。
+
+## 1. 配置并登录 `octomate-cli`
+
+推荐通过 **OAuth** 登录 CLI（要求服务端已在 `config/auth.yaml` 配置 `auth.oauth_issuer_url`，见 [账号与 Token](/zh/get-started/operations/accounts/#客户端-oauth-授权)）：
+
+```sh
+uv tool install octomate-cli
+octomate configure --url https://octomate.example.com
+octomate login
+```
+
+- `octomate login` 通过浏览器 OAuth 2.0 PKCE 流程申请 `hooks acp` Scope（无图形界面时可加 `--no-browser` 打印授权链接），并按 Server Origin 将可自动刷新的凭据保存在 `~/.config/octomate/oauth/`。
+- 如需本机直连远端 `Habitat`，另行执行 `octomate login --ssh` 申请独立的 `habitat:ssh` 授权并配置 `~/.ssh/config`。
+- 每项配置按以下顺序独立解析（从高到低）：显式命令行参数 → `OCTOMATE_CLI_URL` / `OCTOMATE_CLI_TOKEN` 环境变量 → 当前目录 `./.octomate/cli.toml`（`configure --scope project`） → `~/.config/octomate/cli.toml`。客户端从不读取服务端的 `.env`。
+
+:::note[无头环境 / API Key 模式（可选）]
+如果运行在无浏览器环境（如 CI）或服务端未配置 `auth.oauth_issuer_url`，可在 `Trunkline` 的 **Account** 页签发包含 `hooks` 与 `mcp` Scope 的 API Key，保存后为 MCP 安装追加 `--api-key`（或在 `cli.toml` 设置 `mcp_auth = "apikey"`）：
+
+```sh
+octomate configure --url https://octomate.example.com --token '<api-token>'
+```
+
+注意：配置了显式 `token` 或 `OCTOMATE_CLI_TOKEN` 时，Hooks 与 ACP 会优先使用 API Key 而非 `octomate login` 的 OAuth 凭据。
+:::
+
+## 2. 按 Agent 安装 Hooks 与 MCP
+
+<Tabs>
+<TabItem label="Claude Code">
+
+```sh
+octomate claude hooks install
+octomate claude mcp install --scope user
+octomate claude mcp show --scope user
+```
+
+- **Hooks** 会合并写入 `~/.claude/settings.json`（默认 `--scope user`）、`./.claude/settings.json`（`--scope project`）或 `--settings <path>`，注册 `UserPromptSubmit`、`Stop`、`SessionEnd`、`SubagentStart`、`SubagentStop`、Transcript 启动器以及用于自发 `Teleport` 的 `PreToolUse` Matcher（刻意不注册 `SessionStart`）。
+- **MCP（默认 OAuth）** 写入指向 `/mcp` 的 HTTP Server `octomate`（附带 `X-Octomate-Client: claude`，不写入静态 Token），随后自动调用 `claude mcp login octomate` 由 `Claude Code` 自行管理与刷新 OAuth 凭据。支持三种 Scope：`local`（默认，写入 `~/.claude.json` 仅限当前目录）、`user`（写入 `~/.claude.json` 所有项目通用）、`project`（写入 `./.mcp.json`；OAuth 模式不可配合自定义 `--file`）。如需改用静态 API Key，追加 `--api-key`（使用 `--scope project` 时切勿将 Token 提交到 Git）。工具名前缀为 `mcp__octomate__<tool>`。
+- 服务端对应的 Claude Tentacle ID 必须为 `claude`。安装后重启 `Claude Code` 生效。
+
+</TabItem>
+<TabItem label="Codex">
+
+```sh
+octomate codex hooks install
+octomate codex mcp install
+octomate codex mcp show
+```
+
+- **Hooks** 写入 `~/.codex/hooks.json`（或 `--scope project` / `--hooks-file`），覆盖 `SessionStart`、`UserPromptSubmit`、`Stop`、`SubagentStart` 与 `SubagentStop`，并为主会话和 Subagent Rollout 启动 Tail。
+- **必须手动信任 Hook：** 安装完成后在 `Codex` 中打开 `/hooks` 确认信任新命令 Hook，仅写入文件不会自动执行。
+- **MCP（默认 OAuth）** 写入 `~/.codex/config.toml` 的 `[mcp_servers.octomate]`（保留原有注释，自动写入 `scopes = ["mcp"]` 并将 `gateway_teleport` 设为 `prompt` 审批模式），随后自动调用 `codex mcp login octomate` 完成授权（OAuth 模式需使用默认配置文件；如需静态 API Key，追加 `--api-key`）。工具挂载在 `mcp__octomate` 下，安装后重启 `Codex`。
+
+</TabItem>
+<TabItem label="DeepSeek Harness（实验性）">
+
+`dsh` 需借助外部的 Claude 方言 Bridge 插件来接收 Hook 事件：
+
+```sh
+octomate deepseek hooks install \
+  --bridge /path/to/deepseek-harness/packages/experimental/hooks-claude-code
+octomate deepseek mcp install
+octomate deepseek mcp show
+```
+
+保存本地 `dsh` Web Gateway 的完整启动 URL（包含 `?token=`），供 Tail 轮询事件流：
+
+```sh
+octomate configure --dsh-url 'http://127.0.0.1:3080/?token=YOUR_DSH_LAUNCH_TOKEN'
+```
+
+- **Hooks** 会写入 `--home` / `$DSH_HOME` / `~/.dsh` 下的 `octomate-hooks.json` 与 `cordis.patch.yml`（Bridge 目前仅触发 `UserPromptSubmit` 与 `Stop`）。
+- **MCP（默认 OAuth）** 会将 `@octomate/dsh-connector` 安装到目标 DSH Profile（默认 `--profile web`）并自动启动 `octomate deepseek mcp login`；如需改用静态 API Key，追加 `--api-key` 写入 `cordis.patch.yml`。
+- 安装后**重启所有 `dsh` 进程（包括 Web Daemon）**。本地 Gateway 保持监听 `3080` 端口（Octomate 驱动的 `dsh` 子进程使用 `3081`）。
+
+</TabItem>
+</Tabs>
+
+## 3. 验证两项集成
+
+1. 开启一个新的本地 Session 发送一条容易辨认的消息，确认提示词和完整回复都出现在 `Trunkline` 中。
+2. 让 Agent 调用只读工具 `gateway_inspect`（参数 `reveal: "routes"`），确认 MCP 认证与连通性正常。
+
+## Transcript Tail 工作机制
+
+- 每次 `UserPromptSubmit` 触发时会后台拉起 `octomate <runtime> tail`，通过 `/hooks/<runtime>/stream` 以字节偏移量发送原始行，由服务端组装 Turn 并支持断点续传、避免重复入库。
+- 同一 Session 由本地文件锁保证单 Tail 运行；当 Turn 落库完成、静默 5 分钟或被服务端拒绝鉴权/协议版本时自动退出。
+- 服务端离线期间产生的历史会话可用 `octomate claude tail --session <id> --path <transcript>` 手动补录。
+- Transcript Tail 需要 POSIX 环境（Windows 上请在 WSL 内运行本地 Agent 与 `octomate-cli`）。
+
+## 轮换、迁移与排查
+
+- **重新授权或切换 Server：** 执行 `octomate logout`、`octomate configure --url ...`、`octomate login`，然后重新运行 `octomate <runtime> mcp install`（若仅需重新登录 MCP OAuth，也可直接运行 `claude mcp login octomate`、`codex mcp login octomate` 或 `octomate deepseek mcp login`）。若使用 `--api-key` 模式，更新 `octomate configure --token ...` 后按原 Scope 重跑 `mcp install --api-key`。
+- **重装或移动 CLI 环境：** 重新运行 `octomate <runtime> hooks install`，更新 Hook 中记录的绝对可执行路径。
+- **停用客户端：** 执行 `octomate logout`（如启用过 SSH 则补执行 `octomate logout --ssh`）、`hooks uninstall` 与 `mcp uninstall`；若曾签发 API Key，随后在 `Trunkline` 中吊销。
+
+| 现象 | 排查方向 |
+|---|---|
+| Hooks 返回 `401` | OAuth 授权过期或被撤销时运行 `octomate logout && octomate login`；确认当前目录命中的 `cli.toml` 未残留失效的旧 `token`（API Key 优先级高于 OAuth） |
+| `octomate login` 失败 | 确认服务端已在 `config/auth.yaml` 配置 `auth.oauth_issuer_url`，且非 Loopback 地址使用 HTTPS |
+| Hook 路由返回 `404` | 确认服务端已启用对应 Agent Tentacle，且反向代理透传 `/hooks/...` |
+| 只有提示词没有回复 | 检查 `/hooks/<runtime>/stream` 的 WebSocket 升级、代理空闲超时以及 Transcript 文件权限 |
+| MCP 返回 `401` | 重新触发对应 Harness 的 OAuth 登录（`claude mcp login octomate` / `codex mcp login octomate` / `octomate deepseek mcp login`）；使用 `--api-key` 模式时检查 `mcp` Scope 并在轮换后重装 MCP |
+| 终端正常但 IDE 中不生效 | 检查 Hook 绝对路径、Codex `/hooks` 信任状态以及 IDE 继承的环境变量 |

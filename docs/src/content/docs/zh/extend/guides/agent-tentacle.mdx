@@ -1,0 +1,111 @@
+---
+title: 开发 Agent Tentacle
+description: 15 分钟搭建一个最小可运行的 Agent Tentacle，包含 AgentInk、Model Discovery、事件流与测试骨架。
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+本指南带你从零实现一个最小可运行的 `AgentTentacle`。在补齐 Command、Native Tailer、Compaction 等完整能力前，请先阅读 [Tentacle Principles](/zh/concepts/protocols/principles/) 与 [Agent Tentacle Protocol](/zh/concepts/protocols/agent/)。
+
+## 你将完成
+
+1. 用于 `tentacles.yaml` 的强类型 `AgentConfig` 子类。
+2. 封装上游 SDK / 协议 I/O 的 `AgentInk`。
+3. 实现 `discover_models`、`run` 与 `run_stream_events` 的 `AgentTentacle`。
+4. 注册配置并使用 `tests/support/agents.py` 完成冒烟测试。
+
+## 最小骨架
+
+<Steps>
+
+1. **定义配置模型**
+
+   继承 `AgentConfig`（自动提供 `enabled` 与 `gateway` 字段）：
+
+   ```python
+   from typing import Literal
+   from octomate.config.agents.common import AgentConfig
+
+   class MyAgentConfig(AgentConfig):
+       type: Literal["myagent"] = "myagent"
+       binary_path: str | None = None
+   ```
+
+2. **在 `AgentInk` 中隔离上游 I/O**
+
+   将厂商 SDK Client、子进程通信以及外部 Session Fork / Relocation 放在 `ink.py` 中，不在此处访问 Manager 或审批策略：
+
+   ```python
+   from octomate.tentacles.agent import AgentInk
+
+   class MyAgentInk(AgentInk):
+       supports_session_fork = False  # 若上游不支持独立 Fork，如实声明
+   ```
+
+3. **实现 `AgentTentacle`**
+
+   生命周期必须调用 `super().__aenter__` / `super().__aexit__`，确保基类的 Signal Receiver、Sensing Task 与活跃 Reflex 正常启停和排空：
+
+   ```python
+   from dataclasses import dataclass
+   from typing import ClassVar, Self
+   from rich.style import Style
+   from pydantic_ai import AgentRunResultEvent
+   from octomate.base import Octomate
+   from octomate.tentacles.agent import AgentTentacle
+   from octomate.tentacles.stream import ReactEventStream
+
+   @dataclass
+   class MyAgentTentacle(AgentTentacle[str, None]):
+       brand_color: ClassVar[Style | None] = Style(color="#D4621A", bold=True)
+       description: str = "My custom agent runtime."
+
+       def __init__(self, id: str, octomate: Octomate, *, config: MyAgentConfig) -> None:
+           super().__init__(id=id, octomate=octomate, ink=MyAgentInk())
+           self.gateway = config.gateway
+
+       async def discover_models(self) -> None:
+           models, model_meta = await self.probe_catalog()
+           self.set_model_catalog(models, model_meta)
+
+       async def __aenter__(self) -> Self:
+           await self.discover_models()
+           return await super().__aenter__()
+
+       async def run(self, user_prompt=None, *, conversation_address, invocation, **kwargs):
+           result = None
+           async with self.run_stream_events(
+               user_prompt,
+               conversation_address=conversation_address,
+               invocation=invocation,
+               **kwargs,
+           ) as events:
+               async for event in events:
+                   if isinstance(event, AgentRunResultEvent):
+                       result = event.result
+           if result is None:
+               raise RuntimeError("Run completed without a result")
+           return result
+
+       def run_stream_events(self, user_prompt=None, *, conversation_address, invocation, **kwargs):
+           return ReactEventStream(
+               self.iter_events(
+                   user_prompt,
+                   conversation_address=conversation_address,
+                   invocation=invocation,
+                   **kwargs,
+               )
+           )
+   ```
+
+4. **注册与测试**
+
+   将 `MyAgentConfig` 加入 `TentacleConfigVariant`（`octomate/config/tentacles.py`），并在工厂 `match`（`octomate/app.py`）中按需延迟导入注册。使用 Fake `MyAgentInk` 验证事件流、中断与 Run 持久化。
+
+</Steps>
+
+## 按需深入阅读
+
+- [Agent Commands & Skills](/zh/extend/deep-dives/agent-commands/) — `probe_commands`、`CommandDescriptor` 子类与幂等 Receipt。
+- [Native Hooks & Tailers](/zh/extend/deep-dives/native-ingest/) — Hook Router、Transcript Streaming WebSocket 与 `ExternalAgentRun` 偏移量。
+- [Sessions, Compaction & Subagents](/zh/extend/deep-dives/agent-sessions/) — `AsleepSignal` 排空、独立 Fork、Compaction 与子 Agent Run。

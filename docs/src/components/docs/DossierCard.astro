@@ -1,0 +1,98 @@
+---
+import { Brackets } from '@trunkline/components/Brackets';
+import { Icon, type IconName } from '@trunkline/components/Icon';
+
+interface Props {
+  title: string;
+  eyebrow?: string;
+  icon?: IconName;
+}
+
+const { title, eyebrow, icon } = Astro.props;
+---
+
+<article class="lt-card not-content">
+  <Brackets size={8} />
+  <div class="lt-card-head">
+    {icon && (
+      <span class="lt-card-icon" aria-hidden="true">
+        <Icon name={icon} size={15} strokeWidth={1.8} />
+      </span>
+    )}
+    <div class="lt-card-titles">
+      {eyebrow && <span class="lt-card-eyebrow">{eyebrow}</span>}
+      <h3 class="lt-card-title">{title}</h3>
+    </div>
+  </div>
+  <div class="lt-card-body">
+    <slot />
+  </div>
+</article>
+
+<style>
+  .lt-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 1.15rem 1.25rem;
+    background: var(--card-bg);
+    border: 1px solid var(--line-divider);
+    box-shadow: var(--shadow-soft);
+  }
+
+  .lt-card-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.7rem;
+  }
+
+  .lt-card-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    flex-shrink: 0;
+    border: 1px solid var(--line-divider);
+    background: var(--surface-raised);
+    color: var(--color-accent);
+  }
+
+  .lt-card-titles {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+  }
+
+  .lt-card-eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--fg-3);
+    line-height: 1;
+  }
+
+  .lt-card-title {
+    margin: 0 !important;
+    font-family: var(--lt-font-display-cjk) !important;
+    font-size: 1rem !important;
+    font-weight: 700 !important;
+    line-height: 1.25;
+    color: var(--color-ink);
+  }
+
+  .lt-card-body {
+    font-size: 0.875rem;
+    line-height: 1.65;
+    color: var(--fg-2);
+  }
+
+  .lt-card-body :global(p) {
+    margin: 0;
+    color: var(--fg-2);
+  }
+</style>

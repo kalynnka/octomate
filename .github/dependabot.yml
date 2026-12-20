@@ -26,3 +26,16 @@ updates:
       trunkline-security:
         applies-to: "security-updates"
         patterns: ["*"]
+
+  - package-ecosystem: "npm"
+    directory: "/docs"
+    schedule:
+      interval: "daily"
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      docs-security:
+        applies-to: "security-updates"
+        patterns: ["*"]

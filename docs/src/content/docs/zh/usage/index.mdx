@@ -1,0 +1,54 @@
+---
+title: 使用指南
+description: 启用内置 Agent、Channel 与 MCP Connector，快速上手 Octomate 的日常工作流。
+---
+
+import DossierGrid from '../../../../components/docs/DossierGrid.astro';
+import DossierLinkCard from '../../../../components/docs/DossierLinkCard.astro';
+
+完成服务端部署后，在本节按需启用各类内置集成，并查阅各项日常使用流程。
+
+:::tip[还不熟悉 Tentacle、Habitat 或 Group Chat？]
+建议先花 3 分钟阅读 [速览](/zh/get-started/core-concepts/)，了解 `Tentacle`、`DM` 与 `Group Chat` / `Thread`、`Habitat` 与 `Volume`、`Project` 及 `Gateway`；阅读正文中也可随时将鼠标悬停在带虚线下划线的术语上查看词典释义。
+:::
+
+## 内置集成
+
+<DossierGrid columns={3}>
+  <DossierLinkCard
+    index="01"
+    icon="terminal"
+    title="Agents"
+    description="Claude Code、Codex、DeepSeek Harness、ACP 与内置 Inkling —— 能力对比、Route、模型元数据与 Habitat 兼容性。"
+    href="/zh/usage/agents/"
+  />
+  <DossierLinkCard
+    index="02"
+    icon="message"
+    title="Channels"
+    description="Trunkline 工作台、Slack、Lark / Feishu、Discord 与 NapCat —— 渲染矩阵、DM 策略与 Mention Gate。"
+    href="/zh/usage/channels/"
+  />
+  <DossierLinkCard
+    index="03"
+    icon="wrench"
+    title="MCP Connectors"
+    description="统一接入 GitHub、Linear、Slack 或自定义远程 MCP Server，支持每用户 OAuth 或 Operator Token。"
+    href="/zh/usage/mcp/"
+  />
+</DossierGrid>
+
+## 日常使用
+
+<DossierGrid>
+  <DossierLinkCard index="W1" icon="pulse" title="Sessions" description="本地 Native Session 采集与服务端 Driven Run 的协作方式。" href="/zh/usage/workflows/sessions/" />
+  <DossierLinkCard index="W2" icon="listChecks" title="Permission Modes" description="按会话控制 Agent 的审批严格度。" href="/zh/usage/workflows/permissions/" />
+  <DossierLinkCard index="W3" icon="comment" title="Threads & Chat Rooms" description="连续 DM、群聊隔离任务 Thread 与引用续跑规则。" href="/zh/usage/workflows/threads/" />
+  <DossierLinkCard index="W4" icon="waypoints" title="Gateway" description="Teleport、Summon、Scheme、Commission、Whisper 与 Send。" href="/zh/usage/workflows/gateway/" />
+  <DossierLinkCard index="W5" icon="checkCheck" title="Approvals & Questions" description="在聊天频道或 Trunkline 中批量响应审批与提问。" href="/zh/usage/workflows/approvals/" />
+  <DossierLinkCard index="W6" icon="gitBranch" title="Projects & Workspaces" description="用户持久 Project Volume、可选 Git Worktree、Habitat、REH 与 SSH。" href="/zh/usage/workflows/workspaces/" />
+  <DossierLinkCard index="W7" icon="fileDiff" title="Artifacts" description="管理持久化文件、HTML 沙箱报告与交互式 MCP Apps（含本地 Codex / Claude 捕获）。" href="/zh/usage/workflows/artifacts/" />
+  <DossierLinkCard index="W8" icon="layers" title="Skill Packs" description="从 GitHub、Vercel 或 ZIP 安装按用户隔离的标准 Agent Skills。" href="/zh/usage/workflows/skills/" />
+  <DossierLinkCard index="W9" icon="search" title="History" description="跨 Agent、跨 Channel 的中英文全文历史检索。" href="/zh/usage/workflows/history/" />
+  <DossierLinkCard index="W10" icon="spokes" title="Octomate MCP & Proxy" description="在 Agent 中使用 Gateway、Projects、Skills、Artifacts、History 与代理 MCP 服务。" href="/zh/usage/workflows/octomate-mcp/" />
+</DossierGrid>

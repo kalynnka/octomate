@@ -1,3 +1,0 @@
-# Artifacts
-
-::: octomate.config.artifacts

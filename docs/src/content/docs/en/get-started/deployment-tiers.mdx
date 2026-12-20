@@ -1,0 +1,39 @@
+---
+title: Deployment Tiers
+description: Choose the right Octomate deployment tier today, and understand why multi-node clusters are a future milestone.
+---
+
+Octomate is architected around one codebase with swappable runtime boundaries, rolling out across three deployment tiers.
+
+:::caution[One instance per database today]
+Focus on **Tier 2** for now and keep `replicas: 1`. Multi-instance cluster deployment (Tier 3) is a future milestone.
+:::
+
+## Deployment Matrix
+
+| Tier | Status | Runtime & Trunkline | State & Storage | Default Habitat |
+|---|---|---|---|---|
+| **Tier 1** Local Desktop | *Planned* | Electron desktop app + local user daemon; built-in WebView shared with browser | SQLite (WAL) + local opendal storage | `srt` / `native` |
+| **Tier 2a** Single Host | **Ready** (macOS verified) | Single `octomate` service (LaunchAgent / systemd); embedded Trunkline behind Tailscale / Caddy | SQLite (WAL) + local opendal storage | `srt` / `native` |
+| **Tier 2b** Containerized | **Ready** (Docker Compose) | `replicas: 1` Compose or single-node K3s; separate Nginx / Ingress or embedded | SQLite on host mount or RWO PVC | `sbx` (or `srt`) |
+| **Tier 3** Multi-Pod Cluster | *Future milestone* | Split Core, Bots, Agent Workers, Habitat Plane; static bundle via CDN / Ingress | Postgres + Redis / NATS + opendal S3 | `sbx` microVM fleet |
+
+## Why one instance today?
+
+Do **not** scale `octomate` past `replicas: 1` yet. Several coordination primitives currently live in memory inside a single core process:
+
+- **Active run & turn locks** (`active_reflexes` and per-conversation turn guards)
+- **Live `Nerve` pub/sub streams** (`Nerves.signals` and `Nerves.events`)
+- **In-process `Interruption` handles and deferred-response waiters**
+- **Embedded `SQLite` (WAL)** database on local disk or a ReadWriteOnce volume
+
+Running two replicas against the same database today can admit duplicate reflexes for the same thread or lose live stop signals.
+
+## Choosing between Tier 2a and Tier 2b
+
+- **Choose Tier 2a (macOS / Linux bare-metal service)** if you run on a Mac mini, desktop Mac, or Linux VPS and want zero-overhead `srt` (Seatbelt / bubblewrap) or `native` habitats plus reuse of your local agent logins.
+- **Choose Tier 2b (Docker Compose)** if you want reproducible container packaging, run on **Windows** (via Docker Desktop Linux containers), or prefer isolating runtime dependencies inside a container image.
+
+:::caution[SRT inside containers]
+Inside Docker or K3s, `srt` (Linux bubblewrap) requires unprivileged user namespaces or `SYS_ADMIN`, which locked-down container runtimes often block. For containerized deployments, prefer `sbx` (out-of-process microVMs) or explicitly grant the required Linux capabilities.
+:::

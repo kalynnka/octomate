@@ -1,0 +1,28 @@
+{
+  "name": "octomate-docs",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev --host 127.0.0.1 --port 4321",
+    "build": "astro build",
+    "preview": "astro preview --host 127.0.0.1 --port 4321",
+    "check": "astro check"
+  },
+  "dependencies": {
+    "@astrojs/react": "^7.1.10",
+    "@astrojs/starlight": "^0.43.3",
+    "astro": "^7.5.2",
+    "astro-mermaid": "^2.2.2",
+    "mermaid": "^11.12.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "starlight-sidebar-topics": "^0.9.0"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.4",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "~6.0.2"
+  }
+}

@@ -1,0 +1,29 @@
+---
+title: Concepts
+description: How Octomate is architected — Nerve, Reflex, Siphon, Feelers, Habitats, Persistence — and the protocol principles every integration must follow.
+---
+
+import DossierGrid from '../../../../components/docs/DossierGrid.astro';
+import DossierLinkCard from '../../../../components/docs/DossierLinkCard.astro';
+
+This tab explains **why** Octomate is built the way it is and defines the **normative contracts** every future `Tentacle`, `UI Client`, or `Habitat` must obey. If you want a step-by-step code walkthrough, jump to [Extend](/en/extend/).
+
+## Architecture
+
+<DossierGrid>
+  <DossierLinkCard index="A1" icon="spokes" title="System Overview" description="End-to-end flow across Channels, Core, Nerves, Reflex, Agents, and Habitats." href="/en/concepts/architecture/overview/" />
+  <DossierLinkCard index="A2" icon="panelLeft" title="Module Boundaries" description="One-way dependency graph, lazy SDK imports, and current vs planned modular layout." href="/en/concepts/architecture/boundaries/" />
+  <DossierLinkCard index="A3" icon="radio" title="Nerve & Reflex" description="Inbound Signals vs outbound Events/Impulses and the declarative Reflex graph." href="/en/concepts/architecture/nerve-and-reflex/" />
+  <DossierLinkCard index="A4" icon="arrowRightLeft" title="Siphon & Feelers" description="Per-thread ordered outbound draining and platform rendering hooks." href="/en/concepts/architecture/siphon-and-feelers/" />
+  <DossierLinkCard index="A5" icon="folder" title="Habitats & Volumes" description="native / SRT / SBX execution boundaries and profiles/ vs shared/home/ credential isolation." href="/en/concepts/architecture/habitats-and-volumes/" />
+  <DossierLinkCard index="A6" icon="archive" title="Persistence & Vocabulary" description="Arcanus transmuters, SQLite/Postgres parity, and the Octomate glossary." href="/en/concepts/architecture/persistence/" />
+</DossierGrid>
+
+## Principles & Protocols
+
+<DossierGrid>
+  <DossierLinkCard index="P1" icon="bookmark" title="Tentacle Principles" description="The 7 universal architectural laws every integration must follow." href="/en/concepts/protocols/principles/" />
+  <DossierLinkCard index="P2" icon="terminal" title="Agent Tentacle Protocol" description="AgentTentacle + AgentInk contract and the 13-area capability checklist." href="/en/concepts/protocols/agent/" />
+  <DossierLinkCard index="P3" icon="message" title="Channel Tentacle Protocol" description="Chromo, Ink, Siphon, Feelers, ChannelAddress, and privacy invariants." href="/en/concepts/protocols/channel/" />
+  <DossierLinkCard index="P4" icon="globe" title="UI & Client Protocol" description="Transport vs Channel Identity, auth scopes, and Ledger-first + Live WebSocket Nerve." href="/en/concepts/protocols/ui-client/" />
+</DossierGrid>

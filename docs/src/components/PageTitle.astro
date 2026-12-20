@@ -1,0 +1,154 @@
+---
+const { entry, id } = Astro.locals.starlightRoute;
+const topics = Astro.locals.starlightSidebarTopics?.topics ?? [];
+const activeIndex = topics.findIndex((t) => t.isCurrent);
+const activeTopic = activeIndex >= 0 ? topics[activeIndex] : undefined;
+const sectionNum = activeIndex >= 0 ? `0${activeIndex + 1}` : '01';
+
+// Root locale landing pages render their own full-bleed DossierHero heading
+const isLanding = id === 'en' || id === 'zh';
+const description = entry.data.description;
+---
+
+{!isLanding && (
+  <header class="lt-masthead">
+    <div class="lt-masthead-row">
+      <div class="lt-masthead-left">
+        <div class="lt-masthead-lockup">
+          <div class="lt-masthead-num" aria-hidden="true">
+            <span>{sectionNum}</span><span class="lt-masthead-dot">.</span>
+          </div>
+          <div class="lt-masthead-title-block">
+            <span class="lt-masthead-eyebrow">
+              {activeTopic ? activeTopic.label : 'OCTOMATE DOCS'}
+            </span>
+            <h1 id="_top">{entry.data.title}</h1>
+          </div>
+        </div>
+        <i class="lt-masthead-accent-rule" aria-hidden="true"></i>
+      </div>
+      <div class="lt-masthead-right" aria-hidden="true">
+        <span class="lt-masthead-code">DOC / {sectionNum}</span>
+      </div>
+    </div>
+    <i class="lt-masthead-ink-rule" aria-hidden="true"></i>
+    {description && <p class="lt-masthead-desc">{description}</p>}
+  </header>
+)}
+
+<style>
+  .lt-masthead {
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 0.25rem;
+  }
+
+  .lt-masthead-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.5rem;
+  }
+
+  .lt-masthead-left {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .lt-masthead-lockup {
+    display: flex;
+    align-items: flex-end;
+    gap: 1.15rem;
+    min-width: 0;
+  }
+
+  .lt-masthead-num {
+    display: flex;
+    align-items: flex-start;
+    gap: 1px;
+    flex-shrink: 0;
+    font-family: var(--font-display);
+    font-size: clamp(1.9rem, 3.2vw, 2.5rem);
+    font-weight: 900;
+    line-height: 0.86;
+    letter-spacing: -0.03em;
+    color: var(--fg-1);
+    user-select: none;
+  }
+
+  .lt-masthead-dot {
+    color: var(--color-accent);
+  }
+
+  .lt-masthead-title-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+  }
+
+  .lt-masthead-eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--fg-3);
+    line-height: 1;
+  }
+
+  .lt-masthead-title-block h1 {
+    margin: 0;
+    font-family: var(--lt-font-display-cjk);
+    font-size: clamp(1.55rem, 2.8vw, 2.05rem);
+    font-weight: 900;
+    line-height: 1.08;
+    letter-spacing: -0.02em;
+    color: var(--color-ink);
+  }
+
+  .lt-masthead-accent-rule {
+    display: block;
+    height: 2px;
+    width: min(100%, 22rem);
+    background: color-mix(in srgb, var(--color-accent) 78%, transparent);
+  }
+
+  .lt-masthead-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.4rem;
+    padding-bottom: 0.55rem;
+    flex-shrink: 0;
+  }
+
+  .lt-masthead-code {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--fg-3);
+  }
+
+  .lt-masthead-ink-rule {
+    display: block;
+    height: 2px;
+    width: 100%;
+    background: var(--color-ink);
+    margin-top: 2px;
+  }
+
+  .lt-masthead-desc {
+    margin: 0.85rem 0 0;
+    font-size: 0.94rem;
+    line-height: 1.68;
+    color: var(--fg-2);
+    text-wrap: pretty;
+  }
+</style>
