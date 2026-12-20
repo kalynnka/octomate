@@ -582,8 +582,8 @@ class ReflexDeps:
         # its triggering request and receives earlier chat through the recap.
         messages = await self.thread_manager.pending_prompt_messages(
             state.thread,
-            state.trigger_message.id,
             active_agent_id,
+            trigger_message_id=state.trigger_message.id,
             trigger_only=source_target.starts_task,
         )
         state.user_messages = messages

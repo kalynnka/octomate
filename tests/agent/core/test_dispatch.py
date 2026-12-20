@@ -1130,7 +1130,7 @@ async def _kicked_twice(
     await kicked(octomate, DrivenAwakeSignal([settled], trigger_message=first))
     thread = await octomate.threads.get(first.thread_id, with_messages=False)
     assert thread is not None
-    await octomate.threads.advance_cursor(thread, first.id)
+    await octomate.threads.advance_cursor(thread, position=first.id)
 
     asking = _event(
         message_id="m2",

@@ -14,7 +14,7 @@ from itertools import groupby
 from arcanus import Cursor, Page, Relation
 from arcanus.criteria import Ordering
 from arcanus.expression import Expression
-from arcanus.materia.sqlalchemy import aliased, noload, selectinload
+from arcanus.materia.sqlalchemy import aliased, joinedload, noload, selectinload
 from fastapi import UploadFile
 from pydantic import UUID7, AwareDatetime
 from pydantic_ai.messages import (
@@ -37,6 +37,7 @@ from sqlalchemy import (
     union_all,
 )
 from starlette.datastructures import Headers
+from uuid_utils.compat import NIL
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.database import async_session
@@ -1037,16 +1038,16 @@ class ThreadManager(Manager, Locks[ThreadKey]):
     async def pending_prompt_messages(
         self,
         thread: Thread,
-        trigger_message_id: UUID7,
         active_agent_id: str,
         *,
+        trigger_message_id: UUID7 | None = None,
         trigger_only: bool = False,
     ) -> list[ThreadMessage]:
+        """Read through the opening trigger or, for a nudge, the stored target."""
         thread_id = thread.parent_thread_id or thread.id
         async with async_session() as session:
             expressions = [
                 in_ledger(thread_id),
-                ThreadMessage["id"] <= trigger_message_id,
                 ThreadMessage["kind"] == "message",
                 or_(
                     ThreadMessage["actor_kind"] != "agent",
@@ -1057,27 +1058,55 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if trigger_only:
                 # Earlier main-chat messages belong to the bounded recap, not
                 # an unbounded backlog of instructions for this new task.
+                if trigger_message_id is None:
+                    raise ValueError("A trigger-only read requires a trigger message")
                 expressions.append(ThreadMessage["id"] == trigger_message_id)
             else:
-                cursor = await session.get(ThreadCursor, thread_id)
-                if cursor is not None and cursor.position is not None:
-                    expressions.append(ThreadMessage["id"] > cursor.position)
+                cursor = ThreadCursor["thread_id"] == thread_id
+                position = (
+                    select(ThreadCursor["position"]).where(cursor).scalar_subquery()
+                )
+                target = (
+                    trigger_message_id
+                    or select(ThreadCursor["target"]).where(cursor).scalar_subquery()
+                )
+                # NIL sorts before every UUID7 and keeps the lower bound indexable.
+                expressions.append(ThreadMessage["id"] > func.coalesce(position, NIL))
+                expressions.append(ThreadMessage["id"] <= target)
             rows = await session.list(
                 ThreadMessage,
                 limit=None,
                 order_bys=[ThreadMessage["id"]],
+                options=[
+                    joinedload(ThreadMessage["sender"]).joinedload(UserProfile["user"]),
+                    noload(ThreadMessage["model_messages"]),
+                ],
                 expressions=expressions,
             )
         return list(rows)
 
-    async def advance_cursor(self, thread: Thread, message_id: UUID7) -> None:
+    async def advance_cursor(
+        self,
+        thread: Thread,
+        *,
+        position: UUID7 | None = None,
+        target: UUID7 | None = None,
+    ) -> None:
+        """Advance each mark independently, even when writes arrive out of order."""
+        if position is None and target is None:
+            raise ValueError("A cursor advance requires a position or target")
         thread_id = thread.parent_thread_id or thread.id
         async with self.lock(thread.key), async_session() as session:
             cursor = await session.get(ThreadCursor, thread_id)
             if cursor is None:
                 cursor = ThreadCursor(thread_id=thread_id)
                 session.add(cursor)
-            cursor.position = message_id
+            if position is not None and (
+                cursor.position is None or position > cursor.position
+            ):
+                cursor.position = position
+            if target is not None and (cursor.target is None or target > cursor.target):
+                cursor.target = target
             await session.commit()
 
     async def record_fork(
@@ -1672,7 +1701,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             list(source_message_ids), request.id, kind="request_source", run_id=run_id
         )
         thread = await self.ensure(address)
-        await self.advance_cursor(thread, source_message_ids[-1])
+        await self.advance_cursor(thread, position=source_message_ids[-1])
 
     async def bind_assistant_replies(
         self,

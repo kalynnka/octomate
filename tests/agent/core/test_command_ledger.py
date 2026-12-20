@@ -102,7 +102,9 @@ async def test_commands_stay_in_history_without_consuming_pending_chat(
     ] == ["chat-before"]
     assert await threads.chat_messages_after(thread.id, receipt.id) == []
     for agent_id in ("codex", "claude"):
-        pending = await threads.pending_prompt_messages(thread, receipt.id, agent_id)
+        pending = await threads.pending_prompt_messages(
+            thread, agent_id, trigger_message_id=receipt.id
+        )
         assert [message.platform_message_id for message in pending] == ["chat-before"]
     async with async_session() as session:
         assert await session.get(ThreadCursor, thread.id) is None
