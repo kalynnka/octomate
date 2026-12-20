@@ -14,6 +14,7 @@ let batchFeelers: typeof import('../src/lib/api/fold.ts').batchFeelers
 let liveThreadDetail: typeof import('../src/lib/api/live.ts').liveThreadDetail
 let queryClient: typeof import('../src/lib/queryClient.ts').queryClient
 let useConsole: typeof import('../src/state/console.ts').useConsole
+let refreshArchivedThreads: typeof import('../src/state/threads.ts').refreshArchivedThreads
 let useWorkbench: typeof import('../src/state/workbench.ts').useWorkbench
 let useAuth: typeof import('../src/state/auth.ts').useAuth
 const originalGlobals = ['document', 'window', 'requestAnimationFrame', 'WebSocket', 'location'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
@@ -44,6 +45,7 @@ before(async () => {
   ;({ liveThreadDetail } = await server.ssrLoadModule('/src/lib/api/live.ts'))
   ;({ queryClient } = await server.ssrLoadModule('/src/lib/queryClient.ts'))
   ;({ useConsole } = await server.ssrLoadModule('/src/state/console.ts'))
+  ;({ refreshArchivedThreads } = await server.ssrLoadModule('/src/state/threads.ts'))
   ;({ useWorkbench } = await server.ssrLoadModule('/src/state/workbench.ts'))
   ;({ useAuth } = await server.ssrLoadModule('/src/state/auth.ts'))
 })
@@ -196,7 +198,7 @@ test('a new thread adopts its saved identity without a transition or replacing i
     project_id: null, status: 'active', created_at: '', updated_at: '', handoffs: [],
   }
   const fetch = mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {
-    if (init?.method !== 'POST') return Response.json([{ ...saved, channel_thread_id: sendKey }])
+    if (init?.method !== 'POST') return Response.json({ items: [{ ...saved, channel_thread_id: sendKey }], total: 1, has_more: false, next_cursor: '' })
     sendKey ||= useConsole.getState().selThreadId
     const events: WireEvent[] = [
       { event_kind: 'reflex_awake' },
@@ -251,7 +253,7 @@ test('a new thread adopts its saved identity without a transition or replacing i
   // once it had one, the open thread was watched by it between turns and after them.
   const byKey = `ws://console.test/api/trunkline/live?thread_key=${sendKey}`
   // The watch asks for what an awake kick has not saved yet; a run's own socket reads from then on.
-  const byId = 'ws://console.test/api/trunkline/live?replay=true&thread_id=saved-thread'
+  const byId = 'ws://console.test/api/trunkline/live?replay=batch&thread_id=saved-thread'
   assert.deepEqual(LiveSocket.opened.map((socket) => socket.url), [byKey, byId, byKey, byId])
   assert.equal(transition.mock.callCount(), 0)
   assert.deepEqual(useConsole.getState().live.filter((item) => item.kind === 'user').map((item) => item.text), ['hello', 'continue'])
@@ -272,7 +274,7 @@ test('a draft saved in the background keeps its tab without taking focus from an
   actions.startNewThread()
   const key = useConsole.getState().selThreadId
   mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST'
-    ? new Response(null, { status: 202 }) : Response.json([{ ...thread, channel_thread_id: key }]))
+    ? new Response(null, { status: 202 }) : Response.json({ items: [{ ...thread, channel_thread_id: key }], total: 1, has_more: false, next_cursor: '' }))
   actions.sendDirective('First')
   const socket = await socketOn(`thread_key=${key}`)
   actions.startNewThread()
@@ -306,6 +308,79 @@ const settle = async () => {
   for (let tick = 0; tick < 5; tick++) await new Promise((done) => setTimeout(done, 0))
 }
 
+test('archived history opens and resumes without a socket until the thread is restored', async () => {
+  const row = { ...thread, id: 'archived', status: 'archived' as const }
+  const key = ['opened-thread', row.id]
+  queryClient.setQueryData(key, row)
+  const saved = opened([said('saved')], null)
+  const reads = mock.method(api, 'getThreadDetail', async () =>
+    liveThreadDetail({ ...saved.reads!, thread: queryClient.getQueryData<ApiThread>(key)! }))
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', row.id)
+  actions.sendDirective('should not be sent')
+  await actions.resumeLiveUpdates()
+  assert.equal(reads.mock.callCount(), 1)
+  assert.equal(useConsole.getState().detail?.sendKey, undefined)
+  assert.equal(useConsole.getState().detail?.ledger.length, 1)
+  assert.deepEqual(useConsole.getState().live, [])
+  assert.equal(LiveSocket.opened.length, 0)
+
+  await refreshArchivedThreads({ threadId: row.id, status: 'active' })
+  const watching = await socketOn('thread_id=archived')
+  assert.equal(useConsole.getState().detail?.sendKey, row.channel_thread_id)
+  watching.deliver({ event_kind: 'reflex_awake' }, result)
+  assert.ok(useConsole.getState().live.length)
+  await refreshArchivedThreads({ threadId: row.id, status: 'archived' })
+  await actions.resumeLiveUpdates()
+  assert.ok(watching.closed)
+  assert.equal(LiveSocket.opened.length, 1)
+  assert.deepEqual(useWorkbench.getState().tabs, [])
+  assert.equal(useConsole.getState().selThreadId, '')
+  assert.equal(useConsole.getState().running, false)
+  assert.deepEqual(useConsole.getState().live, [])
+  assert.equal(useConsole.getState().detail?.sendKey, undefined)
+})
+
+test('archiving closes every conversation of the thread and selects the next remaining tab', async () => {
+  mock.method(api, 'getThreadDetail', async (id: string) => ({ ...detail, key: id }))
+  const { selectThread } = useConsole.getState().actions
+  const { pin } = useWorkbench.getState()
+  await selectThread('trunkline', 'right')
+  pin('right')
+  await selectThread('trunkline', 'archive')
+  pin('archive')
+  await selectThread('trunkline', 'archive', 'down', 'nested')
+  pin('archive/nested')
+  await selectThread('trunkline', 'left')
+  await selectThread('trunkline', 'archive', 'down', 'nested')
+  await refreshArchivedThreads({ threadId: 'archive', status: 'archived' })
+  assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), ['left', 'right'])
+  assert.equal(useConsole.getState().selThreadId, 'right')
+  assert.equal(useConsole.getState().selConversationId, undefined)
+})
+
+test('archiving a project detaches a parked run without disturbing the open thread', async () => {
+  const row = { ...thread, id: 'parked', project_id: 'project' }
+  queryClient.setQueryData(['opened-thread', row.id], row)
+  mock.method(api, 'getThreadDetail', async (id: string) => ({ ...detail, key: id, live: true, sendKey: id }))
+  mock.method(globalThis, 'fetch', async () => new Response(null, { status: 202 }))
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', row.id)
+  useWorkbench.getState().pin(row.id)
+  actions.sendDirective('continue')
+  const run = await socketOn('thread_key=parked')
+  await actions.selectThread('trunkline', 'other-open')
+  const other = await socketOn('thread_id=other-open')
+  await refreshArchivedThreads({ projectId: 'project' })
+  assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), ['other-open'])
+  assert.ok(run.closed)
+  assert.ok(!other.closed)
+  await actions.selectThread('trunkline', row.id)
+  assert.ok(LiveSocket.opened.every(socket => socket.closed))
+  assert.deepEqual(useConsole.getState().live, [])
+  assert.equal(useConsole.getState().running, false)
+})
+
 test('catch-up keeps older pages that arrived in flight and counts newly bound chat only once', async () => {
   let current = opened([said('m4')], 'c4')
   mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
@@ -326,6 +401,72 @@ test('catch-up keeps older pages that arrived in flight and counts newly bound c
   assert.equal(detail.reads?.cursors.unbound, 'c3')
   assert.deepEqual(detail.reads?.totals, { model: 1, unbound: 5 })
   assert.equal(detail.msgCount, 6)
+})
+
+for (const count of [1, 43]) {
+  test(`a watched run appends ${count} saved rows without evicting loaded history`, async () => {
+    const watched = { ...thread, id: `watched-${count}` }
+    const messages = Array.from({ length: 80 + count }, (_, index) => ({
+      id: `m${String(index).padStart(3, '0')}`, run_id: 'run', kind: 'response' as const, timestamp: watched.created_at,
+      parts: [{ part_kind: 'text' as const, content: `Answer ${index}` }], thread_messages: [],
+    }))
+    const opening = liveThreadDetail({
+      ...opened([], null).reads!, thread: watched, modelMessages: messages.slice(0, 80),
+      cursors: { model: 'older', unbound: null }, totals: { model: 100, unbound: 0 },
+    })
+    const read = mock.method(api, 'getThreadDetail', async () => opening)
+    await useConsole.getState().actions.selectThread('trunkline', watched.id)
+    read.mock.restore()
+    useConsole.setState({ ledgerN: 60 })
+    const queries: Record<string, string>[] = []
+    mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+      const { pathname, searchParams } = new URL(String(input), 'http://console.test')
+      if (pathname.endsWith('/conversations/messages')) {
+        queries.push(Object.fromEntries(searchParams))
+        const start = searchParams.has('cursor') ? 120 : 80
+        const items = searchParams.has('id') || searchParams.has('cursor') ? messages.slice(start, start + 40) : messages.slice(-40).reverse()
+        return Response.json({ items, total: count, has_more: start + 40 < messages.length, next_cursor: 'more' })
+      }
+      if (pathname.endsWith('/messages')) return Response.json({ items: [], total: 0, has_more: false, next_cursor: '' })
+      return Response.json(pathname.endsWith(watched.id) ? watched : [])
+    })
+    const watching = await socketOn(`thread_id=${watched.id}`)
+    watching.deliver({ event_kind: 'reflex_awake' }, result, { event_kind: 'reflex_asleep' })
+    await settle()
+    const { detail, ledgerN, running, live } = useConsole.getState()
+    assert.equal(running, false)
+    assert.deepEqual(live, [])
+    assert.equal(detail?.ledger.length, 80 + count)
+    assert.equal(detail?.ledger[20]?.uid, opening.ledger.at(-60)?.uid)
+    assert.equal(ledgerN, Math.min(60 + count, 80))
+    assert.equal(detail?.ledger.at(-1)?.uid, `${messages.at(-1)!.id}.0`)
+    assert.equal(detail?.reads?.cursors.model, 'older')
+    assert.equal(detail?.reads?.totals.model, 100 + count)
+    assert.deepEqual(queries, [
+      { id: '{"gt":"m079"}', order_by: '+id', limit: '40' },
+      ...(count > 40 ? [{ cursor: 'more', limit: '40' }] : []),
+    ])
+  })
+}
+
+test('settlement refreshes from the pending command without duplicating it or dropping earlier chat', async () => {
+  const command = { ...said('m3'), kind: 'command' as const, outcome: null }
+  const previous = opened([said('m2'), command, said('m4')], 'older')
+  const completed = { ...command, outcome: { status: 'completed', segments: [{ type: 'text', data: { text: 'Done' } }] } }
+  mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const { pathname, searchParams } = new URL(String(input), 'http://console.test')
+    if (pathname.endsWith('/conversations/messages')) return Response.json({ items: [], total: 0, has_more: false, next_cursor: '' })
+    if (pathname.endsWith('/messages')) {
+      assert.deepEqual(Object.fromEntries(searchParams), { unbound: 'true', id: '{"ge":"m3"}', order_by: '+id', limit: '40' })
+      return Response.json({ items: [completed, said('m4'), said('m5')], total: 3, has_more: false, next_cursor: '' })
+    }
+    return Response.json(pathname.endsWith('/thread-a') ? thread : [])
+  })
+  const saved = await api.getThreadDetail(thread.id, undefined, () => previous.reads, 'settle')
+  assert.deepEqual(saved.reads?.unbound, [said('m2'), completed, said('m4'), said('m5')])
+  assert.equal(saved.reads?.cursors.unbound, 'older')
+  assert.equal(saved.reads?.totals.unbound, 5)
+  assert.equal(saved.ledger.filter(item => item.uid === 'm3.outcome').length, 1)
 })
 
 test('a gap larger than one page restarts at the newest scoped page without walking the gap', async () => {
@@ -349,17 +490,23 @@ test('a gap larger than one page restarts at the newest scoped page without walk
   assert.equal(detail.msgCount, 42)
 })
 
-test('a thread opens on one page and reads older pages only when requested', async () => {
+test('preloading buffers two chunks without advancing the visible history or its cursor', async () => {
   const pages: Record<string, OlderPage> = { c4: older('m3', 'c3'), c3: older('m2', 'c2'), c2: older('m1', null) }
   const asked: string[] = []
   mock.method(api, 'getThreadDetail', () => Promise.resolve(opened([said('m4')], 'c4')))
-  mock.method(api, 'olderPage', (_: string, read: string, cursor: string) => {
+  mock.method(api, 'olderPage', (_: string, read: string, cursor: string, _conversation: string | undefined, limit: number) => {
+    assert.equal(limit, 80)
     asked.push(`${read}:${cursor}`)
     return Promise.resolve(pages[cursor])
   })
   await useConsole.getState().actions.selectThread('trunkline', 'thread-a')
   await settle()
   assert.deepEqual(asked, [])
+  useConsole.getState().actions.preloadOlder()
+  useConsole.getState().actions.preloadOlder()
+  await settle()
+  assert.deepEqual(asked, ['unbound:c4'])
+  assert.equal(useConsole.getState().detail?.reads?.cursors.unbound, 'c4')
   assert.deepEqual(useConsole.getState().detail?.ledger.map(item => item.kind === 'user' && item.text), ['m4'])
   useConsole.getState().actions.reportThreadError('thread-a', 'An error after m4')
   useConsole.getState().actions.loadOlder()
@@ -374,19 +521,32 @@ test('a thread opens on one page and reads older pages only when requested', asy
   assert.equal(queryClient.getQueryData<ThreadDetail>(['thread-detail', 'thread-a'])?.ledger.length, 2)
 })
 
+test('a buffered page belongs to the selected thread even when cursor values repeat', async () => {
+  mock.method(api, 'getThreadDetail', async (id: string) => ({ ...opened([said('m4')], 'c4'), key: id }))
+  mock.method(api, 'olderPage', async (id: string) => older(id, null))
+  const { selectThread, preloadOlder, loadOlder } = useConsole.getState().actions
+  await selectThread('trunkline', 'thread-a')
+  preloadOlder()
+  await selectThread('trunkline', 'thread-b')
+  loadOlder()
+  await settle()
+  assert.deepEqual(useConsole.getState().detail?.ledger.map(item => item.kind === 'user' && item.text), ['thread-b', 'm4'])
+})
+
 test('opening a short ledger at its bottom does not fetch older pages', async () => {
   mock.method(api, 'getThreadDetail', async () => opened([said('m4')], 'c4'))
   const readOlder = mock.method(api, 'olderPage', async () => older('m3', null))
   await useConsole.getState().actions.selectThread('trunkline', 'thread-a')
-  const log = { scrollHeight: 1600, clientHeight: 900, scrollTop: 700 }
+  const log = { scrollHeight: 960, clientHeight: 900, scrollTop: 60, style: { overflowAnchor: '' }, hasAttribute: () => false }
   mock.method(document, 'getElementById', (id: string) => id === 'trk-chatlog' ? log : null)
   useConsole.getState().actions.onChatScroll(log.scrollTop)
   await settle()
   assert.equal(readOlder.mock.callCount(), 0)
-  log.scrollTop = 500
+  log.scrollTop = 0
   useConsole.getState().actions.onChatScroll(log.scrollTop)
   await settle()
   assert.equal(readOlder.mock.callCount(), 1)
+  assert.equal(useConsole.getState().ledgerN, 2)
 })
 
 test('a page landing after the reader moved on is dropped', async () => {
@@ -830,11 +990,36 @@ test('a watch reopened on a run still going shows the thread read again and the 
   read.mock.mockImplementation(async () => ({ ...detail, key: id, msgCount: 1 }))
   const resuming = actions.resumeLiveUpdates()
   // The relay replays the run the ledger does not hold yet.
-  ;(await socketOn(`thread_id=${id}`)).deliver(...unsaved)
+  ;(await socketOn(`thread_id=${id}`)).deliver(unsaved)
+  assert.deepEqual(useConsole.getState().live.flatMap(item => item.kind === 'stream' ? [item.text] : []), ['Hello back'])
   await resuming
   assert.equal(useConsole.getState().detail?.msgCount, 1)
   assert.deepEqual(useConsole.getState().live.flatMap(item => item.kind === 'stream' ? [item.text] : []), ['Hello back'])
   assert.equal(useConsole.getState().running, true)
+})
+
+test('a retained turn appears together and live deltas continue the restored reply', async () => {
+  const id = 'retained-turn'
+  mock.method(api, 'getThreadDetail', async () => ({ ...detail, key: id }))
+  await useConsole.getState().actions.selectThread('codex', id)
+  const watching = await socketOn(`thread_id=${id}`)
+  const delta = (content_delta: string) => ({ event_kind: 'part_delta', index: 1, delta: { part_delta_kind: 'text', content_delta } })
+  const updates: number[] = []
+  const stop = useConsole.subscribe(({ live }) => { if (live.length) updates.push(live.length) })
+  watching.deliver([
+    { event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'exec', tool_call_id: 'a', args: {} } },
+    { event_kind: 'function_tool_result', part: { part_kind: 'tool-return', tool_name: 'exec', tool_call_id: 'a', content: 'done' } },
+    { event_kind: 'part_start', index: 1, part: { part_kind: 'text', content: 'Start' } },
+    ...Array.from({ length: 1000 }, () => delta('.')),
+  ])
+  stop()
+  assert.deepEqual(updates, [2])
+  const [tool, reply] = useConsole.getState().live
+  assert.ok(tool.kind === 'tool' && tool.status === 'done' && tool.receivedAt === undefined)
+  assert.ok(reply.kind === 'stream' && reply.streaming)
+  assert.equal(reply.restoredLength, 1005)
+  watching.deliver(delta(' live'))
+  assert.deepEqual(useConsole.getState().live[1], { ...reply, text: 'Start' + '.'.repeat(1000) + ' live' })
 })
 
 test('interrupt requests are deduplicated and an idle reconnect clears their pending state', async () => {
@@ -1063,6 +1248,31 @@ for (const saved of [false, true]) {
     watching.deliver({ event_kind: 'run_ended', thread_message_id: null })
     for (let at = 0; at < 200 && useConsole.getState().running; at++) await tick()
     assert.equal(useConsole.getState().running, false)
+  })
+}
+
+for (const start of ['live', 'batch', 'late-join']) {
+  test(`a native prompt survives the handoff from transcript catch-up to live output (${start})`, async () => {
+    const opening = { ...detail, key: `native-handoff-${start}` }
+    mock.method(api, 'getThreadDetail', async () => opening)
+    await useConsole.getState().actions.selectThread('codex', opening.key)
+    const watching = await socketOn(`thread_id=${opening.key}`)
+    const started: WireEvent = { event_kind: 'run_started', external: true, address: {
+      channel_tentacle_id: 'codex', chat_type: 'thread', chat_id: opening.key, user_id: 'owner', channel_thread_id: null, shared: false,
+    } }
+    const prompt: WireEvent = { event_kind: 'enqueued_messages', enqueue_id: 'native-prompt',
+      messages: [{ kind: 'request', parts: [{ part_kind: 'user-prompt', content: 'commit.' }], timestamp: null }],
+    }
+    if (start === 'batch') watching.deliver([started, prompt])
+    else if (start === 'late-join') watching.deliver(prompt)
+    else watching.deliver(started, prompt)
+    const first = useConsole.getState().live[0]
+    assert.ok(first?.kind === 'user' && first.text === 'commit.')
+    watching.deliver({ event_kind: 'reflex_awake' }, { ...started, agent_tentacle_id: 'codex' },
+      { event_kind: 'part_start', index: 0, part: { part_kind: 'text', content: 'Checking the staged changes.' } })
+    const { live } = useConsole.getState()
+    assert.equal(live[0], first)
+    assert.deepEqual(live.map(item => item.kind), ['user', 'stream'])
   })
 }
 

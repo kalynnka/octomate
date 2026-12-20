@@ -731,7 +731,7 @@ async def test_a_console_watches_a_thread_over_its_live_socket(
         first = await socket.kinds_until_settled()
         await socket.leave()
 
-        [listed] = (await client.get("/api/trunkline/threads")).json()
+        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
         socket = ConsoleSocket(octomate, f"thread_id={listed['id']}")
         assert (await socket.outbound.get())["type"] == "websocket.accept"
         await client.post(
@@ -882,7 +882,7 @@ async def test_an_awake_thread_refuses_run_settings_or_input_during_interruption
 
     assert refused.status_code == 409
     assert refused.json()["detail"] == "A turn is still running in this thread."
-    assert await octomate.threads.list_threads(user_id=CONSOLE_USER_ID) == []
+    assert (await octomate.threads.list_thread(user_id=CONSOLE_USER_ID)).total == 0
 
 
 async def test_a_live_socket_names_one_thread(in_memory_engine: AsyncEngine) -> None:
@@ -1515,7 +1515,18 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
                 "worktree": worktree,
             },
         )
-        [listed] = (await client.get("/api/trunkline/threads")).json()
+        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
+        workspace = await client.get(
+            "/api/trunkline/threads",
+            params={
+                "project_id": json.dumps({"eq": offered[0]["id"]}),
+                "kind": '{"eq":"thread"}',
+                "active_agent_tentacle_id": '{"is_null":false}',
+                "order_by": ["-updated_at", "-id"],
+                "limit": 1,
+            },
+        )
+        assert workspace.json()["items"] == [listed]
         filed = (
             await client.get(f"/api/trunkline/threads/{listed['id']}/projects")
         ).json()
@@ -1651,7 +1662,7 @@ async def test_a_posture_rides_the_first_directive_then_switches_on_the_row(
             "trunkline-abc123",
             {"text": "get on with it", "model": route, "permission_mode": "dontAsk"},
         )
-        [listed] = (await client.get("/api/trunkline/threads")).json()
+        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
         [opened] = (
             await client.get(f"/api/trunkline/threads/{listed['id']}/conversations")
         ).json()
@@ -1692,7 +1703,7 @@ async def test_a_posture_from_another_providers_vocabulary_is_refused(
         await _send(
             client, octomate, "trunkline-abc123", {"text": "hello", "model": route}
         )
-        [listed] = (await client.get("/api/trunkline/threads")).json()
+        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
         [opened] = (
             await client.get(f"/api/trunkline/threads/{listed['id']}/conversations")
         ).json()
@@ -1754,7 +1765,7 @@ async def test_first_directive_applies_effort_to_its_first_run(
         if effort == "invalid":
             assert seen == []
             return
-        [thread] = (await client.get("/api/trunkline/threads")).json()
+        [thread] = (await client.get("/api/trunkline/threads")).json()["items"]
         [conversation] = (
             await client.get(f"/api/trunkline/threads/{thread['id']}/conversations")
         ).json()
@@ -1787,7 +1798,7 @@ async def test_an_effort_set_mid_thread_stays_on_the_row_until_cleared(
         await _send(
             client, octomate, "trunkline-abc123", {"text": "hello", "model": route}
         )
-        [listed] = (await client.get("/api/trunkline/threads")).json()
+        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
         conversations = f"/api/trunkline/threads/{listed['id']}/conversations"
         [opened] = (await client.get(conversations)).json()
         effort = f"/api/trunkline/conversations/{opened['id']}/effort"
@@ -1827,7 +1838,7 @@ async def test_an_effort_the_route_does_not_claim_is_refused(
         await _send(
             client, octomate, "trunkline-abc123", {"text": "hello", "model": route}
         )
-        [listed] = (await client.get("/api/trunkline/threads")).json()
+        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
         [opened] = (
             await client.get(f"/api/trunkline/threads/{listed['id']}/conversations")
         ).json()
@@ -2168,6 +2179,269 @@ async def test_project_pages_validate_continuation_and_limits(tmp_path: Path) ->
             assert response.status_code == 422
 
 
+async def test_thread_status_requires_ownership_and_keeps_history(
+    octomate: Octomate,
+) -> None:
+    agent, _ = build_scripted_agent([])
+    await _register(octomate, agent)
+    other = await a_user("other")
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        for owner, expected in [(CONSOLE_USER_ID, 204), (other.id, 403)]:
+            key = str(owner)
+            thread = await octomate.threads.ensure(
+                ThreadKey(
+                    channel_tentacle_id="slack",
+                    chat_type="thread",
+                    chat_id="C123",
+                    channel_thread_id=key,
+                ),
+                owner_id=owner,
+            )
+            await octomate.threads.record_inbounds(
+                [
+                    MessageEvent(
+                        tentacle_id="slack",
+                        message_id=key,
+                        chat_type="thread",
+                        chat_id="C123",
+                        user_id="U1",
+                        channel_thread_id=key,
+                        sender=UserProfile(
+                            channel_user_id="U1", user_id=CONSOLE_USER_ID
+                        ),
+                        segments=[TextSegment(data={"text": "Preserve this"})],
+                    )
+                ]
+            )
+            base = f"/api/trunkline/threads/{thread.id}"
+            response = await client.patch(f"{base}/status", json={"status": "archived"})
+            assert response.status_code == expected
+            detail = (await client.get(base)).json()
+            assert detail["status"] == ("archived" if expected == 204 else "active")
+            history = (await client.get(f"{base}/messages")).json()
+            assert history["items"][0]["message_text"] == "Preserve this"
+
+        archived = await client.get(
+            "/api/trunkline/threads", params={"status": '{"eq":"archived"}'}
+        )
+        [item] = archived.json()["items"]
+        assert item["channel_thread_id"] == str(CONSOLE_USER_ID)
+        base = f"/api/trunkline/threads/{item['id']}"
+        invalid = await client.patch(f"{base}/status", json={"status": "closed"})
+        assert invalid.status_code == 422
+        restored = await client.patch(f"{base}/status", json={"status": "active"})
+        assert restored.status_code == 204
+        assert (await client.get(base)).json()["status"] == "active"
+        history = (await client.get(f"{base}/messages")).json()
+        assert history["items"][0]["message_text"] == "Preserve this"
+
+
+async def test_archived_thread_skips_live_and_activity_until_restored(
+    octomate: Octomate,
+) -> None:
+    agent, _ = build_scripted_agent(["done"])
+    channel = await _register(octomate, agent)
+    await _post(channel, "work")
+    thread = await octomate.threads.ensure(_console_address())
+    lifecycle = ConsoleSocket(octomate, path="/api/trunkline/live/user")
+    assert (await lifecycle.outbound.get())["type"] == "websocket.accept"
+    await octomate.threads.set_status(thread, "archived")
+    queries = [
+        f"thread_id={thread.id}&replay=false",
+        f"thread_id={thread.id}&replay=true",
+        f"thread_id={thread.id}&replay=batch",
+        "thread_key=thread-1",
+    ]
+    for query in queries:
+        socket = ConsoleSocket(octomate, query)
+        await socket.task
+        assert socket.outbound.get_nowait()["code"] == 1008
+
+    activity = ConsoleSocket(octomate, path="/api/trunkline/live/activity")
+    assert (await activity.outbound.get())["type"] == "websocket.accept"
+    request = {
+        "thread_ids": [str(thread.id)],
+        "thread_keys": ["thread-1", "draft"],
+    }
+    watch = {"type": "websocket.receive", "text": json.dumps(request)}
+    try:
+        activity.inbound.put_nowait(watch)
+        first = await asyncio.wait_for(activity.outbound.get(), 1)
+        assert json.loads(first["text"])["key"] == "key:draft"
+        assert ThreadTopic(thread.key) not in octomate.nerves.events.subscribers
+        await octomate.threads.set_status(thread, "active")
+        activity.inbound.put_nowait(watch)
+        for expected in (f"id:{thread.id}", "key:thread-1"):
+            message = await asyncio.wait_for(activity.outbound.get(), 1)
+            assert json.loads(message["text"])["key"] == expected
+    finally:
+        await activity.leave()
+        await lifecycle.leave()
+    for status in ("archived", "active"):
+        assert json.loads(lifecycle.outbound.get_nowait()["text"]) == {
+            "event_kind": "thread_status_changed",
+            "thread_id": str(thread.id),
+            "status": status,
+        }
+    for query in queries:
+        socket = ConsoleSocket(octomate, query)
+        assert (await socket.outbound.get())["type"] == "websocket.accept"
+        await socket.leave()
+
+
+async def test_thread_search_precedes_pagination(octomate: Octomate) -> None:
+    agent, _ = build_scripted_agent([])
+    await _register(octomate, agent)
+    ids = []
+    for index in range(27):
+        title = "Older %_ title" if index == 0 else f"Task {index}"
+        [message] = await octomate.threads.record_inbounds(
+            [
+                MessageEvent(
+                    tentacle_id="slack",
+                    message_id=str(index),
+                    chat_type="thread",
+                    chat_id="C123",
+                    user_id="U1",
+                    channel_thread_id=f"thread-{index}",
+                    sender=UserProfile(channel_user_id="U1", user_id=CONSOLE_USER_ID),
+                    segments=[TextSegment(data={"text": title})],
+                )
+            ]
+        )
+        ids.append(str(message.thread_id))
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://testserver",
+    ) as client:
+        path = "/api/trunkline/threads"
+        order = ["-updated_at", "-id"]
+        result = await client.get(
+            path,
+            params={
+                "status": '{"eq":"active"}',
+                "order_by": order,
+                "parent_thread_id": '{"is_null":true}',
+                "limit": 25,
+            },
+        )
+        assert result.status_code == 200, result.text
+        newest = result.json()
+        assert [row["id"] for row in newest["items"]] == list(reversed(ids[2:]))
+        assert newest["total"] == 27
+        assert newest["has_more"]
+        older = (
+            await client.get(
+                path,
+                params={
+                    "cursor": newest["next_cursor"],
+                    "status": '{"eq":"archived"}',
+                    "offset": 1,
+                },
+            )
+        ).json()
+        assert [row["id"] for row in older["items"]] == [ids[1], ids[0]]
+        assert older["total"] == 27
+        assert not older["has_more"]
+        destination = await client.get(
+            path,
+            params={
+                "limit": 1,
+                "channel_tentacle_id": '{"eq":"slack"}',
+                "chat_type": '{"eq":"thread"}',
+                "chat_id": '{"eq":"C123"}',
+                "channel_thread_id": '{"eq":"thread-0"}',
+            },
+        )
+        assert destination.json()["items"] == [older["items"][-1]]
+        for field, condition in (
+            ("title", {"contains": "older"}),
+            ("title", {"contains": "%_"}),
+            ("id", {"eq": ids[0]}),
+            ("id", {"eq": ids[0].replace("-", "")}),
+        ):
+            [match] = (
+                await client.get(
+                    path, params={field: json.dumps(condition), "limit": 1}
+                )
+            ).json()["items"]
+            assert match["id"] == ids[0]
+            assert "messages" not in match
+            assert "participants" not in match
+        head = (
+            await client.get(
+                path,
+                params=[
+                    (
+                        "or",
+                        json.dumps(
+                            [
+                                {"title": {"starts_with": "Task 2"}},
+                                {"title": {"starts_with": "Older"}},
+                                {
+                                    "title": {"is_null": True},
+                                    "channel_thread_id": {"contains": "thread"},
+                                },
+                                {
+                                    "kind": {"ne": "native_thread"},
+                                    "project_id": {"is_null": False},
+                                },
+                            ]
+                        ),
+                    ),
+                    ("not", '{"title":{"eq":"Task 2"}}'),
+                    ("channel_tentacle_id", '{"in":["slack"]}'),
+                    ("kind", '{"ne":"native_thread"}'),
+                    ("order_by", "+id"),
+                    ("limit", "2"),
+                ],
+            )
+        ).json()
+        assert head["total"] == 8
+        assert [row["id"] for row in head["items"]] == [ids[0], ids[20]]
+        for start in (21, 23, 25):
+            head = (
+                await client.get(path, params={"cursor": head["next_cursor"]})
+            ).json()
+            assert [row["id"] for row in head["items"]] == ids[start : start + 2]
+            assert head["total"] == 8
+            assert head["has_more"] == (start < 25)
+        # Moving an old row to the top between reads must not repeat the page boundary.
+        oldest = await octomate.threads.get(
+            ThreadKey(
+                channel_tentacle_id="slack",
+                chat_type="thread",
+                chat_id="C123",
+                channel_thread_id="thread-0",
+            ),
+            with_messages=False,
+        )
+        assert oldest is not None
+        await octomate.threads.rename(oldest, "Reopened")
+        refreshed = (
+            await client.get(path, params={"limit": 1, "order_by": order})
+        ).json()
+        assert refreshed["items"][0]["id"] == ids[0]
+        remaining = (
+            await client.get(path, params={"cursor": newest["next_cursor"]})
+        ).json()
+        assert [row["id"] for row in remaining["items"]] == [ids[1]]
+        for params in (
+            {"limit": 0},
+            {"offset": -1},
+            {"cursor": "invalid"},
+            {"order_by": "-unknown"},
+            {"participants": '{"user_id":{"is_null":true}}'},
+            {"or": '{"participants":{"user_id":{"is_null":true}}}'},
+            {"status": '{"eq":"invalid"}'},
+        ):
+            assert (await client.get(path, params=params)).status_code == 422
+
+
 async def test_threads_and_detail_endpoints(
     octomate: Octomate,
 ) -> None:
@@ -2210,7 +2484,7 @@ async def test_threads_and_detail_endpoints(
     ):
         listing = await client.get("/api/trunkline/threads")
         assert listing.status_code == 200
-        threads = listing.json()
+        threads = listing.json()["items"]
         by_channel = {thread["channel_tentacle_id"]: thread for thread in threads}
         assert set(by_channel) == {"trunkline", "slack"}
         console = by_channel["trunkline"]
@@ -2481,7 +2755,7 @@ async def test_console_reads_never_load_the_model_ledger(
 
         # Routing reads conversation metadata in one batch, without histories.
         selects.clear()
-        [listed] = (await client.get("/api/trunkline/threads")).json()
+        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
         assert listed["nested_session_count"] == 1
         assert not any(
             select.lstrip().startswith("SELECT thread_messages.") for select in selects
@@ -2557,9 +2831,31 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        [listed] = (await client.get("/api/trunkline/threads")).json()
+        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
         assert listed["channel_tentacle_id"] == "claude"
         assert listed["kind"] == "native_thread"
+        native = await client.get(
+            "/api/trunkline/threads",
+            params={
+                "kind": '{"eq":"native_thread"}',
+                "active_agent_tentacle_id": '{"in":["claude"]}',
+                "status": '{"eq":"active"}',
+            },
+        )
+        assert native.json()["items"] == [listed]
+        other_agent = await client.get(
+            "/api/trunkline/threads",
+            params={"active_agent_tentacle_id": '{"in":["codex"]}'},
+        )
+        assert other_agent.json()["total"] == 0
+        channel = await client.get(
+            "/api/trunkline/threads",
+            params={
+                "channel_tentacle_id": '{"in":["claude"]}',
+                "kind": '{"ne":"native_thread"}',
+            },
+        )
+        assert channel.json()["items"] == []
         # The runtime's own session id: what its editor extension reopens by.
         assert listed["chat_id"] == "session-1"
 
@@ -2590,7 +2886,7 @@ async def test_a_thread_no_project_claims_reads_back_without_one(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        [listed] = (await client.get("/api/trunkline/threads")).json()
+        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
         assert listed["project_id"] is None
         thread_url = f"/api/trunkline/threads/{listed['id']}"
         assert (await client.get(f"{thread_url}/projects")).json() == []
@@ -2774,7 +3070,7 @@ async def test_custom_agent_permissions_are_listed_and_validated_on_selection(
             "trunkline-custom-permissions",
             {"text": "hello", "model": f"auditor{ROUTE_SEP}{RECEPTION_MODEL}"},
         )
-        [thread] = (await client.get("/api/trunkline/threads")).json()
+        [thread] = (await client.get("/api/trunkline/threads")).json()["items"]
         [conversation] = (
             await client.get(f"/api/trunkline/threads/{thread['id']}/conversations")
         ).json()
@@ -2971,7 +3267,7 @@ async def test_timeline_search_scopes_and_pages_message_excerpts(
     ):
         await _send(client, octomate, "search", {"text": "match%_ prompt"})
         await _send(client, octomate, "other", {"text": "match%_ elsewhere"})
-        threads = (await client.get("/api/trunkline/threads")).json()
+        threads = (await client.get("/api/trunkline/threads")).json()["items"]
         thread_id = next(
             row["id"] for row in threads if row["channel_thread_id"] == "search"
         )
@@ -3050,7 +3346,7 @@ async def test_thread_run_briefs_load_lazily_for_requested_runs_including_subage
         for prompt in ("first prompt", "second prompt", "third prompt"):
             await _send(client, octomate, "trunkline-runs-whole", {"text": prompt})
         await _send(client, octomate, "trunkline-runs-other", {"text": "other thread"})
-        threads = (await client.get("/api/trunkline/threads")).json()
+        threads = (await client.get("/api/trunkline/threads")).json()["items"]
         thread = next(
             t for t in threads if t["channel_thread_id"] == "trunkline-runs-whole"
         )

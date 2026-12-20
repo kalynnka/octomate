@@ -13,12 +13,10 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
-from io import BytesIO
 from pathlib import Path
 from typing import Literal, TypedDict
 
 from anyio.abc import ObjectSendStream
-from fastapi import UploadFile
 from octomate_protocol.visualizations import HtmlSnapshot
 from pydantic import UUID7, TypeAdapter, ValidationError
 from pydantic_ai import AgentRunResult
@@ -41,7 +39,6 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.usage import RequestUsage, RunUsage
-from starlette.datastructures import Headers
 from uuid_utils import UUID
 
 from octomate.events import (
@@ -110,6 +107,15 @@ class PendingCompaction:
     last_item_id: str | None
 
 
+@dataclass
+class PendingImagePrompt:
+    """A legacy prompt held for one record in case its mirror supplies image bytes."""
+
+    message_id: str
+    timestamp: datetime
+    text: str | TextContent
+
+
 class RecordedStep(TypedDict):
     step: str
     status: Literal["pending", "in_progress", "completed"]
@@ -154,6 +160,7 @@ class OpenTurn:
         default_factory=list
     )  # Source representation and text awaiting their counterpart in a mixed rollout.
     ide_context: str | None = None  # Supplied IDE context awaiting its human prompt.
+    pending_image_prompt: PendingImagePrompt | None = None
 
     def build_result(self, conversation_id: str) -> AgentRunResult[str]:
         usage = RunUsage()
@@ -179,13 +186,25 @@ class OpenTurn:
         Pair across representations rather than deduplicating by text: the user
         can send identical prompts twice in one turn, including while it runs.
         """
+        local_images: list[str] = []
         match line.type:
             case "event_msg" if payload_type(line) == "user_message":
                 text = line.payload.get("message")
                 if not isinstance(text, str):
                     return None
+                paths = line.payload.get("local_images")
+                if isinstance(paths, list):
+                    local_images = [
+                        path for path in paths if isinstance(path, str) and path
+                    ]
+                inline_paths: set[str] = set()
                 attachments: list[InlineAttachment] = []
-                for media, key in (("image", "images"), ("audio", "audio")):
+                for media, key in (
+                    ("image", "images"),
+                    ("audio", "audio"),
+                    ("video", "videos"),
+                    ("file", "files"),
+                ):
                     urls = line.payload.get(key)
                     if not isinstance(urls, list):
                         continue
@@ -212,14 +231,22 @@ class OpenTurn:
                         and part.text
                     ):
                         self.ide_context = part.text
-                text, attachments = item.prompt()
+                prompt = item.prompt()
+                text = prompt.text
+                attachments = prompt.attachments
+                inline_paths = prompt.inline_paths
             case _:
                 return None
-        if not text and not attachments:
+        if not text and not attachments and not local_images:
             return None
         for index, (source, previous, position) in enumerate(self.unpaired_prompts):
             if source != line.type and previous == text:
                 self.unpaired_prompts.pop(index)
+                if self.pending_image_prompt is not None and position == len(
+                    self.messages
+                ):
+                    self.pending_image_prompt = None
+                    break
                 identity = context_item_id(line.payload)
                 if identity is not None and position < len(self.messages):
                     self.messages[position].metadata = {
@@ -228,9 +255,16 @@ class OpenTurn:
                     }
                 self.ide_context = None
                 return None
-        self.unpaired_prompts.append((line.type, text, len(self.messages)))
+        else:
+            position = len(self.messages) + int(self.pending_image_prompt is not None)
+            self.unpaired_prompts.append((line.type, text, position))
         context, self.ide_context = self.ide_context, None
-        return prompt_content(text, ide_context=context), attachments
+        return prompt_content(
+            text,
+            ide_context=context,
+            inline_paths=inline_paths,
+            local_images=local_images,
+        ), attachments
 
 
 @dataclass(frozen=True)
@@ -506,6 +540,20 @@ class CodexTranscriptTailer:
         state.message_identities.consume(line, state.session_id)
         if line.type == "response_item" and not is_injected_message(line.payload):
             state.last_item_id = context_item_id(line.payload)
+        turn = state.open_turn
+        prompt = None
+        if turn is not None and turn.native is not None:
+            prompt = turn.consume_prompt(line)
+            if (pending := turn.pending_image_prompt) is not None:
+                turn.pending_image_prompt = None
+                event = await turn.native.prompt(
+                    message_id=pending.message_id,
+                    text=pending.text,
+                    timestamp=pending.timestamp,
+                    metadata={**codex_metadata(), "native_item_ids": []},
+                )
+                if event is not None:
+                    yield event
         match line.type:
             case "compacted":
                 await self.record_compaction(state, line, start, end)
@@ -555,7 +603,6 @@ class CodexTranscriptTailer:
                     )
                 return
         kind = payload_type(line)
-        turn = state.open_turn
         if turn is None:
             return
         turn.end_offset = end
@@ -564,15 +611,22 @@ class CodexTranscriptTailer:
         if line.type == "turn_context":
             self.consume_turn_context(turn, line)
             return
-        if (
-            turn.native is not None
-            and (prompt := turn.consume_prompt(line)) is not None
-        ):
+        if turn.native is not None and prompt is not None:
             text, attachments = prompt
+            message_id = (
+                turn.turn_id if not turn.native.prompts else f"{turn.turn_id}:{start}"
+            )
+            if (
+                line.type == "event_msg"
+                and line.payload.get("local_images")
+                and not attachments
+            ):
+                turn.pending_image_prompt = PendingImagePrompt(
+                    message_id=message_id, timestamp=line.timestamp, text=text
+                )
+                return
             event = await turn.native.prompt(
-                message_id=turn.turn_id
-                if not turn.native.prompts
-                else f"{turn.turn_id}:{start}",
+                message_id=message_id,
                 text=text,
                 attachments=attachments,
                 timestamp=line.timestamp,
@@ -1090,18 +1144,10 @@ class CodexTranscriptTailer:
         events: list[ArtifactAvailableEvent] = []
         for position, snapshots in turn.visualizations.items():
             for snapshot in snapshots:
+                stored = await self.files.store_native_html(snapshot, owner_id=owner_id)
+                if stored is None:
+                    continue
                 reference = snapshot.reference
-                with BytesIO(snapshot.html.encode("utf-8")) as source:
-                    stored = await self.files.write(
-                        UploadFile(
-                            source,
-                            filename=reference.path.name,
-                            headers=Headers(
-                                {"content-type": "text/html; charset=utf-8"}
-                            ),
-                        ),
-                        owner_id=owner_id,
-                    )
                 message = await self.thread_manager.record_artifact(
                     conversation.thread_id,
                     HtmlArtifact(

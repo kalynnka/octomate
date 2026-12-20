@@ -15,10 +15,11 @@ export type ChannelId = string
 
 export interface ChannelMeta {
   id: ChannelId
+  kind?: string
   label: string
   /** short transport note shown beside the channel name, e.g. "socket" */
   sub: string
-  /** brand color (CSS color) used for the channel letter tile and labels */
+  /** brand color (CSS color) for channel labels */
   brand: string
 }
 
@@ -26,6 +27,7 @@ export interface ChannelMeta {
 export type ThreadTone = 'active' | 'idle' | 'native'
 
 export interface ThreadSummary {
+  ownerId?: string | null
   nestedCount: number
   id: string
   channelId: ChannelId
@@ -37,6 +39,10 @@ export interface ThreadSummary {
    *  the relay serves threads without their messages */
   title: string
   tone: ThreadTone
+  agentId: string | null
+  projectId: string | null
+  archived: boolean
+  updatedAt: string
   /** owning route, e.g. "inkling → claude" or "codex · gpt-5.3" */
   agentLabel: string
   /** short display chip — the thread row id, which every read is keyed by */
@@ -196,7 +202,7 @@ export type LedgerItem =
   /** `thinking` is false once the part closed — the card folds itself then,
    *  the way `stream.streaming` marks a reply as settled.
    *  `startedAt` is the browser timestamp (ms) of the first live thinking delta. */
-  | { kind: 'think'; uid: string; agentId?: string; dur: string; startedAt?: number; text: string; thinking: boolean; format?: 'reasoning' | 'summary' }
+  | { kind: 'think'; uid: string; agentId?: string; dur: string; receivedAt?: number; startedAt?: number; text: string; thinking: boolean; format?: 'reasoning' | 'summary' }
   | {
       kind: 'plan'
       uid: string
@@ -210,6 +216,8 @@ export type LedgerItem =
       icon: 'search' | 'file-diff' | 'summon' | 'send' | 'file' | 'code' | 'terminal' | 'wrench'
       dur?: string
       status: 'run' | 'waiting' | 'done'
+      /** Browser time (ms) when a new live call reached the chat. */
+      receivedAt?: number
       /** A deferred call can resume on a later run or socket. */
       toolCallId?: string
       badge?: { label: string; tone: 'gold' | 'terra' }
@@ -284,7 +292,7 @@ export type LedgerItem =
       connectorId: string
     }
   | { kind: 'dots'; uid: string; label: string; attention?: boolean }
-  | { kind: 'stream'; uid: string; messageId?: string; agentId?: string; text: string; annotations?: MessageAnnotations | null; workspace?: string; streaming: boolean; label?: string }
+  | { kind: 'stream'; uid: string; messageId?: string; agentId?: string; text: string; restoredLength?: number; annotations?: MessageAnnotations | null; workspace?: string; streaming: boolean; label?: string }
   | {
       kind: 'end'
       uid: string

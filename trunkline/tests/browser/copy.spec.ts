@@ -119,7 +119,7 @@ for (const width of [1280, 390]) {
       expect(errors).toEqual([])
     })
 
-    test('user and agent messages reveal Copy on hover or focus and retain their Markdown source', async ({ page }) => {
+    test('user and agent messages reveal Copy on hover or focus and retain their Markdown source', async ({ page, browserName }) => {
       const errors: string[] = []
       page.on('pageerror', error => errors.push(error.message))
       await page.goto('/tests/browser/markdown.html')
@@ -134,7 +134,7 @@ for (const width of [1280, 390]) {
       await expect(page.locator('html')).toHaveAttribute('data-copied', '**Keep** the `workspace`.\n\nSecond line.')
       await page.getByRole('button', { name: 'Finish reasoning', exact: true }).focus()
       await page.locator('nav').hover()
-      await page.keyboard.press('Tab')
+      await page.keyboard.press(browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab')
       await expect(copyUser).toBeFocused()
       await expect(copyUser).toHaveCSS('opacity', '1')
       await expect(copyUser).toHaveCSS('outline-style', 'solid')

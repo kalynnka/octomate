@@ -16,14 +16,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from anyio.abc import ObjectSendStream
-from octomate_protocol.deepseek import ImageRef, InlineImage, prompt_media
+from octomate_protocol.deepseek import ImageRef, InlineMedia, prompt_media
 from pydantic import UUID7, ValidationError
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, TextContent
 
 from octomate.events import RunStartedEvent
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.thread import ThreadManager
 from octomate.nerve import Impulse
+from octomate.schemas.annotations import MessageAnnotations
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.files import InlineAttachment
 from octomate.schemas.runs import ExternalAgentRun
@@ -98,7 +99,7 @@ def stamp(messages: list[ModelMessage], timestamp: datetime) -> None:
 class PendingPrompt:
     """One human `user/message` — the ledger row's raw material."""
 
-    text: str
+    text: str | TextContent
     time: datetime
     seq: int
     via_gateway: bool
@@ -117,12 +118,16 @@ def human_prompt(
     if message is None or message.source.kind not in {"user", "user-question-reply"}:
         return None
     text = text_of(message.content)
+    mentions = MessageAnnotations(raw=text, source="deepseek")
     attachments: list[InlineAttachment] = []
     for index, ref in enumerate(prompt_media(event.data), 1):
-        if isinstance(ref, InlineImage):
+        if isinstance(ref, InlineMedia):
             data, media_type = ref.data, ref.media_type
         else:
             if files is None or ref.attachment_id not in files:
+                mentions.reference(
+                    ref.name or f"Attachment {index}", "Unimported attachment"
+                )
                 continue
             data = files[ref.attachment_id]
             if len(data) != ref.bytes:
@@ -139,14 +144,20 @@ def human_prompt(
         )
         if file is not None:
             attachments.append(file)
-    if not text and not attachments:
+    if not text and not attachments and not mentions.references:
         return None
-    images = {
-        i: {"data"} for i, block in enumerate(message.content) if block.type == "image"
+    media = {
+        i: {"data"}
+        for i, block in enumerate(message.content)
+        if block.type in ("image", "video", "audio", "file", "document")
     }
-    payload = event.model_dump(mode="json", exclude={"data": {"content": images}})
+    payload = event.model_dump(mode="json", exclude={"data": {"content": media}})
     return PendingPrompt(
-        text=text,
+        text=TextContent(
+            text, metadata={"annotations": mentions.model_dump(mode="json")}
+        )
+        if mentions.references
+        else text,
         time=event_time(event),
         seq=event.seq,
         via_gateway=message.source.rpc_id is not None,

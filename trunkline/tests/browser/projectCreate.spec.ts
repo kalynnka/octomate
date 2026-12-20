@@ -24,6 +24,9 @@ test('creating a project from the new-thread picker selects it, supports worktre
       const items = projects.filter(project => `${project.name} ${project.description ?? ''}`.toLowerCase().includes(query))
       return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: '' } })
     }
+    if (path === '/api/projects' && route.request().method() === 'GET') {
+      return route.fulfill({ json: { items: projects, total: projects.length, has_more: false, next_cursor: '' } })
+    }
     if (path === '/api/projects' && route.request().method() === 'POST') {
       const body = route.request().postDataJSON() as { name: string; description?: string | null }
       createdPayloads.push(body)
@@ -46,7 +49,8 @@ test('creating a project from the new-thread picker selects it, supports worktre
     }
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
-    if (['/api/trunkline/threads', '/api/trunkline/channels', '/api/trunkline/agents'].includes(path)) {
+    if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+    if (['/api/trunkline/channels', '/api/trunkline/agents'].includes(path)) {
       return route.fulfill({ json: [] })
     }
     if (path === '/api/trunkline/routes') {
@@ -104,6 +108,18 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await page.getByRole('button', { name: 'New trunkline thread' }).click()
   await expect(drafts).toHaveCount(2)
   await expect(trigger).toContainText('no project')
+  await drafts.first().click()
+  await expect(trigger).toContainText('Mora')
+  await expect(worktree).toHaveAttribute('aria-pressed', 'true')
+
+  const arcanus = page.getByRole('button', { name: 'arcanus threads', exact: true })
+  await arcanus.click()
+  await expect(arcanus).toHaveAttribute('aria-expanded', 'false')
+  await page.getByRole('button', { name: 'New thread in arcanus' }).click()
+  await expect(drafts).toHaveCount(3)
+  await expect(arcanus).toHaveAttribute('aria-expanded', 'true')
+  await expect(trigger).toContainText('arcanus')
+  await expect(worktree).toHaveAttribute('aria-pressed', 'false')
   await drafts.first().click()
   await expect(trigger).toContainText('Mora')
   await expect(worktree).toHaveAttribute('aria-pressed', 'true')
@@ -210,7 +226,8 @@ test('settings projects panel creates, edits, archives, restores, and deletes pr
     }
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
-    if (['/api/trunkline/threads', '/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
+    if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+    if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
       return route.fulfill({ json: [] })
     }
     if (path === '/api/trunkline/profile') {

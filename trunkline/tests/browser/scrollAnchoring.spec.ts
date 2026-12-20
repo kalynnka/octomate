@@ -58,7 +58,7 @@ for (const width of [1280, 390]) {
         if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
         if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
         if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-        if (path === '/api/trunkline/threads') return route.fulfill({ json: [thread] })
+        if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
         if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
         if (path.endsWith('/thread-a/conversations/messages')) return route.fulfill({ json: { items: [current], total: 1, has_more: false, next_cursor: null } })
         if (path.endsWith('/thread-a/messages')) {
@@ -157,6 +157,16 @@ for (const width of [1280, 390]) {
         renderDiagrams()
         await expect(log.locator('svg.pele')).toBeVisible()
         expect(await gap()).toBeGreaterThan(120)
+        const jump = page.getByRole('button', { name: 'Jump to latest message' })
+        await expect(jump).toBeVisible()
+        const idleColor = await jump.evaluate(el => getComputedStyle(el).color)
+        stream!.send(JSON.stringify({ event_kind: 'part_delta', index: 0, delta: { part_delta_kind: 'text', content_delta: ' New reply.'.repeat(60) + ' More news.' } }))
+        await expect(log).toContainText('New reply.')
+        await expect(jump).toHaveCSS('color', idleColor)
+        await jump.click()
+        await expect(log.getByText(/More news\./)).toBeVisible()
+        await expect.poll(gap).toBeLessThan(2)
+        await expect(jump).toBeHidden()
         expect(errors).toEqual([])
         return
       }
@@ -238,7 +248,15 @@ for (const width of [1280, 390]) {
         return
       }
       if (readingHistory) {
-        await log.evaluate(el => { el.scrollTop -= 500 })
+        const drift = await log.evaluate(async el => {
+          // A streaming reply grows in the same frame as the first upward scroll.
+          el.scrollTop -= 500
+          const top = el.scrollTop
+          el.querySelector<HTMLElement>('.trk-ledger-col')!.style.paddingBottom = '60px'
+          for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame)
+          return el.scrollTop - top
+        })
+        expect(Math.abs(drift)).toBeLessThan(2)
         await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeGreaterThan(450)
       }
       const top = await log.evaluate(el => new Promise<number>(resolve => requestAnimationFrame(() => resolve(el.scrollTop))))
@@ -268,6 +286,24 @@ for (const width of [1280, 390]) {
         expect(await log.evaluate(el => el.scrollTop)).toBeCloseTo(top, 0)
       } else {
         await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
+        // A replay can replace a tall provisional tail with a much shorter group.
+        const replay = (count: number) => page.evaluate(async count => {
+          const path = '/src/state/console.ts'
+          const { useConsole } = await import(path)
+          const live = Array.from({ length: count }, (_, i) => ({
+            uid: 'step-' + i, kind: 'think', thinking: false, text: 'Checking changes', dur: '',
+          }))
+          useConsole.setState({ live, running: true, replayVersion: useConsole.getState().replayVersion + 1 })
+        }, count)
+        await replay(12)
+        await expect(log.locator('.trk-trace-items > *')).toHaveCount(12)
+        await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
+        await replay(3)
+        await expect(log.locator('.trk-trace-items > *')).toHaveCount(3)
+        await expect.poll(() => log.evaluate(el => {
+          const column = el.querySelector('.trk-ledger-col')!
+          return el.getBoundingClientRect().bottom - column.getBoundingClientRect().bottom
+        })).toBeLessThan(60)
       }
       await expect(page.locator('vite-error-overlay')).toHaveCount(0)
       expect(errors).toEqual([])

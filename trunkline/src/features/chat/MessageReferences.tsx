@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { Brackets } from '@/components/Brackets'
 import { FileReference as FileReferenceControl } from '@/components/FileReference'
 import { Disclose, Fold } from '@/components/Fold'
@@ -18,6 +18,9 @@ function ReferenceTag({ reference: ref, source, workspace }: { reference: FileRe
     {ref.note && <div>{ref.note}</div>}
   </div>
   const label = ref.path.split(/[\\/]/).at(-1) ?? ref.path
+  if (ref.roles.includes('Unimported attachment')) return <span className="trk-reference">
+    <FileReferenceControl path={ref.path} label={label} chip unavailableReason={ref.note || 'This attachment was not imported from the original session.'} />
+  </span>
   return <span className="trk-reference">
     <FileReferenceControl path={reference} label={`${label}${lines}`} chip>
       <span>{ref.roles.join(' · ')} · {source}</span>
@@ -28,13 +31,23 @@ function ReferenceTag({ reference: ref, source, workspace }: { reference: FileRe
 }
 
 export function MessageReferences({ annotations, workspace, position }: { annotations?: MessageAnnotations | null; workspace?: string; position: 'before' | 'after' }) {
+  const [open, setOpen] = useState(false)
   if (!annotations || position === 'after') return null
   const references = annotations.references.filter(ref => !ref.roles.includes('Memory source'))
   if (!references.length) return null
-  return <div className="trk-message-references" data-position={position}>
+  const tags = references.map(ref => <ReferenceTag key={`${ref.path}:${ref.start_line}:${ref.end_line}`} reference={ref} source={annotations.source} workspace={workspace} />)
+  const extra = tags.slice(3)
+  return <div className="trk-message-references" data-position={position}
+    onPointerEnter={event => { if (extra.length && event.pointerType === 'mouse') setOpen(true) }}
+    onPointerLeave={event => { if (event.pointerType === 'mouse') setOpen(false) }}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
     <div className="trk-reference-tags" aria-label="Message annotations">
-      {references.map(ref => <ReferenceTag key={`${ref.path}:${ref.start_line}:${ref.end_line}`} reference={ref} source={annotations.source} workspace={workspace} />)}
+      {tags.slice(0, 3)}
+      {extra.length > 0 && <button type="button" className="trk-reference-count" aria-expanded={open}
+        aria-label={open ? 'Collapse file references' : `Show ${extra.length} more ${extra.length === 1 ? 'file' : 'files'}`}
+        onClick={() => setOpen(!open)}>+{extra.length}</button>}
     </div>
+    {extra.length > 0 && <div className="trk-reference-tags trk-reference-extra" inert={!open}>{extra}</div>}
   </div>
 }
 

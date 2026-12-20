@@ -31,6 +31,7 @@ from octomate.schemas.thread import (
     ThreadKey,
     ThreadMessage,
     ThreadMessageFTS,
+    ThreadQuery,
 )
 from octomate.schemas.user import UserProfile
 from tests.support.managers import a_loaded_thread, a_thread_manager
@@ -1627,7 +1628,9 @@ async def test_a_listing_names_chat_rooms_and_not_their_sub_threads() -> None:
     await manager.open_sub_thread(parent)
     work = await manager.ensure(address())
 
-    listed = {thread.id for thread in await manager.list_threads()}
+    assert (await manager.list_thread()).total == 4
+    surfaces = ThreadQuery.model_validate({"parent_thread_id": '{"is_null":true}'})
+    listed = {thread.id for thread in await manager.list_thread(surfaces)}
 
     assert listed == {parent.id, work.id}
 

@@ -33,7 +33,6 @@ from octomate.events import (
     ActionBatchEvent,
     StreamEvents,
 )
-from octomate.managers.files import FileManager
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.deferred import (
     ApprovalRequest,
@@ -583,9 +582,7 @@ async def test_submerge_stores_images_and_dispatches_durable_references(
     in_memory_engine: AsyncEngine,
 ) -> None:
     user = await a_user("alice", profiles={channel.id: "alice"})
-    channel.octomate.files = FileManager(
-        storage=opendal.AsyncOperator("fs", root=str(tmp_path))
-    )
+    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     source = BytesIO()
     Image.new("RGB", (720, 360), "red").save(source, "PNG")
     original = source.getvalue()
@@ -1067,8 +1064,8 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
     in_memory_engine: AsyncEngine,
 ) -> None:
     user = await a_user("alice", profiles={channel.id: "alice"})
-    files = FileManager(storage=opendal.AsyncOperator("fs", root=str(tmp_path)))
-    channel.octomate.files = files
+    files = channel.files
+    files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     uploads = {
         name: UploadFile(BytesIO(name.encode()), filename=name)
         for name in ("first.txt", "second.txt")
@@ -1146,7 +1143,7 @@ async def test_attachment_failure_cancels_other_writes_and_closes_uploads(
         raise AssertionError("The pending write should have been cancelled")
 
     monkeypatch.setattr(channel.ink, "download_file", download)
-    monkeypatch.setattr(channel.octomate.files, "write", store)
+    monkeypatch.setattr(channel.files, "write", store)
     event = MessageEvent(
         sender=UserProfile(channel_user_id="alice"),
         segments=[FileSegment(data=FileData(file=name)) for name in uploads],

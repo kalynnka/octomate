@@ -397,11 +397,12 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         if state.conversation is None:
             raise RuntimeError("Attached DeepSeek session has no conversation")
         conversation_id = state.conversation.id
+        accepts_files = self.files.accepts_provider_files
         await websocket.send_text(
             StreamWelcome(
                 conversation_id=conversation_id,
                 offsets=offsets,
-                accepts_attachment_chunks=True,
+                accepts_attachment_chunks=accepts_files,
             ).model_dump_json()
         )
 
@@ -449,6 +450,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                             code=1008, reason="expected a transcript line"
                         )
                         return
+                if message.attachment_sizes and not accepts_files:
+                    raise WebSocketException(
+                        code=1008, reason="provider attachments disabled"
+                    )
                 files: dict[str, bytes] = {}
                 for key, size in message.attachment_sizes.items():
                     files[key] = await self.receive_attachment(websocket, key, size)

@@ -1,18 +1,100 @@
-import { useCallback, useMemo } from 'react'
-import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { skipToken, useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchApiKeys, fetchProfileAuthorizations } from './auth'
-import { fetchAddresses, fetchCommandCatalog, fetchManagedProjects, fetchOpeningThreads, runBrief, threadConversations, fetchThreadOperations, modelMessagePage } from './client'
-import type { ApiThread, CommandContextBody } from './events'
+import { fetchAddresses, fetchCommandCatalog, fetchManagedProjects, fetchOpeningThreads, fetchThreadPage, runBrief, threadConversations, fetchThreadOperations, modelMessagePage, type ThreadPageFilters } from './client'
+import type { ApiPage, ApiThread, CommandContextBody } from './events'
 import { api } from './index'
-import { groupLiveThreads, liveThreadSummary, nestedSessions, resolveSpawnNames, type UnnamedSpawn } from './live'
+import { liveThreadSummary, nestedSessions, resolveSpawnNames, type UnnamedSpawn } from './live'
 
 export const useChannels = () =>
   useQuery({ queryKey: ['channels'], queryFn: api.listChannels, staleTime: Infinity })
 
 const threadsQuery = { queryKey: ['threads'], queryFn: fetchOpeningThreads, staleTime: Infinity }
 
-export const useThreads = () =>
-  useQuery({ ...threadsQuery, select: groupLiveThreads })
+export function useThreads(filters: ThreadPageFilters, projects: { id: string; open: boolean }[]) {
+  const recent = useQuery(threadsQuery)
+  const { query, archived, agents, channels } = filters
+  const filtered = Boolean(query || archived || agents.length || channels.length)
+  const [term, setTerm] = useState('')
+  useEffect(() => {
+    if (!query) return setTerm('')
+    const timer = setTimeout(() => setTerm(query), 200)
+    return () => clearTimeout(timer)
+  }, [query])
+  // The live subscription owns the first unfiltered page. Scrolling requests older pages.
+  const cursor = !filtered && recent.data?.has_more ? recent.data.next_cursor : ''
+  const pages = useInfiniteQuery({
+    queryKey: ['thread-pages', filters, cursor],
+    staleTime: Infinity,
+    queryFn: ({ pageParam, signal }) => fetchThreadPage(filters, pageParam, signal),
+    enabled: filtered && (!query || term === query),
+    initialPageParam: cursor,
+    getNextPageParam: page => page.has_more ? page.next_cursor : undefined,
+    retry: false,
+  })
+  const [cursors, setCursors] = useState<Record<string, string[]>>({})
+  const requests = projects.flatMap(({ id, open }) =>
+    (cursors[id] ?? ['']).map(cursor => ({ id, open, cursor })))
+  const client = useQueryClient()
+  let slots = 4 - client.isFetching({ queryKey: ['project-threads'] })
+  const projectPages = useQueries({
+    queries: requests.map(({ id, open, cursor }) => {
+      const queryKey = ['project-threads', id, cursor]
+      const state = client.getQueryState(queryKey)
+      const waiting = !state || (state.status === 'pending' && state.fetchStatus === 'idle')
+      const enabled = open && (!waiting || slots > 0)
+      if (enabled && waiting) slots--
+      return {
+        queryKey,
+        queryFn: ({ signal }: { signal: AbortSignal }) => fetchThreadPage({ ...filters, projectIds: [id], limit: 5 }, cursor, signal),
+        enabled,
+        staleTime: Infinity,
+        retry: false,
+      }
+    }),
+    combine: results => ({
+      items: results.flatMap(result => result.data?.items ?? []),
+      pages: results.map(result => ({
+        next: result.data?.has_more ? result.data.next_cursor : undefined,
+        pending: result.isPending,
+        loading: result.isFetching,
+        retry: result.isError ? result.refetch : undefined,
+      })),
+    }),
+  })
+  const projectPaging = new Map(requests.map(({ id, cursor }, index) => {
+    const { next, loading, retry, pending } = projectPages.pages[index]
+    const loadMore = next && !loading ? () => setCursors(previous => {
+      const loaded = previous[id] ?? ['']
+      return loaded.includes(next) ? previous : { ...previous, [id]: [...loaded, next] }
+    }) : undefined
+    return [id, { loading, retry, loadMore, initial: !cursor && pending }]
+  }))
+  const listing = useMemo(() => {
+    const rows = new Map(recent.data?.items.map(row => [row.id, row]))
+    const hits = filtered ? new Set<string>() : undefined
+    for (const page of pages.data?.pages ?? []) {
+      for (const row of page.items) {
+        hits?.add(row.id)
+        if (!rows.has(row.id)) rows.set(row.id, row)
+      }
+    }
+    for (const row of projectPages.items) {
+      if (!rows.has(row.id)) rows.set(row.id, row)
+    }
+    return { threads: [...rows.values()].map(liveThreadSummary), hits, rows }
+  }, [recent.data, pages.data, filtered, projectPages.items])
+  return {
+    ...listing,
+    projectPaging,
+    total: pages.data?.pages.at(-1)?.total ?? (filtered ? 0 : recent.data?.total ?? 0),
+    isPending: filtered ? pages.isPending : recent.isPending,
+    isRefetching: pages.isRefetching,
+    isError: pages.isError || (!filtered && recent.isError),
+    hasMore: pages.data ? pages.hasNextPage : Boolean(cursor),
+    loadingMore: pages.isFetchingNextPage, loadMore: pages.fetchNextPage,
+  }
+}
 
 /** The sessions nested under one thread's sidebar row. A running thread spawns
  *  and settles them as it goes, so it is asked again while it runs. */
@@ -72,11 +154,13 @@ export function useNestedSessions(threadId: string, enabled: boolean, running: b
 }
 
 export function useThreadSummary(threadId: string) {
-  const select = useCallback((rows: ApiThread[]) => {
-    const thread = threadId && rows.find(row => row.id === threadId)
+  const select = useCallback((page: ApiPage<ApiThread>) => {
+    const thread = threadId && page.items.find(row => row.id === threadId)
     return thread ? liveThreadSummary(thread) : undefined
   }, [threadId])
-  return useQuery({ ...threadsQuery, select }).data
+  const recent = useQuery({ ...threadsQuery, select }).data
+  const opened = useQuery({ queryKey: ['opened-thread', threadId], queryFn: skipToken, select: liveThreadSummary })
+  return recent ?? opened.data
 }
 
 /** Lazy agent-run briefs fetched only for the hovered dial bar or group. */

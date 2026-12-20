@@ -135,6 +135,8 @@ class SlackTentacle(
             id=id,
             octomate=octomate,
             nerves=octomate.nerves,
+            files=octomate.files,
+            users=octomate.users,
             ink=ink,
             chromo=chromo,
             config=config,
@@ -169,7 +171,7 @@ class SlackTentacle(
             status=SlackStatusFeeler(self.ink),
             artifacts=SlackArtifactFeeler(
                 artifacts=self.octomate.artifacts,
-                users=self.octomate.users,
+                users=self.users,
                 ink=self.ink,
             ),
             timeline=SlackTimelineFeeler(

@@ -62,6 +62,8 @@ class NapcatTentacle(ChannelTentacle[str | bytes, NapcatOutboundMessage]):
             id=id,
             octomate=octomate,
             nerves=octomate.nerves,
+            files=octomate.files,
+            users=octomate.users,
             ink=ink,
             chromo=chromo,
             config=config,

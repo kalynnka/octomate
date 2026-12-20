@@ -37,7 +37,7 @@ for (const width of [1440, 390]) {
       if (path.endsWith('/auth/me')) return route.fulfill({ json: user })
       if (path.endsWith('/trunkline/profile')) return route.fulfill({ json: { user, profiles: [], mcps: [] } })
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
-      if (path.endsWith('/threads')) return route.fulfill({ json: [first, second] })
+      if (path.endsWith('/threads')) return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
       if (path.endsWith(first.id)) return route.fulfill({ json: first })
       if (path.endsWith(second.id)) return route.fulfill({ json: second })
       if (path.endsWith('/projects')) return route.fulfill({ json: path.includes(second.id) ? [] : [{ id: 'project', name: 'kraken', root: '/volumes/projects/01a23fe5-e9cb-73d3-bd3e-fcf218bc9db5', enabled: true, description: null }] })
@@ -209,6 +209,8 @@ for (const width of [1440, 390]) {
       // Leave the expanding channel rail before targeting the narrow divider.
       await page.locator('.trk-settings-page').hover()
       await expect(page.locator('#trk-sb-panel')).not.toHaveAttribute('data-rail-expanded')
+      const count = (await page.locator('.trk-sidebar-count').boundingBox())!
+      expect(await page.locator('#trk-settings-cat-overview').boundingBox()).toMatchObject({ y: count.y, height: count.height })
       const settingsResize = page.locator('#trk-mgmt-panel > .hov-resize')
       const shadow = await settingsResize.evaluate(el => getComputedStyle(el).boxShadow)
       await settingsResize.hover()

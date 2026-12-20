@@ -21,11 +21,13 @@ import type {
   ThreadDetail,
 } from '@/lib/api/types'
 import { api, resolveBatch, sendDirective } from '@/lib/api'
-import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, invalidateThreadRunBriefs, fetchThreadProjects, fetchThreads, watchThread } from '@/lib/api/client'
+import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, invalidateThreadRunBriefs, fetchThreadProjects, fetchThreadPage, watchThread } from '@/lib/api/client'
 import type {
   ActionBatchAnsweredEvent,
   ActionBatchUpdatedEvent,
   ApiCommandDescriptor,
+  ApiProjectInfo,
+  ApiThread,
   BatchResponseBody,
   ChannelAddress,
   CommandContextBody,
@@ -38,11 +40,12 @@ import type {
 } from '@/lib/api/events'
 import { queryClient } from '@/lib/queryClient'
 import { batchFeelers, TurnFold } from '@/lib/api/fold'
-import { holdingBack, liveThreadDetail, withOlderPage } from '@/lib/api/live'
+import { holdingBack, liveThreadDetail, withOlderPage, type OlderPage } from '@/lib/api/live'
 import { useAuth } from '@/state/auth'
 import { threadTabId, useWorkbench } from '@/state/workbench'
 import { COMMAND_CONTROLS } from '@/features/chat/commands'
 import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/ledger'
+import { moveLedgerEdge } from '@/features/chat/trace'
 import { withArtifact } from '@/features/artifacts/ledger'
 
 export type SettingsSection = '' | 'projects' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance'
@@ -50,17 +53,30 @@ export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'
 
-interface ChannelPrefs {
-  fold: Record<string, boolean>
-  pins: string[]
+interface SidebarPrefs {
+  collapsed: string[]
+  pinnedProjects: string[]
+  pinnedThreads: string[]
+  groupOrder?: Record<string, string[]>
 }
 
-const loadChannelPrefs = (): ChannelPrefs => {
+export function toggleSidebarIds(ids: string[], id: string, targets: Iterable<string> = [id]) {
+  const next = new Set(ids)
+  const remove = next.has(id)
+  for (const target of targets) {
+    if (remove) next.delete(target)
+    else next.add(target)
+  }
+  return [...next]
+}
+
+const loadSidebarPrefs = (): SidebarPrefs => {
+  const empty = { collapsed: [], pinnedProjects: [], pinnedThreads: [] }
   try {
-    const raw = JSON.parse(localStorage.getItem('trk-channels') ?? '{}') as Partial<ChannelPrefs>
-    return { fold: raw.fold ?? {}, pins: raw.pins ?? [] }
+    const raw = JSON.parse(localStorage.getItem('trk-thread-sidebar') ?? '{}') as Partial<SidebarPrefs>
+    return { ...empty, ...raw }
   } catch {
-    return { fold: {}, pins: [] }
+    return empty
   }
 }
 
@@ -92,12 +108,16 @@ export const applyThemeAttr = (dark: boolean) => {
 // the new rows — measuring scrollHeight now would stop short of the bottom.
 const scrollChatBottom = (smooth?: boolean) => {
   requestAnimationFrame(() => {
+    const outsideWindow = useConsole.getState().ledgerSkip > 0
+    if (outsideWindow) flushSync(() => useConsole.setState({ ledgerN: LEDGER_PAGE, ledgerSkip: 0 }))
     const el = document.getElementById('trk-chatlog')
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth && !outsideWindow ? 'smooth' : 'instant' })
+    if (outsideWindow) syncRails('chat')
   })
 }
 
 export const nearChatBottom = (distance = 120) => {
+  if (useConsole.getState().ledgerSkip) return false
   if (jumpMotion && !jumpMotion.signal.aborted) return false
   const el = document.getElementById('trk-chatlog')
   return el === null || el.scrollHeight - el.scrollTop - el.clientHeight < distance
@@ -109,7 +129,7 @@ const RAIL_LEAD = 46
 
 let railFrame: number | undefined
 let railMotion: number | undefined
-let railFollower: { pane: HTMLElement; top: number; target: number; position: number; velocity: number } | undefined
+let railFollower: { pane: HTMLElement; sourceTop: number; top: number; target: number; position: number; velocity: number } | undefined
 
 /**
  * Hold the ledger and the timeline on the same moment. Both index the same
@@ -117,7 +137,7 @@ let railFollower: { pane: HTMLElement; top: number; target: number; position: nu
  * whichever one the reader scrolls, the other follows its progress between
  * matching rows. The ends map too, so neither pane jumps on reaching its tail.
  */
-export const syncRails = (source: 'chat' | 'timeline') => {
+export const syncRails = (trigger: 'chat' | 'timeline' | 'live', wasAtTimelineEnd = false) => {
   const log = document.getElementById('trk-chatlog')
   const rail = document.getElementById('trk-timeline')
   if (log === null || rail === null) return
@@ -129,17 +149,41 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     railFollower = undefined
     return
   }
+  // A reader can scroll up in the timeline even when the chat fits on screen.
+  if (trigger === 'live' && (!nearChatBottom(2) || (railFollower?.pane === log && !wasAtTimelineEnd))) return
+  const source = trigger === 'live' ? 'chat' : trigger
   const [from, to] = source === 'chat' ? [log, rail] : [rail, log]
 
-  // Ignore only the position we wrote. Real input in either pane takes over
-  // immediately, without a timer that also blocks the reader's next scroll.
-  if (railFollower?.pane === from && Math.abs(from.scrollTop - railFollower.top) < 1) return
-  if (railFollower?.pane !== to) {
+  // A fold can clamp the last offset we wrote. Don't feed that layout
+  // adjustment back to the pane the reader is scrolling.
+  if (trigger !== 'live' && railFollower?.pane === from) {
+    if (Math.abs(from.scrollTop - railFollower.top) < 1) return
+    const max = from.scrollHeight - from.clientHeight
+    if (railFollower.top > max && Math.abs(from.scrollTop - max) < 2) {
+      railFollower.top = from.scrollTop
+      return
+    }
+  }
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const sourceTop = from.scrollTop
+  const previous = railFollower?.pane === to ? railFollower.sourceTop : railFollower?.top ?? sourceTop
+  const delta = sourceTop - previous
+  // The prepend already adjusted both panes, including the timeline driving chat.
+  if (source === 'timeline' && railFollower?.pane === log && !delta) return
+  const snap = reduced || (source === 'chat' && Math.abs(delta) > log.clientHeight && !nearChatBottom(2))
+  const catchUp = delta !== 0 && railFollower?.pane === to && Math.abs(railFollower.target - railFollower.top) > 2 * to.clientHeight
+  cancelAnimationFrame(railFrame ?? 0)
+  if (railFollower?.pane !== to || catchUp || snap) {
     cancelAnimationFrame(railMotion ?? 0)
     railMotion = undefined
   }
-  cancelAnimationFrame(railFrame ?? 0)
-  railFrame = requestAnimationFrame(() => {
+  if (railFollower?.pane !== to) {
+    const top = to.scrollTop
+    railFollower = { pane: to, sourceTop, top, target: top, position: top, velocity: 0 }
+  }
+  const follower = railFollower
+  follower.sourceTop = sourceTop
+  const align = () => {
     railFrame = undefined
     if (!from.isConnected || !to.isConnected || !from.clientHeight || !to.clientHeight) return
     const fromBounds = from.getBoundingClientRect()
@@ -149,60 +193,84 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     if (!fromScale || !toScale) return
     const fromMax = from.scrollHeight - from.clientHeight
     const toMax = to.scrollHeight - to.clientHeight
-    if (fromMax <= 0 || toMax <= 0) return
+    if (toMax <= 0 || (fromMax <= 0 && source === 'timeline')) return
     const position = from.scrollTop
+    // A folded timeline can have one row left while chat still has several
+    // screens. Interpolate the final half-screen to the end in both directions.
+    const fromTail = fromMax - Math.min(fromMax, from.clientHeight) / 2
+    const toTail = toMax - Math.min(toMax, to.clientHeight) / 2
     let before = { from: 0, to: 0 }
     let after = { from: fromMax, to: toMax }
-    let previousCard: HTMLElement | undefined
-    for (const row of rail.querySelectorAll<HTMLElement>('[data-uid]')) {
-      if (row.closest('[data-folded]')) continue
-      const target = document.getElementById(`pm-${row.dataset.uid}`)
-      if (target === null) continue
+    // Both panes are in ledger order. Bisect around the reading position,
+    // skipping indexed events without a mounted chat card.
+    const rows = position <= 0 || position >= fromMax ? [] : rail.querySelectorAll<HTMLElement>('[data-uid]:not([data-folded] *)')
+    // Spread the travel across short tool rows and long replies together.
+    // Count from the tail so prepending history never shifts these anchors.
+    const stride = source === 'chat' && !snap && (!jumpMotion || jumpMotion.signal.aborted) ? 4 : 1
+    const first = (rows.length - 1) % stride
+    const rowAt = (index: number) => rows[first + index * stride]
+    const cardAt = (index: number) => document.getElementById(`pm-${rowAt(index).dataset.uid}`)
+    let low = 0
+    let high = Math.ceil(rows.length / stride)
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2)
+      let index = mid
+      let target = cardAt(index)
+      while (!target && ++index < high) target = cardAt(index)
+      if (!target) {
+        high = mid
+        continue
+      }
       const group = target.closest<HTMLDetailsElement>('details.trk-trace-group')
       const pane = group?.querySelector('.trk-trace-viewport')
       const card = group && (!group.open || (pane && pane.scrollHeight > pane.clientHeight)) ? group : target
-      if (source === 'chat' && card === previousCard) continue
-      previousCard = card
-      const [fromRow, toRow] = source === 'chat' ? [card, row] : [row, card]
+      const fromRow = source === 'chat' ? card : rowAt(index)
       const start = position + (fromRow.getBoundingClientRect().top - fromBounds.top) / fromScale - RAIL_LEAD
-      if (start <= before.from) continue
-      if (start >= fromMax) break
-      const end = to.scrollTop + (toRow.getBoundingClientRect().top - toBounds.top) / toScale - RAIL_LEAD
-      const point = { from: start, to: Math.max(0, Math.min(toMax, end)) }
-      if (start > position) {
-        after = point
-        break
+      const next = index + 1
+      // A collapsed or independently scrolling trace maps to its first event.
+      if (source === 'chat' && card === group) {
+        while (index > 0 && group.contains(cardAt(index - 1))) index--
       }
-      before = point
+      const toRow = source === 'chat' ? rowAt(index) : card
+      const end = to.scrollTop + (toRow.getBoundingClientRect().top - toBounds.top) / toScale - RAIL_LEAD
+      if (start >= fromTail || end >= toTail) {
+        high = mid
+      } else if (end > 0 && start > position) {
+        high = mid
+        if (start < after.from) after = { from: start, to: end }
+      } else {
+        low = next
+        if (start > before.from && end > 0) before = { from: start, to: end }
+      }
     }
-    const progress = Math.max(0, Math.min(1, (position - before.from) / (after.from - before.from)))
-    const top = position >= fromMax ? toMax : before.to + (after.to - before.to) * progress
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (railMotion !== undefined && railFollower?.pane === to && !reduced) {
-      railFollower.target = top
-      return
-    }
-    cancelAnimationFrame(railMotion ?? 0)
-    railMotion = undefined
-    const follower = { pane: to, top: to.scrollTop, target: top, position: to.scrollTop, velocity: 0 }
-    railFollower = follower
+    const progress = fromMax <= 0 ? 1 : Math.max(0, Math.min(1, (position - before.from) / (after.from - before.from)))
+    const top = position >= fromMax - 1 ? toMax : before.to + (after.to - before.to) * progress
+    follower.target = top
+    if (railMotion !== undefined) return
+    follower.top = to.scrollTop
+    follower.position = follower.top
+    follower.velocity = 0
     const move = (next: number, maximum: number) => {
       // At fractional zoom WebKit can round the computed maximum short of the bottom.
       to.scrollTo({ top: next >= maximum ? to.scrollHeight : next, behavior: 'instant' })
       follower.top = to.scrollTop
     }
-    if (reduced || Math.abs(top - follower.top) < 1) {
+    const distance = Math.abs(top - follower.top)
+    if (distance < 1) return
+    if (snap || catchUp || (source === 'chat' && distance > 3 * to.clientHeight)) {
       move(top, toMax)
       return
     }
-    const frequency = 8 / parseFloat(getComputedStyle(to).getPropertyValue('--motion-entry'))
+    const duration = getComputedStyle(to).getPropertyValue(source === 'chat' ? '--motion-base' : '--motion-entry').trim()
+    const frequency = 8 / (parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000))
     let at = performance.now()
     const follow = (now: number) => {
       railMotion = undefined
       if (!from.isConnected || !to.isConnected || Math.abs(to.scrollTop - follower.top) >= 1) return
       const maximum = to.scrollHeight - to.clientHeight
       const target = Math.min(follower.target, maximum)
-      const elapsed = Math.min(now - at, 64)
+      // A slow history commit must not skip a large part of the follow motion.
+      const elapsed = Math.min(now - at, 32)
       const offset = follower.position - target
       const decay = Math.exp(-frequency * elapsed)
       const impulse = (follower.velocity + frequency * offset) * elapsed
@@ -216,7 +284,12 @@ export const syncRails = (source: 'chat' | 'timeline') => {
       if (!settled) railMotion = requestAnimationFrame(follow)
     }
     railMotion = requestAnimationFrame(follow)
-  })
+  }
+  railFrame = requestAnimationFrame(align)
+  // A folded timeline can cross a whole page before chat catches up.
+  if (source === 'timeline' && delta < 0 && sourceTop < rail.clientHeight * 0.5 &&
+    (log.scrollHeight <= log.clientHeight + 1 || !nearChatBottom(2))) useConsole.getState().actions.loadOlder()
+  if (source === 'timeline' && delta > 0 && rail.scrollHeight - sourceTop < rail.clientHeight * 1.5) useConsole.getState().actions.loadNewer()
 }
 
 let flashTimer: ReturnType<typeof setTimeout> | undefined
@@ -226,9 +299,9 @@ export const goLedgerTarget = async (tgt?: string) => {
   jumpMotion?.abort()
   const log = document.getElementById('trk-chatlog')
   if (!log) return
-  const el = tgt ? (document.getElementById(tgt) ?? document.getElementById(`pm-${tgt}`)) : null
-  if (!el) {
-    scrollChatBottom(true)
+  const target = tgt ? (document.getElementById(tgt) ?? document.getElementById(`pm-${tgt}`)) : null
+  if (!target) {
+    scrollChatBottom(!useConsole.getState().running && !matchMedia('(prefers-reduced-motion: reduce)').matches)
     return
   }
   log.dispatchEvent(new Event('ledger-jump'))
@@ -237,16 +310,21 @@ export const goLedgerTarget = async (tgt?: string) => {
   if (window.matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) {
     useConsole.getState().actions.closeOverlays()
   }
+  const group = target.closest<HTMLDetailsElement>('details.trk-trace-group')
+  if (group && !group.open) flushSync(() => useConsole.getState().actions.toggleCardOpen(group.dataset.traceKey!, false))
+  // Expanding an unread group replaces the anchor with its full card.
+  const el = target.isConnected ? target : document.getElementById(target.id)
+  if (!el) {
+    motion.abort()
+    return
+  }
   const previous = jumpTarget
   jumpTarget = el
   const closingCard = previous !== null && previous !== el && previous.isConnected
     && previous.querySelector(':scope > :is(.trk-tool-toggle, .trk-thinking-toggle)[aria-expanded="true"]') !== null
   if (closingCard) useConsole.getState().actions.toggleCardOpen(previous.id.slice(3), true)
   if (previous !== el) previous?.classList.remove('trk-flash')
-  const group = el.closest<HTMLDetailsElement>('details.trk-trace-group')
-  const openingGroup = group !== null && !group.open
   const openingCard = el.querySelector(':scope > :is(.trk-tool-toggle, .trk-thinking-toggle)[aria-expanded="false"]') !== null
-  if (openingGroup) flushSync(() => useConsole.getState().actions.toggleCardOpen(group.dataset.traceKey!, false))
   if (openingCard) useConsole.getState().actions.toggleCardOpen(el.id.slice(3))
   const started = await new Promise<number>(resolve => requestAnimationFrame(resolve))
   if (!el.isConnected || motion.signal.aborted) {
@@ -334,10 +412,13 @@ export interface ConsoleActions {
   selectThread(chId: string, thId: string, direction?: 'up' | 'down', conversationId?: string): Promise<void>
   resumeLiveUpdates(): Promise<void>
   refreshThreadProject(thId: string): Promise<void>
+  refreshThreadStatus(ids: Set<string>, status: ApiThread['status']): Promise<void>
   findMessage(id: string, reveal?: boolean): Promise<ChatMessage | undefined>
   /** Lazily page back until a turn/ledger card `uid` (or `${uid}.*`) is mounted, then jump to it. */
   revealLedgerUid(uid: string): Promise<boolean>
+  preloadOlder(): void
   loadOlder(): void
+  loadNewer(): void
   onChatScroll(scrollTop: number): void
   setSysDark(dark: boolean): void
   isDark(): boolean
@@ -345,9 +426,8 @@ export interface ConsoleActions {
   setTheme(theme: ThemeMode): void
   setInterfaceSize(size: InterfaceSize): void
   toggleSidebar(): void
-  toggleChannelPin(id: string): void
-  focusChannel(id: string): void
-  toggleChannel(id: string): void
+  toggleSidebarItem(list: Exclude<keyof SidebarPrefs, 'groupOrder'>, id: string, targets?: Iterable<string>): void
+  setSidebarOrder(userId: string, order: string[]): void
   toggleSettings(): void
   setSettingsSection(sec: SettingsSection): void
   /** show a settings page, whatever was open: the address names it */
@@ -398,7 +478,7 @@ export interface ConsoleActions {
   removeDirective(threadId: string, messageId: string): void
   interruptRun(): Promise<void>
   sendReview(text: string): void
-  startNewThread(): void
+  startNewThread(project?: SelectedProject): void
   setNtRoute(
     patch: Partial<Pick<ConsoleState, 'ntAgent' | 'ntModel' | 'ntEffort' | 'ntRouteId'>>,
   ): void
@@ -430,14 +510,17 @@ interface ConsoleState {
   detail: ThreadDetail | null
   /** live overlay items appended by the running turn */
   live: LedgerItem[]
+  replayVersion: number
   running: boolean
   queuedDirectives: Record<string, LiveDirective[]>
   /** Threads whose executing harness has acknowledged it can receive a stop. */
   readyThreads: string[]
   /** Threads awaiting the live confirmation that their interrupted run ended. */
   interruptingThreads: string[]
-  /** how many trailing ledger items are rendered; scroll-top reveals more */
+  /** Both edges count from the newest saved item, so prepending to the cache leaves them stable. */
   ledgerN: number
+  ledgerSkip: number
+  loadingOlder: boolean
   /** A bounded window around an older search hit, separate from the continuous history. */
   searchContext?: ChatMessage[]
   notices: LocalNotice[]
@@ -449,11 +532,10 @@ interface ConsoleState {
 
   // panels
   sbFold: boolean
-  chFold: Record<string, boolean>
-  channelFocusHistory: string[]
-  chPins: string[]
+  sidebarPrefs: SidebarPrefs
   mgmtOpen: boolean
   mgmtSec: SettingsSection
+  editingProject?: ApiProjectInfo
   traceOn: boolean | null
   widths: Partial<Record<RailKey, number>>
   railDrag: RailKey | null
@@ -534,6 +616,14 @@ const deliveryId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), 
 
 /** Ledger items rendered per page — the latest page first, earlier pages on scroll-top. */
 const LEDGER_PAGE = 40
+const HISTORY_BATCH = LEDGER_PAGE * 2
+const WINDOW_ROWS = 80
+const WINDOW_STEP = 12
+
+function historyWindow(ledger: LedgerItem[], start: number) {
+  const end = moveLedgerEdge(ledger, start, WINDOW_ROWS)
+  return { ledgerN: ledger.length - start, ledgerSkip: ledger.length - end }
+}
 
 /* Width lines the shell folds at: below TRACE_BREAK the timeline gives its
    column to the chat, below SIDEBAR_BREAK the thread tree collapses to the
@@ -563,28 +653,25 @@ export const detailKey = (threadId: string, conversationId?: string) => conversa
   ? ['thread-detail', threadId, conversationId] : ['thread-detail', threadId]
 
 export const useConsole = create<ConsoleState>()((set, get) => {
-  const prefs = loadChannelPrefs()
   let threadSelection = 0
   let revealRequest = 0
-
-  const saveChannelPrefs = () => {
-    const { chFold, chPins } = get()
-    try {
-      localStorage.setItem('trk-channels', JSON.stringify({ fold: chFold, pins: chPins }))
-    } catch {
-      // storage may be unavailable; prefs simply don't persist
-    }
-  }
 
   const showDetail = (detail: ThreadDetail) => {
     const recorded = new Set(detail.ledger.map(item => item.uid))
     set(s => ({ detail, live: s.live.filter(item => !recorded.has(item.uid)) }))
   }
 
-  const push = (item: Omit<LedgerItem, 'uid'> & { uid?: string }) => {
+  const push = (item: Omit<LedgerItem, 'uid'> & { uid?: string }, replay?: Map<string, LedgerItem>) => {
     const withUid = { ...item, uid: item.uid ?? nextUid() } as LedgerItem
     if (withUid.kind === 'user' && withUid.userId === undefined) withUid.userId = useAuth.getState().user?.id
     if (get().detail?.ledger.some(item => item.uid === withUid.uid)) return withUid.uid
+    if (replay) {
+      replay.set(withUid.uid, withUid)
+      return withUid.uid
+    }
+    if ((withUid.kind === 'tool' && withUid.status === 'run') || (withUid.kind === 'think' && withUid.thinking)) {
+      withUid.receivedAt = Date.now()
+    }
     set((s) => ({ live: [...s.live, withUid] }))
     return withUid.uid
   }
@@ -613,23 +700,97 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   const docsOf = (s: ConsoleState) => s.docs ?? s.detail?.docs ?? {}
   const cmtsOf = (s: ConsoleState) => s.cmts ?? s.detail?.comments ?? []
 
-  // Threads with a ledger page in flight; one page at a time for each.
-  const paging = new Map<string, Promise<void>>()
+  // A new selection can revisit the same thread before its old request lands.
+  let paging: { selection: number; pending: Promise<void>; waiting: boolean } | undefined
+  let ahead: { read: OlderPage['read']; cursor: string; request: Promise<OlderPage> } | undefined
   let olderFrame: number | undefined
+  let prependTop: number | undefined
+  let lastChatTop = Infinity
+
+  const nearHistory = () => {
+    const { ntOn, searchContext, traceOn, pvOpen } = get()
+    const log = document.getElementById('trk-chatlog')
+    if (!log || ntOn || searchContext) return false
+    if (log.scrollTop < log.clientHeight * 2) return true
+    const rail = document.getElementById('trk-timeline')
+    return traceOn !== false && !pvOpen && !!rail?.clientHeight && !rail.hasAttribute('data-searching') &&
+      rail.scrollTop < rail.clientHeight * (railFollower?.pane === log ? 1 : 0.25)
+  }
+
+  const commitHistory = (patch: ReturnType<typeof historyWindow>) => {
+    const sliding = patch.ledgerSkip || get().ledgerSkip
+    const held = ['trk-chatlog', 'trk-timeline'].flatMap(id => {
+      const pane = document.getElementById(id)
+      if (!pane || pane.hasAttribute('data-searching')) return []
+      const anchor = pane.style.overflowAnchor
+      pane.style.overflowAnchor = 'none'
+      // A sliding window can remove as much height at the far end as it adds
+      // here. Measure a retained card, not the change in total scroll height.
+      const initial = { pane, height: pane.scrollHeight, top: pane.scrollTop, anchor }
+      if (!pane.clientHeight || !sliding) return [{ ...initial, scale: 1, row: undefined, y: undefined }]
+      const bounds = pane.getBoundingClientRect()
+      const scale = bounds.height / pane.clientHeight
+      const rows = pane.querySelectorAll<HTMLElement>(id === 'trk-chatlog'
+        ? '.trk-ledger-col > [id^="pm-"], .trk-ledger-col > details[data-trace-key]'
+        : '[data-uid]:not([data-folded] *)')
+      const row = Array.from(rows).find(el => el.getBoundingClientRect().bottom > bounds.top + bounds.height / 3)
+      return [{ ...initial, scale, row, y: row?.getBoundingClientRect().top }]
+    })
+    // Commit and compensate before paint, using the position at insertion
+    // time so input received while the page was loading is never rewound.
+    flushSync(() => set({ ...patch, loadingOlder: false }))
+    for (const { pane, height, top, anchor, scale, row, y } of held) {
+      const retained = row?.isConnected ? row : row?.dataset.uid
+        ? pane.querySelector<HTMLElement>(`[data-uid="${CSS.escape(row.dataset.uid)}"]`) : null
+      const shift = retained && y !== undefined && scale
+        ? (retained.getBoundingClientRect().top - y) / scale
+        : top + pane.scrollHeight - height - pane.scrollTop
+      if (Math.abs(shift) >= 1) pane.scrollBy({ top: shift, behavior: 'instant' })
+      const added = pane.scrollTop - top
+      if (pane.id === 'trk-chatlog' && (added || sliding)) {
+        lastChatTop = prependTop = pane.scrollTop
+        pane.dispatchEvent(new CustomEvent('ledger-prepend', { detail: { height, top } }))
+      }
+      pane.style.overflowAnchor = anchor
+      if (!railFollower) continue
+      if (railFollower.pane !== pane) {
+        railFollower.sourceTop = pane.scrollTop
+        continue
+      }
+      railFollower.top = pane.scrollTop
+      railFollower.position += added
+      railFollower.target += added
+    }
+  }
 
   /** Fold one more page onto the open thread — of the read holding the other back. */
-  const pageBack = (thId: string, limit?: number) => {
+  const pageBack = (thId: string, limit?: number, mode?: 'preload' | 'scroll') => {
+    const selection = threadSelection
     const conversationId = get().selConversationId
     const reads = get().detail?.reads
     const read = reads === undefined ? null : holdingBack(reads)
     const cursor = read === null ? null : reads?.cursors[read]
-    const key = conversationId ?? thId
-    if (paging.has(key)) return paging.get(key)
+    if (paging?.selection === selection) return paging.pending
     if (get().selThreadId !== thId || read === null || !cursor) return
-    const pending = api.olderPage(thId, read, cursor, conversationId, limit).then(older => {
+    // A speculative read must not advance either cursor or change the search window.
+    const request = ahead?.read === read && ahead.cursor === cursor
+      ? ahead.request : api.olderPage(thId, read, cursor, conversationId, limit)
+    if (mode === 'preload') {
+      if (ahead?.request === request) return
+      ahead = { read, cursor, request }
+      void request.catch(() => { if (ahead?.request === request) ahead = undefined })
+      return
+    }
+    ahead = undefined
+    const timer = mode === 'scroll' ? setTimeout(() => {
+      if (selection !== threadSelection || paging?.selection !== selection) return
+      paging.waiting = true
+      if (nearHistory()) set({ loadingOlder: true })
+    }, 90) : undefined
+    const pending = request.then(older => {
       const current = get().detail
       // A reader who moved on, or a refresh that replaced the pages, has no use for it.
-      if (get().selThreadId !== thId || get().selConversationId !== conversationId || !current?.reads || current.reads.cursors[read] !== cursor) return
+      if (selection !== threadSelection || get().selThreadId !== thId || get().selConversationId !== conversationId || !current?.reads || current.reads.cursors[read] !== cursor) return
       const detail = withOlderPage(current, current.reads, older)
       set(s => ({
         ledgerN: Math.min(s.ledgerN, current.ledger.length),
@@ -638,13 +799,17 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       showDetail(detail)
       queryClient.setQueryData(detailKey(thId, conversationId), detail)
       // Reveal the page before the reader reaches the scroll boundary.
-      const log = document.getElementById('trk-chatlog')
-      if (log !== null && log.scrollTop < log.clientHeight * 2) actions.loadOlder()
+      if (mode === 'scroll' && (get().loadingOlder || nearHistory())) actions.loadOlder()
     }).catch((error: unknown) => {
+      if (selection !== threadSelection) return
       const reason = error instanceof Error ? error.message : String(error)
       actions.reportThreadError(thId, `earlier messages did not load — ${reason}`)
-    }).finally(() => paging.delete(key))
-    paging.set(key, pending)
+    }).finally(() => {
+      clearTimeout(timer)
+      if (selection === threadSelection && get().loadingOlder) set({ loadingOlder: false })
+      if (paging?.selection === selection) paging = undefined
+    })
+    paging = { selection, pending, waiting: false }
     return pending
   }
 
@@ -673,22 +838,24 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // Runs streaming into each thread right now. Answering a feeler opens a second
   // one while the run that raised it is still holding the first, so a thread's
   // `running` lifts when the last of them closes rather than the first.
-  const streamingOn = new Map<string, number>()
+  const streamingOn = new Map<string, Set<AbortController>>()
+  const archived = (id: string) => queryClient.getQueryData<ApiThread>(['opened-thread', id])?.status === 'archived'
+  const readOnly = () => get().detail?.kind === 'native_thread' || archived(get().selThreadId)
   const setRunReady = (thId: string, ready: boolean) => set(s => ({
     readyThreads: ready ? [...s.readyThreads.filter(id => id !== thId), thId] : s.readyThreads.filter(id => id !== thId),
   }))
-  const streamStart = (thId: string) => {
-    streamingOn.set(thId, (streamingOn.get(thId) ?? 0) + 1)
+  const streamStart = (thId: string, controller: AbortController) => {
+    const streams = streamingOn.get(thId) ?? new Set<AbortController>()
+    streamingOn.set(thId, streams.add(controller))
     // The run's own socket carries the thread meanwhile; a watch would carry it twice.
     if (viewing?.thId === thId) {
       viewing.close()
       viewing = undefined
     }
   }
-  const streamEnd = (thId: string) => {
-    const left = (streamingOn.get(thId) ?? 1) - 1
-    if (left > 0) streamingOn.set(thId, left)
-    else {
+  const streamEnd = (thId: string, controller: AbortController) => {
+    const streams = streamingOn.get(thId)
+    if (streams?.delete(controller) && !streams.size) {
       streamingOn.delete(thId)
       setRunReady(thId, false)
     }
@@ -697,17 +864,14 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // handed back when the reader returns to it.
   const parked = new Map<string, LedgerItem[]>()
 
-  /** Your thread at `address`, if your list holds it, with both ends' details refetched. */
+  /** Find the exact destination even when it is outside the recent page. */
   const landedThread = async (from: string, address: ChannelAddress) => {
     await queryClient.invalidateQueries({ queryKey: ['thread-detail', from] })
-    const threads = await fetchThreads()
-    const landed = threads.find((thread) =>
-      thread.channel_tentacle_id === address.channel_tentacle_id
-      && thread.chat_type === address.chat_type
-      && thread.chat_id === address.chat_id
-      && (thread.channel_thread_id ?? null) === (address.channel_thread_id ?? null),
-    )
-    if (landed) await queryClient.invalidateQueries({ queryKey: ['thread-detail', landed.id] })
+    const [landed] = (await fetchThreadPage({ address })).items
+    if (landed) {
+      queryClient.setQueryData(['opened-thread', landed.id], landed)
+      await queryClient.invalidateQueries({ queryKey: ['thread-detail', landed.id] })
+    }
     return landed
   }
 
@@ -750,6 +914,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // overlay. A run this console asked for streams over its own socket instead,
   // and the watch steps aside until that run ends.
   let viewing: { thId: string; conversationId?: string; close: () => void } | undefined
+  let interruptedTurn: { thId: string; items: Set<string> } | undefined
   // Pending while a watch the relay closed waits to be opened again.
   let rewatch: ReturnType<typeof setTimeout> | undefined
   import.meta.hot?.dispose(() => {
@@ -759,9 +924,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     clearTurnTimers()
   })
 
+  type ThreadReadMode = 'refresh' | 'catch-up' | 'settle'
   /** The thread as the relay holds it now. A read already under way may have
    *  begun before what prompted this one, so it finishes and the thread is read again. */
-  const readThread = async (thId: string, conversationId?: string, catchUp = false) => {
+  const readThread = async (thId: string, conversationId?: string, mode: ThreadReadMode = 'refresh') => {
     const queryKey = detailKey(thId, conversationId)
     const currentReads = () => {
       // The opening query can finish before its result reaches the screen.
@@ -771,10 +937,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       return reads?.thread.id === thId && reads.conversationId === conversationId ? reads : undefined
     }
     const queryFn = () => {
-      // A running turn or pending command can change rows already on screen.
-      const reads = catchUp && !get().running && currentReads()
-      if (!reads || reads.unbound.some(row => row.kind === 'command' && !row.outcome)) return api.getThreadDetail(thId, conversationId)
-      return api.getThreadDetail(thId, conversationId, currentReads)
+      if (mode === 'refresh' || !currentReads()) return api.getThreadDetail(thId, conversationId)
+      return api.getThreadDetail(thId, conversationId, currentReads, mode)
     }
     const query = { queryKey, queryFn, staleTime: 0, retry: false }
     if (queryClient.isFetching({ queryKey: query.queryKey, exact: true })) await queryClient.fetchQuery(query)
@@ -791,8 +955,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
    *  closes is opened again that way shortly after. */
   const watchOpen = async (thId = '', again?: 'catch-up' | 'refresh') => {
     clearTimeout(rewatch)
+    if (thId && archived(thId)) thId = ''
     const conversationId = get().selConversationId
     if (viewing?.thId === thId && viewing.conversationId === conversationId) return
+    if (interruptedTurn?.thId !== thId || conversationId) interruptedTurn = undefined
     if (viewing && !viewing.conversationId) setRunReady(viewing.thId, false)
     viewing?.close()
     viewing = undefined
@@ -801,23 +967,30 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     if (!conversationId && streamingOn.has(thId)) return
     if (!conversationId) setRunReady(thId, false)
     let socket: Awaited<ReturnType<typeof watchThread>> | undefined
-    const watching = { thId, conversationId, close: () => socket?.close() }
+    const controller = new AbortController()
+    const watching = { thId, conversationId, close: () => controller.abort() }
     // Reserve the watch before connecting so overlapping opens share it.
     viewing = watching
     let fold: TurnFold | undefined
     const turnItems = new Set<string>()
+    let restoring: Map<string, LedgerItem> | undefined
     let reflex = false
     let joined = false
     const shown = () => viewing === watching && get().selThreadId === thId && get().selConversationId === conversationId && (Boolean(conversationId) || !streamingOn.has(thId))
     const makeFold = (event: WireEvent) => new TurnFold({
       push: (item) => {
         if (!shown()) return 'stale'
-        const uid = push(item as LedgerItem)
+        const uid = push(item as LedgerItem, restoring)
         turnItems.add(uid)
         return uid
       },
       patch: (uid, patchObj) => {
         if (!shown()) return
+        const draft = restoring?.get(uid)
+        if (draft) {
+          Object.assign(draft, patchObj)
+          return
+        }
         const patch = (item: LedgerItem) => item.uid === uid ? { ...item, ...patchObj } as LedgerItem : item
         if (get().detail?.ledger.some(item => item.uid === uid)) {
           set(s => ({ detail: s.detail && { ...s.detail, ledger: s.detail.ledger.map(patch) } }))
@@ -828,14 +1001,20 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     const reading = () => queryClient.isFetching({ queryKey: detailKey(thId, conversationId), exact: true }) > 0
     /** Read the thread again: the ledger takes over every card but the unfinished
      *  turn's and the artifacts, and those too where it holds the same card. */
-    const reload = async (catchUp = false) => {
-      const detail = await readThread(thId, conversationId, catchUp)
+    const reload = async (mode: ThreadReadMode = 'settle') => {
+      const detail = await readThread(thId, conversationId, mode)
       if (!shown()) return
       const saved = new Set(detail.ledger.map((item) => item.uid))
+      const { ledgerN, ledgerSkip, detail: previous } = get()
+      const added = mode !== 'refresh' && previous ? Math.max(0, detail.ledger.length - previous.ledger.length) : 0
+      // New arrivals leave a historical window in place. At the tail, retire old rows as needed.
+      const depth = ledgerN + added
+      const cap = added && !ledgerSkip && depth > WINDOW_ROWS
+        ? detail.ledger.length - moveLedgerEdge(detail.ledger, detail.ledger.length, -WINDOW_ROWS) : depth
       set((s) => ({
         detail,
-        // Appending missed messages must not evict the row the reader is looking at.
-        ledgerN: catchUp && s.detail ? s.ledgerN + Math.max(0, detail.ledger.length - s.detail.ledger.length) : s.ledgerN,
+        ledgerN: Math.min(depth, cap),
+        ledgerSkip: ledgerSkip ? ledgerSkip + added : 0,
         live: s.live.filter((item) => !saved.has(item.uid) && (turnItems.has(item.uid) || item.kind === 'artifact' || item.kind === 'notice')),
         running: fold !== undefined,
         readyThreads: fold ? s.readyThreads : s.readyThreads.filter(id => id !== thId),
@@ -867,9 +1046,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         makeFold(event).feed(event)
         return
       }
-      const joining = fold === undefined && ['part_start', 'part_delta', 'function_tool_call', 'output_tool_call'].includes(event.event_kind)
+      const joining = fold === undefined && ['enqueued_messages', 'part_start', 'part_delta', 'function_tool_call', 'output_tool_call'].includes(event.event_kind)
       if (event.event_kind === 'artifact_available') {
         set((s) => ({ live: withArtifact(s.live, event, s.detail?.ledger) }))
+      } else if (event.event_kind === 'reflex_awake' && fold && !reflex) {
+        // Native catch-up can deliver the prompt before the live reflex takes over the same turn.
+        reflex = true
       } else if (joining || event.event_kind === 'reflex_awake' || (event.event_kind === 'run_started' && !reflex)) {
         // A replay replaces only the unfinished turn, keeping earlier turns mounted.
         if (fold) set(s => ({ live: s.live.filter(item => !turnItems.has(item.uid)) }))
@@ -907,14 +1089,42 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         fold?.feed(event)
       }
     }
+    const replay = (events: WireEvent[]) => {
+      if (!shown()) return
+      const interrupted = interruptedTurn?.items
+      interruptedTurn = undefined
+      if (interrupted?.size) set(s => ({ live: s.live.filter(item => !interrupted.has(item.uid)) }))
+      // Fold retained deltas into unpublished rows. Events that edit the ledger
+      // directly must see the rows preceding them in the same replay.
+      const rows = new Map<string, LedgerItem>()
+      const flush = () => {
+        if (!rows.size) return
+        for (const item of rows.values()) {
+          if (item.kind === 'stream' && item.streaming) item.restoredLength = item.text.length
+        }
+        set(s => ({ live: [...s.live, ...rows.values()], replayVersion: s.replayVersion + 1 }))
+        rows.clear()
+      }
+      restoring = rows
+      try {
+        for (const event of events) {
+          if (['artifact_available', 'action_batch_answered', 'action_batch_updated', 'run_started', 'reflex_awake'].includes(event.event_kind)) flush()
+          onEvent(event)
+        }
+        flush()
+      } finally {
+        restoring = undefined
+      }
+    }
     try {
-      socket = await watchThread({ id: thId, replay: true }, onEvent)
+      socket = await watchThread({ id: thId, replay }, onEvent, controller.signal)
       if (!shown()) {
         socket.close()
         return
       }
       void socket.closed.then(() => {
         if (viewing !== watching) return
+        interruptedTurn = fold ? { thId, items: turnItems } : undefined
         // The relay closed it or the connection dropped: release the watch and
         // open it again shortly, as returning to the tab does at once.
         viewing = undefined
@@ -927,7 +1137,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       actions.reportThreadError(thId, `live updates did not connect — ${reason}`)
       return
     }
-    if (again) await reload(again === 'catch-up')
+    if (again) await reload(again)
   }
 
   /**
@@ -956,11 +1166,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       joinsAwake?: boolean
     } = {},
   ) => {
+    const controller = new AbortController()
     const { quietClose = 'the run settled without a result', intercept, joinsAwake = false } = options
     // The thread the run streams into, until a run starts in another.
     let selId = from
     if (!joinsAwake && get().selThreadId === selId) set(s => ({ notices: [], live: s.live.filter(item => item.kind !== 'notice') }))
-    streamStart(selId)
+    streamStart(selId, controller)
     if (!joinsAwake) setRunReady(selId, false)
     const here = () => get().selThreadId === selId && !get().selConversationId
     // The run's overlay: the open panel's while its thread is shown, else parked.
@@ -976,9 +1187,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
     const moveTo = (thId: string) => {
       parked.delete(selId)
-      streamEnd(selId)
+      streamEnd(selId, controller)
       selId = thId
-      streamStart(thId)
+      streamStart(thId, controller)
     }
     const dotsUid = add({ kind: 'dots', label: 'relay · dispatching' } as LedgerItem)
     const clearDots = () => edit((live) => live.filter((it) => it.uid !== dotsUid))
@@ -1030,6 +1241,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       terminal = false
       await invalidateThreadConversations(selId)
       const detail = await api.getThreadDetail(selId)
+      if (controller.signal.aborted) return
       if (here()) {
         const opening = detail.ledger.findLast((item) => item.kind === 'session-open')
         const anchor = opening ? push({ ...opening, uid: nextUid() }) : undefined
@@ -1045,6 +1257,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
     const follow = async (address: ChannelAddress) => {
       const landed = await landedThread(selId, address)
+      if (controller.signal.aborted) return
       if (landed && address.channel_tentacle_id === 'trunkline' && address.channel_thread_id === selId) {
         const detail = here() ? await api.getThreadDetail(landed.id) : null
         const active = here()
@@ -1061,6 +1274,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         fold = turnFold()
       } else if (landed) {
         await actions.selectThread(landed.channel_tentacle_id, landed.id)
+        if (controller.signal.aborted) return
         moveTo(landed.id)
         set({ running: true })
         fold = turnFold()
@@ -1130,13 +1344,16 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     // Whether the run was still going when its socket closed.
     let outlived = false
     try {
-      socket = await watchThread(watch, onEvent)
+      socket = await watchThread(watch, onEvent, controller.signal)
+      if (controller.signal.aborted) return false
       const outcome = await request()
+      if (controller.signal.aborted) return false
       if (outcome) feed(outcome)
       // The relay closing the socket first means the run outlived what carried it here.
       const carried = await Promise.race([settled.then(() => true), socket.closed.then(() => false)])
       outlived = !carried
       await following
+      if (controller.signal.aborted) return false
       const closing = !carried
         ? 'the live socket closed — the run continues on the relay'
         : received === 0 ? quietClose : 'the run settled without a result'
@@ -1151,16 +1368,17 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
       return true
     } catch (err) {
+      if (controller.signal.aborted) return false
       const message = `relay error — ${err instanceof Error ? err.message : String(err)}`
       if (terminal) actions.reportThreadError(selId, message)
       else fold.abort(message, 'error')
       return false
     } finally {
       socket?.close()
-      clearDots()
-      streamEnd(selId)
+      streamEnd(selId, controller)
+      if (!controller.signal.aborted) clearDots()
       // The thread's last run settles it; one parked meanwhile is in the ledger now.
-      if (!streamingOn.has(selId)) {
+      if (!controller.signal.aborted && !streamingOn.has(selId)) {
         const next = completed && get().queuedDirectives[selId]?.length
         if (here()) {
           set((s) => ({ running: Boolean(next), live: s.live.map((item) => item.kind === 'stream' && item.streaming ? { ...item, streaming: false } : item) }))
@@ -1231,10 +1449,81 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     void runLive(s.selThreadId, watch, () => resolveBatch(batchId, body), { quietClose: null, joinsAwake: true })
   }
 
+  const saveSidebarPrefs = (sidebarPrefs: SidebarPrefs) => {
+    set({ sidebarPrefs })
+    try {
+      localStorage.setItem('trk-thread-sidebar', JSON.stringify(sidebarPrefs))
+    } catch {
+      // Storage may be unavailable. Keep the preference for this session.
+    }
+  }
+
+  const shiftHistory = (step: number) => {
+    if (olderFrame !== undefined) return
+    const selection = threadSelection
+    const reveal = () => {
+      olderFrame = undefined
+      const { detail, ledgerN, ledgerSkip, searchContext } = get()
+      if (selection !== threadSelection || !detail || searchContext) return
+      // Keep the native drag range fixed. Release rechecks the current position.
+      if (document.getElementById('trk-chatlog')?.hasAttribute('data-dragging-thumb')) return
+      const ledger = detail.ledger
+      const edge = ledger.length - (step < 0 ? ledgerN : ledgerSkip)
+      const next = moveLedgerEdge(ledger, Math.max(0, edge), step)
+      const start = step < 0 ? next : moveLedgerEdge(ledger, next, -WINDOW_ROWS)
+      commitHistory(historyWindow(ledger, start))
+    }
+    // A landing page and its loading indicator change in the same paint.
+    if (step < 0 && paging?.selection === selection) reveal()
+    else olderFrame = requestAnimationFrame(reveal)
+  }
+
+  const revealItem = (uid: string, index: number) => {
+    const { detail, ledgerN, ledgerSkip } = get()
+    if (index < 0 && ledgerSkip) flushSync(() => set({ ledgerN: LEDGER_PAGE, ledgerSkip: 0 }))
+    if (index >= 0 && detail) {
+      const depth = detail.ledger.length - index
+      if (depth > ledgerN || depth <= ledgerSkip) {
+        const start = moveLedgerEdge(detail.ledger, index, -WINDOW_STEP)
+        flushSync(() => set(historyWindow(detail.ledger, start)))
+      }
+    }
+    return goLedgerTarget(uid)
+  }
+
   const actions: ConsoleActions = {
     async resumeLiveUpdates() {
       const { selThreadId, ntOn } = get()
       if (selThreadId && !ntOn) await watchOpen(selThreadId, 'catch-up')
+    },
+    async refreshThreadStatus(ids, status) {
+      for (const id of ids) {
+        queryClient.removeQueries({ queryKey: ['thread-detail', id], fetchStatus: 'idle' })
+        if (status !== 'archived') continue
+        for (const controller of streamingOn.get(id) ?? []) controller.abort()
+        streamingOn.delete(id)
+        parked.delete(id)
+        setRunReady(id, false)
+      }
+      const { selThreadId, selConversationId } = get()
+      if (status === 'archived') {
+        const { tabs, close } = useWorkbench.getState()
+        const threads = tabs.filter(tab => tab.kind === 'thread')
+        const current = threads.findIndex(tab => tab.id === threadTabId(selThreadId, selConversationId))
+        for (const tab of threads) {
+          if (ids.has(tab.threadId)) close(tab.id)
+        }
+        if (!ids.has(selThreadId)) return
+        const next = threads.find((tab, index) => index > current && !ids.has(tab.threadId))
+          ?? threads.findLast(tab => !ids.has(tab.threadId))
+        return next ? actions.selectThread(next.channelId, next.threadId, 'down', next.conversationId) : actions.selectThread()
+      }
+      if (!ids.has(selThreadId)) return
+      threadSelection++
+      ahead = undefined
+      prependTop = undefined
+      set({ loadingOlder: false, ledgerSkip: 0, ledgerN: LEDGER_PAGE })
+      return watchOpen(selThreadId, 'refresh')
     },
     async refreshThreadProject(thId: string) {
       const queryKey = ['thread-detail', thId]
@@ -1258,6 +1547,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     /* ---------------------------------------------------- selection ------ */
     async selectThread(chId: string = '', thId: string = '', direction: 'up' | 'down' = 'down', conversationId?: string) {
       const selection = ++threadSelection
+      lastChatTop = Infinity
+      ahead = undefined
+      prependTop = undefined
       const previous = get()
       if (previous.ntOn && previous.selThreadId !== thId) {
         useWorkbench.setState(state => ({ tabs: state.tabs.map(tab =>
@@ -1283,6 +1575,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         running: !conversationId && streamingOn.has(thId),
         interruptingThreads: s.interruptingThreads.filter(id => id !== thId || streamingOn.has(thId)),
         ledgerN: LEDGER_PAGE,
+        ledgerSkip: 0,
+        loadingOlder: false,
         searchContext: undefined,
         notices: [],
         gatewayMode: null,
@@ -1332,17 +1626,14 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const selection = threadSelection
       const thread = get().selThreadId
       while (selection === threadSelection && get().selThreadId === thread) {
-        const { detail, live, ledgerN } = get()
+        const { detail, live } = get()
         if (!detail) return
         const matches = (item: LedgerItem): item is ChatMessage =>
           (item.kind === 'user' || item.kind === 'agent' || item.kind === 'stream') && item.messageId === id
         const index = detail.ledger.findIndex(matches)
         const item = index < 0 ? live.find(matches) : detail.ledger[index]
         if (item && matches(item)) {
-          if (reveal) {
-            if (index >= 0 && ledgerN < detail.ledger.length - index) flushSync(() => set({ ledgerN: detail.ledger.length - index }))
-            await goLedgerTarget(item.uid)
-          }
+          if (reveal) await revealItem(item.uid, index)
           return item
         }
         if (!detail.earlier) return
@@ -1364,20 +1655,16 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         && get().selThreadId === thread
         && get().selConversationId === conversationId
       ) {
-        const { detail, live, ledgerN } = get()
+        const { detail, live } = get()
         const liveItem = live.find(matches)
         if (liveItem) {
-          await goLedgerTarget(liveItem.uid)
+          await revealItem(liveItem.uid, -1)
           return true
         }
         if (!detail) return false
         const index = detail.ledger.findIndex(matches)
         if (index >= 0) {
-          const item = detail.ledger[index]
-          if (ledgerN < detail.ledger.length - index) {
-            flushSync(() => set({ ledgerN: detail.ledger.length - index }))
-          }
-          await goLedgerTarget(item.uid)
+          await revealItem(detail.ledger[index].uid, index)
           return true
         }
         if (!detail.earlier) return false
@@ -1387,48 +1674,48 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       return false
     },
 
+    preloadOlder() {
+      const s = get()
+      if (!s.detail?.earlier || s.ledgerN + HISTORY_BATCH < s.detail.ledger.length) return
+      // Keep the opening request small. Once reading back, refill three chunks
+      // while two are still available, revealing one at a time.
+      const limit = s.ledgerN > LEDGER_PAGE ? HISTORY_BATCH + LEDGER_PAGE : HISTORY_BATCH
+      void pageBack(s.selThreadId, limit, 'preload')
+    },
+
     loadOlder() {
       const s = get()
       if (!s.detail) return
-      // The next relay page is read while a page of cards is still in hand, so a
-      // reader scrolling back seldom waits on one.
-      if (s.ledgerN + LEDGER_PAGE >= s.detail.ledger.length) void pageBack(s.selThreadId)
-      if (s.ledgerN >= s.detail.ledger.length || olderFrame !== undefined) return
-      olderFrame = requestAnimationFrame(() => {
-        olderFrame = undefined
-        const current = get()
-        if (current.selThreadId !== s.selThreadId || !current.detail) return
-        const count = Math.min(current.ledgerN + LEDGER_PAGE, current.detail.ledger.length)
-        const held = ['trk-chatlog', 'trk-timeline'].flatMap(id => {
-          const pane = document.getElementById(id)
-          if (!pane || pane.hasAttribute('data-searching')) return []
-          const anchor = pane.style.overflowAnchor
-          pane.style.overflowAnchor = 'none'
-          return [{ pane, height: pane.scrollHeight, top: pane.scrollTop, anchor }]
-        })
-        // Commit and compensate before paint, using the position at insertion
-        // time so input received while the page was loading is never rewound.
-        flushSync(() => set({ ledgerN: count }))
-        for (const { pane, height, top, anchor } of held) {
-          const added = pane.scrollHeight - height
-          pane.scrollTo({ top: top + added, behavior: 'instant' })
-          pane.style.overflowAnchor = anchor
-          if (railFollower?.pane !== pane) continue
-          railFollower.top = pane.scrollTop
-          railFollower.position += added
-          railFollower.target += added
-        }
-      })
+      if (s.ledgerN >= s.detail.ledger.length) {
+        void pageBack(s.selThreadId, HISTORY_BATCH, 'scroll')
+        return
+      }
+      shiftHistory(-WINDOW_STEP)
+    },
+
+    loadNewer() {
+      if (get().ledgerSkip) shiftHistory(WINDOW_STEP)
     },
 
     onChatScroll(scrollTop: number) {
-      // Every scroll of the ledger, the reader's and ours alike — which is what
-      // puts the timeline at the tail when a thread opens there.
+      // Both panes were already rebased. Replaying the compensating scroll
+      // starts a second alignment from the browser's rounded offsets.
+      const compensated = scrollTop === prependTop
+      const delta = scrollTop - lastChatTop
+      lastChatTop = scrollTop
+      prependTop = undefined
+      if (compensated) return
       syncRails('chat')
       const s = get()
       if (s.ntOn || s.searchContext) return
       const log = document.getElementById('trk-chatlog')
-      if (log !== null && !nearChatBottom() && scrollTop < log.clientHeight * 2) actions.loadOlder()
+      if (paging?.selection === threadSelection && paging.waiting) {
+        const loadingOlder = nearHistory()
+        if (loadingOlder !== s.loadingOlder) set({ loadingOlder })
+      }
+      if (!log) return
+      if (delta <= 0 && !nearChatBottom(2) && scrollTop < log.clientHeight * 2) actions.loadOlder()
+      else if (delta >= 0 && s.ledgerSkip && railFollower?.pane !== log && log.scrollHeight - scrollTop < log.clientHeight * 2) actions.loadNewer()
     },
 
     /* ---------------------------------------------------- theme ---------- */
@@ -1464,29 +1751,13 @@ export const useConsole = create<ConsoleState>()((set, get) => {
 
     /* ---------------------------------------------------- panels --------- */
     toggleSidebar: () => set((s) => ({ sbFold: !s.sbFold })),
-    toggleChannelPin(id: string) {
-      set((s) => ({
-        chPins: s.chPins.includes(id) ? s.chPins.filter((p) => p !== id) : [...s.chPins, id],
-      }))
-      saveChannelPrefs()
+    toggleSidebarItem(list, id, targets) {
+      const prefs = get().sidebarPrefs
+      saveSidebarPrefs({ ...prefs, [list]: toggleSidebarIds(prefs[list], id, targets) })
     },
-    focusChannel(id: string) {
-      set((s) => ({
-        chFold: { ...s.chFold, [id]: false },
-        channelFocusHistory: [...s.channelFocusHistory.filter((channel) => channel !== id), id],
-        sbFold: false,
-      }))
-      saveChannelPrefs()
-    },
-    toggleChannel(id: string) {
-      set((s) => ({
-        chFold: { ...s.chFold, [id]: !s.chFold[id] },
-        channelFocusHistory: [
-          ...s.channelFocusHistory.filter((channel) => channel !== id),
-          ...(s.chFold[id] ? [id] : []),
-        ],
-      }))
-      saveChannelPrefs()
+    setSidebarOrder(userId, order) {
+      const prefs = get().sidebarPrefs
+      saveSidebarPrefs({ ...prefs, groupOrder: { ...prefs.groupOrder, [userId]: order } })
     },
     toggleSettings() {
       set((s) => {
@@ -1571,7 +1842,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     },
     setGatewayMode: (mode) => set({ gatewayMode: mode }),
     async gateway(threadId, request) {
-      if (get().gatewayPending || get().running || get().selThreadId !== threadId) return
+      if (get().gatewayPending || get().running || get().selThreadId !== threadId || archived(threadId)) return
       set({ gatewayPending: { threadId, action: request.action }, gatewayMode: null, running: true })
       try {
         // The operation's own move confirms it; the last move says where it ended.
@@ -1634,7 +1905,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
 
     /* ---------------------------------------------------- feelers -------- */
     resolveApproval(uid: string, verdict: 'approved' | 'dismissed') {
-      if (get().detail?.kind === 'native_thread') return
+      if (readOnly()) return
       const card = [...(get().detail?.ledger ?? []), ...get().live].find(
         (it) => it.uid === uid,
       )
@@ -1657,7 +1928,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
     },
     answerAsk(uid: string, answers: AskAnswer[], via: string) {
-      if (get().detail?.kind === 'native_thread') return
+      if (readOnly()) return
       const card = [...(get().detail?.ledger ?? []), ...get().live].find(
         (it) => it.uid === uid,
       )
@@ -1922,7 +2193,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         actions.sendNewThread(text, attachmentIds)
         return
       }
-      if (s.detail?.kind === 'native_thread') return
+      if (readOnly()) return
       if (s.detail?.live) {
         const live = text.trim()
         if (!live && !attachmentIds.length && !reviews?.length) return
@@ -2054,9 +2325,11 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     },
 
     /* ---------------------------------------------------- new thread ----- */
-    startNewThread() {
+    startNewThread(project) {
       const id = `trunkline-${Math.random().toString(36).slice(2, 10)}`
-      useWorkbench.getState().open({ kind: 'thread', id, threadId: id, channelId: 'trunkline', draft: newThreadDraft(useConsole.getInitialState()) })
+      const draft = newThreadDraft(useConsole.getInitialState())
+      if (project) draft.ntProjects = [project]
+      useWorkbench.getState().open({ kind: 'thread', id, threadId: id, channelId: 'trunkline', draft })
       void actions.selectThread('trunkline', id)
     },
     setNtRoute(
@@ -2090,7 +2363,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
      * rather than driven) cycles to nothing at all.
      */
     async cyclePermissionMode() {
-      if (!get().ntOn && get().detail?.kind === 'native_thread') return
+      if (!get().ntOn && readOnly()) return
       const vocabularies = await queryClient.fetchQuery({
         queryKey: ['permission-modes'],
         queryFn: api.permissionModes,
@@ -2113,7 +2386,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         set({ ntPermissionMode: mode })
         return
       }
-      if (s.detail?.kind === 'native_thread') return
+      if (readOnly()) return
       const session = s.detail?.sessions.at(-1)
       if (!session) return
       await api.setPermissionMode(session.conversationId, mode)
@@ -2138,7 +2411,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     },
     async setEffort(effort: EffortStep | null) {
       const s = get()
-      if (s.running || s.detail?.kind === 'native_thread') return
+      if (s.running || readOnly()) return
       if (s.ntOn) {
         set({ ntEffort: effort ?? 'auto' })
         return
@@ -2170,7 +2443,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     },
     async runCommand(context: CommandContextBody, command: ApiCommandDescriptor, args: string) {
       const s = get()
-      if (s.running || s.detail?.kind === 'native_thread') return
+      if (s.running || readOnly()) return
       const control = COMMAND_CONTROLS.get(command.id)?.action
       if (!control && (command.unavailable_reason || (!context.conversation_id && command.requires_conversation !== false))) return
       if (control) {
@@ -2276,6 +2549,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         ntWorktree: false,
         mgmtOpen: false,
         mgmtSec: '',
+        editingProject: undefined,
         pvOpen: false,
         queue: [],
         quote: null,
@@ -2290,19 +2564,20 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     selConversationId: undefined,
     detail: null,
     live: [],
+    replayVersion: 0,
     running: false,
     queuedDirectives: {},
     readyThreads: [],
     interruptingThreads: [],
     ledgerN: LEDGER_PAGE,
+    ledgerSkip: 0,
+    loadingOlder: false,
     notices: [],
     theme: loadTheme(),
     sysDark: false,
     interfaceSize: loadInterfaceSize(),
     sbFold: false,
-    chFold: prefs.fold,
-    channelFocusHistory: [],
-    chPins: prefs.pins,
+    sidebarPrefs: loadSidebarPrefs(),
     mgmtOpen: false,
     mgmtSec: '',
     traceOn: null,

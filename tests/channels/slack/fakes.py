@@ -259,6 +259,8 @@ def slack_channel(
     # config — the base class types `config` as `ChannelConfig`, which has no token.
     channel.app_token = config.app_token
     channel.octomate = FakeOctomate()
+    channel.files = channel.octomate.files
+    channel.users = channel.octomate.users
     channel.siphon = Siphon(channel)
     compose_slack_feelers(channel, deferred_actions)
     return channel

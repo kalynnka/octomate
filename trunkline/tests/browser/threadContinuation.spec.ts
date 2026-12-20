@@ -45,7 +45,7 @@ for (const { label, readingHistory, prompt, clickSend } of [
       if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: [thread] })
+      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/messages')) {
         historyReads++

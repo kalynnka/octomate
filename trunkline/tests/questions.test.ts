@@ -145,8 +145,7 @@ test('native async questions wait for the human reply, not the tool acknowledgem
     fold.feed({ event_kind: 'enqueued_messages', enqueue_id: `reply-${index}`, messages: [{ kind: 'request', parts: [{ part_kind: 'user-prompt', content: reply }], timestamp: null }] })
     const card = items[0]
     assert.equal(card.kind === 'ask' && card.state, index === 0 ? 'waiting' : 'answered')
-    const user = items.at(-1)
-    assert.equal(user?.kind === 'user' && user.text, answer)
+    assert.equal(items.length, 1)
   }
   const answered = items[0]
   assert.deepEqual(answered.kind === 'ask' && answered.questions.map(q => q.answer), ['Inspect', 'No'])
@@ -246,7 +245,19 @@ test('DeepSeek replies after a timeout update the question and show only the hum
   const reply = JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user_question', callId: 'dsh-q', questions: [{ id: 'scope', question: 'Which scope?' }], answers: [{ id: 'scope', selected: ['core'], custom: 'Just this' }] })
   fold.feed({ event_kind: 'enqueued_messages', enqueue_id: 'reply', messages: [{ kind: 'request', timestamp: null, parts: [{ part_kind: 'user-prompt', content: reply }] }] })
   assert.equal(items[0].kind === 'ask' && items[0].state, 'answered')
-  assert.equal(items[1].kind === 'user' && items[1].text, 'core, Just this')
+  assert.equal(items.length, 1)
+  assert.deepEqual(items[0].kind === 'ask' && items[0].questions[0].answer, ['core', 'Just this'])
+})
+
+test('a native reply keeps its question if the tool call is not loaded', () => {
+  const items: LedgerItem[] = []
+  const fold = new TurnFold({
+    push(item) { items.push({ ...item, uid: 'reply' } as LedgerItem); return 'reply' },
+    patch() {}, done() {},
+  }, 'DeepSeek')
+  const content = JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user_question', callId: 'dsh-q', questions: [{ id: 'scope', question: 'Which scope?' }], answers: [{ id: 'scope', selected: ['core'] }] })
+  fold.feed({ event_kind: 'enqueued_messages', enqueue_id: 'reply', messages: [{ kind: 'request', timestamp: null, parts: [{ part_kind: 'user-prompt', content }] }] })
+  assert.deepEqual(items[0].kind === 'ask' && items[0].questions.map(q => [q.body, q.answer]), [['Which scope?', ['core']]])
 })
 
 test('a batched native reply shows only the user answers, in their original order', () => {

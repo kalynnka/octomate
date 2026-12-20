@@ -129,6 +129,11 @@ class StreamWelcome(TranscriptOffsets):
 
     type: Literal["welcome"] = "welcome"
     conversation_id: UUID7
+    accepts_html_snapshots: bool = Field(
+        default=False,
+        exclude_if=lambda enabled: not enabled,
+        description="Native Codex may send workspace HTML snapshots for this session.",
+    )
     accepts_attachment_chunks: bool = Field(
         default=False,
         exclude_if=lambda enabled: not enabled,

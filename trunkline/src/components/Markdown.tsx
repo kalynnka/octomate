@@ -14,10 +14,16 @@ const md = new MarkdownIt({
 })
 const validateLink = md.validateLink
 md.validateLink = href => /^file:/i.test(href) || validateLink(href)
+
+function fileReferenceMarkup(path: string, label: string, image = false) {
+  const text = md.utils.escapeHtml(label)
+  return `<span class="trk-markdown-file" data-path="${md.utils.escapeHtml(path)}" data-label="${text}"${image ? ' data-image' : ''}>${text}</span>`
+}
+
 const renderImage = md.renderer.rules.image!
 md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const source = String(tokens[idx].attrGet('src') ?? '')
-  if (/^file:/i.test(source)) return md.utils.escapeHtml(`![${tokens[idx].content}](${source})`)
+  if (/^file:/i.test(source)) return fileReferenceMarkup(source, `![${tokens[idx].content}](${source})`, true)
   return renderImage(tokens, idx, options, env, self)
 }
 md.use(tex, {
@@ -54,7 +60,7 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
     const end = tokens.findIndex((token, index) => index > idx && token.type === 'link_close')
     const label = tokens.slice(idx + 1, end).map(token => token.content).join('')
     for (let index = idx + 1; index <= end; index++) tokens[index].type = 'file_reference_label'
-    return `<span class="trk-markdown-file" data-path="${md.utils.escapeHtml(href)}" data-label="${md.utils.escapeHtml(label)}">${md.utils.escapeHtml(label)}</span>`
+    return fileReferenceMarkup(href, label)
   }
   tokens[idx].attrSet('target', '_blank')
   tokens[idx].attrSet('rel', 'noreferrer')
@@ -99,7 +105,8 @@ function MarkdownControls({ root, html }: { root: RefObject<HTMLDivElement | nul
       </button>
       <CopyButton text={text} label="Copy code" />
     </>, node, `code-${index}`))}
-    {fileTargets.map((node, index) => <FileReference key={`${node.dataset.path}:${index}`} path={node.dataset.path!} label={node.dataset.label!} target={node} />)}
+    {fileTargets.map((node, index) => <FileReference key={`${node.dataset.path}:${index}`} path={node.dataset.path!} label={node.dataset.label!} target={node}
+      unavailableReason={node.hasAttribute('data-image') ? 'For security, Trunkline skips images linked from the local filesystem.' : undefined} />)}
   </>
 }
 
@@ -183,6 +190,7 @@ export const Markdown = memo(function Markdown({ text, cursor = false }: { text:
 
   return <>
     <div ref={root} className="trk-md" dangerouslySetInnerHTML={{ __html: html }} />
-    <MarkdownControls root={root} html={html} />
+    {(html.includes('class="trk-code-controls"') || html.includes('class="trk-markdown-file"')) &&
+      <MarkdownControls root={root} html={html} />}
   </>
 })

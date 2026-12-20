@@ -20,7 +20,6 @@ from octomate.schemas.files import File, FileVariant, OutboundAttachment
 from octomate.schemas.segments import FileSegment, HabitatFileData
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import User
-from octomate.thumbnails import store_attachment
 
 file_router = APIRouter(prefix="/api/files", tags=["files"])
 
@@ -96,8 +95,7 @@ async def upload_file(
 ) -> FileVariant:
     """Store an owned attachment with a supplied or generated WebP thumbnail."""
     try:
-        return await store_attachment(
-            manager,
+        return await manager.store_attachment(
             file,
             owner_id=user.id,
             read_preview=thumbnail.read if thumbnail else None,

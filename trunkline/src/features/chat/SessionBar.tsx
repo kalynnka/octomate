@@ -30,7 +30,7 @@ export function SessionBar() {
   const thread = useThreadSummary(selThreadId)
   const ntOn = useConsole((s) => s.ntOn)
   const ntStarted = useConsole((s) => s.ntStarted)
-  const activity = useThreadActivity(selThreadId, ntOn ? selThreadId : selChannel === 'trunkline' ? thread?.key ?? detail?.sendKey : undefined, Boolean(selThreadId) || ntOn)
+  const activity = useThreadActivity(selThreadId, ntOn ? selThreadId : selChannel === 'trunkline' ? thread?.key ?? detail?.sendKey : undefined, ntOn || thread?.archived === false)
   // The channel list is the connected tentacles only, so a native channel is
   // not in it; its display name is the same table the sidebar reads.
   const routeChip = `${channelMeta(selChannel).label.toLowerCase()}/${detail?.key ?? (thread?.key || thread?.tag) ?? '—'}`

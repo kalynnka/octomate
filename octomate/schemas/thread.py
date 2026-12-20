@@ -11,6 +11,7 @@ from arcanus import (
     Relation,
     RelationCollection,
     Relationships,
+    provided,
 )
 from pydantic import (
     UUID7,
@@ -30,6 +31,7 @@ from octomate.schemas.artifacts import Artifact
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.commands import CommandIntent, CommandOutcome
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.pagination import PagedCriteria
 from octomate.schemas.project import Project
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.user import UserProfile
@@ -419,8 +421,13 @@ class Thread(BaseTransmuter):
         description="Prepare a persistent Git worktree for each selected project; fixed when the thread is created.",
     )
     status: ThreadStatus = "active"
-    created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
-    updated_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
+    # Keep datetime visible to Arcanus for filtering, ordering and cursor bookmarks.
+    created_at: Annotated[datetime, AwareDatetime] = Field(
+        default_factory=lambda: datetime.now(UTC)
+    )
+    updated_at: Annotated[datetime, AwareDatetime] = Field(
+        default_factory=lambda: datetime.now(UTC)
+    )
 
     project: Relation[Project | None] = Field(
         default_factory=Relation,
@@ -440,6 +447,9 @@ class Thread(BaseTransmuter):
         description="The group-main entry message, loaded only when requested.",
     )
 
+    participants: RelationCollection[UserProfile] = Relationships(
+        frozen=True, exclude=True
+    )
     messages: RelationCollection[ThreadMessage | ThreadCommand | ThreadArtifact] = (
         Relationships()
     )
@@ -478,7 +488,9 @@ class Thread(BaseTransmuter):
             for conversation in self.conversations
         )
 
-    @computed_field
+    # Arcanus builds ThreadQuery before the circular message schemas are resolved.
+    @computed_field(return_type=str | None)
+    @provided
     @property
     def active_agent_tentacle_id(self) -> str | None:
         handoff = self.latest_handoff
@@ -489,7 +501,9 @@ class Thread(BaseTransmuter):
             for conversation in self.conversations
             if not conversation.subagent_id
         ]
-        return conversations[-1].agent_tentacle_id if conversations else None
+        if conversations:
+            return conversations[-1].agent_tentacle_id
+        return self.channel_tentacle_id if self.kind == "native_thread" else None
 
     @property
     def active_model(self) -> AgentRouteModelName | None:
@@ -497,3 +511,7 @@ class Thread(BaseTransmuter):
         if handoff is None:
             return None
         return handoff.to_model
+
+
+class ThreadQuery(PagedCriteria[Thread]):
+    limit: int = Field(default=25, ge=1, le=100)
