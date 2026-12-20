@@ -1674,13 +1674,12 @@ class ThreadManager(Manager, Locks[ThreadKey]):
 
     async def bind_prompt_sources(
         self,
-        address: ChannelAddress,
         source_message_ids: Sequence[UUID7] | None,
         *,
         run_id: str,
         messages: list[ModelRequest | ModelResponse] | None,
     ) -> None:
-        """Bind the opening prompt to its source ledger before advancing that ledger."""
+        """Link the opening messages to the run's first persisted user request."""
         if not source_message_ids:
             return
         if messages is None:
@@ -1700,8 +1699,6 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         await self.bind_messages(
             list(source_message_ids), request.id, kind="request_source", run_id=run_id
         )
-        thread = await self.ensure(address)
-        await self.advance_cursor(thread, position=source_message_ids[-1])
 
     async def bind_assistant_replies(
         self,

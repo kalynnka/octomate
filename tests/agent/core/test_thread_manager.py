@@ -653,35 +653,31 @@ async def test_prompt_sources_bind_in_order_to_the_first_user_request() -> None:
     )
     assert run is not None
     await threads.bind_prompt_sources(
-        address(), [first.id, trigger.id], run_id=run.id, messages=run.messages
+        [first.id, trigger.id], run_id=run.id, messages=run.messages
     )
 
     async with async_session() as session:
         bindings = await session.list(
             MessageBinding, order_bys=[MessageBinding["position"]]
         )
-        cursor = await session.get(ThreadCursor, first.thread_id)
+        assert await session.get(ThreadCursor, first.thread_id) is None
         assert await session.get(ThreadCursor, target.id) is None
     assert [binding.thread_message_id for binding in bindings] == [first.id, trigger.id]
     assert {binding.model_message_id for binding in bindings} == {run.messages[1].id}
     assert {binding.run_id for binding in bindings} == {run.id}
     assert {binding.kind for binding in bindings} == {"request_source"}
-    assert cursor is not None
-    assert cursor.position == trigger.id
     source = await threads.ensure(address())
     pending = await threads.pending_prompt_messages(
         source, "codex", trigger_message_id=later.id
     )
-    assert [row.id for row in pending] == [later.id]
+    assert [row.id for row in pending] == [first.id, trigger.id, later.id]
 
 
 async def test_missing_user_request_leaves_prompt_sources_pending() -> None:
     threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
     [trigger] = await threads.record_inbounds([event("m1", "alice", "wake now")])
     with pytest.raises(RuntimeError, match="persisted user ModelRequest"):
-        await threads.bind_prompt_sources(
-            address(), [trigger.id], run_id="empty", messages=[]
-        )
+        await threads.bind_prompt_sources([trigger.id], run_id="empty", messages=[])
     async with async_session() as session:
         assert await session.get(ThreadCursor, trigger.thread_id) is None
 

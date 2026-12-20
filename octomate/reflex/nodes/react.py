@@ -132,6 +132,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             if self.resume_batch_id is not None or self.tool_results is not None
             else decision.brief or str(state.user_prompt or "")
         )
+        source_ids = state.source_thread_message_ids if user_prompt is not None else []
 
         async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
             yield HabitatPreparationEvent(phase="preparing")
@@ -158,8 +159,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     ),
                     conversation_address=target_address,
                     invocation=invocation,
-                    source_thread_address=state.source_thread_address,
-                    source_thread_message_ids=state.source_thread_message_ids,
+                    source_thread_message_ids=source_ids,
                     run_name=state.run_name,
                     model=agent.models[model] if model is not None else None,
                     effort=effort,
@@ -170,7 +170,20 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 AsyncExitStack() as controls,
             ):
                 yield HabitatPreparationEvent(phase="ready")
+                opening = source_ids[-1] if source_ids else None
                 async for event in stream:
+                    # A silent turn can return its result without ever signalling ready.
+                    if opening is not None and isinstance(
+                        event, RunReadyEvent | AgentRunResultEvent
+                    ):
+                        source = state.source_thread_address or target_address
+                        await deps.thread_manager.advance_cursor(
+                            thread
+                            if source == target_address
+                            else await deps.thread_manager.ensure(source),
+                            position=opening,
+                        )
+                        opening = None
                     match event:
                         case RunReadyEvent():
                             await controls.enter_async_context(

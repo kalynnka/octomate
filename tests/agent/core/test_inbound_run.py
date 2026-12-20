@@ -40,7 +40,7 @@ from octomate.reflex.state import (
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileSegment, StoredFileData, TextSegment
-from octomate.schemas.thread import Kick, ThreadKey, ThreadMessage
+from octomate.schemas.thread import Kick, ThreadCursor, ThreadKey, ThreadMessage
 from octomate.schemas.triage import SummonDecision
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
@@ -211,6 +211,24 @@ def message(thread_id: UUID7, name: str, text: str) -> ThreadMessage:
         sender=Relation(sender),
         segments=[TextSegment(data={"text": text})],
     )
+
+
+async def test_ready_turn_leaves_only_later_input_pending(
+    host: Octomate, signal: DrivenAwakeSignal
+) -> None:
+    followup = signal.messages[0].model_copy(
+        update={"segments": [TextSegment(data={"text": "Later"})]}
+    )
+    opening, later = await host.threads.record_inbounds([*signal.messages, followup])
+    thread = await host.threads.ensure(ADDRESS)
+    await host.threads.advance_cursor(thread, target=later.id)
+    signal = DrivenAwakeSignal(
+        signal.messages, trigger_message=opening, agent_id="second"
+    )
+    async with running_turn(host, signal) as agent:
+        assert agent.turns[0].source_thread_message_ids == [opening.id]
+        pending = await host.threads.pending_prompt_messages(thread, agent.id)
+        assert [message.id for message in pending] == [later.id]
 
 
 async def test_ready_agent_without_steering_declines_nudges(
@@ -408,6 +426,10 @@ async def test_readiness_waits_for_the_executing_harness(
             yield
 
     monkeypatch.setattr(Interruption, "handling", delayed_handler)
+    [opening] = await host.threads.record_inbounds(signal.messages)
+    signal = DrivenAwakeSignal(
+        signal.messages, trigger_message=opening, agent_id="second"
+    )
     thread = ThreadKey.model_validate(ADDRESS)
     topic = ThreadTopic(thread)
     async with (
@@ -417,6 +439,8 @@ async def test_readiness_waits_for_the_executing_harness(
     ):
         await publish_signal(host, signal)
         await starting.wait()
+        async with async_session() as session:
+            assert await session.get(ThreadCursor, opening.thread_id) is None
         assert not any(
             isinstance(key, InvocationTopic) for key in host.nerves.signals.subscribers
         )
@@ -435,6 +459,13 @@ async def test_readiness_waits_for_the_executing_harness(
         0 if fails else 1
     )
     assert observed[-1] == ReflexAsleepEvent(outcome="failed" if fails else "cancelled")
+    async with async_session() as session:
+        cursor = await session.get(ThreadCursor, opening.thread_id)
+        if fails:
+            assert cursor is None
+        else:
+            assert cursor is not None
+            assert cursor.position == opening.id
     assert not host.active_reflexes
 
 
@@ -605,7 +636,11 @@ async def test_final_thread_after_handoff_and_teleport(
         ThreadKey.model_validate(final_address), with_messages=False
     )
     assert final_thread is not None
+    assert receiver.turns[-1].source_thread_message_ids == []
     async with async_session() as session:
+        cursor = await session.get(ThreadCursor, final_thread.id)
+        assert cursor is not None
+        assert cursor.position == receiver.turns[0].source_thread_message_ids[-1]
         kicks = await session.list(Kick)
     assert len(kicks) == 1
     assert kicks[0].thread_id == final_thread.id

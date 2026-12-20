@@ -515,7 +515,7 @@ async def test_a_run_addressed_by_conversation_id_lands_there() -> None:
     assert child.runs  # and it hangs off the child conversation
 
 
-async def test_run_agent_binds_request_sources_and_advances_cursor(
+async def test_run_agent_binds_request_sources_without_advancing_cursor(
     in_memory_engine: AsyncEngine,
 ) -> None:
     await a_thread(chat_id="test")
@@ -540,7 +540,6 @@ async def test_run_agent_binds_request_sources_and_advances_cursor(
             conversation=await conversations.ensure(
                 thread.id, agent_tentacle_id="inkling", with_runs=False
             ),
-            source_thread_address=address,
             source_thread_message_ids=[first.id, second.id, trigger.id],
         ),
         deps=ReactDeps(
@@ -587,8 +586,7 @@ async def test_run_agent_binds_request_sources_and_advances_cursor(
         next(iter(conversation.runs)).id
     }
     assert stored_first.model_messages[0].id == prompt_request.id
-    assert cursor is not None
-    assert cursor.position == trigger.id
+    assert cursor is None
 
 
 async def test_deferred_resume_loop_skips_source_binding(
@@ -628,7 +626,6 @@ async def test_deferred_resume_loop_skips_source_binding(
                 conversation=await conversations.ensure(
                     thread.id, agent_tentacle_id="inkling", with_runs=False
                 ),
-                source_thread_address=address,
                 source_thread_message_ids=[trigger.id],
             ),
             deps=ReactDeps(

@@ -71,7 +71,6 @@ class ReactState:
 
     conversation_address: ChannelAddress
     conversation: Conversation
-    source_thread_address: ChannelAddress | None = None
     source_thread_message_ids: list[UUID7] = field(default_factory=list)
 
 
@@ -206,8 +205,6 @@ class RunAgent[ReactOutputT, ReactDepsT](
                 manager=ctx.deps.conversation_manager,
                 thread_manager=ctx.deps.thread_manager,
                 conversation=conversation,
-                conversation_address=ctx.state.conversation_address,
-                source_thread_address=ctx.state.source_thread_address,
                 source_thread_message_ids=ctx.state.source_thread_message_ids,
                 run_name=ctx.deps.run_name,
                 parent_run_id=ctx.deps.parent_run_id,

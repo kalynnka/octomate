@@ -21,7 +21,7 @@ from pydantic_ai_harness.step_persistence import StepPersistence as BaseStepPers
 from octomate.managers.conversation import ConversationStore
 from octomate.managers.steps import message_adapter
 from octomate.managers.thread import ThreadManager
-from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.conversation import Conversation
 from octomate.schemas.messages import ModelRequest
 from octomate.types.permissions import AgentPermissionMode
 
@@ -30,8 +30,6 @@ from octomate.types.permissions import AgentPermissionMode
 class RunStore(ConversationStore):
     thread_manager: ThreadManager | None
     conversation: Conversation
-    conversation_address: ChannelAddress
-    source_thread_address: ChannelAddress | None
     source_thread_message_ids: list[UUID7]
     run_name: str
     cwd: Path | None
@@ -96,7 +94,6 @@ class RunStore(ConversationStore):
         if self.thread_manager is None:
             raise RuntimeError("prompt-source bindings require a ThreadManager")
         await self.thread_manager.bind_prompt_sources(
-            self.source_thread_address or self.conversation_address,
             self.source_thread_message_ids,
             run_id=run_id,
             messages=messages,

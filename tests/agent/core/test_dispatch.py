@@ -308,7 +308,9 @@ async def test_owned_thread_follow_up_skips_the_entry_agent() -> None:
 
     await kicked(octomate, DrivenAwakeSignal([_event(text="please debug")]))
     # A follow-up in the chat it took over routes straight to the owner, no entry run.
-    await kicked(octomate, DrivenAwakeSignal([_event(text="more detail")]))
+    await kicked(
+        octomate, DrivenAwakeSignal([_event(message_id="m2", text="more detail")])
+    )
 
     handoff_address = _key()
     handoff_thread = await octomate.threads.ensure(handoff_address)
@@ -348,7 +350,9 @@ async def test_owner_survives_cold_manager_reload() -> None:
     # Fresh managers over the same DB: ownership reloads from the persisted
     # handoff, so the follow-up routes to Claude without a new entry run.
     second, second_entry, second_claude = _build()
-    await kicked(second, DrivenAwakeSignal([_event(text="more detail")]))
+    await kicked(
+        second, DrivenAwakeSignal([_event(message_id="m2", text="more detail")])
+    )
 
     assert second_entry.turns == []
     assert [turn.run_name for turn in second_claude.turns] == ["react"]
@@ -427,8 +431,14 @@ async def test_a_second_kick_on_an_awake_thread_is_refused() -> None:
         await settled(live)
     assert len(entry.turns) == 1
 
-    # Asleep again, the thread takes the next kick, and holds nothing after it.
+    # Redelivery of the accepted message cannot start another turn.
     await kicked(octomate, signal)
+    assert len(entry.turns) == 1
+
+    await kicked(
+        octomate,
+        DrivenAwakeSignal([_event(message_id="m2", text="again", thread_id="t1")]),
+    )
     assert len(entry.turns) == 2
     assert octomate.active_reflexes == {}
 
@@ -780,7 +790,6 @@ async def test_task_main_uses_a_window_without_discarding_ledger_messages(
     assert ("recent context" in turn.prompt) == (context_messages == 1)
     assert "start task" in untagged(turn.prompt)
     assert turn.source_thread_message_ids == []
-    assert turn.source_thread_address is None
     assert turn.thread_id != stored[-1].thread_id
     main = await app.threads.get(stored[0].thread_id)
     assert main is not None
@@ -1128,9 +1137,6 @@ async def _kicked_twice(
     )
     [first] = await octomate.threads.record_inbounds([settled])
     await kicked(octomate, DrivenAwakeSignal([settled], trigger_message=first))
-    thread = await octomate.threads.get(first.thread_id, with_messages=False)
-    assert thread is not None
-    await octomate.threads.advance_cursor(thread, position=first.id)
 
     asking = _event(
         message_id="m2",
