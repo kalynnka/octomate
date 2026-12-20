@@ -3,6 +3,7 @@ transition."""
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from pydantic import UUID7
@@ -14,6 +15,7 @@ from octomate.reflex.nodes.react import React
 from octomate.reflex.nodes.resume_deferred import ResumeDeferred
 from octomate.reflex.nodes.route import Route
 from octomate.reflex.state import (
+    ActiveReflex,
     PendingHandoff,
     ReflexDeps,
     ReflexGraphResult,
@@ -36,6 +38,7 @@ from octomate.signals import (
     DrivenGatewaySignal,
     GatewaySignal,
     NativeGatewaySignal,
+    NudgeSignal,
     SummonSignal,
 )
 from octomate.telemetry import reflex_logfire
@@ -49,10 +52,57 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
 
     signal: AwakeSignal
 
-    async def admit(self, deps: ReflexDeps, *, owner_id: UUID7 | None) -> Thread | None:
-        """Resolve the signal's execution thread and apply its admission policy."""
+    async def admit(
+        self,
+        deps: ReflexDeps,
+        state: ReflexState,
+        *,
+        active: ActiveReflex | None = None,
+    ) -> Thread | None:
+        """Resolve the execution thread. On a busy surface only pending input
+        left after sleep can start a fresh reflex.
+        """
         thread: Thread | UUID7 | ThreadKey
         signal = self.signal
+        owner_id = state.user_profile.user_id
+        if active is not None:
+            if (
+                not isinstance(signal, DrivenAwakeSignal)
+                or owner_id is None
+                or deps.resolve_target(signal.address).starts_task
+            ):
+                logging.getLogger(__name__).info(
+                    "Thread %s is already awake; leaving input in its ledger",
+                    deps.origin,
+                )
+                return None
+
+            trigger = signal.trigger_message
+            if trigger is None:
+                raise ValueError("A nudge requires a persisted trigger message")
+            threads = deps.thread_manager
+            thread = await threads.enter(signal.address, owner_id=owner_id)
+            if thread.id != trigger.thread_id:
+                raise ValueError("The nudge must belong to the running thread")
+            await threads.advance_cursor(thread, target=trigger.id)
+            await active.ready_or_asleep.wait()
+            if active.interrupt_requested or state.interruption.requested:
+                return None
+            if active.invocation_topic is not None:
+                agent = deps.agent(active.agent_id)
+                agent.nerves.signals.dispatch(active.invocation_topic, NudgeSignal())
+                return None
+
+            # React may have picked up the target in its final read.
+            if (
+                active.outcome != "completed"
+                or not await threads.pending_prompt_messages(
+                    thread, active.agent_id, trigger_message_id=trigger.id
+                )
+            ):
+                return None
+            return thread
+
         match signal:
             case DrivenAwakeSignal():
                 if not signal:

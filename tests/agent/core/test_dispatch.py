@@ -410,7 +410,9 @@ async def test_chained_summon_updates_thread_owner() -> None:
     assert [turn.prompt for turn in second.turns] == ["Second agent brief."]
 
 
-async def test_a_second_kick_on_an_awake_thread_is_refused() -> None:
+async def test_a_second_kick_on_an_awake_thread_is_refused(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """One reflex per thread at a time, so whatever the thread hears between a
     reflex waking and falling asleep is that reflex's. A second kick is refused
     by the receiver without starting another reflex."""
@@ -420,7 +422,9 @@ async def test_a_second_kick_on_an_awake_thread_is_refused() -> None:
     _register_agents(octomate, entry)
     octomate.connect(channel)
     thread = ThreadKey.model_validate(_key(thread_id="t1"))
-    signal = DrivenAwakeSignal([_event(text="hello", thread_id="t1")])
+    event = _event(text="hello", thread_id="t1")
+    [trigger] = await octomate.threads.record_inbounds([event])
+    signal = DrivenAwakeSignal([event], trigger_message=trigger)
 
     async with (
         listening(octomate),
@@ -429,6 +433,7 @@ async def test_a_second_kick_on_an_awake_thread_is_refused() -> None:
         assert await publish_signal(octomate, signal) is None
         await publish_signal(octomate, signal)
         await settled(live)
+    assert "reflex failed" not in caplog.text
     assert len(entry.turns) == 1
 
     # Redelivery of the accepted message cannot start another turn.

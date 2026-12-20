@@ -16,10 +16,16 @@ from pydantic_graph import BaseNode, End, GraphRunContext
 
 from octomate.events import HabitatPreparationEvent, RunEndedEvent, RunReadyEvent
 from octomate.fibers import MemoryFiber
-from octomate.managers.habitat import Invocation
+from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.nerve import InvocationTopic
-from octomate.reflex.state import ReflexDeps, ReflexGraphResult, ReflexState
+from octomate.reflex.state import (
+    ReflexDeps,
+    ReflexGraphResult,
+    ReflexResult,
+    ReflexState,
+)
 from octomate.schemas.segments import FileSegment, StoredFileData
+from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import SummonDecision
 from octomate.signals import NudgeSignal, Signal
 from octomate.telemetry import reflex_logfire
@@ -79,6 +85,29 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         if not isinstance(decision, SummonDecision):
             raise ValueError("React requires a summon decision")
         target, target_address, _ = state.resolved_targets()
+        thread = state.thread
+        if thread is None:
+            raise ValueError("agent run requires a thread to own its conversation")
+        origin = (
+            ThreadKey.model_validate(deps.origin) if deps.origin is not None else None
+        )
+        user_prompt = (
+            None
+            if self.resume_batch_id is not None or self.tool_results is not None
+            else decision.brief or str(state.user_prompt or "")
+        )
+        source_ids = state.source_thread_message_ids if user_prompt is not None else []
+        source_thread = thread
+        if source_ids:
+            source = state.source_thread_address
+            if source is None:
+                raise ValueError("Opening message IDs require a source thread address")
+            if source != target_address:
+                source_thread = await deps.admit(
+                    ThreadKey.model_validate(source),
+                    owner_id=state.user_profile.user_id,
+                )
+
         # Against the channel the run will happen on, not the one it came from. A
         # spell that moves the turn to another channel leaves those two different,
         # and which agents serve a channel is that channel's own config — resolving
@@ -94,9 +123,6 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state.selection = decision.key
         state.conversation_id = None
         agent = deps.agent(resolved.agent)
-        thread = state.thread
-        if thread is None:
-            raise ValueError("agent run requires a thread to own its conversation")
         if state.handoff is not None:
             await state.handoff.land(deps, thread, decision)
             state.handoff = None
@@ -127,12 +153,6 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             if batch.conversation_id != conversation.id:
                 raise ValueError("Deferred batch belongs to another conversation")
             deferred_results = batch.build_results()
-        user_prompt = (
-            None
-            if self.resume_batch_id is not None or self.tool_results is not None
-            else decision.brief or str(state.user_prompt or "")
-        )
-        source_ids = state.source_thread_message_ids if user_prompt is not None else []
 
         async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
             yield HabitatPreparationEvent(phase="preparing")
@@ -176,16 +196,12 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     if opening is not None and isinstance(
                         event, RunReadyEvent | AgentRunResultEvent
                     ):
-                        source = state.source_thread_address or target_address
                         await deps.thread_manager.advance_cursor(
-                            thread
-                            if source == target_address
-                            else await deps.thread_manager.ensure(source),
-                            position=opening,
+                            source_thread, position=opening
                         )
                         opening = None
                     match event:
-                        case RunReadyEvent():
+                        case RunReadyEvent() if origin == thread.key:
                             await controls.enter_async_context(
                                 self.steering(ctx, agent, invocation)
                             )
@@ -216,7 +232,34 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     await deps.action_manager.mark_batch(
                         self.resume_batch_id, "completed", completed=True
                     )
-                return await deps.finish(state, session, suspender, result)
+                next_node = await deps.finish(state, session, suspender, result)
+
+        if not (
+            isinstance(next_node, End)
+            and isinstance(next_node.data, ReflexResult)
+            and next_node.data.result is not None
+        ):
+            return next_node
+
+        messages = await deps.thread_manager.pending_prompt_messages(thread, agent.id)
+        if not messages:
+            return next_node
+        state.interruption.check()
+        if (
+            origin is not None
+            and agent.octomate.active_reflexes[origin].interrupt_requested
+        ):
+            raise RunInterrupted
+        state.source_target = target
+        state.trigger_message = messages[-1]
+        state.user_messages = messages
+        state.source_thread_address = target_address
+        state.source_thread_message_ids = [message.id for message in messages]
+        state.chat_recap = ""
+        state.continuation_prompt = None
+        state.decision = decision.model_copy(update={"brief": ""})
+        state.run_name = "react"
+        return React()
 
     @asynccontextmanager
     async def steering(
@@ -226,12 +269,17 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         invocation: Invocation,
     ) -> AsyncGenerator[None]:
         topic = InvocationTopic(invocation.id)
+        active = agent.octomate.active_reflexes[ctx.state.execution_thread.key]
         async with MemoryFiber[Signal]() as signals:
             reader = asyncio.create_task(self.steer(ctx, agent, invocation, signals))
             try:
                 with agent.nerves.signals.accept(topic, signals):
+                    active.invocation_topic = topic
+                    active.ready_or_asleep.set()
                     yield
             finally:
+                active.invocation_topic = None
+                active.ready_or_asleep.clear()
                 reader.cancel()
                 with suppress(asyncio.CancelledError):
                     await reader

@@ -154,7 +154,7 @@ async def _run(
         host.nerves.events.publish(origin) as impulses,
     ):
         if isinstance(entry, Awake):
-            state.thread = await entry.admit(deps, owner_id=state.user_profile.user_id)
+            state.thread = await entry.admit(deps, state)
         return await build_reflex_graph(type(entry)).run(
             inputs=entry, state=state, deps=replace(deps, impulses=impulses)
         )
@@ -986,6 +986,30 @@ async def test_an_agent_with_gateway_off_mounts_none_on_any_channel() -> None:
     )
 
     assert agent.turns[0].session is None
+
+
+@pytest.mark.parametrize(
+    ("source", "error"),
+    [(None, "source thread address"), (_key("missing"), "thread is unavailable")],
+)
+async def test_react_requires_the_source_thread_for_opening_messages(
+    source: ChannelAddress | None, error: str
+) -> None:
+    address = _key()
+    agent = FakeAgent(id="other")
+    state = _state(address)
+    state.target = state.source_target
+    state.decision = _summon()
+    state.source_thread_address = source
+    state.source_thread_message_ids = [uuid7()]
+    deps = _deps(
+        conversations=FakeConversationManager(),
+        channels={"im": _channel()},
+        agent=agent,
+    )
+    with pytest.raises(ValueError, match=error):
+        await _run(React(), state=state, deps=deps)
+    assert not agent.turns
 
 
 async def test_react_passes_the_decision_effort_to_the_run() -> None:

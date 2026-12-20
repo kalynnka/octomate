@@ -35,7 +35,7 @@ from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.habitat import Interruption, RunInterrupted
 from octomate.managers.thread import ThreadManager
 from octomate.managers.workspaces import WorkspaceManager
-from octomate.nerve import AgentTopic, Impulse
+from octomate.nerve import AgentTopic, Impulse, InvocationTopic
 from octomate.reflex.suspender import ReflexSuspender
 from octomate.schemas.commands import CommandError, CommandOutcome
 from octomate.schemas.conversation import ChannelAddress
@@ -63,6 +63,7 @@ from octomate.tentacles.channel import (
 )
 from octomate.tentacles.feelers.output import split_reply
 from octomate.tentacles.stream import ReactStreamEvent
+from octomate.types.threads import KickOutcome
 
 if TYPE_CHECKING:
     from octomate.reflex.nodes.scheme import Scheme
@@ -77,6 +78,9 @@ class ActiveReflex:
     started_at: AwareDatetime  # Admission time on the original thread surface.
     agent_id: str  # Executor receiving signals, including a queued continuation.
     interrupt_requested: bool = False  # Accepted stop intent prevents later handoff.
+    invocation_topic: InvocationTopic | None = None  # Set while React accepts nudges.
+    outcome: KickOutcome | None = None  # Set when this reflex goes to sleep.
+    ready_or_asleep: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @dataclass(frozen=True)
@@ -367,10 +371,8 @@ class ReflexDeps:
         from octomate.reflex.graph import Awake, driven_reflex_graph
 
         entry = Awake(signal)
-        state = ReflexState(
-            user_profile=signal.user_profile,
-            thread=await entry.admit(self, owner_id=signal.owner_id),
-        )
+        state = ReflexState(user_profile=signal.user_profile)
+        state.thread = await entry.admit(self, state)
         await driven_reflex_graph.run(inputs=entry, state=state, deps=self)
 
     def needs_handoff(self, decision: SummonDecision | None) -> bool:
