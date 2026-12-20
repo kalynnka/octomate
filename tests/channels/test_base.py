@@ -6,8 +6,9 @@ import asyncio
 from collections.abc import AsyncIterator
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
+import httpx2
 import opendal
 import pytest
 from fastapi import UploadFile
@@ -26,7 +27,6 @@ from pydantic_ai.messages import (
 from pydantic_ai.result import FinalResult
 from pydantic_ai.tools import DeferredToolRequests
 from sqlalchemy.ext.asyncio import AsyncEngine
-from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
 from octomate.events import (
@@ -89,6 +89,14 @@ from tests.support.users import a_user
 @pytest.fixture
 def channel() -> FakeChannelTentacle:
     return FakeChannelTentacle(id="chan1")
+
+
+def download_response(*chunks: bytes) -> httpx2.Response:
+    async def body() -> AsyncIterator[bytes]:
+        for chunk in chunks:
+            yield chunk
+
+    return httpx2.Response(200, content=body())
 
 
 def _key(
@@ -577,7 +585,6 @@ async def test_group_trigger_leaves_earlier_messages_for_the_recap(
 async def test_submerge_stores_images_and_dispatches_durable_references(
     channel: FakeChannelTentacle,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     kind: str,
     in_memory_engine: AsyncEngine,
 ) -> None:
@@ -586,23 +593,17 @@ async def test_submerge_stores_images_and_dispatches_durable_references(
     source = BytesIO()
     Image.new("RGB", (720, 360), "red").save(source, "PNG")
     original = source.getvalue()
-    upload = UploadFile(
-        source,
-        filename="pic.png",
-        headers=Headers({"content-type": "image/png"}),
-    )
-    monkeypatch.setattr(channel.ink, "download_file", AsyncMock(return_value=upload))
+    address = f"remote-{kind}-address"
+    response = download_response(original)
+    response.headers["content-type"] = "image/png"
+    channel.recording_ink.downloads[address] = response
     await channel.ingest(
         {
             "message_id": "m7",
             "user_id": "alice",
             "chat_id": "alice",
             "chat_type": "dm",
-            "segments": [
-                FileSegment(data=FileData(file="remote-image-address"))
-                if kind == "image"
-                else FileSegment(data=FileData(file="remote-file-address"))
-            ],
+            "segments": [FileSegment(data=FileData(file=address, name="pic.png"))],
         }
     )
 
@@ -629,7 +630,7 @@ async def test_submerge_stores_images_and_dispatches_durable_references(
     )
     assert reloaded is not None
     assert reloaded.segments == [segment]
-    assert upload.file.closed
+    assert response.is_closed
     with pytest.raises(FileNotFoundError):
         await octomate.files.read(stored.id)
     await channel.ingest(
@@ -1067,25 +1068,27 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
     files = channel.files
     files.attachments.max_files_per_message = 2
     files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
-    uploads = {
-        name: UploadFile(BytesIO(name.encode()), filename=name)
-        for name in ("first.txt", "second.txt")
-    }
+    downloads = channel.recording_ink.downloads
+    uploads: list[UploadFile] = []
     started: set[str] = set()
     downloads_ready = asyncio.Event()
     second_stored = asyncio.Event()
     write = files.write
 
-    async def download(resource: FileData, message_id: str) -> UploadFile:
-        started.add(resource.file)
+    async def chunks(name: str) -> AsyncIterator[bytes]:
+        started.add(name)
         if len(started) == 2:
             downloads_ready.set()
         await downloads_ready.wait()
-        return uploads[resource.file]
+        yield name.encode()
+
+    for name in ("first.txt", "second.txt"):
+        downloads[name] = httpx2.Response(200, content=chunks(name))
 
     async def store(
         upload: UploadFile, *, owner_id: UUID7 | None = None
     ) -> FileVariant:
+        uploads.append(upload)
         if upload.filename == "first.txt":
             await second_stored.wait()
         stored = await write(upload, owner_id=owner_id)
@@ -1094,10 +1097,9 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
         return stored
 
     preview = Mock()
-    monkeypatch.setattr(channel.ink, "download_file", download)
     monkeypatch.setattr(channel.ink, "thumbnail_resource", preview)
     monkeypatch.setattr(files, "write", store)
-    segments = [FileSegment(data=FileData(file=name)) for name in uploads]
+    segments = [FileSegment(data=FileData(file=name)) for name in downloads]
     event = MessageEvent(
         message_id="concurrent",
         user_id="alice",
@@ -1108,10 +1110,12 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
         await channel.submerge(event)
     preview.assert_not_called()
     assert event.segments == segments
-    for segment, name in zip(segments, uploads, strict=True):
+    for segment, name in zip(segments, downloads, strict=True):
         assert isinstance(segment.data, StoredFileData)
         assert await files.read(segment.data.file_id, owner_id=user.id) == name.encode()
-    assert all(upload.file.closed for upload in uploads.values())
+    assert all(response.is_closed for response in downloads.values())
+    assert len(uploads) == 2
+    assert all(upload.file.closed for upload in uploads)
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -1153,7 +1157,8 @@ async def test_channel_skips_only_oversized_files_and_dispatches_the_message(
     user = await a_user("alice", profiles={channel.id: "alice"})
     channel.files.attachments.max_file_size = ByteSize(3)
     channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
-    oversized = UploadFile(BytesIO(b"1234"), size=1, filename="clip.mp4")
+    oversized = download_response(b"123", b"4")
+    oversized.headers.update({"content-length": "1", "content-type": "video/mp4"})
     channel.recording_ink.downloads["remote"] = oversized
     preview = Mock()
     monkeypatch.setattr(channel.ink, "thumbnail_resource", preview)
@@ -1168,13 +1173,11 @@ async def test_channel_skips_only_oversized_files_and_dispatches_the_message(
         ],
     }
     if with_text:
-        channel.recording_ink.downloads["small"] = UploadFile(
-            BytesIO(b"abc"), filename="small.txt"
-        )
+        channel.recording_ink.downloads["small"] = download_response(b"abc")
         raw["segments"].extend(
             [
                 TextSegment(data={"text": "read this"}),
-                FileSegment(data=FileData(file="small", size=3)),
+                FileSegment(data=FileData(file="small", name="small.txt", size=3)),
             ]
         )
 
@@ -1201,7 +1204,7 @@ async def test_channel_skips_only_oversized_files_and_dispatches_the_message(
         assert isinstance(file.data, StoredFileData)
         assert await channel.files.read(file.data.file_id, owner_id=user.id) == b"abc"
     preview.assert_not_called()
-    assert oversized.file.closed
+    assert oversized.is_closed
 
 
 async def test_oversized_channel_preview_keeps_the_original(
@@ -1213,9 +1216,9 @@ async def test_oversized_channel_preview_keeps_the_original(
     user = await a_user("alice", profiles={channel.id: "alice"})
     channel.files.attachments.max_file_size = ByteSize(3)
     channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
-    upload = UploadFile(BytesIO(b"123"), filename="clip.mp4")
-    channel.recording_ink.downloads["remote"] = upload
-    thumbnail = UploadFile(BytesIO(b"1234"), size=1)
+    original = download_response(b"123")
+    channel.recording_ink.downloads["remote"] = original
+    thumbnail = download_response(b"123", b"4")
     channel.recording_ink.downloads["thumbnail"] = thumbnail
     preview = Mock(return_value=FileData(file="thumbnail", size=1))
     store = AsyncMock(wraps=channel.files.store_attachment)
@@ -1223,41 +1226,48 @@ async def test_oversized_channel_preview_keeps_the_original(
     monkeypatch.setattr(channel.files, "store_attachment", store)
     event = MessageEvent(
         sender=UserProfile(channel_user_id="alice"),
-        segments=[FileSegment(data=FileData(file="remote"))],
+        segments=[FileSegment(data=FileData(file="remote", name="clip.mp4"))],
     )
 
     await channel.submerge(event)
 
     preview.assert_called_once()
-    assert thumbnail.file.closed
-    store.assert_awaited_once_with(upload, owner_id=user.id, preview=None)
+    assert thumbnail.is_closed
+    store.assert_awaited_once_with(ANY, owner_id=user.id, preview=None)
     [file] = event.segments
     assert isinstance(file, FileSegment)
     assert isinstance(file.data, StoredFileData)
     assert await channel.files.read(file.data.file_id, owner_id=user.id) == b"123"
-    assert upload.file.closed
+    assert original.is_closed
 
 
-async def test_attachment_failure_cancels_other_writes_and_closes_uploads(
+async def test_attachment_failure_closes_pending_downloads_and_writes(
     channel: FakeChannelTentacle,
     monkeypatch: pytest.MonkeyPatch,
     in_memory_engine: AsyncEngine,
 ) -> None:
     await a_user("alice", profiles={channel.id: "alice"})
-    uploads = {
-        name: UploadFile(BytesIO(b"content"), filename=name)
-        for name in ("pending.txt", "failed.txt")
-    }
+    reading = asyncio.Event()
+
+    async def slow_download() -> AsyncIterator[bytes]:
+        yield b"partial"
+        reading.set()
+        await asyncio.Event().wait()
+
+    downloads = channel.recording_ink.downloads
+    downloads["reading.txt"] = httpx2.Response(200, content=slow_download())
+    for name in ("pending.txt", "failed.txt"):
+        downloads[name] = download_response(b"content")
+    uploads: list[UploadFile] = []
     pending = asyncio.Event()
     cancelled = asyncio.Event()
-
-    async def download(resource: FileData, message_id: str) -> UploadFile:
-        return uploads[resource.file]
 
     async def store(
         upload: UploadFile, *, owner_id: UUID7 | None = None
     ) -> FileVariant:
+        uploads.append(upload)
         if upload.filename == "failed.txt":
+            await reading.wait()
             await pending.wait()
             raise RuntimeError("storage failed")
         pending.set()
@@ -1267,11 +1277,10 @@ async def test_attachment_failure_cancels_other_writes_and_closes_uploads(
             cancelled.set()
         raise AssertionError("The pending write should have been cancelled")
 
-    monkeypatch.setattr(channel.ink, "download_file", download)
     monkeypatch.setattr(channel.files, "write", store)
     event = MessageEvent(
         sender=UserProfile(channel_user_id="alice"),
-        segments=[FileSegment(data=FileData(file=name)) for name in uploads],
+        segments=[FileSegment(data=FileData(file=name)) for name in downloads],
     )
     async with asyncio.timeout(2):
         with pytest.raises(ExceptionGroup) as caught:
@@ -1279,7 +1288,9 @@ async def test_attachment_failure_cancels_other_writes_and_closes_uploads(
     assert len(caught.value.exceptions) == 1
     assert str(caught.value.exceptions[0]) == "storage failed"
     assert cancelled.is_set()
-    assert all(upload.file.closed for upload in uploads.values())
+    assert all(response.is_closed for response in downloads.values())
+    assert len(uploads) == 2
+    assert all(upload.file.closed for upload in uploads)
 
 
 async def test_failed_attachment_download_does_not_dispatch_an_incomplete_prompt(

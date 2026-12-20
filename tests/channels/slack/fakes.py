@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Unpack, cast
 
-from fastapi import UploadFile
 from pydantic import SecretStr
 from slack_sdk.models.messages.chunk import Chunk
 from slack_sdk.web.async_chat_stream import AsyncChatStream
@@ -17,7 +16,6 @@ from slack_sdk.web.async_chat_stream import AsyncChatStream
 from octomate.config import SlackChannelConfig, SlackStreamConfig
 from octomate.managers.deferred import DeferredActionManager
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import FileData
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.channel import ChannelInk
 from octomate.tentacles.feelers.base import Feelers
@@ -91,9 +89,6 @@ class FakeSlackInk(ChannelInk[SlackOutboundMessage]):
     ) -> str | None:
         self.uploads.append((channel, data, filename, thread_ts))
         return f"file-{len(self.uploads)}"
-
-    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
-        raise NotImplementedError
 
     async def start_stream(
         self,

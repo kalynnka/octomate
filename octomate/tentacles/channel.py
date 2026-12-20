@@ -22,7 +22,6 @@ from typing import (
 )
 
 import httpx2
-from fastapi import UploadFile
 from opentelemetry import trace
 from pydantic_ai.tools import DeferredToolRequests
 
@@ -158,8 +157,8 @@ class ChannelInk[MessageT](ABC):
 
     async def download_file(
         self, file: FileData, message_id: str
-    ) -> UploadFile | AbstractAsyncContextManager[httpx2.Response]:
-        """Return a streaming response or a file already buffered by the platform."""
+    ) -> AbstractAsyncContextManager[httpx2.Response]:
+        """Open a streaming response so the reader can enforce the per-file limit."""
         raise NotImplementedError("This channel does not support file downloads")
 
     def thumbnail_resource(self, file: FileData) -> FileData | None:

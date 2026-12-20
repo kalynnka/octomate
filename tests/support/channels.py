@@ -12,11 +12,11 @@ the direct-drive tests.
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, NotRequired
 
-from fastapi import UploadFile
+import httpx2
 from pydantic import UUID7
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -194,7 +194,7 @@ class RecordingInk(ChannelInk[NativeMessage]):
     sent: list[tuple[str, str, list[NativeMessage], str | None, bool, str]] = field(
         default_factory=list
     )
-    downloads: dict[str, UploadFile] = field(default_factory=dict)
+    downloads: dict[str, httpx2.Response] = field(default_factory=dict)
     opened_dms: list[str] = field(default_factory=list)
     # What each open was asked to say first, in step with `opened_dms` — None from a
     # caller that only wants somewhere to deliver a message.
@@ -243,8 +243,12 @@ class RecordingInk(ChannelInk[NativeMessage]):
     async def upload_media(self, data: bytes) -> str | None:
         return None
 
-    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
-        return self.downloads[file.file]
+    async def download_file(
+        self, file: FileData, message_id: str
+    ) -> AbstractAsyncContextManager[httpx2.Response]:
+        response = self.downloads[file.file]
+        response.request = httpx2.Request("GET", f"https://files.test/{file.file}")
+        return aclosing(response)
 
     async def send_message(
         self,
