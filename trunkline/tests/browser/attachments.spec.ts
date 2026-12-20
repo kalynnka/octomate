@@ -657,6 +657,7 @@ test('HTML attachments reuse the sandbox in a workbench tab and a standalone tab
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await inner.getByRole('button', { name: 'Add one' }).click()
   await expect(inner.locator('#count')).toHaveText('1')
+  expect(state.errors).toEqual([])
   const sandbox = await inner.locator('body').evaluate(async () => {
     let parentBlocked = false, storageBlocked = false, networkBlocked = false
     try { void window.parent.document } catch { parentBlocked = true }
@@ -668,6 +669,12 @@ test('HTML attachments reuse the sandbox in a workbench tab and a standalone tab
     return { parentBlocked, storageBlocked, networkBlocked, directive: await violation }
   })
   expect(sandbox).toEqual({ parentBlocked: true, storageBlocked: true, networkBlocked: true, directive: 'connect-src' })
+  const blockedFetchErrors = [
+    `Connecting to 'https://outside.invalid/private' violates the following Content Security Policy directive: "connect-src 'none'". The action has been blocked.`,
+    `Fetch API cannot load https://outside.invalid/private. Refused to connect because it violates the document's Content Security Policy.`,
+    'Refused to connect to https://outside.invalid/private because it does not appear in the connect-src directive of the Content Security Policy.',
+  ]
+  for (const error of state.errors.splice(0)) expect(blockedFetchErrors).toContain(error)
   await panel.getByRole('button', { name: 'Source' }).click()
   await expect(panel.locator('pre code')).toHaveText(interactiveHtml)
   await expect(panel.locator('pre .hljs-attr').first()).toBeVisible()
@@ -724,7 +731,7 @@ test('HTML attachments reuse the sandbox in a workbench tab and a standalone tab
   await page.getByRole('button', { name: 'Preview report.html' }).click()
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await expect(panel.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/files\/.*\/content$/)
-  expect(state.errors.filter(error => !error.includes('https://outside.invalid/private') || !/connect-src|Content Security Policy/.test(error))).toEqual([])
+  expect(state.errors).toEqual([])
 })
 
 for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {
