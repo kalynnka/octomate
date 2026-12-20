@@ -10,9 +10,10 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from asyncio import TaskGroup
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
-from io import SEEK_END
+from io import SEEK_END, BytesIO
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -21,10 +22,12 @@ from typing import (
     Self,
 )
 
+import httpx2
 from anyio import to_thread
 from fastapi import UploadFile
 from opentelemetry import trace
 from pydantic_ai.tools import DeferredToolRequests
+from starlette.datastructures import Headers
 
 from octomate.config.channels import (
     ChannelConfig,
@@ -156,8 +159,10 @@ class ChannelInk[MessageT](ABC):
     async def upload_media(self, data: bytes) -> str | None:
         """Upload media bytes and return a platform address or URL."""
 
-    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
-        """Download a platform resource with its filename and MIME type."""
+    async def download_file(
+        self, file: FileData, message_id: str
+    ) -> UploadFile | AbstractAsyncContextManager[httpx2.Response]:
+        """Return a streaming response or a file already buffered by the platform."""
         raise NotImplementedError("This channel does not support file downloads")
 
     async def download_thumbnail(self, file: FileData) -> bytes | None:
@@ -654,6 +659,43 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         self.user_profiles[user_id] = profile
         return profile
 
+    @asynccontextmanager
+    async def open_attachment(
+        self, resource: FileData, message_id: str
+    ) -> AsyncGenerator[UploadFile | None]:
+        """Yield a measured upload, or None if the attachment exceeds the limit."""
+        limit = self.files.attachments.max_file_size
+        if resource.size > limit:
+            yield None
+            return
+        download = await self.ink.download_file(resource, message_id)
+        if isinstance(download, UploadFile):
+            try:
+                size = await to_thread.run_sync(download.file.seek, 0, SEEK_END)
+                yield download if size <= limit else None
+            finally:
+                await download.close()
+            return
+
+        data = BytesIO()
+        async with download as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes():
+                if data.tell() + len(chunk) > limit:
+                    yield None
+                    return
+                data.write(chunk)
+        with data:
+            data.seek(0)
+            media_type = resource.media_type or response.headers.get(
+                "content-type", "application/octet-stream"
+            )
+            yield UploadFile(
+                data,
+                filename=resource.name,
+                headers=Headers({"content-type": media_type}),
+            )
+
     async def submerge(self, event: MessageEvent) -> None:
         if self.files.too_many_attachments(event.segments):
             replace_attachments_with_limit_notice(event.segments)
@@ -670,12 +712,8 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         event.sender = sender
 
         async def store_segment(segment: FileSegment, resource: FileData) -> None:
-            if resource.size > limit:
-                return
-            upload = await self.ink.download_file(resource, str(event.message_id))
-            try:
-                size = await to_thread.run_sync(upload.file.seek, 0, SEEK_END)
-                if size > limit:
+            async with self.open_attachment(resource, str(event.message_id)) as upload:
+                if upload is None:
                     return
                 preview = None
                 if thumbnail_media_type(upload):
@@ -685,8 +723,6 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                 stored = await self.files.store_attachment(
                     upload, owner_id=sender.user_id, preview=preview
                 )
-            finally:
-                await upload.close()
             segment.data = StoredFileData(file_id=stored.id)
 
         async with TaskGroup() as tasks:

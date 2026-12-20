@@ -5,15 +5,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, closing, suppress
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    closing,
+    suppress,
+)
 from dataclasses import replace
 from io import BytesIO
 from typing import TypedDict
 
 import discord
 import httpx2
-from fastapi import UploadFile
-from starlette.datastructures import Headers
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.files import OutboundAttachment
@@ -83,19 +86,10 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
     async def upload_media(self, data: bytes) -> str | None:
         return None
 
-    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
-        response = await self.http.get(file.file)
-        response.raise_for_status()
-        return UploadFile(
-            BytesIO(response.content),
-            filename=file.name,
-            headers=Headers(
-                {
-                    "content-type": file.media_type
-                    or response.headers.get("content-type", "application/octet-stream")
-                }
-            ),
-        )
+    async def download_file(
+        self, file: FileData, message_id: str
+    ) -> AbstractAsyncContextManager[httpx2.Response]:
+        return self.http.stream("GET", file.file)
 
     async def resolve_channel(
         self, channel_id: str
