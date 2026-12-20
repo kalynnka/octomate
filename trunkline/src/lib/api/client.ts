@@ -92,6 +92,9 @@ export const attachmentTextQuery = (url: string | undefined) => queryOptions({
   queryKey: ['attachment-text', url],
   retry: false,
   queryFn: url === undefined ? skipToken : async ({ signal }) => {
+    // Let synchronous unmounts cancel the preview before starting a download.
+    await Promise.resolve()
+    signal.throwIfAborted()
     const response = await apiFetch(url, { signal, cache: 'no-store' })
     if (!response.ok) return refuse(response)
     return response.text()

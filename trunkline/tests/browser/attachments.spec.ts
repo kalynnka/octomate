@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { pdfFixture } from './pdfFixture'
 import { test, expect, type Page, type Route } from '@playwright/test'
 import type { ApiFile, ApiThread, ApiThreadMessage, DirectiveBody } from '../../src/lib/api/events'
@@ -61,13 +62,14 @@ async function scenario(page: Page, options: {
     }
     if (request.method() === 'POST' && path.endsWith('/messages')) {
       const body = request.postDataJSON() as DirectiveBody
-      sent.push(body)
       messages.push({ kind: 'message', id: 'saved-attachment', thread_id: thread.id,
         platform_message_id: body.message_id ?? null, reply_id: '', happened_at: timestamp,
         direction: 'inbound', actor_kind: 'human', agent_tentacle_id: null, sender: null,
         segments: [{ type: 'text', data: { text: body.text } }, ...(body.attachment_ids ?? []).map(id => ({ type: 'file', data: { file_id: id } }))],
         created_at: timestamp, message_text: body.text })
-      return route.fulfill({ response: await route.fetch() })
+      await route.fulfill({ response: await route.fetch() })
+      sent.push(body)
+      return
     }
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: options.viewerPath ?? '/artifacts', sandbox_origin: options.sandboxOrigin === undefined ? 'http://127.0.0.1:8765' : options.sandboxOrigin } })
@@ -374,6 +376,7 @@ test('an image without a thumbnail downloads only when opened', async ({ page })
 })
 
 test('offscreen attachments wait for scrolling and never substitute an original for a broken thumbnail', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 540 })
   const state = await scenario(page)
   const segments = Array.from({ length: 40 }, (_, index) => {
     const id = `image-${index}`
@@ -406,25 +409,9 @@ test('offscreen attachments wait for scrolling and never substitute an original 
 
 test('stored cards load only the uploaded WebP until the original is opened', async ({ page }) => {
   const state = await scenario(page)
-  const clip = await page.evaluate(async () => {
-    const canvas = document.createElement('canvas')
-    canvas.width = 160
-    canvas.height = 90
-    const stream = canvas.captureStream()
-    const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' })
-    const recorded = new Promise<Blob>(resolve => { recorder.ondataavailable = event => resolve(event.data) })
-    recorder.start()
-    const context = canvas.getContext('2d')!
-    context.fillStyle = '#477784'
-    context.fillRect(0, 0, 160, 90)
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    recorder.stop()
-    stream.getTracks().forEach(track => track.stop())
-    return Array.from(new Uint8Array(await (await recorded).arrayBuffer()))
-  })
   await page.getByLabel('Upload attachments').setInputFiles([
     { name: 'landscape.svg', mimeType: 'image/svg+xml', buffer: picture },
-    { name: 'clip.webm', mimeType: 'video/webm', buffer: Buffer.from(clip) },
+    { name: 'clip.webm', mimeType: 'video/webm', buffer: readFileSync(new URL('./clip.webm', import.meta.url)) },
     { name: 'brief.pdf', mimeType: 'application/pdf', buffer: pdfFixture() },
   ])
   await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
@@ -737,7 +724,7 @@ test('HTML attachments reuse the sandbox in a workbench tab and a standalone tab
   await page.getByRole('button', { name: 'Preview report.html' }).click()
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await expect(panel.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/files\/.*\/content$/)
-  expect(state.errors.filter(error => !error.includes('connect-src') || !error.includes('outside.invalid'))).toEqual([])
+  expect(state.errors.filter(error => !error.includes('https://outside.invalid/private') || !/connect-src|Content Security Policy/.test(error))).toEqual([])
 })
 
 for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {
