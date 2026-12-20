@@ -7,6 +7,7 @@ import mimetypes
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from email.message import Message
 from io import SEEK_END, BytesIO
 from typing import TYPE_CHECKING
 
@@ -57,13 +58,21 @@ class AttachmentReader[MessageT]:
                 data.write(chunk)
         with data:
             data.seek(0)
+            filename = None
+            if disposition := response.headers.get("content-disposition"):
+                headers = Message()
+                headers["Content-Disposition"] = disposition
+                filename = headers.get_filename()
             name = (
-                resource.name or response.url.path.rsplit("/", 1)[-1] or resource.file
+                resource.name
+                or filename
+                or response.url.path.rsplit("/", 1)[-1]
+                or resource.file
             )
             media_type = (
                 resource.media_type
                 or response.headers.get("content-type")
-                or mimetypes.guess_type(name)[0]
+                or mimetypes.guess_type(filename or name)[0]
                 or "application/octet-stream"
             )
             yield UploadFile(
