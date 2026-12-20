@@ -10,7 +10,6 @@ from typing import Literal
 from unittest.mock import AsyncMock
 
 import pytest
-from arcanus import Relation
 from pydantic import UUID7
 from pydantic_ai._utils import now_utc
 from pydantic_ai.messages import UserContent
@@ -40,7 +39,7 @@ from octomate.reflex.state import (
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileSegment, StoredFileData, TextSegment
-from octomate.schemas.thread import Kick, ThreadCursor, ThreadKey, ThreadMessage
+from octomate.schemas.thread import Kick, Thread, ThreadCursor, ThreadKey, ThreadMessage
 from octomate.schemas.triage import SummonDecision
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
@@ -200,17 +199,38 @@ async def running_turn(
         assert InvocationTopic(run.invocation.id) not in host.nerves.signals.subscribers
 
 
-def message(thread_id: UUID7, name: str, text: str) -> ThreadMessage:
-    sender = UserProfile(name=name, channel_user_id=name.lower())
-    return ThreadMessage(
-        thread_id=thread_id,
-        direction="inbound",
-        actor_kind="human",
-        user_id=sender.channel_user_id,
-        sender_id=sender.id,
-        sender=Relation(sender),
+def message(name: str, text: str) -> MessageEvent:
+    return MessageEvent(
+        tentacle_id="im",
+        chat_type="dm",
+        chat_id="alice",
+        user_id=name.lower(),
+        sender=UserProfile(name=name, channel_user_id=name.lower()),
         segments=[TextSegment(data={"text": text})],
     )
+
+
+async def nudge(host: Octomate, invocation: Invocation, *events: MessageEvent) -> None:
+    thread = await host.threads.ensure(ADDRESS)
+    rows = await host.threads.record_inbounds(list(events))
+    await host.threads.advance_cursor(thread, target=rows[-1].id)
+    host.nerves.signals.dispatch(InvocationTopic(invocation.id), NudgeSignal())
+
+
+async def accepted_nudge(
+    host: Octomate, agent: WaitingAgent
+) -> tuple[Invocation, str | list[UserContent]]:
+    invocation, prompt = await agent.received.get()
+    # The agent observes the prompt just before React commits its position.
+    async with (
+        host.threads.lock(ThreadKey.model_validate(ADDRESS)),
+        async_session() as session,
+    ):
+        cursor = await session.get(ThreadCursor, invocation.thread_id)
+        assert cursor is not None
+        assert cursor.target is not None
+        assert cursor.position == cursor.target
+    return invocation, prompt
 
 
 async def test_ready_turn_leaves_only_later_input_pending(
@@ -246,28 +266,53 @@ async def test_nudges_reach_the_running_invocation_in_order(
 ) -> None:
     async with running_turn(host, signal) as agent:
         [run] = agent.turns
-        thread_id = run.invocation.thread_id
-        topic = InvocationTopic(run.invocation.id)
         for first, second in (("B111", "A222"), ("B222", "A333")):
-            host.nerves.signals.dispatch(
-                topic,
-                NudgeSignal(
-                    [
-                        message(thread_id, "Bob", first),
-                        message(thread_id, "Alice", second),
-                    ]
-                ),
+            await nudge(
+                host, run.invocation, message("Bob", first), message("Alice", second)
             )
-
-        assert await agent.received.get() == (
-            run.invocation,
-            "Bob (bob):\nB111\n\nAlice (alice):\nA222",
-        )
-        assert await agent.received.get() == (
-            run.invocation,
-            "Bob (bob):\nB222\n\nAlice (alice):\nA333",
-        )
+            assert await accepted_nudge(host, agent) == (
+                run.invocation,
+                f"Bob (bob):\n{first}\n\nAlice (alice, user:alice):\n{second}",
+            )
         assert run.prompt == "Finish the work"
+
+
+async def test_nudges_through_the_same_target_deliver_one_prompt(
+    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with running_turn(host, signal) as agent:
+        [run] = agent.turns
+        thread = await host.threads.ensure(ADDRESS)
+        first, second, later = await host.threads.record_inbounds(
+            [
+                message("Alice", "First"),
+                message("Alice", "Second"),
+                message("Bob", "Later"),
+            ]
+        )
+        await host.threads.advance_cursor(thread, target=first.id)
+        await host.threads.advance_cursor(thread, target=second.id)
+        read = host.threads.pending_prompt_messages
+        drained = asyncio.Event()
+
+        async def pending(thread: Thread, active_agent_id: str) -> list[ThreadMessage]:
+            rows = await read(thread, active_agent_id)
+            if not rows:
+                drained.set()
+            return rows
+
+        monkeypatch.setattr(host.threads, "pending_prompt_messages", pending)
+        topic = InvocationTopic(run.invocation.id)
+        host.nerves.signals.dispatch(topic, NudgeSignal())
+        host.nerves.signals.dispatch(topic, NudgeSignal())
+        await drained.wait()
+        assert await agent.received.get() == (
+            run.invocation,
+            "Alice (alice, user:alice):\nFirst\n\nAlice (alice, user:alice):\nSecond",
+        )
+        assert agent.received.empty()
+        remaining = await read(thread, agent.id, trigger_message_id=later.id)
+        assert [row.id for row in remaining] == [later.id]
 
 
 async def test_nudge_prepares_attachments_in_the_running_invocation(
@@ -275,23 +320,38 @@ async def test_nudge_prepares_attachments_in_the_running_invocation(
 ) -> None:
     async with running_turn(host, signal) as agent:
         [run] = agent.turns
-        followup = message(run.invocation.thread_id, "Alice", "Look")
+        followup = message("Alice", "Look")
         file_id = uuid7()
         followup.segments.append(FileSegment(data=StoredFileData(file_id=file_id)))
         prepare = AsyncMock(return_value=["prepared attachment"])
         monkeypatch.setattr(host.threads, "prepare_prompt", prepare)
-        host.nerves.signals.dispatch(
-            InvocationTopic(run.invocation.id), NudgeSignal([followup])
+        await nudge(host, run.invocation, followup)
+        assert await accepted_nudge(host, agent) == (
+            run.invocation,
+            ["prepared attachment"],
         )
-        assert await agent.received.get() == (run.invocation, ["prepared attachment"])
         prepare.assert_awaited_once_with(
-            followup.render_prompt(), [file_id], invocation=run.invocation
+            f"Alice (alice, user:alice):\nLook\n[file: {file_id}]",
+            [file_id],
+            invocation=run.invocation,
         )
 
 
-async def test_rejected_nudge_leaves_the_turn_listening(
-    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("fails", [False, True])
+async def test_rejected_nudge_leaves_input_pending_for_the_next_nudge(
+    host: Octomate,
+    signal: DrivenAwakeSignal,
+    monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
 ) -> None:
+    rejected = asyncio.Event()
+
+    async def reject(invocation: Invocation, prompt: str | list[UserContent]) -> bool:
+        rejected.set()
+        if fails:
+            raise RuntimeError("rejected")
+        return False
+
     async with (
         running_turn(host, signal) as agent,
         host.nerves.events.subscribe(
@@ -299,24 +359,19 @@ async def test_rejected_nudge_leaves_the_turn_listening(
         ) as events,
     ):
         [run] = agent.turns
-        topic = InvocationTopic(run.invocation.id)
         with monkeypatch.context() as patch:
-            patch.setattr(
-                agent, "steer", AsyncMock(side_effect=RuntimeError("rejected"))
-            )
-            host.nerves.signals.dispatch(
-                topic,
-                NudgeSignal([message(run.invocation.thread_id, "Alice", "First")]),
-            )
-            async for impulse in events:
-                if isinstance(impulse.event, RunErrorEvent):
-                    assert impulse.event.message == "rejected"
-                    break
-
-        host.nerves.signals.dispatch(
-            topic, NudgeSignal([message(run.invocation.thread_id, "Alice", "Next")])
+            patch.setattr(agent, "steer", reject)
+            await nudge(host, run.invocation, message("Alice", "First"))
+            await rejected.wait()
+        if fails:
+            error = (await events.receive()).event
+            assert isinstance(error, RunErrorEvent)
+            assert error.message == "rejected"
+        await nudge(host, run.invocation, message("Alice", "Next"))
+        assert await accepted_nudge(host, agent) == (
+            run.invocation,
+            "Alice (alice, user:alice):\nFirst\n\nAlice (alice, user:alice):\nNext",
         )
-        assert await agent.received.get() == (run.invocation, "Alice (alice):\nNext")
 
 
 async def test_turn_stops_accepting_nudges_before_cancelling_delivery(
@@ -337,12 +392,12 @@ async def test_turn_stops_accepting_nudges_before_cancelling_delivery(
     async with running_turn(host, signal) as agent:
         monkeypatch.setattr(agent, "steer", blocked)
         [run] = agent.turns
-        host.nerves.signals.dispatch(
-            InvocationTopic(run.invocation.id),
-            NudgeSignal([message(run.invocation.thread_id, "Alice", "Wait")]),
-        )
+        await nudge(host, run.invocation, message("Alice", "Wait"))
         await started.wait()
     assert subscribed_at_cancel.result() is False
+    thread = await host.threads.ensure(ADDRESS)
+    pending = await host.threads.pending_prompt_messages(thread, agent.id)
+    assert [row.message_text for row in pending] == ["Wait"]
 
 
 @pytest.mark.parametrize("ending", ["completed", "failed", "cancelled"])

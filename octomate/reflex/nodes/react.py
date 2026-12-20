@@ -244,16 +244,19 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         signals: MemoryFiber[Signal],
     ) -> None:
         threads = ctx.deps.thread_manager
+        thread = ctx.state.execution_thread
         async for signal in signals:
             try:
                 if not isinstance(signal, NudgeSignal):
                     raise ValueError("An invocation expects a nudge")
+                messages = await threads.pending_prompt_messages(thread, agent.id)
+                if not messages:
+                    continue
                 prompt = await threads.prepare_prompt(
-                    threads.render_prompt(signal.messages),
+                    threads.render_prompt(messages),
                     [
                         segment.data.file_id
-                        for message in signal.messages
-                        if message.kind == "message"
+                        for message in messages
                         for segment in message.segments
                         if isinstance(segment, FileSegment)
                         and isinstance(segment.data, StoredFileData)
@@ -262,7 +265,8 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 )
                 if not prompt:
                     raise ValueError("A nudge requires message content")
-                await agent.steer(invocation, prompt)
+                if await agent.steer(invocation, prompt):
+                    await threads.advance_cursor(thread, position=messages[-1].id)
             except Exception as error:
                 await ctx.deps.report(ctx.state, error)
 

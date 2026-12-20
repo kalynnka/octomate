@@ -207,9 +207,8 @@ class DeferredActionBatchResponse(BaseModel, AwakeSignal):
 
 @dataclass(config=ConfigDict(extra="forbid"), frozen=True)
 class NudgeSignal(BaseSignal):
-    """Additional messages for the running invocation addressed by the topic."""
+    """Ask the running invocation to read pending messages from its thread."""
 
-    messages: Annotated[list[ThreadMessage], Field(min_length=1)]
     event_kind: Literal["nudge_signal"] = "nudge_signal"
 
 
