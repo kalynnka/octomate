@@ -27,6 +27,7 @@ def attachment(image: bool = False) -> OutboundAttachment:
     return OutboundAttachment(
         name="figure.png" if image else "report.pdf",
         media_type="image/png" if image else "application/pdf",
+        size=5,
         chunks=chunks(),
     )
 

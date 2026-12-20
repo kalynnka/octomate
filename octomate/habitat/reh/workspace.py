@@ -78,12 +78,13 @@ class RehWorkspaceBackend:
     @asynccontextmanager
     async def open(
         self, path: str, mode: Literal["rb", "xb"]
-    ) -> AsyncGenerator[RehFileStream]:
-        """Open a resolved file or create a fresh attachment in an allocated directory."""
+    ) -> AsyncGenerator[tuple[RehFileStream, int]]:
+        """Yield the open file and its initial size in bytes."""
         async with self.connect() as files:
             limit = files.client.max_message_bytes - 1024
             if limit <= 0:
                 raise ValueError("RPC message limit is too small for file transfers")
+            size = 0
             if mode == "xb":
                 # REH's create flag truncates existing files.
                 try:
@@ -92,13 +93,16 @@ class RehWorkspaceBackend:
                     pass
                 else:
                     raise FileExistsError(path)
-            elif (await files.stat(path)).type != FileType.FILE:
-                raise OSError(f"not a regular file: {path!r}")
+            else:
+                info = await files.stat(path)
+                if info.type != FileType.FILE:
+                    raise OSError(f"not a regular file: {path!r}")
+                size = info.size
             with CancelScope(shield=True) as scope:
                 descriptor = await files.open(path, OpenOptions(create=mode == "xb"))
                 try:
                     scope.shield = False
-                    yield RehFileStream(files, descriptor, limit)
+                    yield RehFileStream(files, descriptor, limit), size
                 finally:
                     scope.shield = True
                     await files.close(descriptor)

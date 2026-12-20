@@ -15,8 +15,8 @@ class LocalWorkspaceBackend(workspaces.LocalWorkspaceBackend):
     @asynccontextmanager
     async def open(
         self, path: str, mode: Literal["rb", "xb"]
-    ) -> AsyncGenerator[anyio.AsyncFile[bytes]]:
-        """Open a resolved file or create a fresh attachment in an allocated directory."""
+    ) -> AsyncGenerator[tuple[anyio.AsyncFile[bytes], int]]:
+        """Yield the open file and its initial size in bytes."""
         if not os.path.isabs(path):
             raise ValueError("Habitat filesystem paths must be absolute")
 
@@ -29,7 +29,7 @@ class LocalWorkspaceBackend(workspaces.LocalWorkspaceBackend):
             info = await run_sync(os.fstat, file.wrapped.fileno())
             if not stat.S_ISREG(info.st_mode):
                 raise OSError(f"not a regular file: {path!r}")
-            yield file
+            yield file, info.st_size
         finally:
             with anyio.CancelScope(shield=True):
                 await file.aclose()

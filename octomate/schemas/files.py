@@ -203,6 +203,7 @@ class OutboundAttachment:
 
     name: str
     media_type: str
+    size: int  # Expected byte count for this delivery, including live workspace edits.
     chunks: AsyncIterator[bytes]
 
     async def read(self) -> bytes:

@@ -962,7 +962,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             if size == start:
                 return
             data = bytearray()
-            async with backend.open(str(path), "rb") as stream:
+            async with backend.open(str(path), "rb") as (stream, _):
                 stream.position = start
                 while stream.position < size:
                     chunk = await stream.read(size - stream.position)

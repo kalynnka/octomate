@@ -1,6 +1,5 @@
 """Owner-scoped file uploads, metadata and content, independent of channel tentacles."""
 
-import mimetypes
 from collections.abc import AsyncIterator
 from typing import Annotated, TypedDict
 from urllib.parse import quote
@@ -108,14 +107,11 @@ async def live_attachment(
     try:
         async with (
             manager.connect(thread, user.id) as (workspace, habitat),
-            threads.files.live(source, workspace=workspace, habitat=habitat) as chunks,
+            threads.files.live(
+                source, workspace=workspace, habitat=habitat
+            ) as attachment,
         ):
-            name = source.relative_path.name
-            yield OutboundAttachment(
-                name=name,
-                media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
-                chunks=chunks,
-            )
+            yield attachment
     except (FileNotFoundError, PermissionError, IsADirectoryError) as error:
         raise HTTPException(404, "Attachment not found") from error
     except HabitatError as error:
@@ -131,6 +127,7 @@ async def read_live_attachment(
         attachment.chunks,
         media_type=attachment.media_type,
         headers={
+            "Content-Length": str(attachment.size),
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(attachment.name, safe='')}",

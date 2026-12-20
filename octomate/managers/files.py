@@ -7,7 +7,7 @@ import mimetypes
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
@@ -69,7 +69,7 @@ def thumbnail_media_type(file: UploadFile) -> str | None:
 async def prefetch(
     stream: AsyncFileStream,
     *,
-    expected_size: int | None = None,
+    expected_size: int,
 ) -> AsyncGenerator[bytes]:
     """Read one chunk ahead while the consumer sends the current chunk."""
     received = 0
@@ -77,12 +77,12 @@ async def prefetch(
     try:
         while chunk := await pending:
             received += len(chunk)
-            if expected_size is not None and received > expected_size:
-                raise ValueError("Stored content size differs from file metadata")
+            if received > expected_size:
+                raise ValueError("Content size differs from file metadata")
             pending = asyncio.ensure_future(stream.read(CHUNK_SIZE))
             yield chunk
-        if expected_size is not None and received != expected_size:
-            raise ValueError("Stored content size differs from file metadata")
+        if received != expected_size:
+            raise ValueError("Content size differs from file metadata")
     finally:
         pending.cancel()
         with CancelScope(shield=True):
@@ -576,15 +576,12 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if isinstance(source, HabitatFileData):
             if invocation is None or invocation.owner_id != owner_id:
                 raise PermissionError("A habitat file requires its owner's invocation")
-            name = source.relative_path.name
             async with self.live(
                 source, workspace=invocation.workspace, habitat=invocation.habitat
-            ) as chunks:
-                yield OutboundAttachment(
-                    name=name,
-                    media_type=mimetypes.guess_type(name)[0]
-                    or "application/octet-stream",
-                    chunks=interruptible(chunks, invocation.interruption),
+            ) as attachment:
+                yield replace(
+                    attachment,
+                    chunks=interruptible(attachment.chunks, invocation.interruption),
                 )
             return
 
@@ -592,7 +589,10 @@ class FileManager(Manager, Locks[uuid.UUID]):
             if invocation is not None:
                 chunks = interruptible(chunks, invocation.interruption)
             yield OutboundAttachment(
-                name=stored.name, media_type=stored.media_type, chunks=chunks
+                name=stored.name,
+                media_type=stored.media_type,
+                size=stored.size,
+                chunks=chunks,
             )
 
     async def materialize(
@@ -626,7 +626,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         filesystem = invocation.habitat.filesystem
 
         async def transfer(chunks: AsyncIterator[bytes], path: PurePosixPath) -> None:
-            async with filesystem.open(str(path), "xb") as writer:
+            async with filesystem.open(str(path), "xb") as (writer, _):
                 async for chunk in interruptible(chunks, invocation.interruption):
                     if await writer.write(chunk) != len(chunk):
                         raise OSError("Incomplete attachment write")
@@ -704,7 +704,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         *,
         workspace: Workspace,
         habitat: Habitat,
-    ) -> AsyncGenerator[AsyncIterator[bytes]]:
+    ) -> AsyncGenerator[OutboundAttachment]:
         """Stream a live file from a mounted workspace, leaving the file in place.
 
         Paths are volume-relative, but only the selected checkout or the source
@@ -742,10 +742,16 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if not resolved.is_relative_to(root):
             raise PermissionError("File resolves outside the authorized directory")
         async with (
-            filesystem.open(str(resolved), "rb") as reader,
-            aclosing(prefetch(reader)) as chunks,
+            filesystem.open(str(resolved), "rb") as (reader, size),
+            aclosing(prefetch(reader, expected_size=size)) as chunks,
         ):
-            yield chunks
+            name = source.relative_path.name
+            yield OutboundAttachment(
+                name=name,
+                media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
+                size=size,
+                chunks=chunks,
+            )
 
     async def delete(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None
