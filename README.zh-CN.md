@@ -1,6 +1,6 @@
-<p align="right"><a href="README.md">English</a> · <strong>简体中文</strong></p>
-
 # Octomate 🐙
+
+[English](README.md) · **简体中文**
 
 **让你常用的 Agent，在每个工作场景触手可及。**  
 *Your agents. Your channels. Your workspaces — wherever you need them.*
@@ -8,20 +8,13 @@
 > *One brain, eight arms, many minds — and a memory of every session, even the ones you ran without it.* 🐙
 
 [在线文档](https://kalynnka.github.io/octomate/zh/) ·
-[核心概念](https://kalynnka.github.io/octomate/zh/get-started/core-concepts/) ·
+[速览](https://kalynnka.github.io/octomate/zh/get-started/core-concepts/) ·
 [快速开始](https://kalynnka.github.io/octomate/zh/get-started/quickstart/) ·
 [使用指南](https://kalynnka.github.io/octomate/zh/usage/) ·
 [扩展开发](https://kalynnka.github.io/octomate/zh/extend/) ·
 [API 参考](https://kalynnka.github.io/octomate/zh/api/)
 
 Octomate 是一个自托管的 Agent 协作与远端执行中枢，将你日常使用的 AI Agent（`Claude Code`、`Codex`、`DeepSeek`、`ACP` 以及内置 `Inkling`）贯通在本机、自建 Server 与多端聊天工具之间。保留原有的终端与 IDE 工作流，随时把本地任务 **Teleport** 到 Server 的隔离 **Habitat** 中继续执行，在 **Trunkline** 中浏览远程文件与 Diff，并通过 Slack、Lark / Feishu、Discord 或 NapCat 实时跟进与审批。
-
-```mermaid
-flowchart LR
-    Local["本地 Agent<br/>Claude Code · Codex · DeepSeek"] -->|Hooks & Teleport| Core["Octomate Server<br/>Nerve · Reflex · History · MCP Proxy"]
-    Channels["多端界面<br/>Trunkline · Slack · Lark · Discord · NapCat"] <-->|Events & Signals| Core
-    Core <-->|Sandbox & REH| Habitat["Habitat<br/>Project Volumes · SRT / SBX · 沙箱 IDE"]
-```
 
 ## 核心特性
 
@@ -76,4 +69,4 @@ docker compose up -d
 
 ## 许可证
 
-Copyright © 2026 Lu Hui. 基于 [GNU Affero General Public License v3.0](LICENSE) 开源。
+Copyright © 2026 Kalynnka. 基于 [GNU Affero General Public License v3.0](LICENSE) 开源。

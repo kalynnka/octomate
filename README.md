@@ -1,6 +1,6 @@
-<p align="right"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
-
 # Octomate 🐙
+
+**English** · [简体中文](README.zh-CN.md)
 
 **Your agents. Your channels. Your workspaces — wherever you need them.**
 
@@ -14,13 +14,6 @@
 [API Reference](https://kalynnka.github.io/octomate/en/api/)
 
 Octomate is a self-hosted hub that connects the AI agents you already use (`Claude Code`, `Codex`, `DeepSeek`, `ACP`, and built-in `Inkling`) across your machine, your server, and your chat channels. Keep your existing terminal and IDE workflow, **Teleport** live local sessions onto your server inside isolated **Habitats**, browse remote files and diffs in **Trunkline**, and stay in sync from Slack, Lark / Feishu, Discord, or NapCat.
-
-```mermaid
-flowchart LR
-    Local["Local Agents<br/>Claude Code · Codex · DeepSeek"] -->|Hooks & Teleport| Core["Octomate Server<br/>Nerve · Reflex · History · MCP Proxy"]
-    Channels["Surfaces<br/>Trunkline · Slack · Lark · Discord · NapCat"] <-->|Events & Signals| Core
-    Core <-->|Sandbox & REH| Habitat["Habitat<br/>Project Volumes · SRT / SBX · Sandbox IDE"]
-```
 
 ## What sets Octomate apart
 
@@ -75,4 +68,4 @@ Want to integrate a new agent runtime, chat platform, custom UI client, MCP conn
 
 ## License
 
-Copyright © 2026 Lu Hui. Licensed under the [GNU Affero General Public License v3.0](LICENSE).
+Copyright © 2026 Kalynnka. Licensed under the [GNU Affero General Public License v3.0](LICENSE).
