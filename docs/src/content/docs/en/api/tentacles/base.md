@@ -1046,6 +1046,18 @@ Before ensuring a group surface, refresh its title from the event's chat
 name, or ask the ink when the event supplies no name. DM surfaces use the
 bot's name from its inspected profile.
 
+#### `awake_signal`
+
+```python
+async def awake_signal(
+    self,
+    event: MessageEvent,
+    trigger: ThreadMessage,
+) -> DrivenAwakeSignal
+```
+
+Open a platform task before dispatch so its first turn owns its replies.
+
 #### `open_dm`
 
 ```python

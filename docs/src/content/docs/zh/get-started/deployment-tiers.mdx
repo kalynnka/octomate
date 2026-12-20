@@ -11,12 +11,12 @@ Octomate 采用同一套代码库与可替换的运行时边界，按复杂度�
 
 ## 部署矩阵
 
-| 层级 | 状态 | 运行拓扑 | Web 控制台（`Trunkline`） | 状态与存储 | 默认 `Habitat` |
-|---|---|---|---|---|---|
-| **Tier 1 — Local Desktop** | *规划中* | 桌面壳（`Electron`）+ 本地后台 Daemon | 内嵌 / 本地 WebView + 浏览器共用 | `SQLite` (WAL) + 本地 `opendal` fs | `srt`（或 `native`） |
-| **Tier 2a — 单机系统服务** | **可用（macOS 已验证）** | 单进程 `octomate` 服务（`LaunchAgent` / `systemd --user`） | 内嵌或配合 `Tailscale` / `Caddy` | `SQLite` (WAL) + 本地 `opendal` fs | `srt` 或 `native` |
-| **Tier 2b — Compose / 单节点 K3s** | **可用（`Docker Compose`）** | `replicas: 1` 服务 + 可选 Profile | 独立 Nginx / Ingress 或内嵌 | 宿主机目录或 RWO PVC 上的 `SQLite` | `sbx`（或带权限的 `srt`） |
-| **Tier 3 — Multi-Pod Cluster** | *远期里程碑* | 拆分 `Core` · `Bots` · `Agent Workers` · `Habitat Plane` | CDN / Ingress 静态资源 | `Postgres` + `Redis` / `NATS` + `opendal` S3 | `sbx` / microVM 集群 |
+| 层级 | 状态 | 运行形态与 Trunkline | 状态与存储 | 默认 Habitat |
+|---|---|---|---|---|
+| **Tier 1** 本地桌面 | *规划中* | Electron 桌面应用 + 本地后台 Daemon；内置 WebView 与浏览器共用 | SQLite (WAL) + 本地 opendal 文件存储 | `srt` / `native` |
+| **Tier 2a** 单机服务 | **可用**（macOS 已验证） | 单进程 `octomate`（LaunchAgent / systemd）；内嵌 Trunkline，可配 Tailscale / Caddy | SQLite (WAL) + 本地 opendal 文件存储 | `srt` / `native` |
+| **Tier 2b** 容器部署 | **可用**（Docker Compose） | `replicas: 1` Compose 或单节点 K3s；独立 Nginx / Ingress 或内嵌 | 宿主机卷 / RWO PVC 上的 SQLite | `sbx`（或 `srt`） |
+| **Tier 3** 多节点集群 | *远期里程碑* | 拆分 Core、Bots、Agent Workers、Habitat Plane；静态资源经 CDN / Ingress 分发 | Postgres + Redis / NATS + opendal S3 | `sbx` microVM 集群 |
 
 ## 为什么当前仅支持单实例？
 

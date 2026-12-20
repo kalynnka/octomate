@@ -371,6 +371,7 @@ on it.
 | `channel_thread_id` | `Annotated[str \| None, Field(description='Platform thread ID, such as Slack thread_ts; never a...` | `None` | — |
 | `shared` | `Annotated[bool, Field(description="Whether people besides user_id can read this surface. Pres...` | `False` | — |
 | `metadata` | `Annotated[AddressMetadata, Field(description='Discovery hints, not address identity: inside i...` | `field(default_factory=AddressMetadata, compare=False)` | — |
+| `key` | `ThreadKey` | — | — |
 | `group_id` | `str` | — | — |
 | `user_memory_key` | `str` | — | — |
 

@@ -11,12 +11,12 @@ Focus on **Tier 2** for now and keep `replicas: 1`. Multi-instance cluster deplo
 
 ## Deployment Matrix
 
-| Tier | Status | Runtime Topology | Web Console (`Trunkline`) | State & Storage | Default `Habitat` |
-|---|---|---|---|---|---|
-| **Tier 1 — Local Desktop** | *Planned* | Desktop shell (`Electron`) + local user daemon | Embedded / local WebView + browser | `SQLite` (WAL) + local `opendal` fs | `srt` (or `native`) |
-| **Tier 2a — Single Host Service** | **Ready (macOS tested)** | 1 `octomate` system service (`LaunchAgent` / `systemd --user`) | Embedded in FastAPI behind `Tailscale` / `Caddy` | `SQLite` (WAL) + local `opendal` fs | `srt` or `native` |
-| **Tier 2b — Compose / Single-Node K3s** | **Ready (`Docker Compose`)** | `replicas: 1` server + optional profiles | Separate Nginx / Ingress or embedded | `SQLite` on host mount / RWO PVC | `sbx` (or `srt` with Linux caps) |
-| **Tier 3 — Multi-Pod Cluster** | *Future milestone* | Split `Core` · `Bots` · `Agent Workers` · `Habitat Plane` | CDN / Ingress static bundle | `Postgres` + `Redis` / `NATS` + `opendal` S3 | `sbx` / microVM fleet |
+| Tier | Status | Runtime & Trunkline | State & Storage | Default Habitat |
+|---|---|---|---|---|
+| **Tier 1** Local Desktop | *Planned* | Electron desktop app + local user daemon; built-in WebView shared with browser | SQLite (WAL) + local opendal storage | `srt` / `native` |
+| **Tier 2a** Single Host | **Ready** (macOS verified) | Single `octomate` service (LaunchAgent / systemd); embedded Trunkline behind Tailscale / Caddy | SQLite (WAL) + local opendal storage | `srt` / `native` |
+| **Tier 2b** Containerized | **Ready** (Docker Compose) | `replicas: 1` Compose or single-node K3s; separate Nginx / Ingress or embedded | SQLite on host mount or RWO PVC | `sbx` (or `srt`) |
+| **Tier 3** Multi-Pod Cluster | *Future milestone* | Split Core, Bots, Agent Workers, Habitat Plane; static bundle via CDN / Ingress | Postgres + Redis / NATS + opendal S3 | `sbx` microVM fleet |
 
 ## Why one instance today?
 

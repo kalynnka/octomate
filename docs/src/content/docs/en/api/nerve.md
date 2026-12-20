@@ -372,6 +372,7 @@ Messages using channel routing or a caller-selected agent.
 | `messages` | `list[MessageEvent]` | — | — |
 | `trigger_message` | `ThreadMessage \| None` | `None` | — |
 | `agent_id` | `str \| None` | `None` | — |
+| `destination` | `ChannelAddress \| None` | `None` | — |
 | `event_kind` | `Literal['driven_awake_signal']` | `'driven_awake_signal'` | — |
 | `address` | `ChannelAddress` | — | — |
 

@@ -73,9 +73,9 @@ class ActiveReflex
 | `started_at` | `AwareDatetime` | — | — |
 | `agent_id` | `str` | — | — |
 | `interrupt_requested` | `bool` | `False` | — |
-| `invocation_topic` | `InvocationTopic \| None` | `None` | — |
-| `outcome` | `KickOutcome \| None` | `None` | — |
-| `ready_or_asleep` | `asyncio.Event` | `field(default_factory=(asyncio.Event))` | — |
+| `ready` | `asyncio.Future[InvocationTopic]` | `field(default_factory=(asyncio.Future))` | — |
+| `asleep` | `asyncio.Future[KickOutcome]` | `field(default_factory=(asyncio.Future))` | — |
+| `owner_id` | `UUID7 \| None` | `None` | — |
 
 ### `ResponseTarget`
 

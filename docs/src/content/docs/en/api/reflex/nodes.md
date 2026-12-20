@@ -40,8 +40,7 @@ async def admit(
 ) -> Thread | None
 ```
 
-Resolve the execution thread. On a busy surface only pending input
-left after sleep can start a fresh reflex.
+Resolve the execution thread or deliver a follow-up to its active run.
 
 #### `run`
 
@@ -125,6 +124,7 @@ Choose an agent for an inbound message, then enter `React`.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `agent_id` | `str \| None` | `None` | — |
+| `destination` | `ChannelAddress \| None` | `None` | — |
 
 #### `run`
 

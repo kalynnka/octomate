@@ -31,6 +31,17 @@ export const GLOSSARY = [
     href: { en: '/en/usage/agents/', zh: '/zh/usage/agents/' },
   },
   {
+    id: 'inkling',
+    term: 'Inkling',
+    aliases: ['Inkling'],
+    category: { en: 'Agent', zh: '内置 Agent' },
+    summary: {
+      en: 'Octomate’s built-in fallback Agent Tentacle powered by pydantic-ai-harness (not a standalone LLM or the open-source model of the same name). Runs in-process with any configured model provider without an external CLI harness.',
+      zh: 'Octomate 内置的兜底 Agent Tentacle，基于 pydantic-ai-harness 在服务端进程内运行（与同名开源模型无关）；无需依赖外部 CLI Harness，接入任意已配置的模型 Provider 即可直接使用。',
+    },
+    href: { en: '/en/usage/agents/inkling/', zh: '/zh/usage/agents/inkling/' },
+  },
+  {
     id: 'channel-tentacle',
     term: 'Channel Tentacle',
     aliases: ['ChannelTentacle', 'Channel Tentacles', 'Channel Tentacle'],
@@ -251,6 +262,18 @@ export const GLOSSARY = [
     summary: {
       en: 'Non-interactive background delegation (available to Inkling) that assigns another Agent a scoped job, follows up via Whisper, and brings the result back.',
       zh: '非交互式后台委派（供 Inkling 使用）：把子任务交给另一 Agent 静默执行，必要时用 Whisper 追问，并汇总结果返回主对话。',
+    },
+    href: { en: '/en/usage/workflows/gateway/', zh: '/zh/usage/workflows/gateway/' },
+  },
+  {
+    id: 'whisper',
+    term: 'Whisper',
+    aliases: ['Whisper'],
+    caseSensitive: true,
+    category: { en: 'Routing', zh: '跨端调度' },
+    summary: {
+      en: 'Follow-up turn on an existing Commission (available to Inkling), sending clarification or extra instructions to the delegated Agent without starting a new thread.',
+      zh: '面向已有 Commission 的静默追问（供 Inkling 使用）：在原委派会话中继续向被委派 Agent 补充指令或澄清细节，无需另开线程。',
     },
     href: { en: '/en/usage/workflows/gateway/', zh: '/zh/usage/workflows/gateway/' },
   },

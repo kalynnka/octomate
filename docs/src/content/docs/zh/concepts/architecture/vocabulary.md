@@ -11,6 +11,7 @@ description: Octomate 代码库与文档中所有核心领域术语与架构词�
 |---|---|
 | `Octomate` | 核心服务协调器，管理所有已接入的 `Tentacle` 与共享领域 `Manager` |
 | `Tentacle` | 由核心托管生命周期的集成单元，分为 `AgentTentacle`、`ChannelTentacle` 与 `McpTentacle` 三类 |
+| `Inkling` | Octomate 内置的兜底 `AgentTentacle`，基于 `pydantic-ai-harness` 在服务端进程内运行，不依赖外部 CLI Harness（与同名开源模型无关） |
 | `Native Session` | 你在本机 CLI、App 或 IDE 中直接运行的原生 Agent 会话，经 Hooks 与 `Tailer` 只读同步进 `Trunkline` 与 `History`，可随时 `Teleport` 到服务端 |
 | `Driven Session` | 由 Octomate Server 响应 `Trunkline` 或聊天 Channel 消息主动启动和驱动的会话，运行在服务端隔离 `Habitat` 中并支持审批卡片与 `Steer` |
 | `DM` | 与机器人的 1 对 1 私聊。默认 `dm_strategy: "continuous"`（Lark、Discord、NapCat、Trunkline 复用单一连续会话）；Slack 为 `"thread"` |

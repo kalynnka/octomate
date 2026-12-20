@@ -5,6 +5,131 @@ description: Launch an Octomate server in five minutes on macOS, Linux, or Docke
 
 import { Steps } from '@astrojs/starlight/components';
 import { CommandTabs } from '../../../../components/docs/CommandTabs.tsx';
+import { PromptFold } from '../../../../components/docs/PromptFold.tsx';
+
+export const setupPrompt = `Help me deploy and configure a self-hosted Octomate server
+so I can keep using my local agents, collect their sessions,
+and collaborate from Trunkline, IM channels, isolated Habitats,
+and MCP tools.
+
+Read the official docs (GitHub Pages) first, and match every
+command to the installed CLI \`--version\` / \`--help\`:
+- Core Concepts & Deployment Tiers:
+  - https://kalynnka.github.io/octomate/en/get-started/core-concepts/
+  - https://kalynnka.github.io/octomate/en/get-started/deployment-tiers/
+- Requirements & Platform Deploy Guides:
+  - https://kalynnka.github.io/octomate/en/get-started/deploy/requirements/
+  - https://kalynnka.github.io/octomate/en/get-started/deploy/macos/
+  - https://kalynnka.github.io/octomate/en/get-started/deploy/linux/
+  - https://kalynnka.github.io/octomate/en/get-started/deploy/docker/
+  - https://kalynnka.github.io/octomate/en/get-started/deploy/manual/
+- Server Config (6 YAML files), Tentacles & Config API Reference:
+  - https://kalynnka.github.io/octomate/en/get-started/config/server/
+  - https://kalynnka.github.io/octomate/en/get-started/config/tentacles/
+  - https://kalynnka.github.io/octomate/en/api/config/
+- Habitats, Sandbox Matrix & Volumes:
+  - https://kalynnka.github.io/octomate/en/concepts/architecture/habitats-and-volumes/
+- Agents, Channels & MCP Connectors:
+  - https://kalynnka.github.io/octomate/en/usage/agents/
+  - https://kalynnka.github.io/octomate/en/usage/channels/
+  - https://kalynnka.github.io/octomate/en/usage/mcp/
+- Local Clients, Accounts, Networking & Observability:
+  - https://kalynnka.github.io/octomate/en/get-started/clients/
+  - https://kalynnka.github.io/octomate/en/get-started/operations/accounts/
+  - https://kalynnka.github.io/octomate/en/get-started/operations/networking/
+  - https://kalynnka.github.io/octomate/en/get-started/operations/observability/
+
+Before creating or editing any files, inspect the host
+(OS, Python/uv, Node.js, Git version, SRT / Docker SBX)
+and confirm each item below with me:
+
+1. Deployment target & directory
+   - Target: \`launchd\` (macOS), \`systemd\` (Linux),
+     \`docker\` (Docker Compose / Windows), or \`manual\`.
+   - Installation directory (\`OCTOMATE_INSTALL_ROOT\`) and bind
+     address/port (\`127.0.0.1:8000\` by default; \`0.0.0.0\` in Docker).
+
+2. Habitat isolation (\`habitats:\` in \`config/octomate.yaml\`)
+   - Default \`--habitat\` or per-agent \`--agent-habitat AGENT=PROVIDER\`:
+     - \`native\`: personal or mutually trusted small groups ONLY
+       (runs under host service account; harness sandbox only).
+     - \`srt\`: macOS Seatbelt sandbox
+       (verify with \`octomate habitat setup srt --check\`;
+       optional \`denied_domains\`).
+     - \`sbx\`: per-user microVM (macOS 14+ Apple Silicon or
+       Ubuntu 24.04+ KVM; requires \`--sandbox-image repo@sha256:...\`
+       and \`octomate habitat setup sbx\` with
+       \`ssh.agentForwardingEnabled=false\`).
+   - Whether to configure VSCodium \`REH\` (\`reh_dir\`, 1.143.17232+)
+     for Trunkline remote files, diffs, and Sandbox IDE (\`Habitat SSH\`).
+
+3. Agent Tentacles (\`config/tentacles.yaml\`)
+   - Agents to enable: \`claude\`, \`codex\`, \`deepseek\` (experimental),
+     \`acp_agent\` (\`--acp-command\` / \`--acp-arg\`),
+     \`inkling\` (\`--inkling-model provider:model\` + \`providers.yaml\`);
+     optional inbound \`acp\` server.
+   - Each agent's \`permission_mode\` (\`default\`, \`user_review\`,
+     \`workspace-write\`, etc.) and \`habitat\` binding.
+
+4. Channel Tentacles (\`config/tentacles.yaml\`)
+   - Web console: \`trunkline\` (build frontend & set \`static_dir\`
+     outside Docker).
+   - Optional IM channels (repeatable; keep YAML keys stable):
+     \`slack\` (\`app_id\`, \`bot_token\`, \`app_token\`),
+     \`lark\` (\`app_id\`, \`app_secret\`), \`discord\` (\`bot_token\`),
+     \`napcat\` (\`ws_url\`, \`http_url\`, \`access_token\`),
+     plus each channel's bound \`agents:\` list (first is default).
+
+5. MCP Connectors & OAuth (\`tentacles.yaml\` + \`oauth.yaml\`)
+   - Built-in presets (GitHub, Slack) or custom remote connectors
+     (\`bare\`, \`oauth\`, \`oauth_discovery\`).
+   - For OAuth connectors or profile linking: \`oauth.callback_base_uri\`
+     (origin only) and 32-byte URL-safe base64
+     \`OCTOMATE__OAUTH__ENCRYPTION_KEY\`.
+
+6. Core server configuration (the six YAML files)
+   - Access & HTTPS: loopback HTTP (\`auth.cookie_secure: false\`)
+     vs HTTPS behind Tailscale Serve / Caddy (\`cookie_secure: true\`).
+   - Auth & inbound OAuth: three independent 32-byte salts
+     (\`access_token_salt\`, \`refresh_token_salt\`, \`api_key_salt\`);
+     set \`auth.oauth_issuer_url\` (and \`auth.oauth_ui_url\` if
+     Trunkline is cross-origin) for CLI / local MCP OAuth login.
+   - Artifacts & attachment limits (\`octomate.yaml\`):
+     \`artifacts.viewer_origin\` (required for IM links) and distinct
+     \`artifacts.sandbox_origin\`; \`attachments\` limits
+     (\`max_file_size\`, \`max_message_size\`, \`max_http_body_size\`,
+     \`max_files_per_message\`).
+   - Observability (\`observability.yaml\`): \`logging.level\` and
+     optional \`logfire\` export / instrumentation toggles.
+
+7. Local native clients & Sandbox IDE (optional)
+   - Run \`octomate login\` (OAuth-first; pass \`--ssh\` for one-click
+     VS Code Sandbox IDE and note
+     \`"remote.SSH.remoteServerListenOnSocket": true\`).
+   - Install \`octomate <runtime> hooks install\` / \`mcp install\`,
+     and optionally opt into \`upload_html_snapshots\` /
+     \`upload_provider_files\` under \`[attachments]\` in
+     \`~/.config/octomate/config.toml\`.
+
+Execution & safety rules:
+- Install CLI via \`uv tool install octomate-cli\`, run
+  \`octomate service init --prepare\` with my confirmed flags
+  (\`--target\`, \`--agent\`, \`--channel\`, \`--habitat\` /
+  \`--agent-habitat\`, \`--sandbox-image\`, \`--port\`, \`--root\`),
+  and review the generated \`CONFIGURATION.md\`.
+- Keep \`OCTOMATE_HOME\` and an absolute \`OCTOMATE_DB_URL\`
+  (four slashes on Unix) explicit.
+- Keep secrets in \`.env\` or \`OCTOMATE__*\` env vars and remove
+  matching YAML placeholders (YAML overrides \`.env\`).
+  Never print secrets into terminal output or logs.
+- Verify \`srt\` / \`sbx\` prerequisites via \`octomate habitat setup\`
+  before booting.
+- Run read-only validation (\`python -m octomate_cli.deployment check\`)
+  BEFORE running \`alembic upgrade head\`.
+- Start in foreground first, check logs, issue an invite
+  (\`octomate service invite --url ...\`), verify a live reply in
+  \`Trunkline\` (plus enabled IM channels, Habitat, and local
+  hook/MCP), then activate the background service.`;
 
 Get your Octomate server running with `Trunkline` (the web workbench) and your first agent (`Claude Code` or `Codex`). You can add `Slack`, `Lark`, `Discord`, `NapCat`, and `MCP` connectors right after your first working conversation.
 
@@ -14,24 +139,15 @@ Octomate currently runs as one server instance per database (`replicas: 1`). **m
 
 ## TL;DR — Let your agent set it up
 
-Paste this brief directly into `Claude Code`, `Codex`, or any other local agent to bootstrap your server:
+Paste this brief directly into `Claude Code`, `Codex`, or any local agent. It includes the live GitHub Pages docs links and asks the agent to confirm your `Habitat`, `Tentacles`, core configuration files, and local client setup before making changes:
 
-```text
-Help me set up an Octomate server so I can keep using my agents normally,
-collect their sessions, and reach them from Trunkline.
-
-Read the installation docs first and match commands to the installed CLI --version / --help.
-Confirm with me before creating files:
-- Where the server will run and which directory to use.
-- Which agent I use (Claude Code, Codex, or DeepSeek Harness).
-- Local loopback only, or private access via Tailscale.
-
-Use `uv tool install octomate-cli` and `octomate service init --prepare`
-(--target systemd on Linux, --target docker for Docker Compose).
-Keep OCTOMATE_HOME and OCTOMATE_DB_URL explicit, keep secrets out of logs,
-validate configuration before running migrations, and verify a real Trunkline reply
-plus native hook/MCP connectivity before finishing.
-```
+<PromptFold
+  client:load
+  expandLabel="Expand full agent setup prompt"
+  collapseLabel="Collapse full agent setup prompt"
+  copyLabel="Copy"
+  prompt={setupPrompt}
+/>
 
 ## Manual setup (4 steps)
 

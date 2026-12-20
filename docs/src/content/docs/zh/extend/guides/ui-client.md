@@ -3,7 +3,7 @@ title: 开发 UI / Client
 description: 基于 Octomate HTTP 与 WebSocket 客户端接口构建 Web、桌面端、移动端或自定义 CLI 客户端的实践指南。
 ---
 
-本指南介绍如何基于与 `Trunkline` 相同的 HTTP 与 WebSocket 接口，为 Octomate 接入自定义客户端（Web 工作台、桌面壳应用、移动端或 CLI 工具）。
+本指南介绍如何基于与 `Trunkline` 相同的 HTTP 与 WebSocket 接口，为 Octomate 接入自定义客户端（Web 工作台、桌面应用、移动端或 CLI 工具）。
 
 开发前建议先阅读 [UI & Client Protocol](/zh/concepts/protocols/ui-client/)，了解传输方式与 `Channel` 身份分离、认证作用域等架构约束。
 

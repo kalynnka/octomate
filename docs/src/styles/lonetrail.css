@@ -22,7 +22,7 @@
   --lt-topbar-h: 3.125rem;
   --lt-tabbar-h: 2.375rem;
   --lt-statusbar-h: 1.625rem;
-  --lt-shell-max: 84rem;
+  --lt-shell-max: 96rem;
   --lt-shell-inset: max(0px, calc((100% - var(--lt-shell-max)) / 2));
   --lt-font-display-cjk: "Novecento Sans Wide", "Noto Serif SC", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
@@ -33,9 +33,9 @@
   --sl-nav-height: var(--lt-topbar-h);
   --sl-nav-pad-y: 0rem;
   --sl-nav-pad-x: 1.25rem;
-  --sl-sidebar-width: 15rem;
-  --lt-toc-width: 14rem;
-  --sl-content-width: 55rem;
+  --sl-sidebar-width: 17rem;
+  --lt-toc-width: 15rem;
+  --sl-content-width: 64rem;
   --sl-content-pad-x: clamp(1.25rem, 2.5vw, 2.25rem);
   --sl-text-body: 0.9375rem;
   --sl-line-height: 1.75;
@@ -754,16 +754,26 @@ starlight-toc a[aria-current='true'] {
   border-bottom: 2px solid var(--color-ink);
   white-space: nowrap;
 }
+.sl-markdown-content thead th code {
+  font-size: inherit;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
 .sl-markdown-content tbody td {
   padding: 0.65rem 0.85rem;
   border: 0;
   border-bottom: 1px solid var(--line-divider);
   vertical-align: top;
+  line-height: 1.55;
   color: var(--fg-1);
   overflow-wrap: break-word;
 }
 .sl-markdown-content tbody td code {
-  overflow-wrap: anywhere;
+  font-size: 0.78rem;
+  padding: 0.06rem 0.3rem;
+  overflow-wrap: break-word;
 }
 .sl-markdown-content tbody tr {
   transition: background var(--motion-fast);
@@ -857,6 +867,100 @@ starlight-tabs [role='tab'][aria-selected='true'] {
   text-transform: uppercase;
   color: var(--fg-1);
   cursor: pointer;
+}
+
+/* Collapsible prompt banner with inline copy action */
+.lt-prompt-fold {
+  margin-block: 1.15rem;
+  border: 1px solid var(--line-divider);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-soft);
+}
+.lt-prompt-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.6rem 0.45rem 0.85rem;
+  background: var(--card-bg);
+}
+.lt-prompt-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-1);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-align: left;
+  cursor: pointer;
+}
+.lt-prompt-toggle:hover {
+  color: var(--color-accent);
+}
+.lt-prompt-toggle:focus-visible {
+  outline: 1.5px solid var(--info-strong);
+  outline-offset: 2px;
+}
+.lt-prompt-caret {
+  flex-shrink: 0;
+  color: var(--fg-3);
+  transition: transform var(--motion-fast) var(--ease-out), color var(--motion-fast);
+}
+.lt-prompt-fold[data-open] .lt-prompt-caret {
+  transform: rotate(90deg);
+  color: var(--color-accent);
+}
+.lt-prompt-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trk-copy-button.lt-prompt-copy {
+  width: auto;
+  flex: 0 0 auto;
+  gap: 0.35rem;
+  padding: 0 0.6rem;
+  border-color: var(--line-divider);
+  background: var(--surface-raised);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.trk-copy-button.lt-prompt-copy:hover {
+  border-color: var(--color-ink);
+}
+.trk-copy-button.lt-prompt-copy[data-state='copied'] {
+  border-color: var(--color-sage);
+}
+.lt-prompt-body {
+  margin: 0;
+  padding: 0.95rem 1.1rem;
+  border-top: 1px solid var(--line-divider);
+  background: var(--surface-raised);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}
+.lt-prompt-body > code {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
 }
 
 /* Expressive Code frames & copy button — unified 1:1 with Trunkline .trk-copy-button */

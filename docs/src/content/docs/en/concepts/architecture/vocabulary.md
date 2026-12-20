@@ -11,6 +11,7 @@ This reference collects every Octomate domain and architecture term. On guide pa
 |---|---|
 | `Octomate` | The core server coordinator owning all connected `Tentacle`s and shared domain `Manager`s |
 | `Tentacle` | A lifecycle-managed integration owned by core: an `AgentTentacle`, `ChannelTentacle`, or `McpTentacle` |
+| `Inkling` | Octomate's built-in fallback `AgentTentacle` powered by `pydantic-ai-harness`, running in-process with any configured model provider without an external CLI harness (unrelated to the open-source model of the same name) |
 | `Native Session` | An agent session you run directly in your local CLI, app, or IDE, observed read-only via Hooks + `Tailer` into `Trunkline` and `History` and eligible for `Teleport` |
 | `Driven Session` | An agent session launched and controlled by Octomate Server from `Trunkline` or a chat channel inside an isolated `Habitat` with approvals and mid-turn `Steer` |
 | `DM` | Private 1:1 chat with the bot. Defaults to `dm_strategy: "continuous"` (single continuous session on Lark, Discord, NapCat, Trunkline); Slack uses `"thread"` |

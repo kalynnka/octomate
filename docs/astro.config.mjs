@@ -147,14 +147,24 @@ function glossaryTooltipsIntegration() {
     return null;
   };
 
+  const glossaryDigest = GLOSSARY.map(
+    (item) => `${item.id}:${item.aliases.join(',')}:${item.caseSensitive ? '1' : '0'}`,
+  ).join('|');
+
   return {
     name: 'octomate-glossary-tooltips',
     hooks: {
-      'astro:config:setup': ({ config }) => {
+      'astro:config:setup': ({ config, addWatchFile }) => {
+        addWatchFile(new URL('./src/data/glossary.mjs', import.meta.url));
         const processor = config.markdown?.processor;
         if (processor?.name !== 'satteri' || !Array.isArray(processor.options?.hastPlugins)) {
           return;
         }
+        // Plain plugin entry carries the glossary fingerprint into Astro's config digest
+        // so adding or editing glossary aliases automatically invalidates the content cache.
+        processor.options.hastPlugins.push({
+          name: `octomate-glossary-digest:${glossaryDigest}`,
+        });
         processor.options.hastPlugins.push(() => {
           const seenInSection = new Set();
           return {

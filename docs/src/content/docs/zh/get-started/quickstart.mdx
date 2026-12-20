@@ -5,6 +5,131 @@ description: 5 分钟在 macOS、Linux 或 Docker Compose 上启动一个 Octoma
 
 import { Steps } from '@astrojs/starlight/components';
 import { CommandTabs } from '../../../../components/docs/CommandTabs.tsx';
+import { PromptFold } from '../../../../components/docs/PromptFold.tsx';
+
+export const setupPrompt = `请帮我部署并配置一套 Octomate 自托管服务，
+让我可以继续正常使用本地 Agent，统一沉淀会话，
+并通过 Trunkline 与 IM Channel 远程协作，
+按需使用隔离 Habitat 与 MCP 工具。
+
+先阅读官方文档（GitHub Pages），
+所有命令以本机实际安装的 CLI \`--version\` / \`--help\` 输出为准：
+- 概念速览与部署分层：
+  - https://kalynnka.github.io/octomate/zh/get-started/core-concepts/
+  - https://kalynnka.github.io/octomate/zh/get-started/deployment-tiers/
+- 环境要求与各平台部署：
+  - https://kalynnka.github.io/octomate/zh/get-started/deploy/requirements/
+  - https://kalynnka.github.io/octomate/zh/get-started/deploy/macos/
+  - https://kalynnka.github.io/octomate/zh/get-started/deploy/linux/
+  - https://kalynnka.github.io/octomate/zh/get-started/deploy/docker/
+  - https://kalynnka.github.io/octomate/zh/get-started/deploy/manual/
+- 服务端 6 个 YAML 配置、Tentacles 注册与完整字段参考：
+  - https://kalynnka.github.io/octomate/zh/get-started/config/server/
+  - https://kalynnka.github.io/octomate/zh/get-started/config/tentacles/
+  - https://kalynnka.github.io/octomate/zh/api/config/
+- Habitat 隔离模型、Sandbox 矩阵与 Volume：
+  - https://kalynnka.github.io/octomate/zh/concepts/architecture/habitats-and-volumes/
+- Agents / Channels / MCP Connectors：
+  - https://kalynnka.github.io/octomate/zh/usage/agents/
+  - https://kalynnka.github.io/octomate/zh/usage/channels/
+  - https://kalynnka.github.io/octomate/zh/usage/mcp/
+- 本地客户端接入、账号与网络 / 可观测性：
+  - https://kalynnka.github.io/octomate/zh/get-started/clients/
+  - https://kalynnka.github.io/octomate/zh/get-started/operations/accounts/
+  - https://kalynnka.github.io/octomate/zh/get-started/operations/networking/
+  - https://kalynnka.github.io/octomate/zh/get-started/operations/observability/
+
+在创建或修改任何文件前，先检查宿主机环境
+（OS、Python/uv、Node.js、Git 版本、SRT / Docker SBX），
+并按以下清单与我逐项确认：
+
+1. 部署目标与目录
+   - 平台与托管方式：\`launchd\`（macOS）、\`systemd\`（Linux）、
+     \`docker\`（Docker Compose / Windows）或 \`manual\`。
+   - 独立安装目录（\`OCTOMATE_INSTALL_ROOT\`）与监听地址端口
+     （默认 \`127.0.0.1:8000\`，容器内绑定 \`0.0.0.0\`）。
+
+2. Habitat 执行隔离（\`config/octomate.yaml\` 的 \`habitats:\`）
+   - 默认 \`--habitat\` 或按 Agent 覆盖
+     （\`--agent-habitat AGENT=PROVIDER\`）：
+     - \`native\`：仅限个人自用或高度互信小团体
+       （宿主机服务账号运行，仅靠 Agent 自带 System Sandbox）。
+     - \`srt\`：macOS Seatbelt 沙箱（可配 \`denied_domains\`，
+       先跑 \`octomate habitat setup srt --check\`）。
+     - \`sbx\`：每用户独立 microVM（macOS 14+ Apple Silicon
+       或 Ubuntu 24.04+ KVM；需 \`--sandbox-image repo@sha256:...\`
+       并跑 \`octomate habitat setup sbx\`，强制关闭
+       \`ssh.agentForwardingEnabled\`）。
+   - 是否配置 VSCodium \`REH\`（\`reh_dir\`，1.143.17232+）以启用
+     Trunkline 远程文件浏览、Diff 与沙箱 IDE（\`Habitat SSH\`）。
+
+3. Agent Tentacles（\`config/tentacles.yaml\`）
+   - 启用哪些 Agent：\`claude\`、\`codex\`、\`deepseek\`（实验性）、
+     \`acp_agent\`（\`--acp-command\` / \`--acp-arg\`）、
+     \`inkling\`（\`--inkling-model provider:model\` 与
+     \`config/providers.yaml\`）；是否开启入站 \`acp\` 服务。
+   - 各 Agent 的 \`permission_mode\`（Claude \`default\`、
+     Codex \`user_review\`、DeepSeek \`workspace-write\`、
+     Inkling \`default\`）与 \`habitat\` 绑定。
+
+4. Channel Tentacles（\`config/tentacles.yaml\`）
+   - Web 控制台：\`trunkline\`
+     （非 Docker 需构建前端并配置 \`static_dir\`）。
+   - IM 渠道（可多实例，保持 Key 稳定）：
+     \`slack\`（\`app_id\` / \`bot_token\` / \`app_token\`）、
+     \`lark\`（\`app_id\` / \`app_secret\`）、\`discord\`（\`bot_token\`）、
+     \`napcat\`（\`ws_url\` / \`http_url\` / \`access_token\`），
+     以及各渠道绑定的 \`agents:\`（首位为默认 Agent）。
+
+5. MCP Connectors 与 OAuth（\`tentacles.yaml\` + \`oauth.yaml\`）
+   - 内置 Preset（GitHub、Slack）或自定义远程 MCP
+     （\`bare\`、\`oauth\`、\`oauth_discovery\`）。
+   - 启用 OAuth Connector 或账号绑定时，配 \`oauth.callback_base_uri\`
+     （仅 Origin，不含路径）与 32 字节 URL-safe Base64 的
+     \`OCTOMATE__OAUTH__ENCRYPTION_KEY\`。
+
+6. 核心服务端配置（6 个 YAML 文件）
+   - 访问与 HTTPS：本机 Loopback HTTP（\`auth.cookie_secure: false\`）
+     或 Tailscale Serve / Caddy HTTPS（\`cookie_secure: true\`）。
+   - 鉴权与入站 OAuth：独立生成 3 个 32 字节盐值
+     （\`access_token_salt\`、\`refresh_token_salt\`、\`api_key_salt\`）；
+     用 \`octomate login\` 登录 CLI/MCP 时配 \`auth.oauth_issuer_url\`
+     （跨源前端另配 \`auth.oauth_ui_url\`）。
+   - Artifacts 与附件限制（\`octomate.yaml\`）：
+     \`artifacts.viewer_origin\`（IM 链接必需）与独立
+     \`artifacts.sandbox_origin\`；\`attachments\` 上限
+     （\`max_file_size\`、\`max_message_size\`、\`max_http_body_size\`、
+     \`max_files_per_message\`）。
+   - 可观测性（\`observability.yaml\`）：\`logging.level\`
+     与可选 \`logfire\` 导出。
+
+7. 本机 Native Client 与沙箱 IDE 接入（可选）
+   - 运行 \`octomate login\`（推荐 OAuth；加 \`--ssh\` 启用
+     VS Code 沙箱 IDE，并提示配置
+     \`"remote.SSH.remoteServerListenOnSocket": true\`）。
+   - 按需安装 \`octomate <runtime> hooks install\` / \`mcp install\`，
+     以及是否在 \`~/.config/octomate/config.toml\` 的 \`[attachments]\`
+     开启 \`upload_html_snapshots\` / \`upload_provider_files\`。
+
+执行与安全约束：
+- 用 \`uv tool install octomate-cli\` 安装 CLI，
+  通过 \`octomate service init --prepare\` 传入我确认的参数
+  （\`--target\`、\`--agent\`、\`--channel\`、\`--habitat\` /
+  \`--agent-habitat\`、\`--sandbox-image\`、\`--port\`、\`--root\`），
+  并先阅读生成的 \`CONFIGURATION.md\`。
+- 显式设置 \`OCTOMATE_HOME\` 与绝对路径 \`OCTOMATE_DB_URL\`
+  （Unix 绝对路径为四条斜杠）。
+- 所有真实密钥放入 \`.env\` 或 \`OCTOMATE__*\` 环境变量，
+  删除 YAML 占位符（YAML 优先级高于 \`.env\`）；
+  严禁将密钥打印到终端或日志。
+- 若使用 \`srt\` 或 \`sbx\`，先跑 \`octomate habitat setup\`
+  校验宿主机前提条件。
+- 迁移前先做只读校验（\`python -m octomate_cli.deployment check\`），
+  通过后再对目标库执行 \`alembic upgrade head\`。
+- 先前台启动核对日志，生成邀请链接
+  （\`octomate service invite --url ...\`）让我注册账号，
+  实测 \`Trunkline\`（及已启用渠道 / Habitat / 本地 Hook 与 MCP）
+  端到端回复无误后，再注册并启用后台服务。`;
 
 快速启动 Octomate 服务，开启 `Trunkline`（Web 控制台）并接入你的第一个 Agent（`Claude Code` 或 `Codex`）。跑通第一次对话后，再按需接入 `Slack`、`Lark`、`Discord`、`NapCat` 和 `MCP` Connector。
 
@@ -14,24 +139,15 @@ Octomate 目前按单实例模式运行（`replicas: 1`）。**macOS** 已通过
 
 ## TL;DR — 直接交给你的 Agent 部署
 
-把下面这段提示词直接发给 `Claude Code`、`Codex` 或你常用的本地 Agent，由它按步骤完成初始化与校验：
+把下面这段提示词直接发给 `Claude Code`、`Codex` 或你常用的本地 Agent。提示词附带了完整的官方文档链接与配置清单，Agent 会先与你逐项确认 `Habitat`、`Tentacles`、核心配置与本地客户端接入方式，再分步完成初始化与验收：
 
-```text
-Help me set up an Octomate server so I can keep using my agents normally,
-collect their sessions, and reach them from Trunkline.
-
-Read the installation docs first and match commands to the installed CLI --version / --help.
-Confirm with me before creating files:
-- Where the server will run and which directory to use.
-- Which agent I use (Claude Code, Codex, or DeepSeek Harness).
-- Local loopback only, or private access via Tailscale.
-
-Use `uv tool install octomate-cli` and `octomate service init --prepare`
-(--target systemd on Linux, --target docker for Docker Compose).
-Keep OCTOMATE_HOME and OCTOMATE_DB_URL explicit, keep secrets out of logs,
-validate configuration before running migrations, and verify a real Trunkline reply
-plus native hook/MCP connectivity before finishing.
-```
+<PromptFold
+  client:load
+  expandLabel="展开完整 Agent 部署提示词"
+  collapseLabel="收起完整 Agent 部署提示词"
+  copyLabel="复制"
+  prompt={setupPrompt}
+/>
 
 ## 手动部署（4 步）
 
