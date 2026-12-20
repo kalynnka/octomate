@@ -51,6 +51,7 @@ export const settingsCategories: SettingsCategory[] = [
     label: 'Preferences',
     sections: [
       { id: 'appearance', label: 'Appearance' },
+      { id: 'composer', label: 'Composer' },
     ],
   },
 ]
@@ -69,4 +70,5 @@ export const settingsHints: Record<ActiveSettingsSection, string> = {
   profile: 'accounts',
   keys: 'access',
   appearance: 'this browser',
+  composer: 'follow-ups',
 }

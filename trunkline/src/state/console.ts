@@ -48,7 +48,7 @@ import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/le
 import { moveLedgerEdge } from '@/features/chat/trace'
 import { withArtifact } from '@/features/artifacts/ledger'
 
-export type SettingsSection = '' | 'projects' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance'
+export type SettingsSection = '' | 'projects' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance' | 'composer'
 export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'
@@ -397,15 +397,6 @@ export const replayView = (direction = 'down') => {
   })
 }
 
-interface LiveDirective {
-  sendKey: string
-  messageId: string
-  text: string
-  attachmentIds: string[]
-  reviews?: CommentNote[]
-  quote: ConsoleState['quote']
-}
-
 export interface ConsoleActions {
   /** Clear the selection without opening a replacement tab. */
   selectThread(): Promise<void>
@@ -471,11 +462,9 @@ export interface ConsoleActions {
   setComposer(text: string): void
   sendDirective(text: string, attachmentIds?: string[], options?: {
     reviews?: CommentNote[]
-    delivery?: 'steer' | 'queue'
+    delivery?: 'steer'
     accepted?: () => void
   }): void
-  sendNext(threadId: string): void
-  removeDirective(threadId: string, messageId: string): void
   interruptRun(): Promise<void>
   sendReview(text: string): void
   startNewThread(project?: SelectedProject): void
@@ -512,7 +501,6 @@ interface ConsoleState {
   live: LedgerItem[]
   replayVersion: number
   running: boolean
-  queuedDirectives: Record<string, LiveDirective[]>
   /** Threads whose executing harness has acknowledged it can receive a stop. */
   readyThreads: string[]
   /** Threads awaiting the live confirmation that their interrupted run ended. */
@@ -1069,9 +1057,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
           set({ running: false })
         } else {
           turnItems.clear()
-          void reload().then(() => {
-            if (event.event_kind === 'reflex_asleep' && event.outcome === 'completed' && shown() && !fold) actions.sendNext(thId)
-          })
+          void reload()
         }
         fold = undefined
         reflex = false
@@ -1288,7 +1274,6 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     // A thread holds one reflex at a time, so the run's is the first the socket
     // sees wake: anything before it ends a reflex that woke before the socket.
     let woke = joinsAwake
-    let completed = false
     const onEvent = (event: WireEvent) => {
       if (event.event_kind === 'artifact_available' && !following) {
         feed(event)
@@ -1302,7 +1287,6 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
       if (!woke) return
       if (event.event_kind === 'reflex_asleep') {
-        completed = event.outcome === 'completed'
         setRunReady(selId, false)
         set(s => ({ interruptingThreads: s.interruptingThreads.filter(id => id !== selId) }))
         settle()
@@ -1379,14 +1363,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       if (!controller.signal.aborted) clearDots()
       // The thread's last run settles it; one parked meanwhile is in the ledger now.
       if (!controller.signal.aborted && !streamingOn.has(selId)) {
-        const next = completed && get().queuedDirectives[selId]?.length
         if (here()) {
-          set((s) => ({ running: Boolean(next), live: s.live.map((item) => item.kind === 'stream' && item.streaming ? { ...item, streaming: false } : item) }))
+          set((s) => ({ running: false, live: s.live.map((item) => item.kind === 'stream' && item.streaming ? { ...item, streaming: false } : item) }))
           // The run's socket is gone: a thread with a row is watched again, and
           // read again when the run is still going there.
-          if (!get().ntOn && !next) void watchOpen(selId, outlived ? 'refresh' : undefined)
-        } else if (!next) parked.delete(selId)
-        if (next) actions.sendNext(selId)
+          if (!get().ntOn) void watchOpen(selId, outlived ? 'refresh' : undefined)
+        } else parked.delete(selId)
       }
       void queryClient.invalidateQueries({ queryKey: ['thread-operations', selId] })
       void invalidateThreadRunBriefs(selId)
@@ -1394,40 +1376,33 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
   }
 
-  const sendLiveDirective = async (selId: string, directive: LiveDirective, delivery: 'send' | 'steer' | 'queued', accepted?: () => void) => {
+  const sendLiveDirective = async (sendKey: string, text: string, attachmentIds: string[], reviews?: CommentNote[], accepted?: () => void) => {
     // No route on the wire: an owned thread's route is fixed (a mid-thread
     // model switch busts the KV cache); the pick only rides a thread's first
     // directive, in sendNewThread.
-    const { sendKey, messageId, text, reviews, attachmentIds, quote } = directive
-    const here = () => get().selThreadId === selId && !get().selConversationId
+    const { selThreadId: selId, running, quote } = get()
+    const messageId = deliveryId()
     const item: LedgerItem = { kind: 'user', uid: nextUid(), t: nowClock(), who: operator(), text, reviews, attachmentIds, messageId, reply: quote ?? undefined }
+    set({ running: true, composer: '', quote: null })
+    push(item)
+    scrollChatBottom()
     let posted = false
     const post = async () => {
       await sendDirective(sendKey, { text, reviews, attachment_ids: attachmentIds.length ? attachmentIds : undefined, message_id: messageId, ...(quote && { reply: { id: quote.id, content: quote.text } }) })
       posted = true
-      if (delivery === 'queued') actions.removeDirective(selId, messageId)
       accepted?.()
     }
-    if (here()) {
-      if (delivery !== 'steer') set({ running: true })
-      if (delivery !== 'queued') set({ composer: '', quote: null })
-      push(item)
-      scrollChatBottom()
-    } else parked.set(selId, [...(parked.get(selId) ?? []), item])
-
-    if (delivery === 'steer') {
+    if (running) {
       try {
         await post()
       } catch (error) {
         actions.reportThreadError(selId, error instanceof Error ? error.message : String(error))
       }
     } else await runLive(selId, { key: sendKey }, post)
-    if (posted || (!accepted && delivery === 'send')) return
-    if (here()) set(s => ({
-      live: s.live.filter(row => row.uid !== item.uid),
-      quote: delivery === 'queued' ? s.quote : s.quote ?? quote,
-    }))
-    else if (parked.has(selId)) parked.set(selId, parked.get(selId)!.filter(row => row.uid !== item.uid))
+    if (posted || (!accepted && !running)) return
+    if (get().selThreadId === selId && !get().selConversationId) {
+      set(s => ({ live: s.live.filter(row => row.uid !== item.uid), quote: s.quote ?? quote }))
+    } else if (parked.has(selId)) parked.set(selId, parked.get(selId)!.filter(row => row.uid !== item.uid))
   }
 
   /** Resolve a deferred batch and fold the resumed run into the ledger. An
@@ -1771,7 +1746,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       })
     },
     setSettingsSection(sec: SettingsSection) {
-      set((s) => ({ mgmtSec: s.mgmtSec === sec ? '' : sec }))
+      const overlay = window.matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches
+      set((s) => ({ mgmtSec: s.mgmtSec === sec ? '' : sec, mgmtOpen: s.mgmtOpen && !overlay }))
       replayView()
     },
     openSettings(sec: Exclude<SettingsSection, ''>) {
@@ -2177,18 +2153,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
     },
 
-    removeDirective(threadId, messageId) {
-      set(s => ({ queuedDirectives: { ...s.queuedDirectives, [threadId]: s.queuedDirectives[threadId].filter(item => item.messageId !== messageId) } }))
-    },
-    sendNext(threadId) {
-      const next = get().queuedDirectives[threadId]?.[0]
-      if (!next || streamingOn.has(threadId)) return
-      void sendLiveDirective(threadId, next, 'queued')
-    },
     sendDirective(text, attachmentIds = [], { reviews, delivery, accepted } = {}) {
       const s = get()
       if (s.selConversationId || s.interruptingThreads.includes(s.selThreadId)) return
-      if (s.running && (!delivery || !s.readyThreads.includes(s.selThreadId))) return
+      if (s.running && (delivery !== 'steer' || !s.readyThreads.includes(s.selThreadId))) return
       if (s.ntOn) {
         actions.sendNewThread(text, attachmentIds)
         return
@@ -2198,12 +2166,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         const live = text.trim()
         if (!live && !attachmentIds.length && !reviews?.length) return
         if (s.detail.sendKey) {
-          const id = s.selThreadId
-          const directive = { sendKey: s.detail.sendKey, messageId: deliveryId(), text: live, attachmentIds, reviews, quote: s.quote }
-          if (s.running && delivery === 'queue') {
-            set({ queuedDirectives: { ...s.queuedDirectives, [id]: [...(s.queuedDirectives[id] ?? []), directive] }, composer: '', quote: null })
-            accepted?.()
-          } else void sendLiveDirective(id, directive, s.running ? 'steer' : 'send', accepted)
+          void sendLiveDirective(s.detail.sendKey, live, attachmentIds, reviews, accepted)
         } else {
           push({
             kind: 'notice',
@@ -2539,7 +2502,6 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         detail: null,
         live: [],
         running: false,
-        queuedDirectives: {},
         readyThreads: [],
         interruptingThreads: [],
         notices: [],
@@ -2566,7 +2528,6 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     live: [],
     replayVersion: 0,
     running: false,
-    queuedDirectives: {},
     readyThreads: [],
     interruptingThreads: [],
     ledgerN: LEDGER_PAGE,

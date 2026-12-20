@@ -36,7 +36,12 @@ export function ChatMain() {
   const runtime = useTrunklineRuntime()
   const mgmtSec = useConsole((s) => s.mgmtSec)
   const ntOn = useConsole((s) => s.ntOn)
-  const canAttach = useConsole(s => !s.running && !s.selConversationId && (s.ntOn || (!!s.detail?.sendKey && s.detail.kind !== 'native_thread' && s.gatewayMode?.threadId !== s.selThreadId)))
+  const canMessage = useConsole(s => {
+    if (s.selConversationId) return false
+    if (s.ntOn) return !s.running
+    if (!s.detail?.sendKey || s.detail.kind === 'native_thread' || s.gatewayMode?.threadId === s.selThreadId) return false
+    return !s.running || (s.detail.live === true && s.readyThreads.includes(s.selThreadId) && !s.interruptingThreads.includes(s.selThreadId))
+  })
   const [dragging, setDragging] = useState(false)
   const { selThreadId, dialRuns, opening, loading } = useThreadTimeline()
   const showDial = !mgmtSec && dialRuns.length > 0
@@ -61,15 +66,15 @@ export function ChatMain() {
         onDragOver={event => {
           if (!event.dataTransfer.types.includes('Files')) return
           event.preventDefault()
-          event.dataTransfer.dropEffect = canAttach && !mgmtSec ? 'copy' : 'none'
-          setDragging(canAttach && !mgmtSec)
+          event.dataTransfer.dropEffect = canMessage && !mgmtSec ? 'copy' : 'none'
+          setDragging(canMessage && !mgmtSec)
         }}
         onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false) }}
         onDrop={event => {
           if (!event.dataTransfer.types.includes('Files')) return
           event.preventDefault()
           setDragging(false)
-          if (canAttach && !mgmtSec) {
+          if (canMessage && !mgmtSec) {
             pinThread()
             void Promise.all(Array.from(event.dataTransfer.files, file => runtime.thread.composer.addAttachment(file)))
           }
@@ -84,7 +89,7 @@ export function ChatMain() {
           backgroundColor: 'var(--page-bg)',
         }}
       >
-        {dragging && canAttach && !mgmtSec && <div className="trk-file-drop" role="status">Drop files to attach</div>}
+        {dragging && canMessage && !mgmtSec && <div className="trk-file-drop" role="status">Drop files to attach</div>}
         {mgmtSec ? (
           <Suspense fallback={<Skeleton label="Loading settings" lines={5} style={{ padding: 24 }} />}><SettingsPage /></Suspense>
         ) : (
@@ -98,7 +103,7 @@ export function ChatMain() {
                   <ActivityLine />
                   {showDial && <TurnDial threadId={selThreadId} runs={dialRuns} />}
                 </div>
-                {opening ? composerSkeleton : <Composer />}
+                {opening ? composerSkeleton : <Composer canMessage={canMessage} />}
               </div>
               {opening ? <div className="trk-workbench-sidebar-footer"><Skeleton label="Loading session" style={{ width: '25%' }} /></div> : <SessionBar />}
             </Workbench>

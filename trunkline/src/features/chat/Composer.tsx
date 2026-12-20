@@ -429,7 +429,7 @@ function PermissionChip() {
   )
 }
 
-export function Composer() {
+export function Composer({ canMessage }: { canMessage: boolean }) {
   const aui = useAui()
   const canSend = useAuiState((s) => s.composer.canSend)
   const composerText = useAuiState((s) => s.composer.text)
@@ -452,7 +452,6 @@ export function Composer() {
   const quote = useConsole(s => s.quote)
   const pasteVersion = useRef(0)
   const queue = useConsole((s) => s.queue)
-  const queued = useConsole(s => s.queuedDirectives[selThreadId])
   const ntOn = useConsole((s) => s.ntOn)
   const ntAgent = useConsole((s) => s.ntAgent)
   const ntModel = useConsole((s) => s.ntModel)
@@ -463,7 +462,7 @@ export function Composer() {
   const gatewayMode = useConsole((s) => s.gatewayMode)
   const ntRouteId = useConsole((s) => s.ntRouteId)
   const ntPermissionMode = useConsole((s) => s.ntPermissionMode)
-  const { removeQueued, removeDirective, sendNext, setGatewayMode, gateway, setEffort, startNewThread, interruptRun, runCommand: runNative } = useConsole((s) => s.actions)
+  const { removeQueued, setGatewayMode, gateway, setEffort, startNewThread, interruptRun, runCommand: runNative } = useConsole((s) => s.actions)
   const username = useAuth((s) => s.user?.username ?? 'operator')
   const userId = useAuth((s) => s.user?.id)
 
@@ -490,8 +489,7 @@ export function Composer() {
   const mode = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
   const reviews = useWorkbench(s => s.reviews[selThreadId])
   const reviewing = !mode && !nativeReadOnly && !ntOn && !selConversationId && Boolean(detail?.sendKey && reviews?.length)
-  const followUp = canInterrupt && harnessReady && !interrupting && !mode && Boolean(detail?.sendKey)
-  const canAttach = !mode && !nativeReadOnly && !selConversationId && (!running || followUp) && Boolean(ntOn || detail?.sendKey)
+  const followUp = running && canMessage
   const copy = mode ? GATEWAY_MODES[mode] : null
   // The header keeps this fresh; here it is read, and asked again by a command.
   const eligibility = useThreadOperations(selThreadId, false)
@@ -630,7 +628,7 @@ export function Composer() {
   const pickedCommand = line?.phase === 'name' ? line.matches[0]?.command : line?.command
   const commandReason = pickedCommand?.unavailable ?? (pickedCommand && !pickedCommand.native ? closed[pickedCommand.name] : undefined)
   const canSubmit = (canSend || reviewing) && !uploadsBlocked && !commandReason && (!nativeReadOnly || Boolean(pickedCommand && !pickedCommand.native))
-  const submitDirective = (delivery?: 'steer' | 'queue') => {
+  const submitDirective = () => {
     if (!canSubmit || (running && !followUp)) return
     const pasted = pastes.flatMap(a => a.content ?? []).filter(p => p.type === 'text').map(p => p.text)
     const fileIds = files.flatMap(a => a.content ?? []).flatMap(p => p.type === 'file' && typeof p.data === 'string' ? [p.data] : [])
@@ -647,7 +645,7 @@ export function Composer() {
       setComposerHeight(null)
       setInputRows(null)
     }
-    useConsole.getState().actions.sendDirective(text, fileIds, { delivery, reviews: reviewing ? reviews : undefined, accepted })
+    useConsole.getState().actions.sendDirective(text, fileIds, { delivery: followUp ? 'steer' : undefined, reviews: reviewing ? reviews : undefined, accepted })
   }
   const surfaces = channelRows(
     channels ?? [], operations?.teleport.destinations ?? [], selChannel,
@@ -781,7 +779,7 @@ export function Composer() {
     ? 'first directive — registers the thread on send'
     : nativeReadOnly ? 'synced session · read-only · / for gateway operations'
     : reviewing ? 'Add instructions or send the review as is…'
-    : followUp ? 'Steer this turn or queue a follow-up…'
+    : followUp ? 'Steer this turn…'
     : isReview
       ? queue.length
         ? `add a directive — ${queue.length} note${queue.length > 1 ? 's' : ''} ride along`
@@ -957,18 +955,6 @@ export function Composer() {
             }}><Icon name={expanded ? 'collapse' : 'expand'} size={14} /></button>
         </div>
         <div className="trk-composer-body" style={{ padding: 'var(--trk-comp-pad, 9px 24px 11px)' }}>
-          {!selConversationId && !!queued?.length && (
-            <div aria-label="Queued messages" role="list" style={{ maxHeight: 100, overflowY: 'auto', marginBottom: 8 }}>
-              {queued.map((item, index) => (
-                <div key={item.messageId} role="listitem" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '3px 6px', borderBottom: '1px solid var(--trk-vline)' }}>
-                  <span style={{ ...fieldLabel, color: 'var(--fg-3)' }}>Queued {index + 1}</span>
-                  <span title={item.text} style={{ ...mono(11), ...ellipsis, flex: 1 }}>{item.text || (item.reviews?.length ? 'Review' : 'Attachments')}</span>
-                  {!running && index === 0 && <button type="button" className="trk-copy-button" onClick={() => sendNext(selThreadId)} style={{ ...fieldLabel, color: 'var(--color-accent)' }}>Send next</button>}
-                  <button type="button" className="trk-copy-button" aria-label={`Remove queued message ${index + 1}`} onClick={() => removeDirective(selThreadId, item.messageId)}><Icon name="close" size={14} /></button>
-                </div>
-              ))}
-            </div>
-          )}
           {reviewing && <CommentNotes key={selThreadId} notes={reviews} draft />}
           {queue.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '0 0 8px' }}>
@@ -1075,7 +1061,7 @@ export function Composer() {
                 onPaste={async event => {
                   if (event.clipboardData.files.length) {
                     event.preventDefault()
-                    if (canAttach) await Promise.all(Array.from(event.clipboardData.files, file => aui.composer.addAttachment(file)))
+                    if (canMessage) await Promise.all(Array.from(event.clipboardData.files, file => aui.composer.addAttachment(file)))
                     return
                   }
                   const version = ++pasteVersion.current
@@ -1116,8 +1102,9 @@ export function Composer() {
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing) return
                   if ((reviewing || followUp) && event.key === 'Enter' && !event.shiftKey && (!sized || event.ctrlKey || event.metaKey)) {
+                    if (followUp && event.altKey) return
                     event.preventDefault()
-                    submitDirective(followUp ? event.altKey ? 'queue' : 'steer' : undefined)
+                    submitDirective()
                     return
                   }
                   if (!mode && event.key === 'Backspace' && event.currentTarget.value === '' && (attachments.length || quote || queue.length)) {
@@ -1191,7 +1178,7 @@ export function Composer() {
               style={{ ...mono(8), color: copy && !blocked && exposed ? 'var(--color-gold)' : 'var(--fg-3)', letterSpacing: '.08em', textTransform: 'uppercase', ...ellipsis, minWidth: 0 }}
             >
               <TextSwap style={{ ...ellipsis }}>{copy ? (blocked ?? (exposed ? `▲ ${exposed}` : copy.hint))
-                : followUp ? `${sized ? '⌘/Ctrl+' : ''}↵ steer · ${sized ? '⌘/Ctrl+' : ''}Alt+↵ queue · ⇧↵ newline`
+                : followUp ? `${sized ? '⌘/Ctrl+' : ''}↵ steer · ⇧↵ newline`
                 : sized ? '⌘/Ctrl+↵ send · ↵ newline'
                 : '↵ send · ⇧↵ newline · / commands · ⇧⇥ posture · **b** _i_ `code` ``` fence'}</TextSwap>
             </span>
@@ -1205,9 +1192,9 @@ export function Composer() {
           <input ref={fileInput} type="file" multiple hidden aria-label="Upload attachments" onChange={event => {
             const selected = Array.from(event.currentTarget.files ?? [])
             event.currentTarget.value = ''
-            if (canAttach) void Promise.all(selected.map(file => aui.composer.addAttachment(file)))
+            if (canMessage) void Promise.all(selected.map(file => aui.composer.addAttachment(file)))
           }} />
-          <button type="button" className="trk-copy-button" aria-label="Attach files" title="Attach files" disabled={!canAttach} onClick={() => fileInput.current?.click()} style={{ padding: 6, display: 'inline-flex', color: 'var(--fg-3)' }}>
+          <button type="button" className="trk-copy-button" aria-label="Attach files" title="Attach files" disabled={!canMessage} onClick={() => fileInput.current?.click()} style={{ padding: 6, display: 'inline-flex', color: 'var(--fg-3)' }}>
             <Icon name="paperclip" size={15} />
           </button>
           <span className="trk-comp-tools" style={{ display: 'contents' }}>
@@ -1320,25 +1307,15 @@ export function Composer() {
               {lastSes?.effort && <span style={{ color: 'var(--fg-3)' }}><TextSwap>{`[${lastSes.effort}]`}</TextSwap></span>}
             </span>
           )}
-          <span style={{ marginLeft: 8, flexShrink: 0, display: 'inline-flex', gap: 5 }}>
-            {followUp && (
-              <>
-                <button type="button" className="hov-panel" disabled={!canSubmit} title="Send after this turn completes"
-                  onClick={() => submitDirective('queue')}
-                  style={{ ...composerControl, ...label(8.5, '.1em'), padding: '0 8px', color: 'var(--fg-2)', border: '1px solid var(--line-divider)', opacity: canSubmit ? 1 : 0.55 }}>Queue</button>
-                <button type="button" className="hov-panel" disabled={!canSubmit} title="Send to the current turn"
-                  onClick={() => submitDirective('steer')}
-                  style={{ ...composerControl, ...label(8.5, '.1em'), padding: '0 8px', color: 'var(--color-accent)', border: '1px solid var(--color-accent)', opacity: canSubmit ? 1 : 0.55 }}>Steer</button>
-              </>
-            )}
+          <div style={{ marginLeft: 8, flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             <button
               type="button"
               onClick={() => canInterrupt ? void interruptRun() : line ? runCommand() : reviewing ? submitDirective() : aui.composer.send()}
               disabled={canInterrupt ? !harnessReady || interrupting : running || !canSubmit}
               aria-label={canInterrupt ? interrupting ? 'Interrupt requested' : harnessReady ? 'Interrupt run' : 'Waiting for agent' : undefined}
               title={canInterrupt ? harnessReady ? 'Stop the current run' : 'Waiting for the agent to start' : commandReason ?? (nativeReadOnly && !canSubmit ? 'Synced native sessions are read-only. Use gateway operations to continue elsewhere.' : undefined)}
-              className="hov-panel"
-              style={{
+              className={followUp ? 'trk-follow-up trk-stop' : 'hov-panel'}
+              style={followUp ? undefined : {
                 ...composerControl,
                 justifyContent: 'center',
                 gap: 5,
@@ -1352,9 +1329,19 @@ export function Composer() {
                 transition: 'background var(--motion-fast) linear, color var(--motion-fast) linear',
               }}
             >
+              {followUp && <span aria-hidden="true">■</span>}
               {canInterrupt && (harnessReady || interrupting) ? 'Stop' : 'Send ↵'}
             </button>
-          </span>
+            {followUp && (
+              <button type="button" className="trk-follow-up" disabled={!canSubmit} title="Send to the current turn"
+                onClick={() => {
+                  submitDirective()
+                  draftInput.current?.focus()
+                }}>
+                Steer <span aria-hidden="true">↵</span>
+              </button>
+            )}
+          </div>
             </>
           )}
         </div>
