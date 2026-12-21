@@ -945,7 +945,11 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         async with TaskGroup() as tasks:
             profiles = [
                 tasks.create_task(
-                    self.users.ensure_profile(event.tentacle_id, event.sender)
+                    self.users.ensure_profile(
+                        event.tentacle_id,
+                        event.sender,
+                        channel_user_id=event.user_id,
+                    )
                 )
                 for event in events
             ]

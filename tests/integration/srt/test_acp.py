@@ -120,9 +120,7 @@ async def test_independent_tentacle_negotiates_and_serves_callbacks(
         )
     )
     user = await a_user("acp-owner")
-    sender = await app.users.native_profile(agent.id, user.username)
-    assert sender is not None
-    sender = await app.users.ensure_profile(agent.id, sender)
+    sender = await app.users.link_verified_profile(agent.id, user.username, user)
     thread = await app.threads.ensure(
         ThreadKey(
             channel_tentacle_id=agent.id,

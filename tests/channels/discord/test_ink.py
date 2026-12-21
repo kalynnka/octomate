@@ -21,8 +21,7 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileData, FileSegment, StoredFileData, TextSegment
 from octomate.schemas.thread import ThreadMessage
-from octomate.schemas.user import UserProfile
-from octomate.tentacles.attachments import AttachmentReader
+from octomate.tentacles.channel import AttachmentReader
 from octomate.tentacles.discord import DiscordInk, DiscordTentacle
 from octomate.tentacles.discord.schema import DiscordOutboundMessage
 from tests.channels.discord.fakes import (
@@ -920,7 +919,7 @@ async def test_discord_stops_reading_only_the_oversized_attachment(
             pytest.fail("read past the chunk that exceeded the limit")
 
     event = MessageEvent(
-        sender=UserProfile(channel_user_id="100"),
+        user_id="100",
         segments=[TextSegment(data={"text": "read this"})],
     )
     for name in ("big", "small"):
@@ -935,7 +934,7 @@ async def test_discord_stops_reading_only_the_oversized_attachment(
         )
 
     async with channel.ink:
-        await channel.submerge(event)
+        await channel.submerge(event, addressed=True, required_owner=None)
     assert all(response.is_closed for response in cdn.values())
     text, kept = event.segments
     assert isinstance(text, TextSegment)

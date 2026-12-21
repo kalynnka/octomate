@@ -18,7 +18,7 @@ from websockets.asyncio.client import ClientConnection
 from octomate.managers.deferred import DeferredActionManager
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import FileData, FileSegment, TextSegment
-from octomate.tentacles.attachments import AttachmentReader
+from octomate.tentacles.channel import AttachmentReader
 from octomate.tentacles.feelers.artifacts import PlainTextArtifactFeeler
 from octomate.tentacles.feelers.base import Feelers
 from octomate.tentacles.feelers.deferred import (

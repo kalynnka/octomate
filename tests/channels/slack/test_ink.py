@@ -21,8 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import FileData, FileSegment, StoredFileData
-from octomate.schemas.user import UserProfile
-from octomate.tentacles.attachments import AttachmentReader
+from octomate.tentacles.channel import AttachmentReader
 from octomate.tentacles.slack.ink import SLACK_MARKDOWN_TEXT_LIMIT, SlackInk
 from octomate.tentacles.slack.schema import SlackOutboundMessage
 from tests.channels.slack.fakes import FakeSlackClient, FakeSlackInk, slack_channel
@@ -385,9 +384,8 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
         }
     )
     assert event is not None
-    event.sender = UserProfile(channel_user_id="U1")
     async with channel.ink:
-        await channel.submerge(event)
+        await channel.submerge(event, addressed=True, required_owner=None)
         assert not channel.ink.http.is_closed
     client.assert_called_once()
     assert channel.ink.http.is_closed

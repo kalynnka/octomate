@@ -28,7 +28,7 @@ from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import TeleportDecision
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import User
 from octomate.signals import NativeAwakeSignal, NativeGatewaySignal
 from octomate.tentacles.trunkline import TrunklineTentacle
 from tests.agent.codex.test_transcript_fork import ForkCase
@@ -37,7 +37,7 @@ from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import a_project, fixed_session
 from tests.support.nerve import kick_and_wait, listening, settled
-from tests.support.users import a_user
+from tests.support.users import a_linked_profile, a_user
 
 
 @pytest.fixture
@@ -60,8 +60,8 @@ async def client(case: ForkCase) -> AsyncGenerator[httpx2.AsyncClient]:
         thread,
         agent_tentacle_id=case.tentacle.id,
         segments=[TextSegment(data={"text": "Native source history"})],
-        sender=UserProfile(
-            channel_user_id=owner.username, user_id=owner.id, name=owner.name
+        sender=await app.users.link_verified_profile(
+            case.tentacle.id, owner.username, owner
         ),
     )
     async with (
@@ -310,8 +310,8 @@ async def test_thread_access_does_not_grant_transcript_ownership(
         source,
         agent_tentacle_id=case.tentacle.id,
         segments=[TextSegment(data={"text": "Shared thread access"})],
-        sender=UserProfile(
-            channel_user_id=other.username, user_id=other.id, name=other.name
+        sender=await app.users.link_verified_profile(
+            case.tentacle.id, other.username, other
         ),
     )
     app.dependency_overrides[current_user] = lambda: other
@@ -358,9 +358,7 @@ async def test_native_teleport_imports_completed_history_before_resuming(
             )
         )
         await far.probe()
-        await app.users.ensure_profile(
-            "far", UserProfile(channel_user_id="alice", user_id=case.owner_id)
-        )
+        await a_linked_profile(app.users, "far", "alice", case.owner_id)
     case.tentacle.models = {"gpt-6-luna": "test"}
     runner = FakeAgent(id=case.tentacle.id)
     monkeypatch.setattr(case.tentacle, "run", runner.run)
@@ -616,9 +614,7 @@ async def test_native_teleport_validates_history_before_opening_destination(
         )
     )
     await far.probe()
-    await app.users.ensure_profile(
-        "far", UserProfile(channel_user_id="alice", user_id=case.owner_id)
-    )
+    await a_linked_profile(app.users, "far", "alice", case.owner_id)
     start = AsyncMock(wraps=far.start_thread)
     monkeypatch.setattr(far, "start_thread", start)
     data = case.prefix

@@ -33,7 +33,7 @@ from pydantic import SecretStr
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import FileData
-from octomate.tentacles.attachments import AttachmentReader
+from octomate.tentacles.channel import AttachmentReader
 from octomate.tentacles.lark import LarkTentacle
 from octomate.tentacles.lark.ink import SDK_AEXECUTE, LarkInk, pooled_aexecute, pools
 from octomate.tentacles.lark.schema import LarkImageResource, LarkOutboundMessage

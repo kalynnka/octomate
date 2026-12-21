@@ -28,7 +28,7 @@ from tests.managers.test_oauth import (
     linear_manager,
     started,
 )
-from tests.support.users import a_user
+from tests.support.users import a_linked_profile, a_user
 
 
 @pytest.fixture(autouse=True)
@@ -245,9 +245,8 @@ async def test_callback_preserves_existing_profile_ownership(
     owner = await manager.users.owner(source)
     assert owner is not None
     linked_owner = await a_user("someone-else") if other_owner else owner
-    await manager.users.ensure_profile(
-        LINEAR_CONNECTOR_ID,
-        UserProfile(channel_user_id="usr_42", user_id=linked_owner.id),
+    await a_linked_profile(
+        manager.users, LINEAR_CONNECTOR_ID, "usr_42", linked_owner.id
     )
     _, state = await started(manager, source, flow)
 

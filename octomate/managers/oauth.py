@@ -742,7 +742,11 @@ class OAuthManager(Manager, Locks[OAuthLockKey]):
                 "OAuth profile resolution must not assign an Octomate owner"
             )
         profile = await self.users.ensure_profile(connector.id, observed)
-        await self.users.link_verified_profile(profile, user)
+        await self.users.link_verified_profile(
+            connector.id,
+            profile.channel_user_id,
+            user,
+        )
         return True
 
     async def abandon_callback(

@@ -106,9 +106,7 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
     )
     monkeypatch.setattr(agent, "permission", permission)
     owner = await a_user("dsh-acp-owner")
-    sender = await host.users.native_profile(agent.id, owner.username)
-    assert sender is not None
-    sender = await host.users.ensure_profile(agent.id, sender)
+    sender = await host.users.link_verified_profile(agent.id, owner.username, owner)
     thread = await host.threads.ensure(
         ThreadKey(
             channel_tentacle_id=agent.id,

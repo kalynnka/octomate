@@ -23,6 +23,7 @@ from octomate.schemas.user import UserProfile
 from tests.channels.lark.fakes import FakeLarkInk, lark_channel
 from tests.support.channels import RecordingStatusFeeler
 from tests.support.nerve import drawing
+from tests.support.users import a_linked_profile
 from tests.tools.test_mcp_app_ledger import app_artifact as app_artifact
 
 
@@ -53,9 +54,7 @@ async def test_artifact_card_stays_on_its_surface(
     upstream = AsyncMock(side_effect=AssertionError("Cards must not load app HTML"))
     monkeypatch.setattr(host.mcp, "app_resource", upstream)
     address = ChannelAddress("lark", chat_type, chat_id, "ou_user", thread_id)
-    await host.users.ensure_profile(
-        "lark", UserProfile(channel_user_id="ou_user", user_id=app_artifact.owner_id)
-    )
+    await a_linked_profile(host.users, "lark", "ou_user", app_artifact.owner_id)
     bot = UserProfile(channel_user_id="ou_bot")
     thread = await host.threads.ensure(
         address, owner_id=app_artifact.owner_id if chat_type == "dm" else None

@@ -312,7 +312,7 @@ async def thread_gateway(
     if isinstance(channel, TrunklineTentacle):
         # The row a directive's sender resolves to, so what the operation's turn
         # writes under this profile — an authorization, a handoff — names a stored one.
-        profile = await users.ensure_profile(channel.id, profile)
+        profile = await users.link_verified_profile(channel.id, str(user.id), user)
     elif channel is not None:
         linked = await users.linked_profiles(profile)
         source_profile = next(

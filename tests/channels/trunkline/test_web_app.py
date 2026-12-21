@@ -104,7 +104,7 @@ from tests.support.managers import (
 )
 from tests.support.mcp import served_inkling_mcp
 from tests.support.nerve import awake_on, listening, settled
-from tests.support.users import a_api_key, a_user, auth_config
+from tests.support.users import a_api_key, a_linked_profile, a_user, auth_config
 
 # The console drives one configured reception agent through octomate.kick.
 RECEPTION_MODEL = "deepseek:deepseek-v4-pro"
@@ -2234,6 +2234,7 @@ async def test_thread_status_requires_ownership_and_keeps_history(
 ) -> None:
     agent, _ = build_scripted_agent([])
     await _register(octomate, agent)
+    sender = await a_linked_profile(octomate.users, "slack", "U1", CONSOLE_USER_ID)
     other = await a_user("other")
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=octomate),
@@ -2260,9 +2261,7 @@ async def test_thread_status_requires_ownership_and_keeps_history(
                         chat_id="C123",
                         user_id="U1",
                         channel_thread_id=key,
-                        sender=UserProfile(
-                            channel_user_id="U1", user_id=CONSOLE_USER_ID
-                        ),
+                        sender=sender,
                         segments=[TextSegment(data={"text": "Preserve this"})],
                     )
                 ]
@@ -2346,6 +2345,7 @@ async def test_archived_thread_skips_live_and_activity_until_restored(
 async def test_thread_search_precedes_pagination(octomate: Octomate) -> None:
     agent, _ = build_scripted_agent([])
     await _register(octomate, agent)
+    sender = await a_linked_profile(octomate.users, "slack", "U1", CONSOLE_USER_ID)
     ids = []
     for index in range(27):
         title = "Older %_ title" if index == 0 else f"Task {index}"
@@ -2358,7 +2358,7 @@ async def test_thread_search_precedes_pagination(octomate: Octomate) -> None:
                     chat_id="C123",
                     user_id="U1",
                     channel_thread_id=f"thread-{index}",
-                    sender=UserProfile(channel_user_id="U1", user_id=CONSOLE_USER_ID),
+                    sender=sender,
                     segments=[TextSegment(data={"text": title})],
                 )
             ]
@@ -2497,6 +2497,7 @@ async def test_threads_and_detail_endpoints(
 ) -> None:
     agent, _ = build_scripted_agent(["all done!"])
     channel = await _register(octomate, agent)
+    sender = await a_linked_profile(octomate.users, "slack", "U1", CONSOLE_USER_ID)
     await _post(channel, "triage the failing checks", thread_id="thread-9")
     # Bound profiles make this user's other channels visible too.
     await octomate.threads.ensure(
@@ -2517,7 +2518,7 @@ async def test_threads_and_detail_endpoints(
                 chat_id="C123",
                 user_id="U1",
                 channel_thread_id="171234.5678",
-                sender=UserProfile(channel_user_id="U1", user_id=CONSOLE_USER_ID),
+                sender=sender,
                 segments=[TextSegment(data={"text": "A linked channel message"})],
             )
         ]
@@ -2822,6 +2823,7 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
     project the thread is filed under and the directory each run ran in."""
     octomate = Octomate()
     octomate.dependency_overrides[current_user] = console_user
+    sender = await a_linked_profile(octomate.users, "claude", "native", CONSOLE_USER_ID)
     octomate.connect(
         TrunklineTentacle(
             "trunkline",
@@ -2847,9 +2849,7 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
                 chat_id="session-1",
                 chat_type="thread",
                 user_id="native",
-                sender=UserProfile(
-                    channel_user_id="native", name="native", user_id=CONSOLE_USER_ID
-                ),
+                sender=sender,
                 segments=[TextSegment(data={"text": "read the migration"})],
             )
         ]
@@ -3176,6 +3176,9 @@ async def test_native_history_endpoints_page_by_message_id() -> None:
     octomate = Octomate()
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
+    sender = await a_linked_profile(
+        octomate.users, "claude", "operator", CONSOLE_USER_ID
+    )
     key = ThreadKey(
         channel_tentacle_id="claude", chat_type="thread", chat_id="native-session"
     )
@@ -3195,9 +3198,8 @@ async def test_native_history_endpoints_page_by_message_id() -> None:
                     chat_id=key.chat_id,
                     message_id=run_id,
                     timestamp=at.timestamp(),
-                    sender=UserProfile(
-                        channel_user_id="operator", user_id=CONSOLE_USER_ID
-                    ),
+                    user_id=sender.channel_user_id,
+                    sender=sender,
                     segments=[TextSegment(data={"text": run_id})],
                 )
             ]
@@ -3510,6 +3512,9 @@ async def test_thread_run_briefs_support_multi_conversation_and_promptless_resum
 ) -> None:
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
+    sender = await a_linked_profile(
+        octomate.users, "codex", "operator", CONSOLE_USER_ID
+    )
     key = ThreadKey(
         channel_tentacle_id="codex", chat_type="thread", chat_id="multi-conv-runs"
     )
@@ -3529,7 +3534,8 @@ async def test_thread_run_briefs_support_multi_conversation_and_promptless_resum
                 chat_id=key.chat_id,
                 message_id="run-1",
                 timestamp=at.timestamp(),
-                sender=UserProfile(channel_user_id="operator", user_id=CONSOLE_USER_ID),
+                user_id=sender.channel_user_id,
+                sender=sender,
                 segments=[TextSegment(data={"text": "investigate turn dial"})],
             )
         ]

@@ -1263,8 +1263,7 @@ async def test_a_native_call_binds_only_an_owned_session_its_caller_wrote(
     owner = await a_user("luhui")
     users = UserManager()
     threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=users)
-    profile = await users.native_profile("claude", "luhui")
-    assert profile is not None
+    profile = await users.link_verified_profile("claude", owner.username, owner)
     written = await threads.ensure(
         ThreadKey(channel_tentacle_id="claude", chat_type="thread", chat_id="sess-1"),
         native=True,
@@ -1279,9 +1278,7 @@ async def test_a_native_call_binds_only_an_owned_session_its_caller_wrote(
         written,
         agent_tentacle_id="claude",
         segments=[TextSegment(data={"text": "native history"})],
-        sender=UserProfile(
-            channel_user_id=owner.username, user_id=owner.id, name=owner.name
-        ),
+        sender=profile,
     )
     session = OctomateSession(
         nerves=Nerves(),
@@ -1308,8 +1305,7 @@ async def test_a_native_call_binds_only_an_owned_session_its_caller_wrote(
     assert session.teleport_unavailable is None
 
     other = await a_user("bob")
-    participant = await users.native_profile("claude", other.username)
-    assert participant is not None
+    participant = await users.link_verified_profile("claude", other.username, other)
     await threads.record_outbound(
         written,
         agent_tentacle_id="claude",

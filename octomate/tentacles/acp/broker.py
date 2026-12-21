@@ -624,6 +624,10 @@ class AcpBroker:
             segments=prompt_segments(request),
             raw=request.model_dump_json(),
         )
+        user = self.sender.user.value
+        if user is None:
+            raise ValueError("An ACP prompt requires a registered owner")
+        await app.users.link_verified_profile(self.tentacle.id, user.username, user)
         session.translator.start_prompt()
         try:
             [inbound] = await app.threads.record_inbounds([event])

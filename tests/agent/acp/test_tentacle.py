@@ -149,9 +149,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
         )
     )
     user = await a_user("alice")
-    sender = await app.users.native_profile(agent.id, user.username)
-    assert sender is not None
-    sender = await app.users.ensure_profile(agent.id, sender)
+    sender = await app.users.link_verified_profile(agent.id, user.username, user)
     projects = [
         a_project(tmp_path / name, owner_id=user.id)
         for name in ("primary", "additional")
@@ -290,9 +288,7 @@ async def test_required_roots_rejected_before_provider_session_request(
         )
     )
     user = await a_user("alice")
-    sender = await app.users.native_profile(agent.id, user.username)
-    assert sender is not None
-    sender = await app.users.ensure_profile(agent.id, sender)
+    sender = await app.users.link_verified_profile(agent.id, user.username, user)
     projects = [
         a_project(tmp_path / name, owner_id=user.id)
         for name in ("primary", "additional")
@@ -367,9 +363,7 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
         )
     )
     user = await a_user("alice")
-    sender = await app.users.native_profile(agent.id, user.username)
-    assert sender is not None
-    sender = await app.users.ensure_profile(agent.id, sender)
+    sender = await app.users.link_verified_profile(agent.id, user.username, user)
     thread = await app.threads.ensure(
         ThreadKey(
             channel_tentacle_id=agent.id,
@@ -553,9 +547,7 @@ async def test_harness_without_http_mcp(
         )
     )
     user = await a_user("alice")
-    sender = await app.users.native_profile(agent.id, user.username)
-    assert sender is not None
-    sender = await app.users.ensure_profile(agent.id, sender)
+    sender = await app.users.link_verified_profile(agent.id, user.username, user)
     thread = await app.threads.ensure(
         ThreadKey(
             channel_tentacle_id=agent.id,
@@ -628,9 +620,7 @@ async def agent(
             config=AcpAgentConfig(provider=provider),
         )
     )
-    sender = await app.users.native_profile(tentacle.id, user.username)
-    assert sender is not None
-    sender = await app.users.ensure_profile(tentacle.id, sender)
+    sender = await app.users.link_verified_profile(tentacle.id, user.username, user)
     thread = await app.threads.ensure(
         ThreadKey(
             channel_tentacle_id=tentacle.id,

@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
-from octomate.managers.user import UserManager
+from octomate.managers.user import ProfileAlreadyLinked, UserManager
 from octomate.schemas.user import User, UserProfile
 from tests.support.users import a_user
 
@@ -42,6 +42,34 @@ async def test_first_sighting_creates_an_ownerless_visitor() -> None:
     assert await manager.owner(profile) is None
     async with async_session() as session:
         assert list(await session.list(User, limit=None)) == []
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_ensure_profile_ignores_claimed_ownership(linked: bool) -> None:
+    owner = await a_user("alice", profiles={"slack": "U1"} if linked else {})
+    other = await a_user("bob")
+    manager = UserManager()
+    claimed = UserProfile(
+        channel_tentacle_id="slack",
+        channel_user_id="U1",
+        user_id=other.id,
+        name="Updated",
+    )
+    stored = await manager.ensure_profile("slack", claimed)
+    assert stored.user_id == (owner.id if linked else None)
+    assert stored.name == "Updated"
+    persisted = await manager.profile("slack", "U1")
+    assert persisted is not None
+    assert persisted.user_id == stored.user_id
+
+
+async def test_observing_a_stale_profile_cannot_restore_an_unlinked_account() -> None:
+    user = await a_user(profiles={"im": "alice"})
+    manager = UserManager()
+    stale = await manager.profile("im", "alice")
+    assert stale is not None
+    await manager.unlink_profile(user, stale.id)
+    assert (await manager.ensure_profile("im", stale)).user_id is None
 
 
 async def test_ensure_profile_serializes_concurrent_first_sightings() -> None:
@@ -208,21 +236,40 @@ async def test_linked_profiles_are_empty_for_a_visitor(
     assert await manager.linked_profiles(visitor) == []
 
 
-async def test_ensure_profile_keeps_a_verified_owner() -> None:
-    """A channel observation never carries `user_id`; the native ingest's
-    transient anchor does, and that verified ownership persists — the row is
-    created owned, and re-anchored by a later write."""
-    await a_user("lu")
+async def test_native_identity_requires_explicit_linking() -> None:
+    user = await a_user("lu")
     manager = UserManager()
-    anchor = await manager.native_profile("claude", "lu")
+    anchor = await manager.native_profile("claude", user.username)
     assert anchor is not None
+    assert await manager.profile("claude", user.username) is None
 
-    stored = await manager.ensure_profile("claude", anchor)
+    visitor = await manager.ensure_profile("claude", anchor)
+    assert visitor.user_id is None
+    linked = await manager.link_verified_profile("claude", user.username, user)
+    assert linked.id == visitor.id
+    assert linked.user_id == user.id
+    assert linked.user.value is not None
+    assert (await manager.ensure_profile("claude", anchor)).user_id == user.id
 
-    assert stored.user_id == anchor.user_id
-    owner = await manager.owner(stored)
-    assert owner is not None
-    assert owner.username == "lu"
 
-    rewritten = await manager.ensure_profile("claude", anchor)
-    assert rewritten.user_id == anchor.user_id
+async def test_verified_link_creates_a_profile_once() -> None:
+    user = await a_user("lu")
+    manager = UserManager()
+    first = await manager.link_verified_profile("trunkline", str(user.id), user)
+    second = await manager.link_verified_profile("trunkline", str(user.id), user)
+    assert first.id == second.id
+    assert first.user_id == second.user_id == user.id
+    assert first.name == user.name
+    assert first.user.value is not None
+    assert first.user.value.id == user.id
+
+
+async def test_verified_link_cannot_replace_a_different_owner() -> None:
+    owner = await a_user("alice", profiles={"claude": "bob"})
+    other = await a_user("bob")
+    manager = UserManager()
+    with pytest.raises(ProfileAlreadyLinked):
+        await manager.link_verified_profile("claude", other.username, other)
+    stored = await manager.profile("claude", "bob")
+    assert stored is not None
+    assert stored.user_id == owner.id
