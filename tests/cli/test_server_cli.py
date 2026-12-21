@@ -90,7 +90,9 @@ class Operations:
                 "uv",
                 "sync",
                 "--locked",
-                "--no-dev",
+                "--no-default-groups",
+                "--extra",
+                "all",
                 "--project",
                 str(cwd),
             ]
