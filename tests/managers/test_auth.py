@@ -104,6 +104,25 @@ async def test_local_owner_cannot_claim_existing_accounts(
         assert await session.count(User) == 1
 
 
+async def test_local_login_requires_provisioning_and_enabled_auth(
+    auth: AuthManager,
+) -> None:
+    auth.config.local.enabled = True
+    with pytest.raises(InvalidCredentials):
+        await auth.login(local=True)
+    assert await auth.local_owner() is None
+    await auth.local_owner(create_as="alice")
+    with pytest.raises(InvalidCredentials):
+        await auth.login()
+    with pytest.raises(InvalidCredentials):
+        await auth.login("alice", PASSWORD, local=True)
+    auth.config.local.enabled = False
+    with pytest.raises(ValueError, match="disabled"):
+        await auth.login(local=True)
+    async with async_session() as session:
+        assert await session.count(UserSession) == 0
+
+
 async def test_login_persists_hashes_and_redacts_credentials(
     auth: AuthManager, user: User
 ) -> None:

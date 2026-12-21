@@ -186,29 +186,53 @@ class AuthManager(Manager, Locks[str]):
             await session.commit()
             return user
 
-    async def login(self, username: str, password: SecretStr) -> SessionTokens:
+    async def login(
+        self,
+        username: str | None = None,
+        password: SecretStr | None = None,
+        *,
+        local: bool = False,
+    ) -> SessionTokens:
+        """Authenticate with a password or issue a session for the local owner.
+
+        Only trusted callers may select local mode. Never forward this flag
+        from an HTTP request, even on loopback.
+        """
         async with async_session() as session:
-            user = await session.one_or_none(
-                User, expressions=[User["username"] == username]
-            )
-            password_hash = (
-                user.password_hash.get_secret_value()
-                if user is not None and user.password_hash is not None
-                else self.dummy_password_hash
-            )
-            try:
-                await to_thread.run_sync(
-                    self.password_hasher.verify,
-                    password_hash,
-                    password.get_secret_value(),
-                    limiter=self.password_limiter,
+            if local is True:
+                if username is not None or password is not None:
+                    raise InvalidCredentials
+                user = await self.local_owner()
+                if user is None:
+                    raise InvalidCredentials
+            else:
+                if (
+                    local is not False
+                    or not isinstance(username, str)
+                    or not isinstance(password, SecretStr)
+                ):
+                    raise InvalidCredentials
+                user = await session.one_or_none(
+                    User, expressions=[User["username"] == username]
                 )
-            except VerifyMismatchError as error:
-                raise InvalidCredentials from error
-            if user is None or user.password_hash is None:
-                raise InvalidCredentials
-            if self.password_hasher.check_needs_rehash(password_hash):
-                user.password_hash = await self.hash_password(password)
+                password_hash = (
+                    user.password_hash.get_secret_value()
+                    if user is not None and user.password_hash is not None
+                    else self.dummy_password_hash
+                )
+                try:
+                    await to_thread.run_sync(
+                        self.password_hasher.verify,
+                        password_hash,
+                        password.get_secret_value(),
+                        limiter=self.password_limiter,
+                    )
+                except VerifyMismatchError as error:
+                    raise InvalidCredentials from error
+                if user is None or user.password_hash is None:
+                    raise InvalidCredentials
+                if self.password_hasher.check_needs_rehash(password_hash):
+                    user.password_hash = await self.hash_password(password)
 
             now = datetime.now(UTC)
             tokens = SessionTokens(

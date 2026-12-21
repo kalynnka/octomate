@@ -1,6 +1,7 @@
 const { app, BrowserWindow, dialog, session } = require('electron')
+const { launchLocal } = require('./local.cjs')
 
-const startUrl = URL.parse(process.env.OCTOMATE_DESKTOP_URL ?? 'http://127.0.0.1:8000')
+let startUrl = URL.parse(process.env.OCTOMATE_DESKTOP_URL ?? 'http://127.0.0.1:8000')
 const webPreferences = { sandbox: true, contextIsolation: true, nodeIntegration: false }
 
 function isWebPage(url) {
@@ -54,16 +55,33 @@ async function openWorkbench() {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  if (app.commandLine.hasSwitch('local')) {
+    if (process.env.OCTOMATE_DESKTOP_URL !== undefined) {
+      dialog.showErrorBox('Conflicting launch options', 'Use --local or OCTOMATE_DESKTOP_URL.')
+      app.quit()
+      return
+    }
+    try {
+      const { origin, local } = await launchLocal(app.commandLine.getSwitchValue('username'))
+      startUrl = origin
+      webPreferences.session = local
+    } catch {
+      dialog.showErrorBox('Could not start local Octomate', 'Check the service logs and supply --username on first launch.')
+      app.quit()
+      return
+    }
+  }
   if (!isWebPage(startUrl)) {
     dialog.showErrorBox('Invalid OCTOMATE_DESKTOP_URL', 'Use HTTPS or a loopback HTTP address without credentials.')
     app.quit()
     return
   }
 
-  session.defaultSession.setPermissionCheckHandler((_, permission, origin, details) =>
+  const activeSession = webPreferences.session ?? session.defaultSession
+  activeSession.setPermissionCheckHandler((_, permission, origin, details) =>
     details.isMainFrame && URL.parse(origin)?.origin === startUrl.origin && permission === 'clipboard-sanitized-write')
-  session.defaultSession.setPermissionRequestHandler((_, permission, respond, details) => {
+  activeSession.setPermissionRequestHandler((_, permission, respond, details) => {
     const trusted = details.isMainFrame && URL.parse(details.requestingUrl)?.origin === startUrl.origin
     respond(trusted && (permission === 'clipboard-sanitized-write' ||
       (permission === 'openExternal' && URL.parse(details.externalURL)?.protocol === 'vscode:')))
