@@ -1324,7 +1324,7 @@ async def test_signal_interrupts_the_model_stream(
     host.connect(
         MainOnlyChannelTentacle(config=ChannelConfig(type="fake", agents=[agent.id]))
     )
-    owner = await a_user("alice")
+    owner = await a_user("alice", profiles={"im": "alice"})
     message = MessageEvent(
         tentacle_id="im",
         chat_type="dm",
