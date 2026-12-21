@@ -2,6 +2,7 @@ import asyncio
 import json
 import socket
 import subprocess
+from contextvars import Context
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from unittest.mock import patch
@@ -220,25 +221,44 @@ def test_desktop_requires_local_auth() -> None:
         DesktopServer(app, child, "alice")
 
 
+@pytest.mark.parametrize("setup", ["prompt", "cancel", "reopen", "explicit"])
 async def test_desktop_hands_session_only_to_parent(
-    in_memory_engine: AsyncEngine,
+    in_memory_engine: AsyncEngine, setup: str
 ) -> None:
     auth = auth_config()
     auth.local.enabled = True
     parent, child = socket.socketpair()
-    with parent, child, socket.socket() as listener:
+    with parent, child, parent.makefile("rb") as stream, socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         app = Octomate(config=OctomateConfig(auth=auth, port=port))
         app.connect(
             FastapiTentacle("trunkline", app, config=FastapiChannelConfig(agents=[]))
         )
-        server = DesktopServer(app, child, "alice")
-        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        server = DesktopServer(app, child, "alice" if setup == "explicit" else None)
+        if setup == "reopen":
+            await server.auth.local_owner(create_as="alice")
+        # The real host starts outside the fixture's active SQLAlchemy materia.
+        serving = asyncio.create_task(
+            server.serve(sockets=[listener]), context=Context()
+        )
         try:
             parent.settimeout(10)
-            with parent.makefile("rb") as stream:
-                handoff = json.loads(await asyncio.to_thread(stream.read))
+            if setup in {"prompt", "cancel"}:
+                prompt = json.loads(await asyncio.to_thread(stream.readline))
+                assert prompt == {
+                    "chooseUsername": True,
+                    "url": f"http://127.0.0.1:{port}",
+                }
+                assert await server.auth.local_owner() is None
+            if setup == "cancel":
+                parent.shutdown(socket.SHUT_WR)
+                assert await asyncio.to_thread(stream.read) == b""
+                assert await server.auth.local_owner() is None
+                return
+            if setup == "prompt":
+                parent.sendall(b'"alice"\n')
+            handoff = json.loads(await asyncio.to_thread(stream.read))
             assert handoff["url"] == f"http://127.0.0.1:{port}"
             cookies = handoff["cookies"]
             assert {(c["name"], c["path"]) for c in cookies} == {

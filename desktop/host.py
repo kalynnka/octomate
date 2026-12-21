@@ -210,13 +210,27 @@ class DesktopServer(Server):
         if self.should_exit:
             return
 
+        url = str(URL(scheme="http", hostname=self.config.host, port=self.config.port))
+        if self.username is None and await self.auth.local_owner() is None:
+            prompt = {"url": url, "chooseUsername": True}
+            self.pipe.sendall(json.dumps(prompt).encode() + b"\n")
+            with self.pipe.makefile("rb") as stream:
+                reply = await asyncio.to_thread(stream.readline)
+            if not reply:
+                self.pipe.close()
+                self.should_exit = True
+                return
+            username = json.loads(reply)
+            if not isinstance(username, str):
+                raise ValueError("Expected a local username")
+            self.username = username
+
         if self.username is not None:
             await self.auth.local_owner(create_as=self.username)
         tokens = await self.auth.login(local=True)
 
         response = Response()
         session_cookies(response, tokens, self.auth)
-        url = str(URL(scheme="http", hostname=self.config.host, port=self.config.port))
         cookies = []
         for header in response.headers.getlist("set-cookie"):
             [cookie] = SimpleCookie(header).values()

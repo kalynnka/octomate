@@ -1,7 +1,9 @@
 const { app, BrowserWindow, dialog, session } = require('electron')
+const { join } = require('node:path')
 const { launchLocal } = require('./local.cjs')
 
-let startUrl = URL.parse(process.env.OCTOMATE_DESKTOP_URL ?? 'http://127.0.0.1:8000')
+const remoteUrl = process.env.OCTOMATE_DESKTOP_URL
+let startUrl
 const webPreferences = { sandbox: true, contextIsolation: true, nodeIntegration: false }
 
 function isWebPage(url) {
@@ -42,8 +44,12 @@ app.on('web-contents-created', (_, contents) => {
 
 let mainWindow
 
-async function openWorkbench() {
-  const window = new BrowserWindow({ width: 1440, height: 900, webPreferences })
+async function openWorkbench(setup) {
+  const window = new BrowserWindow({
+    width: 1440, height: 900,
+    webPreferences: setup ? { ...webPreferences, preload: join(__dirname, 'username.cjs') } : webPreferences,
+  })
+  setup?.(window)
   mainWindow = window
   window.on('closed', () => { mainWindow = null })
   try {
@@ -56,16 +62,13 @@ async function openWorkbench() {
 }
 
 async function start() {
-  if (app.commandLine.hasSwitch('local')) {
-    if (process.env.OCTOMATE_DESKTOP_URL !== undefined) {
-      dialog.showErrorBox('Conflicting launch options', 'Use --local or OCTOMATE_DESKTOP_URL.')
-      app.quit()
-      return
-    }
+  let setup
+  if (remoteUrl === undefined) {
     try {
       const service = await launchLocal(app.commandLine.getSwitchValue('username'))
       if (!service) return app.quit()
       startUrl = service.origin
+      setup = service.setup
       webPreferences.session = service.local
       app.on('second-instance', () => {
         if (!mainWindow) return openWorkbench()
@@ -74,12 +77,17 @@ async function start() {
         mainWindow.focus()
       })
     } catch {
-      dialog.showErrorBox('Could not start local Octomate', 'Check the service logs and supply --username on first launch.')
+      dialog.showErrorBox('Could not start local Octomate', 'Check logs/server.log in your Octomate data folder.')
       app.quit()
       return
     }
   } else {
     await app.whenReady()
+    if (app.commandLine.hasSwitch('local')) {
+      dialog.showErrorBox('Conflicting launch options', 'Use --local or OCTOMATE_DESKTOP_URL.')
+      return app.quit()
+    }
+    startUrl = URL.parse(remoteUrl)
   }
   if (!isWebPage(startUrl)) {
     dialog.showErrorBox('Invalid OCTOMATE_DESKTOP_URL', 'Use HTTPS or a loopback HTTP address without credentials.')
@@ -99,7 +107,7 @@ async function start() {
   app.on('activate', () => {
     if (!mainWindow) openWorkbench()
   })
-  return openWorkbench()
+  return openWorkbench(setup)
 }
 
 start()
