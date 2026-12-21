@@ -14,6 +14,7 @@ from octomate.config.agents import (
 from octomate.config.channels import ChannelConfigVariant
 from octomate.config.github import GithubConfig
 from octomate.config.mcp import McpConfigVariant
+from octomate.config.trunkline import TrunklineConfig
 
 type TentacleConfigVariant = Annotated[
     AcpAgentConfig
@@ -23,6 +24,7 @@ type TentacleConfigVariant = Annotated[
     | DeepseekConfig
     | InklingConfig
     | GithubConfig
+    | TrunklineConfig
     | ChannelConfigVariant
     | McpConfigVariant,
     Field(discriminator="type"),

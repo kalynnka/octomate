@@ -9,10 +9,11 @@ from rich.console import Console
 from rich.style import Style
 
 from octomate import Octomate
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.tentacles.base import TentacleLogFormatter, TentacleLogHandler
+from octomate.tentacles.fastapi.base import FastapiTentacle
 from octomate.tentacles.mcp import BareMcpTentacle, OAuthMcpTentacle
-from octomate.tentacles.trunkline.base import TrunklineTentacle
+from octomate.tentacles.trunkline import TrunklineTentacle
 from tentacles.claude.base import ClaudeTentacle
 from tentacles.codex.base import CodexTentacle
 from tentacles.deepseek.base import DeepseekTentacle
@@ -33,6 +34,7 @@ def test_tentacles_have_stable_brand_styles() -> None:
         LarkTentacle.brand_color,
         NapcatTentacle.brand_color,
         SlackTentacle.brand_color,
+        FastapiTentacle.brand_color,
         TrunklineTentacle.brand_color,
     ) == (
         Style(color="#D97757", bold=True),
@@ -43,6 +45,7 @@ def test_tentacles_have_stable_brand_styles() -> None:
         Style(color="#666D82", bold=True),
         Style(color="#6A828B", bold=True),
         Style(color="#746576", bold=True),
+        Style(color="#D4621A", bold=True),
         Style(color="#D4621A", bold=True),
     )
 
@@ -63,8 +66,8 @@ async def test_mcp_logs_do_not_claim_channel_logs(
             token=SecretStr("test"),
         )
     )
-    channel = TrunklineTentacle(
-        "trunkline", octomate, config=TrunklineChannelConfig(agents=["claude"])
+    channel = FastapiTentacle(
+        "trunkline", octomate, config=FastapiChannelConfig(agents=["claude"])
     )
     for tentacle in (mcp, channel) if mcp_first else (channel, mcp):
         octomate.connect(tentacle)
@@ -74,10 +77,10 @@ async def test_mcp_logs_do_not_claim_channel_logs(
 
     formatter = TentacleLogFormatter(octomate, colorize=False)
     assert (
-        "[channel] Channel trunkline: probed as trunkline (Trunkline)"
+        "[channel] Channel trunkline: probed as fastapi (FastAPI)"
         in formatter.format(caplog.records[-1])
     )
-    assert octomate.log_tag("octomate.tentacles.trunkline.routes") == (
+    assert octomate.log_tag("octomate.tentacles.fastapi.routers.threads") == (
         channel.id,
         channel.log_color,
     )
@@ -86,7 +89,13 @@ async def test_mcp_logs_do_not_claim_channel_logs(
     assert octomate.log_tag("tentacles.deepseek.process")[0] == "deepseek"
     colored = TentacleLogFormatter(octomate, colorize=True)
     record = logging.LogRecord(
-        "octomate.tentacles.trunkline.routes", logging.INFO, "", 0, "ready", (), None
+        "octomate.tentacles.fastapi.routers.threads",
+        logging.INFO,
+        "",
+        0,
+        "ready",
+        (),
+        None,
     )
     assert channel.log_color is not None
     assert channel.log_color.render("[trunkline]") in colored.format(record)

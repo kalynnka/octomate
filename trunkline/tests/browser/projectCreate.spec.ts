@@ -19,13 +19,14 @@ test('creating a project from the new-thread picker selects it, supports worktre
     const path = url.pathname
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-    if (path === '/api/trunkline/projects') {
-      const query = (url.searchParams.get('query') ?? '').toLowerCase()
-      const items = projects.filter(project => `${project.name} ${project.description ?? ''}`.toLowerCase().includes(query))
-      return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: '' } })
-    }
     if (path === '/api/projects' && route.request().method() === 'GET') {
-      return route.fulfill({ json: { items: projects, total: projects.length, has_more: false, next_cursor: '' } })
+      const query = (url.searchParams.get('query') ?? '').toLowerCase()
+      const enabled = url.searchParams.get('enabled')
+      const items = projects.filter(project =>
+        (enabled === null || String(project.enabled) === enabled)
+        && `${project.name} ${project.description ?? ''}`.toLowerCase().includes(query)
+      )
+      return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: '' } })
     }
     if (path === '/api/projects' && route.request().method() === 'POST') {
       const body = route.request().postDataJSON() as { name: string; description?: string | null }
@@ -219,10 +220,6 @@ test('settings projects panel creates, edits, archives, restores, and deletes pr
       managed.splice(index, 1)
       deletedIds.push(id)
       return route.fulfill({ status: 204 })
-    }
-    if (path === '/api/trunkline/projects') {
-      const items = managed.filter(project => project.enabled).map(project => ({ ...project, root: `/work/${project.name}` }))
-      return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: '' } })
     }
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/permissions')) return route.fulfill({ json: {} })

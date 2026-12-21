@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import importlib
 import subprocess
 import sys
 from base64 import urlsafe_b64encode
@@ -24,7 +25,6 @@ from pydantic_ai_harness.tool_output_limits import (
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
-from octomate.app import build_tentacle
 from octomate.config import LarkChannelConfig, ProvidersConfig
 from octomate.config.agents import (
     CodexReasoningEffort,
@@ -48,6 +48,7 @@ LAZY_TENTACLES = (
     "octomate.tentacles.acp.base",
     "octomate.tentacles.acp.broker",
     "octomate.tentacles.acp.routes",
+    "octomate.tentacles.fastapi",
     "octomate.tentacles.github",
     "octomate.tentacles.trunkline",
     "tentacles.claude",
@@ -118,12 +119,12 @@ import json, sys
 from octomate import Octomate
 from octomate.app import build_tentacle
 from octomate.config import CodexConfig, OctomateConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 
 config = OctomateConfig(
     tentacles={{
         "codex": CodexConfig(),
-        "trunkline": TrunklineChannelConfig(agents=["codex"]),
+        "api": FastapiChannelConfig(agents=["codex"]),
     }}
 )
 host = Octomate(config=config)
@@ -145,7 +146,7 @@ result = {{
 print(json.dumps(result))
 """
     )
-    assert loaded["tentacles"] == ["octomate.tentacles.trunkline", "tentacles.codex"]
+    assert loaded["tentacles"] == ["octomate.tentacles.fastapi", "tentacles.codex"]
     assert loaded["sdks"] == ["openai_codex"]
 
 
@@ -240,6 +241,7 @@ def block_import(
 def test_build_tentacle_reports_missing_optional_extra(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    application = importlib.import_module("octomate.app")
     block_import(
         monkeypatch,
         "tentacles.lark",
@@ -252,12 +254,13 @@ def test_build_tentacle_reports_missing_optional_extra(
         agents=["codex"],
     )
     with pytest.raises(ImportError, match=r"octomate\[lark\]"):
-        build_tentacle("lark", config, host)
+        application.build_tentacle("lark", config, host)
 
 
 def test_build_tentacle_does_not_mask_internal_import_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    application = importlib.import_module("octomate.app")
     block_import(
         monkeypatch,
         "tentacles.lark",
@@ -273,7 +276,7 @@ def test_build_tentacle_does_not_mask_internal_import_errors(
         agents=["codex"],
     )
     with pytest.raises(ModuleNotFoundError, match=r"tentacles\.lark\.broken") as exc:
-        build_tentacle("lark", config, host)
+        application.build_tentacle("lark", config, host)
     assert "octomate[lark]" not in str(exc.value)
 
 

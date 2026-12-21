@@ -16,7 +16,7 @@ from pydantic_ai import DeferredToolRequests
 from pydantic_ai.messages import ToolCallPart
 
 from octomate.auth import current_user
-from octomate.config.channels import ChannelConfig, TrunklineChannelConfig
+from octomate.config.channels import ChannelConfig, FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import RunEndedEvent
 from octomate.managers.habitat import Interruption
@@ -30,7 +30,7 @@ from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import NativeAwakeSignal, NativeGatewaySignal
-from octomate.tentacles.trunkline import TrunklineTentacle
+from octomate.tentacles.fastapi import FastapiTentacle
 from tests.agent.codex.test_transcript_fork import ForkCase
 from tests.agent.codex.test_transcript_fork import case as case
 from tests.support.agents import FakeAgent
@@ -49,8 +49,8 @@ async def client(case: ForkCase) -> AsyncGenerator[httpx2.AsyncClient]:
     app.dependency_overrides[current_user] = lambda: owner
     app.connect(case.tentacle)
     channel = app.connect(
-        TrunklineTentacle(
-            "trunkline", app, config=TrunklineChannelConfig(agents=[case.tentacle.id])
+        FastapiTentacle(
+            "trunkline", app, config=FastapiChannelConfig(agents=[case.tentacle.id])
         )
     )
     await channel.probe()

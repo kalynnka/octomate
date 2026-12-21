@@ -1,18 +1,16 @@
-"""The Trunkline web channel: the console drives Octomate through
-the signal nerve and reads the run stream back natively.
+"""The FastAPI web channel: drives Octomate through the signal nerve and
+streams the run's native wire events back over WebSockets.
 
-Unlike the Vercel dev-UI channel it replaces, nothing is transcoded to a
-third-party UI protocol: the run's own event union (the harness `WireEvent`)
-is what the console renders, read off the nerve. The channel draws nothing
-through feelers: its siphon holds a subscription for each live socket, on the
-authenticated user's topic or the thread the socket watches, whichever channel
-it is on, and sends what the nerve carries there down it. On a thread socket,
-the kick's `reflex_asleep` arrives last. A
-directive, a batch answer or a thread operation is answered as soon as its
-kick is on its way. Keyed as a
-`flat_thread` channel, every directive carries its thread id and streams
-straight through without triage — a new id starts a new thread, an existing
-id continues it.
+Nothing is transcoded to a third-party UI protocol: the run's own event union
+(the harness `WireEvent`) is what clients render, read off the nerve. The
+channel draws nothing through feelers: its siphon holds a subscription for each
+live socket, on the authenticated user's topic or the thread the socket watches,
+whichever channel it is on, and sends what the nerve carries there down it. On
+a thread socket, the kick's `reflex_asleep` arrives last. A directive, a batch
+answer or a thread operation is answered as soon as its kick is on its way.
+Keyed as a `flat_thread` channel, every directive carries its thread id and
+streams straight through without triage — a new id starts a new thread, an
+existing id continues it.
 """
 
 from __future__ import annotations
@@ -23,16 +21,11 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, ClassVar, Literal, Self
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from fastapi.staticfiles import StaticFiles
 from pydantic import UUID7, BaseModel, Field
 from rich.style import Style
-from starlette.datastructures import Headers
-from starlette.exceptions import HTTPException
-from starlette.responses import Response
-from starlette.types import ASGIApp, Scope
 from uuid_utils.compat import uuid7
 
-from octomate.config.channels import AgentModelConfig, TrunklineChannelConfig
+from octomate.config.channels import AgentModelConfig, FastapiChannelConfig
 from octomate.events import (
     RunEndedEvent,
     WireEvent,
@@ -71,12 +64,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Separator joining agent and model into the route id the console picker offers.
+# Separator joining agent and model into the route id the picker offers.
 ROUTE_SEP = ":"
 
 
-class TrunklineDirective(BaseModel):
-    """One console turn: the directive text bound for a thread."""
+class FastapiDirective(BaseModel):
+    """One client turn: the directive text bound for a thread."""
 
     thread_id: str = Field(min_length=1)
     user: User
@@ -100,21 +93,21 @@ class RouteLockedError(Exception):
     """A directive tried to re-route a thread that already has an owner."""
 
 
-class TrunklineSeamNotWired(NotImplementedError):
-    """Raised by the platform send/encode seam, which the console never uses."""
+class FastapiSeamNotWired(NotImplementedError):
+    """Raised by the platform send/encode seam, which live sockets replace."""
 
     def __init__(self) -> None:
         super().__init__(
-            "The Trunkline console reads its threads off their live sockets; the "
-            "platform send/encode seam is unused by the console delivery path."
+            "The FastAPI channel streams its threads over live sockets; the "
+            "platform send/encode seam is unused by this delivery path."
         )
 
 
-class TrunklineInk(ChannelInk[WireEvent]):
-    """Console identity and thread locations; output streams inline."""
+class FastapiInk(ChannelInk[WireEvent]):
+    """Client channel identity and thread locations; output streams inline."""
 
     async def inspect(self) -> UserProfile:
-        return UserProfile(channel_user_id="trunkline", name="Trunkline")
+        return UserProfile(channel_user_id="fastapi", name="FastAPI")
 
     async def suggest_addresses(
         self, address: ChannelAddress, source_address: ChannelAddress | None = None
@@ -145,7 +138,7 @@ class TrunklineInk(ChannelInk[WireEvent]):
         return UserProfile(channel_user_id=user_id, name="Console")
 
     async def upload_media(self, data: bytes) -> str | None:
-        raise TrunklineSeamNotWired
+        raise FastapiSeamNotWired
 
     async def send_message(
         self,
@@ -157,13 +150,13 @@ class TrunklineInk(ChannelInk[WireEvent]):
         reply_to: str | None = None,
         reply_in_thread: bool = False,
     ) -> IMMessageID | None:
-        raise TrunklineSeamNotWired
+        raise FastapiSeamNotWired
 
 
-class TrunklineChromo(Chromo[TrunklineDirective, WireEvent]):
+class FastapiChromo(Chromo[FastapiDirective, WireEvent]):
     """Inbound translation only; outbound encoding is unused."""
 
-    async def sip(self, raw: TrunklineDirective) -> MessageEvent | None:
+    async def sip(self, raw: FastapiDirective) -> MessageEvent | None:
         if not raw.text.strip() and not raw.attachment_ids and not raw.reviews:
             return None
         segments: list[MessageSegment] = [
@@ -189,20 +182,20 @@ class TrunklineChromo(Chromo[TrunklineDirective, WireEvent]):
         )
 
     def outbound_markdown(self, text: str) -> list[WireEvent]:
-        raise TrunklineSeamNotWired
+        raise FastapiSeamNotWired
 
 
-# How far behind a console's socket may fall before it is closed rather than
-# held for: the console reads its state again when it reopens.
+# How far behind a client's socket may fall before it is closed rather than
+# held for: the client reads its state again when it reopens.
 CONSOLE_BACKLOG = 4096
 
 type ReplayMode = Literal["false", "true", "batch"]
 
 
-class TrunklineSiphon(Siphon):
-    """The console's siphon. It subscribes to nothing of its own: a console
-    watches its user topic and any selected thread, on any channel. Each live
-    socket holds one subscription for as long as it is open."""
+class FastapiSiphon(Siphon):
+    """The FastAPI channel's siphon. It subscribes to nothing of its own: a
+    client watches its user topic and any selected thread, on any channel. Each
+    live socket holds one subscription for as long as it is open."""
 
     async def __aenter__(self) -> Self:
         """Nothing to subscribe to until a socket opens."""
@@ -215,19 +208,19 @@ class TrunklineSiphon(Siphon):
         *,
         replay: ReplayMode = "false",
     ) -> None:
-        """Hold the console's socket on a topic until the console closes it,
+        """Hold the client's socket on a topic until the client closes it,
         sending each event the nerve carries to that topic down it meanwhile.
         The subscription is open before the handshake completes, so a request
-        the console sends once the socket is open misses nothing. With `replay`,
+        the client sends once the socket is open misses nothing. With `replay`,
         a thread's socket starts with what a kick still awake has said there
-        since its last run ended, which the ledger does not hold yet: a console
+        since its last run ended, which the ledger does not hold yet: a client
         that reads the thread once the socket is open has every run in one or
-        the other. A console `CONSOLE_BACKLOG` events behind is closed with 1013
+        the other. A client `CONSOLE_BACKLOG` events behind is closed with 1013
         to read its state again; one that is gone ends the same way, once its
         close is read."""
         nerve = self.channel.nerve
         kept = nerve.retained.get(topic, []) if replay != "false" else []
-        # A run is in the ledger by the time it ends, and the console reads it
+        # A run is in the ledger by the time it ends, and the client reads it
         # there, so the socket starts past the last one that ended. It is sought
         # from the end, over no more than the socket then replays.
         ended = next(
@@ -265,7 +258,7 @@ class TrunklineSiphon(Siphon):
 
             sending = asyncio.create_task(send())
             try:
-                # The console sends nothing; reading is how its close is noticed.
+                # The client sends nothing; reading is how its close is noticed.
                 while (await websocket.receive())["type"] != "websocket.disconnect":
                     pass
             finally:
@@ -274,42 +267,18 @@ class TrunklineSiphon(Siphon):
                     await sending
 
 
-class ConsoleFiles(StaticFiles):
-    """The console's build, served at `/`.
+class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
+    """Channel that serves the REST and live WebSocket API over the signal nerve."""
 
-    A browser asking for a path that names no file is asking for one of the
-    console's own pages — the thread or control page its address names — so it is
-    answered with `index.html`, and a reload or a shared link opens where it
-    points. Any other miss stays a 404, so an unknown API path is never answered
-    with a page.
-    """
-
-    async def get_response(self, path: str, scope: Scope) -> Response:
-        try:
-            response = await super().get_response(path, scope)
-        except HTTPException as missing:
-            accept = Headers(scope=scope).get("accept", "")
-            if missing.status_code != 404 or "text/html" not in accept:
-                raise
-            response = await super().get_response("index.html", scope)
-        if response.headers.get("content-type", "").startswith("text/html"):
-            response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
-            response.headers["X-Frame-Options"] = "DENY"
-        return response
-
-
-class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
-    """Channel that serves the Trunkline web console over the signal nerve."""
-
-    type: ClassVar[str] = "trunkline"
+    type: ClassVar[str] = "fastapi"
     brand_color: ClassVar[Style | None] = Style(color="#D4621A", bold=True)
 
     thread_strategy: ClassVar[ThreadStrategy] = "flat_thread"
 
-    config: TrunklineChannelConfig  # ty: ignore[incompatible-mutable-override]
+    config: FastapiChannelConfig  # ty: ignore[incompatible-mutable-override]
 
     def __init__(
-        self, id: str, octomate: Octomate, *, config: TrunklineChannelConfig
+        self, id: str, octomate: Octomate, *, config: FastapiChannelConfig
     ) -> None:
         super().__init__(
             id=id,
@@ -317,30 +286,19 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
             nerves=octomate.nerves,
             files=octomate.files,
             users=octomate.users,
-            ink=TrunklineInk(),
-            chromo=TrunklineChromo(),
+            ink=FastapiInk(),
+            chromo=FastapiChromo(),
             config=config,
         )
-        self.siphon = TrunklineSiphon(self)
+        self.siphon = FastapiSiphon(self)
 
-    def routers(self) -> tuple[APIRouter, APIRouter]:
-        """The console HTTP surface and its live socket, mounted by
+    def routers(self) -> tuple[APIRouter]:
+        """The REST HTTP surface and its live sockets, mounted by
         `Octomate.connect`."""
-        # Local import: routes.py imports this module, so a module-level import cycles.
-        from octomate.tentacles.trunkline.routes import (
-            build_trunkline_live_router,
-            build_trunkline_router,
-        )
+        # Local import: routers import this module, so a module-level import cycles.
+        from octomate.tentacles.fastapi.routers import build_fastapi_router
 
-        return (
-            build_trunkline_router(self.octomate, channel_id=self.id),
-            build_trunkline_live_router(self),
-        )
-
-    def mounts(self) -> dict[str, ASGIApp]:
-        if self.config.static_dir is None:
-            return {}
-        return {"/": ConsoleFiles(directory=self.config.static_dir, html=True)}
+        return (build_fastapi_router(self.octomate, channel_id=self.id),)
 
     @property
     def agent_ids(self) -> list[str]:
@@ -459,7 +417,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
     async def claim_posture(self, thread: Thread, mode: AgentPermissionMode) -> None:
         """Store the posture a directive picked on the conversation about to run it.
 
-        This is the console picking one before there is anything to pick it on: a
+        This is the client picking one before there is anything to pick it on: a
         thread being composed has no row yet, and by the time it does the run that
         would have honored the pick is already going. An owned thread's posture is
         switched directly on its conversation instead.
@@ -481,7 +439,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
             conversation, mode
         )
 
-    async def handle_directive(self, directive: TrunklineDirective) -> None:
+    async def handle_directive(self, directive: FastapiDirective) -> None:
         event = await self.chromo.sip(directive)
         if event is None:
             raise ValueError("directive carried no text, reviews or attachments")

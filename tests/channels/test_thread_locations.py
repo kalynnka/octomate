@@ -9,10 +9,10 @@ from pydantic import SecretStr
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.trunkline.base import TrunklineTentacle
+from octomate.tentacles.fastapi.base import FastapiTentacle
 from tentacles.discord.schema import DiscordAddress
 from tentacles.lark.ink import LarkInk
 from tentacles.slack.ink import SlackInk
@@ -74,8 +74,8 @@ async def test_linked_dm_is_discovered_without_opening(platform: str) -> None:
 
 
 async def test_trunkline_address_uses_registered_identity_from_any_channel() -> None:
-    channel = TrunklineTentacle(
-        "web", Octomate(), config=TrunklineChannelConfig(agents=["first"])
+    channel = FastapiTentacle(
+        "web", Octomate(), config=FastapiChannelConfig(agents=["first"])
     )
     channel.self_profile = await channel.ink.inspect()
     user_id = uuid7()
@@ -181,8 +181,8 @@ def test_metadata_and_a_channel_subclass_leave_the_address_the_same() -> None:
 def test_a_channel_tells_who_can_read_a_thread_from_its_address() -> None:
     slack = slack_channel(FakeSlackInk())
     lark = lark_channel(FakeLarkInk())
-    web = TrunklineTentacle(
-        "web", Octomate(), config=TrunklineChannelConfig(agents=["first"])
+    web = FastapiTentacle(
+        "web", Octomate(), config=FastapiChannelConfig(agents=["first"])
     )
     plain = FakeChannelTentacle("chat")
 

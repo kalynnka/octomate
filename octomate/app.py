@@ -19,13 +19,14 @@ from octomate.config import (
     InklingConfig,
     OAuthMcpConfig,
     OctomateConfig,
+    TrunklineConfig,
 )
 from octomate.config.channels import (
     DiscordChannelConfig,
+    FastapiChannelConfig,
     LarkChannelConfig,
     NapcatChannelConfig,
     SlackChannelConfig,
-    TrunklineChannelConfig,
 )
 from octomate.config.tentacles import TentacleConfigVariant
 from octomate.database import engine as db_engine
@@ -161,7 +162,11 @@ def build_tentacle(
             from tentacles.napcat import NapcatTentacle
 
             return NapcatTentacle(id, octomate, config=tentacle_config)
-        case TrunklineChannelConfig():
+        case FastapiChannelConfig():
+            from octomate.tentacles.fastapi import FastapiTentacle
+
+            return FastapiTentacle(id, octomate, config=tentacle_config)
+        case TrunklineConfig():
             from octomate.tentacles.trunkline import TrunklineTentacle
 
             return TrunklineTentacle(id, octomate, config=tentacle_config)

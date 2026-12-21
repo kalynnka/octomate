@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.config import ChannelConfig, ChannelStreamConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import (
     MessageSentEvent,
@@ -65,8 +65,8 @@ from octomate.signals import (
     SummonSignal,
 )
 from octomate.tentacles.channel import ChannelOutput
+from octomate.tentacles.fastapi.base import FastapiTentacle
 from octomate.tentacles.stream import ReactStreamEvent
-from octomate.tentacles.trunkline.base import TrunklineTentacle
 from tests.agent.core.test_command_execution import ExecutingAgent
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
@@ -590,8 +590,8 @@ async def test_a_commands_events_reach_its_trunkline_thread(
 ) -> None:
     app, agent, _channel, signal = scenario
     channel = app.connect(
-        TrunklineTentacle(
-            "trunkline", app, config=TrunklineChannelConfig(agents=[agent.id])
+        FastapiTentacle(
+            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
         )
     )
     channel.self_profile = await channel.ink.inspect()

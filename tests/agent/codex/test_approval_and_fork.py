@@ -14,7 +14,7 @@ from openai_codex.models import Notification
 from pydantic_ai import AgentRunResultEvent
 from pydantic_ai.exceptions import AgentRunError
 
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.managers.conversation import ConversationManager
 from octomate.schemas.commands import (
@@ -28,7 +28,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.trunkline import TrunklineTentacle
+from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.json import JsonObject
 from tentacles.codex import CodexTentacle
 from tests.agent.codex.test_command_execution import execution as execution
@@ -337,8 +337,8 @@ async def test_fork_copies_history_settings_and_preserves_source(
     if trunkline:
         app = agent.octomate
         app.connect(
-            TrunklineTentacle(
-                "trunkline", app, config=TrunklineChannelConfig(agents=[agent.id])
+            FastapiTentacle(
+                "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
             )
         )
         address = ChannelAddress(

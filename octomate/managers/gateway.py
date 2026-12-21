@@ -21,7 +21,7 @@ from pydantic import UUID7
 from pydantic_ai.models import Model
 from pydantic_ai.tools import DeferredToolRequests
 
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.events import WireEvent
 from octomate.managers.base import Manager
 from octomate.managers.habitat import RunInterrupted
@@ -705,7 +705,7 @@ class OctomateSession:
         """Deliver a mixed message in order, opening each file only for its upload."""
         channel = self.channels[target.channel_tentacle_id]
         result = DeliveryResult()
-        if isinstance(channel.config, TrunklineChannelConfig):
+        if isinstance(channel.config, FastapiChannelConfig):
             # The console receives the file references through its thread socket.
             return result
         reply_to, _ = split_reply(segments)

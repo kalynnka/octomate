@@ -1,11 +1,11 @@
 import { test, expect } from '@playwright/test'
-import type { ApiProject } from '../../src/lib/api/events'
+import type { ApiProjectInfo } from '../../src/lib/api/events'
 
 for (const width of [1280, 390]) {
   test(`project picker searches all projects and scrolls paged results at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
-    const projects: ApiProject[] = Array.from({ length: 21 }, (_, index) => ({
-      id: `project-${index}`, name: `project-${index}`, root: `/work/project-${index}`,
+    const projects: ApiProjectInfo[] = Array.from({ length: 21 }, (_, index) => ({
+      id: `project-${index}`, volume_id: `volume-${index}`, name: `project-${index}`,
       description: index === 20 ? 'Needle beyond the first page' : null, enabled: true,
     }))
     const requests: { query: string, cursor: string | null }[] = []
@@ -19,10 +19,10 @@ for (const width of [1280, 390]) {
       const path = url.pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/projects') {
+      if (path === '/api/projects' && url.searchParams.get('enabled') !== 'true') {
         return route.fulfill({ json: { items: projects, total: projects.length, has_more: false, next_cursor: '' } })
       }
-      if (path === '/api/trunkline/projects') {
+      if (path === '/api/projects' && url.searchParams.get('enabled') === 'true') {
         const cursor = url.searchParams.get('cursor')
         const query = url.searchParams.get('query') ?? ''
         requests.push({ query, cursor })
@@ -86,7 +86,7 @@ for (const width of [1280, 390]) {
     await expect(menu).toBeVisible()
     await search.press('Escape')
     await expect(trigger).toContainText('project-20')
-    await expect(page.locator('#trk-ntstrip')).toContainText('/work/project-20')
+    await expect(page.locator('#trk-ntstrip')).toContainText('Needle beyond the first page')
     await expect(page.locator('#trk-ntstrip .lt-text-old')).toHaveCount(0)
     await expect(dismiss).toBeVisible()
     await dismiss.click()
@@ -102,7 +102,7 @@ for (const width of [1280, 390]) {
     await search.fill('project')
     await expect(results.getByRole('button')).toHaveCount(21)
     await expect(trigger).toContainText('project-20')
-    await expect(page.locator('#trk-ntstrip')).toContainText('/work/project-20')
+    await expect(page.locator('#trk-ntstrip')).toContainText('Needle beyond the first page')
     await more.scrollIntoViewIfNeeded()
     await page.screenshot({ path: `/private/tmp/octo-project-scroll-${width}.png` })
     await menu.screenshot({ path: `/private/tmp/octo-project-scroll-menu-${width}.png` })
@@ -119,9 +119,9 @@ for (const width of [1280, 390]) {
     await expect(results.getByRole('button')).toHaveCount(0)
     await expect(menu.getByRole('group', { name: 'Selected projects' })).toContainText('project-20')
     await expect(trigger).toContainText('project-20')
-    await expect(page.locator('#trk-ntstrip')).toContainText('/work/project-20')
+    await expect(page.locator('#trk-ntstrip')).toContainText('Needle beyond the first page')
     await search.fill('project-0')
-    const first = menu.getByRole('button', { name: 'project-0 /work/project-0', exact: true })
+    const first = menu.getByRole('button', { name: 'project-0', exact: true })
     await expect(first).toBeVisible()
     await expect(results.getByRole('button')).toHaveCount(1)
     expect(requests.at(-1)).toEqual({ query: 'project-0', cursor: null })

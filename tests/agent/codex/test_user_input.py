@@ -11,13 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.config.agents import CodexConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.events import ActionBatchEvent
 from octomate.reflex.suspender import ReflexSuspender
 from octomate.schemas.conversation import ChannelAddress
 from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.deferred import Interjections
-from octomate.tentacles.trunkline import TrunklineTentacle
+from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.json import JsonObject
 from tentacles.codex import CodexTentacle
 from tentacles.codex.base import CodexBridgeContext
@@ -53,10 +53,10 @@ async def test_mcp_consent_rides_the_turn_and_returns_the_selected_answer(
     )
     octomate.connect(tentacle)
     octomate.connect(
-        TrunklineTentacle(
+        FastapiTentacle(
             "trunkline",
             octomate,
-            config=TrunklineChannelConfig(agents=["codex"]),
+            config=FastapiChannelConfig(agents=["codex"]),
         )
     )
     address = ChannelAddress(

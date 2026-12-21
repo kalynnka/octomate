@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.auth import current_user
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import (
     ArtifactAvailableEvent,
@@ -34,7 +34,7 @@ from octomate.schemas.mcp import Mcp, McpInstallRequest
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread, ThreadArtifact
 from octomate.schemas.user import User
-from octomate.tentacles.trunkline import TrunklineTentacle
+from octomate.tentacles.fastapi import FastapiTentacle
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import fixed_session
 from tests.support.mcp import tentacles_mcp
@@ -47,7 +47,7 @@ class AppTurn:
     host: Octomate
     user: User
     scope: OctomateSession
-    channel: TrunklineTentacle
+    channel: FastapiTentacle
     thread: Thread
     installation: Mcp
     server: FastMCP
@@ -62,10 +62,10 @@ async def app_turn(in_memory_engine: AsyncEngine) -> AppTurn:
     user = await a_user(profiles={"console": "alice"})
     profile = await host.users.profile("console", "alice")
     assert profile is not None
-    channel = TrunklineTentacle(
+    channel = FastapiTentacle(
         "console",
         host,
-        config=TrunklineChannelConfig(agents=["inkling"]),
+        config=FastapiChannelConfig(agents=["inkling"]),
     )
     host.connect(channel)
     await channel.probe()

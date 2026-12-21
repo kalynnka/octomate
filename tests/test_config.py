@@ -35,9 +35,10 @@ from octomate.config import (
 )
 from octomate.config.agents import CodexReasoningEffort, CodexRuntimeConfig
 from octomate.config.base import CONFIG_FILES, DEFAULTS_DIR, config_home
-from octomate.config.channels import SLACK_MCP_SCOPES, TrunklineChannelConfig
+from octomate.config.channels import SLACK_MCP_SCOPES, FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.observability import LogfireConfig
+from octomate.config.trunkline import TrunklineConfig
 from octomate.schemas.model import ModelMeta
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
@@ -205,7 +206,7 @@ def test_channels_route_to_named_agent_tentacles() -> None:
             "tentacles": {
                 "codex": {"type": "codex"},
                 "claude": {"type": "claude", "enabled": False},
-                "web": {"type": "trunkline", "agents": ["codex"]},
+                "web": {"type": "fastapi", "agents": ["codex"]},
             }
         }
     )
@@ -222,7 +223,7 @@ def test_channels_reject_missing_non_agent_or_disabled_routes(target: str) -> No
             {
                 "tentacles": {
                     "claude": {"type": "claude", "enabled": False},
-                    "web": {"type": "trunkline", "agents": [target]},
+                    "web": {"type": "fastapi", "agents": [target]},
                 }
             }
         )
@@ -1284,7 +1285,7 @@ def test_acp_harnesses_are_independent_of_the_public_api(
                     "enabled": False,
                     "provider": {"command": "unavailable"},
                 },
-                "console": {"type": "trunkline", "agents": ["first", "second"]},
+                "console": {"type": "fastapi", "agents": ["first", "second"]},
             }
         }
     )
@@ -1339,7 +1340,7 @@ def test_channel_cannot_select_acp_api_as_an_agent() -> None:
             {
                 "tentacles": {
                     "entry": {"type": "acp"},
-                    "console": {"type": "trunkline", "agents": ["entry"]},
+                    "console": {"type": "fastapi", "agents": ["entry"]},
                 }
             }
         )
@@ -1352,7 +1353,7 @@ def test_startup_builds_tentacles_by_type_and_keeps_their_ids(
     config = OctomateConfig.model_validate(
         {
             "tentacles": {
-                "web": {"type": "trunkline", "agents": ["codex"]},
+                "web": {"type": "fastapi", "agents": ["codex"]},
                 "codex": {"type": "codex"},
                 "claude": {"type": "claude"},
                 "bridge": {"type": "acp"},
@@ -1436,10 +1437,29 @@ def test_configured_oauth_rejects_empty_or_duplicate_flows(duplicate: bool) -> N
 def test_the_console_stream_cannot_be_turned_off() -> None:
     """The console reads every reply off its stream, so a channel with it off would
     answer nothing; the config refuses it rather than failing each reply."""
-    assert TrunklineChannelConfig(agents=["inkling"]).stream.enabled
+    assert FastapiChannelConfig(agents=["inkling"]).stream.enabled
     with pytest.raises(ValidationError, match=r"stream\.enabled"):
-        TrunklineChannelConfig.model_validate(
+        FastapiChannelConfig.model_validate(
             {"agents": ["inkling"], "stream": {"enabled": False}}
+        )
+
+
+def test_trunkline_config_accepts_only_static_frontend_fields(tmp_path: Path) -> None:
+    parsed = OctomateConfig.model_validate(
+        {"tentacles": {"ui": {"type": "trunkline", "static_dir": str(tmp_path)}}}
+    )
+    assert isinstance(parsed.tentacles["ui"], TrunklineConfig)
+    with pytest.raises(ValidationError):
+        OctomateConfig.model_validate(
+            {
+                "tentacles": {
+                    "ui": {
+                        "type": "trunkline",
+                        "static_dir": str(tmp_path),
+                        "agents": ["codex"],
+                    }
+                }
+            }
         )
 
 

@@ -12,7 +12,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import AuthConfig, OAuthConfig, OctomateConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.database import AsyncSession, async_session
 from octomate.dependencies import application
 from octomate.managers.user import (
@@ -24,7 +24,7 @@ from octomate.managers.user import (
 )
 from octomate.schemas.auth import LinkProfileSession
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.trunkline import TrunklineTentacle
+from octomate.tentacles.fastapi import FastapiTentacle
 from tests.support.users import auth_config
 
 PASSWORD = SecretStr("Correct horse battery staple1!")
@@ -150,8 +150,8 @@ async def test_browser_disconnect_checks_session_ownership_and_direct_identity(
         app.dependency_overrides[application] = lambda: host
     if channel_id != "slack":
         host.connect(
-            TrunklineTentacle(
-                channel_id, host, config=TrunklineChannelConfig(agents=["inkling"])
+            FastapiTentacle(
+                channel_id, host, config=FastapiChannelConfig(agents=["inkling"])
             )
         )
     user = User(username="alice", password_hash=await app.auth.hash_password(PASSWORD))

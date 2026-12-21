@@ -76,7 +76,7 @@ async function scenario(page: Page, options: {
     if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
     if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
     if (path.endsWith('/thread-a/messages')) return route.fulfill({ json: { items: messages, total: messages.length, has_more: false, next_cursor: null } })
-    if (path.endsWith('/conversations/messages') || path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
+    if (path.endsWith('/conversations/messages') || path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
     if (path.endsWith('/permissions') || path.endsWith('/usage')) return route.fulfill({ json: {} })
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/operations')) return route.fulfill({ json: { source: null, barred: {}, teleport: { destinations: [], here: null, routes: {}, reason: 'Unavailable' }, summon: { destinations: [], here: null, routes: {}, reason: 'Unavailable' } } })

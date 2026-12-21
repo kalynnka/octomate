@@ -14,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from octomate.config.agents import AgentRouteModelName, ConfigPath
+from octomate.config.agents import AgentRouteModelName
 
 
 class AgentModelConfig(BaseModel):
@@ -324,32 +324,25 @@ class VercelChannelConfig(ChannelConfig):
     stream: ChannelStreamConfig = Field(default_factory=VercelStreamConfig)
 
 
-class TrunklineStreamConfig(ChannelStreamConfig):
-    """Streaming defaults for the console: every event straight through."""
+class FastapiStreamConfig(ChannelStreamConfig):
+    """Streaming defaults for the FastAPI channel: every event straight through."""
 
     # The console renders tokens as it receives them; stream every event
     # straight through (the timeline feeler forwards raw events, so batching
-    # is moot). The stream is the console's only delivery, so it cannot be off.
+    # is moot). The stream is the channel's only delivery, so it cannot be off.
     enabled: Literal[True] = True  # ty: ignore[incompatible-mutable-override]
     flush_interval: float = 0.0
 
 
-class TrunklineChannelConfig(ChannelConfig):
-    """The console has no group surface, so the base `mention_only` never
-    applies to it (there is nothing to be mentioned in). Configured agents set
-    entry order; every registered agent's models are available in the console."""
+class FastapiChannelConfig(ChannelConfig):
+    """The FastAPI REST and live WebSocket channel has no group surface, so the
+    base `mention_only` never applies to it (there is nothing to be mentioned
+    in). Configured agents set entry order; every registered agent's models are
+    available through the API."""
 
-    type: Literal["trunkline"] = "trunkline"  # ty: ignore[incompatible-mutable-override]
-    static_dir: ConfigPath | None = Field(
-        default=None,
-        description=(
-            "Directory containing the compiled UI, served at /. Unset disables "
-            "static serving without disabling the console API. Expands ~; relative "
-            "paths use the server's working directory. The directory must exist."
-        ),
-    )
-    # Validate YAML overrides with the console defaults, including mandatory streaming.
-    stream: TrunklineStreamConfig = Field(default_factory=TrunklineStreamConfig)  # ty: ignore[incompatible-mutable-override]
+    type: Literal["fastapi"] = "fastapi"  # ty: ignore[incompatible-mutable-override]
+    # Validate YAML overrides with the channel defaults, including mandatory streaming.
+    stream: FastapiStreamConfig = Field(default_factory=FastapiStreamConfig)  # ty: ignore[incompatible-mutable-override]
 
 
 class NapcatChannelConfig(ChannelConfig):
@@ -374,6 +367,6 @@ type ChannelConfigVariant = Annotated[
     | LarkChannelConfig
     | DiscordChannelConfig
     | NapcatChannelConfig
-    | TrunklineChannelConfig,
+    | FastapiChannelConfig,
     Field(discriminator="type"),
 ]

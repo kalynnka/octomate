@@ -20,10 +20,10 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
 from octomate.config.agents.codex import CodexReasoningEffort
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.schemas.model import ModelMeta
 from octomate.tentacles.agent import AgentTentacle
-from octomate.tentacles.trunkline import TrunklineTentacle
+from octomate.tentacles.fastapi import FastapiTentacle
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink
 from tentacles.codex import CodexTentacle
@@ -560,10 +560,10 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
         assert tentacle.resolve_model("source:excluded") == "source:excluded"
         with pytest.raises(ValueError, match="does not serve model"):
             tentacle.resolve_model("missing")
-        channel = TrunklineTentacle(
+        channel = FastapiTentacle(
             "console",
             tentacle.octomate,
-            config=TrunklineChannelConfig(agents=[tentacle.id]),
+            config=FastapiChannelConfig(agents=[tentacle.id]),
         )
         assert [route.model for route in channel.routable_agents()] == [None, *names]
     assert tentacle.routes == []

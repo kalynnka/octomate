@@ -13,7 +13,7 @@ from starlette.websockets import WebSocket
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.events import (
     ReflexAsleepEvent,
     RunEndedEvent,
@@ -25,8 +25,8 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.signals import DrivenAwakeSignal
-from octomate.tentacles.trunkline import base as trunkline_base
-from octomate.tentacles.trunkline.base import TrunklineSiphon, TrunklineTentacle
+from octomate.tentacles.fastapi import base as trunkline_base
+from octomate.tentacles.fastapi.base import FastapiSiphon, FastapiTentacle
 from tests.agent.core.test_inbound_run import WaitingAgent
 from tests.support.nerve import kick_and_wait
 from tests.support.users import a_user, an_owned_profile
@@ -78,10 +78,10 @@ async def streaming(
 ) -> tuple[Octomate, asyncio.Task[None]]:
     """A console watching `topic` through `socket`, subscribed and held."""
     octomate = Octomate()
-    channel = TrunklineTentacle(
-        "web", octomate, config=TrunklineChannelConfig(agents=["first"])
+    channel = FastapiTentacle(
+        "web", octomate, config=FastapiChannelConfig(agents=["first"])
     )
-    assert isinstance(channel.siphon, TrunklineSiphon)
+    assert isinstance(channel.siphon, FastapiSiphon)
     task = asyncio.create_task(channel.siphon.watch(socket.websocket, topic))
     # The fake socket never suspends, so one turn of the loop subscribes it.
     await asyncio.sleep(0)
@@ -113,9 +113,9 @@ async def test_socket_disconnect_does_not_cancel_a_running_reflex(
     host = Octomate()
     agent = host.connect(WaitingAgent(id="first"))
     channel = host.connect(
-        TrunklineTentacle("web", host, config=TrunklineChannelConfig(agents=[agent.id]))
+        FastapiTentacle("web", host, config=FastapiChannelConfig(agents=[agent.id]))
     )
-    assert isinstance(channel.siphon, TrunklineSiphon)
+    assert isinstance(channel.siphon, FastapiSiphon)
     signal = DrivenAwakeSignal(
         [
             MessageEvent(
@@ -176,10 +176,10 @@ async def test_socket_disconnect_does_not_cancel_a_running_reflex(
 
 async def test_console_siphon_context_does_not_subscribe_without_a_socket() -> None:
     octomate = Octomate()
-    channel = TrunklineTentacle(
-        "web", octomate, config=TrunklineChannelConfig(agents=["first"])
+    channel = FastapiTentacle(
+        "web", octomate, config=FastapiChannelConfig(agents=["first"])
     )
-    assert isinstance(channel.siphon, TrunklineSiphon)
+    assert isinstance(channel.siphon, FastapiSiphon)
     async with channel.siphon as siphon:
         assert siphon is channel.siphon
         assert not octomate.nerves.events.subscribers
@@ -205,10 +205,10 @@ async def test_a_replaying_console_that_opens_during_a_kick_starts_after_its_las
     replay: trunkline_base.ReplayMode,
 ) -> None:
     octomate = Octomate()
-    channel = TrunklineTentacle(
-        "web", octomate, config=TrunklineChannelConfig(agents=["first"])
+    channel = FastapiTentacle(
+        "web", octomate, config=FastapiChannelConfig(agents=["first"])
     )
-    assert isinstance(channel.siphon, TrunklineSiphon)
+    assert isinstance(channel.siphon, FastapiSiphon)
     socket = ConsoleSocket()
     saved = PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="saved"))
     retained = PartDeltaEvent(index=0, delta=TextPartDelta(content_delta=" there"))
@@ -255,10 +255,10 @@ async def test_a_console_that_opens_during_a_kick_without_replay_reads_from_then
     ):
         await impulses.send(Impulse(EVENT, KEY.address("lu")))
         await routed.receive()
-        channel = TrunklineTentacle(
-            "web", octomate, config=TrunklineChannelConfig(agents=["first"])
+        channel = FastapiTentacle(
+            "web", octomate, config=FastapiChannelConfig(agents=["first"])
         )
-        assert isinstance(channel.siphon, TrunklineSiphon)
+        assert isinstance(channel.siphon, FastapiSiphon)
         task = asyncio.create_task(
             channel.siphon.watch(socket.websocket, ThreadTopic(KEY))
         )

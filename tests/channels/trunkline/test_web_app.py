@@ -44,7 +44,7 @@ from octomate import Octomate
 from octomate.auth import current_user
 from octomate.config import AttachmentConfig, OctomateConfig
 from octomate.config.agents import DeepseekConfig, InklingConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import (
     RunActivityChangedEvent,
@@ -73,15 +73,15 @@ from octomate.schemas.segments import (
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.channel import ChannelTentacle
-from octomate.tentacles.trunkline import (
-    TrunklineTentacle,
-    build_trunkline_router,
+from octomate.tentacles.fastapi import (
+    FastapiTentacle,
+    build_fastapi_router,
 )
-from octomate.tentacles.trunkline import activity as trunkline_activity
-from octomate.tentacles.trunkline.base import (
+from octomate.tentacles.fastapi import activity as trunkline_activity
+from octomate.tentacles.fastapi.base import (
     ROUTE_SEP,
+    FastapiDirective,
     RouteLockedError,
-    TrunklineDirective,
 )
 from octomate.types.deferred import DeferredResponseMode
 from octomate.types.json import JsonObject
@@ -136,7 +136,7 @@ async def _register(
     agent: Agent[None, InklingOutput],
     *,
     permission_mode: InklingPermissionMode = "default",
-) -> TrunklineTentacle:
+) -> FastapiTentacle:
     octomate.dependency_overrides[current_user] = console_user
     assert agent.model is not None
     octomate.connect(
@@ -151,21 +151,21 @@ async def _register(
         )
     )
     channel = octomate.connect(
-        TrunklineTentacle(
+        FastapiTentacle(
             "trunkline",
             octomate,
-            config=TrunklineChannelConfig(
+            config=FastapiChannelConfig(
                 agents=["inkling"],
             ),
         )
     )
-    assert isinstance(channel, TrunklineTentacle)
+    assert isinstance(channel, FastapiTentacle)
     await channel.probe()
     return channel
 
 
 async def _post(
-    channel: TrunklineTentacle,
+    channel: FastapiTentacle,
     prompt: str,
     *,
     thread_id: str = "thread-1",
@@ -178,7 +178,7 @@ async def _post(
         channel.octomate.nerves.events.subscribe(ThreadTopic(key)) as live,
     ):
         await channel.handle_directive(
-            TrunklineDirective(
+            FastapiDirective(
                 user=console_user(),
                 thread_id=thread_id,
                 text=prompt,
@@ -239,16 +239,16 @@ def _console_address(thread_id: str = "thread-1") -> ChannelAddress:
 def test_trunkline_router_requires_registered_channel() -> None:
     octomate = Octomate()
 
-    with pytest.raises(ValueError, match="TrunklineTentacle"):
-        build_trunkline_router(octomate, channel_id="trunkline")
+    with pytest.raises(ValueError, match="FastapiTentacle"):
+        build_fastapi_router(octomate, channel_id="trunkline")
 
-    channel = TrunklineTentacle(
+    channel = FastapiTentacle(
         "trunkline",
         octomate,
-        config=TrunklineChannelConfig(agents=["inkling"]),
+        config=FastapiChannelConfig(agents=["inkling"]),
     )
     assert isinstance(channel, ChannelTentacle)
-    # connect mounts the channel's router (TrunklineTentacle.routers) — no
+    # connect mounts the channel's router (FastapiTentacle.routers) — no
     # manual include.
     octomate.connect(channel)
 
@@ -375,8 +375,8 @@ async def test_user_socket_requires_sign_in(
 ) -> None:
     octomate = Octomate(config=OctomateConfig(auth=auth_config()))
     octomate.connect(
-        TrunklineTentacle(
-            "trunkline", octomate, config=TrunklineChannelConfig(agents=["inkling"])
+        FastapiTentacle(
+            "trunkline", octomate, config=FastapiChannelConfig(agents=["inkling"])
         )
     )
     socket = ConsoleSocket(octomate, path=path)
@@ -816,8 +816,8 @@ async def test_a_followup_steers_the_running_trunkline_turn() -> None:
     octomate.dependency_overrides[current_user] = console_user
     agent = octomate.connect(WaitingAgent())
     channel = octomate.connect(
-        TrunklineTentacle(
-            "trunkline", octomate, config=TrunklineChannelConfig(agents=[agent.id])
+        FastapiTentacle(
+            "trunkline", octomate, config=FastapiChannelConfig(agents=[agent.id])
         )
     )
     await channel.probe()
@@ -1259,7 +1259,7 @@ async def test_directive_quotes_an_earlier_message(octomate: Octomate) -> None:
 
 async def _register_routes(
     octomate: Octomate, agents: dict[str, Agent[None, InklingOutput]]
-) -> TrunklineTentacle:
+) -> FastapiTentacle:
     octomate.dependency_overrides[current_user] = console_user
     receptions = []
     for agent_id, agent in agents.items():
@@ -1276,11 +1276,11 @@ async def _register_routes(
         )
         receptions.append(agent_id)
     channel = octomate.connect(
-        TrunklineTentacle(
-            "trunkline", octomate, config=TrunklineChannelConfig(agents=receptions)
+        FastapiTentacle(
+            "trunkline", octomate, config=FastapiChannelConfig(agents=receptions)
         )
     )
-    assert isinstance(channel, TrunklineTentacle)
+    assert isinstance(channel, FastapiTentacle)
     await channel.probe()
     return channel
 
@@ -1398,8 +1398,8 @@ async def test_model_choices_keep_only_the_configured_entry_default(
         models={"anthropic:future-model": "future-model"},
     )
     octomate.connect(agent)
-    channel = TrunklineTentacle(
-        "trunkline", octomate, config=TrunklineChannelConfig(agents=["claude"])
+    channel = FastapiTentacle(
+        "trunkline", octomate, config=FastapiChannelConfig(agents=["claude"])
     )
     octomate.connect(channel)
     await channel.probe()
@@ -1554,7 +1554,9 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        offered = (await client.get("/api/trunkline/projects")).json()["items"]
+        offered = (
+            await client.get("/api/projects", params={"enabled": "true"})
+        ).json()["items"]
         await _send(
             client,
             octomate,
@@ -1916,7 +1918,7 @@ async def test_a_posture_with_no_agent_to_read_it_is_refused(
 
     with pytest.raises(ValueError, match="routed to none"):
         await channel.handle_directive(
-            TrunklineDirective(
+            FastapiDirective(
                 user=console_user(),
                 thread_id="thread-1",
                 text="hello",
@@ -2182,10 +2184,13 @@ async def test_the_projects_endpoint_offers_only_the_owners_enabled_ones(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        offered = (await client.get("/api/trunkline/projects")).json()["items"]
+        assert (await client.get("/api/trunkline/projects")).status_code == 404
+        offered = (
+            await client.get("/api/projects", params={"enabled": "true"})
+        ).json()["items"]
 
     assert [project["name"] for project in offered] == ["inky"]
-    assert offered[0]["root"] == str(inky)
+    assert "root" not in offered[0]
 
 
 async def test_project_pages_validate_continuation_and_limits(tmp_path: Path) -> None:
@@ -2203,29 +2208,36 @@ async def test_project_pages_validate_continuation_and_limits(tmp_path: Path) ->
         transport=httpx2.ASGITransport(app=octomate), base_url="http://testserver"
     ) as client:
         first = (
-            await client.get("/api/trunkline/projects", params={"limit": 1})
+            await client.get("/api/projects", params={"enabled": "true", "limit": 1})
         ).json()
         assert [p["name"] for p in first["items"]] == ["first"]
         assert first["total"] == 2
         assert first["has_more"]
         last = (
             await client.get(
-                "/api/trunkline/projects",
-                params={"limit": 1, "cursor": first["next_cursor"]},
+                "/api/projects",
+                params={
+                    "enabled": "true",
+                    "limit": 1,
+                    "cursor": first["next_cursor"],
+                },
             )
         ).json()
         assert [p["name"] for p in last["items"]] == ["second"]
         assert not last["has_more"]
         searched = (
             await client.get(
-                "/api/trunkline/projects", params={"query": " SECOND ", "limit": 1}
+                "/api/projects",
+                params={"enabled": "true", "query": " SECOND ", "limit": 1},
             )
         ).json()
         assert [p["name"] for p in searched["items"]] == ["second"]
         assert searched["total"] == 1
         assert not searched["has_more"]
         for query in ({"limit": 0}, {"limit": 101}, {"cursor": "invalid"}):
-            response = await client.get("/api/trunkline/projects", params=query)
+            response = await client.get(
+                "/api/projects", params={"enabled": "true", **query}
+            )
             assert response.status_code == 422
 
 
@@ -2560,7 +2572,7 @@ async def test_threads_and_detail_endpoints(
         ]
         assert [entry["direction"] for entry in ledger] == ["outbound", "inbound"]
         assert [entry["sender"]["name"] for entry in ledger] == [
-            "Trunkline",
+            "FastAPI",
             "Operator",
         ]
         # The model ledger is the agent's own history, never a reader's.
@@ -2823,10 +2835,10 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
     octomate = Octomate()
     octomate.dependency_overrides[current_user] = console_user
     octomate.connect(
-        TrunklineTentacle(
+        FastapiTentacle(
             "trunkline",
             octomate,
-            config=TrunklineChannelConfig(agents=["inkling"]),
+            config=FastapiChannelConfig(agents=["inkling"]),
         )
     )
     project = a_project(Path("/srv/inky"), owner_id=CONSOLE_USER_ID)
