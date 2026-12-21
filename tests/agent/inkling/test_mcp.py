@@ -34,9 +34,9 @@ from octomate.schemas.messages import ModelRequest
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.triage import AgentRoute
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingOutput
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingOutput
 from tests.support.agents import FakeAgent
 from tests.support.invocations import invocation_for
 from tests.support.managers import FakeConversationManager

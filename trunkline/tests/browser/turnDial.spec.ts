@@ -65,7 +65,7 @@ test('turn dial shares timeline runs, shows wave shape and preview, bookmarks, a
     const path = url.pathname
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-    if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+    if (path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
     if (path === '/api/trunkline/agents') return route.fulfill({ json: [{
       id: 'codex', icon_url: '/agent-icons/openai.svg', description: '', gateway: true, default_model: 'gpt-5',
       permission_modes: [], default_permission_mode: null, routes: [], driven_sessions: 0, native_sessions: 0,
@@ -240,7 +240,7 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
     const path = url.pathname
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-    if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+    if (path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
     if (path === '/api/trunkline/agents') return route.fulfill({ json: [{
       id: 'codex', icon_url: '/agent-icons/openai.svg', description: '', gateway: true, default_model: 'gpt-6-astra',
       permission_modes: [], default_permission_mode: null, routes: [], driven_sessions: 0, native_sessions: 0,
@@ -416,7 +416,7 @@ test('long threads fold older runs into grouped dial ticks that lazily fetch onl
     const path = url.pathname
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-    if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+    if (path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
     if (path === '/api/trunkline/agents') return route.fulfill({ json: [{
       id: 'codex', icon_url: '/agent-icons/openai.svg', description: '', gateway: true, default_model: 'gpt-6-astra',
       permission_modes: [], default_permission_mode: null, routes: [], driven_sessions: 0, native_sessions: 0,

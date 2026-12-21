@@ -25,16 +25,16 @@ from octomate.events import (
 from octomate.nerve import ChannelTopic, Impulse
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.discord.chromo import DiscordChromo
-from octomate.tentacles.discord.feelers.status import DiscordStatusFeeler
 from octomate.tentacles.feelers.output import (
     DefaultMarkdownFeeler,
     DefaultSegmentsFeeler,
 )
 from octomate.tentacles.feelers.status import PlainTextStatusFeeler
-from octomate.tentacles.lark.feelers.status import LarkStatusFeeler
-from octomate.tentacles.napcat.chromo import NapcatChromo
-from octomate.tentacles.napcat.ink import NapcatInk
+from tentacles.discord.chromo import DiscordChromo
+from tentacles.discord.feelers.status import DiscordStatusFeeler
+from tentacles.lark.feelers.status import LarkStatusFeeler
+from tentacles.napcat.chromo import NapcatChromo
+from tentacles.napcat.ink import NapcatInk
 from tests.channels.discord.test_streaming import (
     RecordingDiscordInk,
     discord_address,

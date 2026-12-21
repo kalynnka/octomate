@@ -39,14 +39,14 @@ from octomate.schemas.conversation import ChannelAddress, Conversation, Conversa
 from octomate.schemas.messages import ModelResponse as StoredModelResponse
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import TextSegment
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.base import InklingOutput
-from octomate.tentacles.inkling.build import build_inkling
-from octomate.tentacles.inkling.capabilities.compaction import (
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.base import InklingOutput
+from tentacles.inkling.build import build_inkling
+from tentacles.inkling.capabilities.compaction import (
     CompactOnRequest,
     SummarizingCompaction,
 )
-from octomate.tentacles.inkling.react import (
+from tentacles.inkling.react import (
     ReactDeps,
     ReactState,
     StartTurn,
@@ -511,7 +511,7 @@ async def test_failed_continuation_saves_usage_without_rearchiving_prior_turns(
     assert restored.revision != first.conversation.revision
     assert restored.usage.requests >= first.usage.requests + 1
     assert restored.usage.tool_calls == first.usage.tool_calls + 1
-    assert [message.id for message in restored.messages[: len(prior)]] == [
+    assert [message.id for message in restored.ledger_messages[: len(prior)]] == [
         message.id for message in prior
     ]
     assert len(restored.messages) == len(prior) + 3
@@ -643,7 +643,7 @@ async def test_compact_command_persists_context_and_usage_without_a_run(
     loaded = await inkling.resolve_conversation(
         conversation.thread_id, conversation_address=ADDRESS
     )
-    original_ids = [message.id for message in loaded.messages]
+    original_ids = [message.id for message in loaded.ledger_messages]
     usage = copy(loaded.usage)
     summary_input: list[ModelMessage] = []
 
@@ -909,7 +909,7 @@ async def test_compaction_archives_originals_and_continues_from_summary(
     loaded = await inkling.resolve_conversation(
         conversation.thread_id, conversation_address=ADDRESS
     )
-    original_ids = [message.id for message in loaded.messages]
+    original_ids = [message.id for message in loaded.ledger_messages]
     received: list[ModelMessage] = []
 
     def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -970,8 +970,8 @@ async def test_compaction_archives_originals_and_continues_from_summary(
     assert [m.parts for m in restored.messages] == [
         m.parts for m in result.all_messages()
     ]
-    assert restored.messages[0].run_id is None
-    assert restored.messages[0].compaction_id is not None
+    assert restored.ledger_messages[0].run_id is None
+    assert restored.ledger_messages[0].compaction_id is not None
     archive = await inkling.conversations.history(conversation.id)
     assert [m.id for m in archive[:2]] == original_ids
     assert len(archive) == 4

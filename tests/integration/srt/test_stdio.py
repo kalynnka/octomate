@@ -14,9 +14,9 @@ from claude_agent_sdk import (
 )
 
 from octomate.habitat.srt import SrtHabitat
-from octomate.tentacles.claude.adapter import ClaudeRunAccumulator
-from octomate.tentacles.claude.transport import HabitatTransport, workspace
 from octomate.types.json import JsonObject
+from tentacles.claude.adapter import ClaudeRunAccumulator
+from tentacles.claude.transport import HabitatTransport, workspace
 from tests.habitat.agents.test_claude import options as options
 
 pytestmark = pytest.mark.timeout(60)

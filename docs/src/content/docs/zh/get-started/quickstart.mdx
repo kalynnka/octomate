@@ -73,8 +73,8 @@ export const setupPrompt = `请帮我部署并配置一套 Octomate 自托管服
      Inkling \`default\`）与 \`habitat\` 绑定。
 
 4. Channel Tentacles（\`config/tentacles.yaml\`）
-   - Web 控制台：\`trunkline\`
-     （非 Docker 需构建前端并配置 \`static_dir\`）。
+   - Web 控制台：\`fastapi\` 提供 REST/WebSocket API，非 Docker 另配
+     带 \`static_dir\` 的 \`trunkline\` 块托管静态前端。
    - IM 渠道（可多实例，保持 Key 稳定）：
      \`slack\`（\`app_id\` / \`bot_token\` / \`app_token\`）、
      \`lark\`（\`app_id\` / \`app_secret\`）、\`discord\`（\`bot_token\`）、

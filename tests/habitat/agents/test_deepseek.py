@@ -21,12 +21,12 @@ from octomate.config.agents.deepseek import DeepseekConfig
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
-from octomate.tentacles.deepseek import ink as ink_module
-from octomate.tentacles.deepseek.client import DeepseekApiClient
-from octomate.tentacles.deepseek.ink import DeepseekInk
-from octomate.tentacles.deepseek.process import DeepseekProcess
-from octomate.tentacles.deepseek.schema import DeepseekMcpConnection
-from octomate.tentacles.deepseek.wire import MuxFrame
+from tentacles.deepseek import ink as ink_module
+from tentacles.deepseek.client import DeepseekApiClient
+from tentacles.deepseek.ink import DeepseekInk
+from tentacles.deepseek.process import DeepseekProcess
+from tentacles.deepseek.schema import DeepseekMcpConnection
+from tentacles.deepseek.wire import MuxFrame
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
 

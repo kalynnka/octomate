@@ -44,12 +44,12 @@ from octomate.schemas.segments import (
 )
 from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.channel import ChannelOutput
-from octomate.tentacles.slack.feelers import output as slack_output
-from octomate.tentacles.slack.feelers.actions import SlackBlockAction
-from octomate.tentacles.slack.feelers.questions import (
+from octomate.types.json import JsonObject
+from tentacles.slack.feelers import output as slack_output
+from tentacles.slack.feelers.actions import SlackBlockAction
+from tentacles.slack.feelers.questions import (
     question_choice_block_id,
 )
-from octomate.types.json import JsonObject
 from tests.channels.slack.fakes import (
     FakeSlackInk,
     FakeSlackStream,

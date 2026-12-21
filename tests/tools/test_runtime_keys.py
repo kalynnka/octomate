@@ -11,7 +11,7 @@ from octomate import Octomate
 from octomate.config.base import OctomateConfig
 from octomate.database import async_session
 from octomate.schemas.auth import RuntimeApiKey
-from octomate.tentacles.inkling import InklingTentacle
+from tentacles.inkling import InklingTentacle
 from tests.support.users import a_user, auth_config, runtime_api_keys
 
 

@@ -10,8 +10,8 @@ from octomate.events import (
     RunActivityChangedEvent,
     wire_event_adapter,
 )
+from octomate.tentacles.fastapi.activity import ActivityUpdate
 from octomate.tentacles.feelers.status import PHRASES, StatusNarrator
-from octomate.tentacles.trunkline.activity import ActivityUpdate
 from octomate.types.json import JsonObject
 
 

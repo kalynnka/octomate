@@ -33,11 +33,11 @@ from octomate.schemas.segments import (
     ReplySegment,
 )
 from octomate.schemas.todos import TodoEntry
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
-from octomate.tentacles.napcat import NapcatTentacle
-from octomate.tentacles.napcat.ink import NapcatInk
 from octomate.types.json import JsonObject
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.prompts import SYSTEM_PROMPT
+from tentacles.napcat import NapcatTentacle
+from tentacles.napcat.ink import NapcatInk
 from tests.support.channels import drive, stored_segment
 from tests.support.scenarios import ChannelScript, checklist, play, streamed_text
 from tests.support.users import a_user

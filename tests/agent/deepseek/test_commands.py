@@ -17,18 +17,18 @@ from octomate import Octomate
 from octomate.config.agents import DeepseekConfig
 from octomate.schemas.commands import CommandContext
 from octomate.schemas.conversation import ChannelAddress, Conversation
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.deepseek.catalog import DeepseekCommandDescriptor
-from octomate.tentacles.deepseek.client import DeepseekApiClient
-from octomate.tentacles.deepseek.ink import DeepseekConnection
-from octomate.tentacles.deepseek.wire import MuxFrame, RemoteNotification
 from octomate.types.json import JsonObject
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.deepseek.catalog import DeepseekCommandDescriptor
+from tentacles.deepseek.client import DeepseekApiClient
+from tentacles.deepseek.ink import DeepseekConnection
+from tentacles.deepseek.wire import MuxFrame, RemoteNotification
 from tests.agent.deepseek.test_tentacle import FakeDeepseekApi, patch_gateway
 
 
 @pytest.fixture
 def payload() -> JsonObject:
-    return TypeAdapter(JsonObject).validate_json(
+    return TypeAdapter[JsonObject](JsonObject).validate_json(
         (Path(__file__).parent / "fixtures/deepseek_commands.json").read_text()
     )
 

@@ -17,9 +17,9 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.deepseek import DeepseekTentacle
+from tentacles.claude import ClaudeTentacle
+from tentacles.codex import CodexTentacle
+from tentacles.deepseek import DeepseekTentacle
 from tests.integration.native_sandbox.matrix import SandboxTree
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
 from tests.integration.native_sandbox.runners import ADDRESS, deepseek_runner

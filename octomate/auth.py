@@ -351,8 +351,8 @@ async def unlink_profile(
     user: Annotated[User, Depends(current_user)],
     manager: Annotated[UserManager, Depends(user_manager)],
 ) -> None:
-    # Trunkline's routers import this auth module.
-    from octomate.tentacles.trunkline.base import TrunklineTentacle
+    # The FastAPI channel's routers import this auth module.
+    from octomate.tentacles.fastapi.base import FastapiTentacle
 
     profile = next(
         (profile for profile in user.profiles if profile.id == profile_id), None
@@ -360,7 +360,7 @@ async def unlink_profile(
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
     channel = app.channels.get(profile.channel_tentacle_id)
-    if isinstance(channel, TrunklineTentacle):
+    if isinstance(channel, FastapiTentacle):
         raise HTTPException(
             status_code=409, detail="Trunkline uses your signed-in account directly"
         )

@@ -34,10 +34,10 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import FileVariant
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.user import User
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.inkling import InklingTentacle
+from tentacles.claude import ClaudeTentacle
+from tentacles.codex import CodexTentacle
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.inkling import InklingTentacle
 from tests.habitat.test_contracts import IMAGE
 from tests.support.managers import a_thread
 from tests.support.users import a_api_key, a_user, auth_config

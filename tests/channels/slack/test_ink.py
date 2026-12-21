@@ -22,8 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import FileData, FileSegment, StoredFileData
 from octomate.tentacles.channel import AttachmentReader
-from octomate.tentacles.slack.ink import SLACK_MARKDOWN_TEXT_LIMIT, SlackInk
-from octomate.tentacles.slack.schema import SlackOutboundMessage
+from tentacles.slack.ink import SLACK_MARKDOWN_TEXT_LIMIT, SlackInk
+from tentacles.slack.schema import SlackOutboundMessage
 from tests.channels.slack.fakes import FakeSlackClient, FakeSlackInk, slack_channel
 from tests.support.users import a_user
 

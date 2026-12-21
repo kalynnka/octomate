@@ -30,18 +30,18 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude import ink as claude_ink
-from octomate.tentacles.claude.hooks import ClaudeHookInput
-from octomate.tentacles.claude.ingest import ClaudeHookIngest
-from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.codex import pool as codex_pool
-from octomate.tentacles.codex.hooks import CodexHookInput
-from octomate.tentacles.codex.ingest import CodexHookIngest
-from octomate.tentacles.codex.tailer import CodexTranscriptTailer
 from octomate.tentacles.locks import SessionLocks
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude import ink as claude_ink
+from tentacles.claude.hooks import ClaudeHookInput
+from tentacles.claude.ingest import ClaudeHookIngest
+from tentacles.claude.tailer import ClaudeTranscriptTailer
+from tentacles.codex import CodexTentacle
+from tentacles.codex import pool as codex_pool
+from tentacles.codex.hooks import CodexHookInput
+from tentacles.codex.ingest import CodexHookIngest
+from tentacles.codex.tailer import CodexTranscriptTailer
 from tests.agent.codex.test_native_ingest import stream_rollout
 from tests.agent.codex.test_tentacle import (
     FakeCodex,

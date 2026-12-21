@@ -10,7 +10,7 @@ from claude_agent_sdk import get_session_messages, project_key_for_directory
 from uuid_utils.compat import uuid7
 
 from octomate.habitat.srt import SrtHabitat
-from octomate.tentacles.claude.ink import ClaudeInk
+from tentacles.claude.ink import ClaudeInk
 
 
 async def test_claude_import_and_fork_preserve_owner_storage(

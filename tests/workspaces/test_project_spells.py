@@ -35,8 +35,8 @@ from octomate.schemas.project import ProjectSummary
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.inkling.mcp import OctomateTools
 from octomate.types.json import JsonObject
+from tentacles.inkling.mcp import OctomateTools
 from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,

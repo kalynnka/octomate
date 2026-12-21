@@ -22,7 +22,7 @@ from slack_sdk.errors import SlackRequestError
 from uuid_utils.compat import uuid7
 
 from octomate.config import ChannelConfig, SlackChannelConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.events import MessageSentEvent
 from octomate.habitat import NativeHabitat
 from octomate.managers.files import FileManager
@@ -44,10 +44,10 @@ from octomate.schemas.triage import DIRECT_TARGET, DirectTarget
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelSurfaces
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.slack import SlackTentacle
-from octomate.tentacles.trunkline.base import TrunklineTentacle
+from octomate.tentacles.fastapi.base import FastapiTentacle
 from octomate.types.json import JsonObject
+from tentacles.inkling.agent import Agent
+from tentacles.slack import SlackTentacle
 from tests.managers.test_file_materialization import destination as destination
 from tests.managers.test_file_materialization import files as files
 from tests.managers.test_file_materialization import stored as stored
@@ -410,8 +410,8 @@ async def test_unsupported_upload_refuses_instead_of_publishing_a_file_placehold
 async def test_trunkline_receives_file_references_without_platform_upload(
     files: FileManager, stored: FileVariant
 ) -> None:
-    channel = TrunklineTentacle(
-        "im", FakeOctomate(), config=TrunklineChannelConfig(agents=["inkling"])
+    channel = FastapiTentacle(
+        "im", FakeOctomate(), config=FastapiChannelConfig(agents=["inkling"])
     )
     channel.self_profile = await channel.ink.inspect()
     threads = FakeThreadManager(files=files)

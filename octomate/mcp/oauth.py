@@ -162,8 +162,8 @@ def mount_oauth(
     async def link_profile(
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
-        # Trunkline's routers import Octomate, which mounts this MCP module.
-        from octomate.tentacles.trunkline.base import TrunklineTentacle
+        # The FastAPI channel's routers import Octomate, which mounts this MCP module.
+        from octomate.tentacles.fastapi.base import FastapiTentacle
 
         profile = session.user_profile
         address = session.conversation_address
@@ -172,7 +172,7 @@ def mount_oauth(
             if address is not None
             else None
         )
-        if isinstance(channel, TrunklineTentacle):
+        if isinstance(channel, FastapiTentacle):
             raise ToolError(
                 "Trunkline already uses your signed-in Octomate identity; "
                 "profile linking is not needed."

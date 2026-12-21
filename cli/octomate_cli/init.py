@@ -597,6 +597,8 @@ def prepare_step(
                         "sync",
                         "--locked",
                         "--no-default-groups",
+                        "--extra",
+                        "all",
                         "--project",
                         str(checkout),
                     ]

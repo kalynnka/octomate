@@ -19,25 +19,21 @@ from octomate.config import (
     InklingConfig,
     OAuthMcpConfig,
     OctomateConfig,
+    TrunklineConfig,
 )
 from octomate.config.channels import (
     DiscordChannelConfig,
+    FastapiChannelConfig,
     LarkChannelConfig,
     NapcatChannelConfig,
     SlackChannelConfig,
-    TrunklineChannelConfig,
 )
+from octomate.config.tentacles import TentacleConfigVariant
 from octomate.database import engine as db_engine
 from octomate.providers import ProviderHttpLogFilter, ProviderRegistry
-from octomate.tentacles.acp.base import AcpAgentTentacle
-from octomate.tentacles.acp.channel import AcpChannelTentacle
-from octomate.tentacles.base import TentacleLogFormatter, TentacleLogHandler
-from octomate.tentacles.channel import build_channel
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.inkling import build_inkling
+from octomate.tentacles.base import Tentacle, TentacleLogFormatter, TentacleLogHandler
 from octomate.tentacles.mcp import build_mcp
+from octomate.utils import require_extra_deps
 
 config = OctomateConfig()
 
@@ -60,6 +56,122 @@ def keep_mcp_transport_log(record: logging.LogRecord) -> bool:
         record.levelno != logging.INFO
         or record.getMessage() != "Terminating session: None"
     )
+
+
+def build_tentacle(
+    id: str,
+    tentacle_config: TentacleConfigVariant,
+    octomate: Octomate,
+    *,
+    registry: ProviderRegistry | None = None,
+) -> Tentacle:
+    """Instantiate one configured tentacle, importing its implementation lazily so
+    disabled integrations never load their SDKs."""
+    match tentacle_config:
+        case AcpChannelConfig():
+            from octomate.tentacles.acp.channel import AcpChannelTentacle
+
+            return AcpChannelTentacle(id=id, octomate=octomate)
+        case AcpAgentConfig():
+            from octomate.tentacles.acp.base import AcpAgentTentacle
+
+            return AcpAgentTentacle(
+                id=id,
+                auth=octomate.auth,
+                habitats=octomate.habitats[tentacle_config.habitat],
+                octomate=octomate,
+                config=tentacle_config,
+            )
+        case InklingConfig():
+            with require_extra_deps("inkling", f"Tentacle {id!r}"):
+                from tentacles.inkling import build_inkling
+
+                return build_inkling(
+                    id,
+                    tentacle_config,
+                    octomate,
+                    auth=octomate.auth,
+                    habitats=octomate.habitats[tentacle_config.habitat],
+                    registry=registry or ProviderRegistry(octomate.config.providers),
+                )
+        case ClaudeCodeConfig():
+            with require_extra_deps("claude", f"Tentacle {id!r}"):
+                from tentacles.claude import ClaudeTentacle
+
+            return ClaudeTentacle(
+                octomate,
+                auth=octomate.auth,
+                habitats=octomate.habitats[tentacle_config.habitat],
+                config=tentacle_config,
+                commands=octomate.commands,
+                projects=octomate.projects,
+                threads=octomate.threads,
+                files=octomate.files,
+                conversations=octomate.conversations,
+                deferred_actions=octomate.deferred_actions,
+                workspaces=octomate.workspaces,
+                users=octomate.users,
+                bearers=octomate.bearers,
+                mcp=octomate.mcp,
+            )
+        case CodexConfig():
+            with require_extra_deps("codex", f"Tentacle {id!r}"):
+                from tentacles.codex import CodexTentacle
+
+            return CodexTentacle(
+                octomate,
+                habitats=octomate.habitats[tentacle_config.habitat],
+                config=tentacle_config,
+                commands=octomate.commands,
+                projects=octomate.projects,
+                threads=octomate.threads,
+                files=octomate.files,
+                conversations=octomate.conversations,
+                deferred_actions=octomate.deferred_actions,
+                workspaces=octomate.workspaces,
+                users=octomate.users,
+                bearers=octomate.bearers,
+                auth=octomate.auth,
+                gateway_manager=octomate.gateway,
+            )
+        case DeepseekConfig():
+            from tentacles.deepseek import DeepseekTentacle
+
+            return DeepseekTentacle(
+                octomate,
+                auth=octomate.auth,
+                habitats=octomate.habitats[tentacle_config.habitat],
+                config=tentacle_config,
+            )
+        case SlackChannelConfig():
+            with require_extra_deps("slack", f"Tentacle {id!r}"):
+                from tentacles.slack import SlackTentacle
+
+            return SlackTentacle(id, octomate, config=tentacle_config)
+        case LarkChannelConfig():
+            with require_extra_deps("lark", f"Tentacle {id!r}"):
+                from tentacles.lark import LarkTentacle
+
+            return LarkTentacle(id, octomate, config=tentacle_config)
+        case DiscordChannelConfig():
+            with require_extra_deps("discord", f"Tentacle {id!r}"):
+                from tentacles.discord import DiscordTentacle
+
+            return DiscordTentacle(id, octomate, config=tentacle_config)
+        case NapcatChannelConfig():
+            from tentacles.napcat import NapcatTentacle
+
+            return NapcatTentacle(id, octomate, config=tentacle_config)
+        case FastapiChannelConfig():
+            from octomate.tentacles.fastapi import FastapiTentacle
+
+            return FastapiTentacle(id, octomate, config=tentacle_config)
+        case TrunklineConfig():
+            from octomate.tentacles.trunkline import TrunklineTentacle
+
+            return TrunklineTentacle(id, octomate, config=tentacle_config)
+        case BareMcpConfig() | OAuthMcpConfig() | DiscoveredOAuthMcpConfig():
+            return build_mcp(id, tentacle_config, octomate)
 
 
 def create_app() -> Octomate:
@@ -161,77 +273,8 @@ def create_app() -> Octomate:
     for id, tentacle_config in config.tentacles.items():
         if not tentacle_config.enabled:
             continue
-        match tentacle_config:
-            case AcpChannelConfig():
-                tentacle = AcpChannelTentacle(id=id, octomate=octomate)
-            case AcpAgentConfig():
-                tentacle = AcpAgentTentacle(
-                    id=id,
-                    auth=octomate.auth,
-                    habitats=octomate.habitats[tentacle_config.habitat],
-                    octomate=octomate,
-                    config=tentacle_config,
-                )
-            case InklingConfig():
-                tentacle = build_inkling(
-                    id,
-                    tentacle_config,
-                    octomate,
-                    auth=octomate.auth,
-                    habitats=octomate.habitats[tentacle_config.habitat],
-                    registry=registry,
-                )
-            case ClaudeCodeConfig():
-                tentacle = ClaudeTentacle(
-                    octomate,
-                    auth=octomate.auth,
-                    habitats=octomate.habitats[tentacle_config.habitat],
-                    config=tentacle_config,
-                    commands=octomate.commands,
-                    projects=octomate.projects,
-                    threads=octomate.threads,
-                    files=octomate.files,
-                    conversations=octomate.conversations,
-                    deferred_actions=octomate.deferred_actions,
-                    workspaces=octomate.workspaces,
-                    users=octomate.users,
-                    bearers=octomate.bearers,
-                    mcp=octomate.mcp,
-                )
-            case CodexConfig():
-                tentacle = CodexTentacle(
-                    octomate,
-                    habitats=octomate.habitats[tentacle_config.habitat],
-                    config=tentacle_config,
-                    commands=octomate.commands,
-                    projects=octomate.projects,
-                    threads=octomate.threads,
-                    files=octomate.files,
-                    conversations=octomate.conversations,
-                    deferred_actions=octomate.deferred_actions,
-                    workspaces=octomate.workspaces,
-                    users=octomate.users,
-                    bearers=octomate.bearers,
-                    auth=octomate.auth,
-                    gateway_manager=octomate.gateway,
-                )
-            case DeepseekConfig():
-                tentacle = DeepseekTentacle(
-                    octomate,
-                    auth=octomate.auth,
-                    habitats=octomate.habitats[tentacle_config.habitat],
-                    config=tentacle_config,
-                )
-            case (
-                SlackChannelConfig()
-                | LarkChannelConfig()
-                | DiscordChannelConfig()
-                | NapcatChannelConfig()
-                | TrunklineChannelConfig()
-            ):
-                tentacle = build_channel(id, tentacle_config, octomate)
-            case BareMcpConfig() | OAuthMcpConfig() | DiscoveredOAuthMcpConfig():
-                tentacle = build_mcp(id, tentacle_config, octomate)
-        octomate.connect(tentacle)
+        octomate.connect(
+            build_tentacle(id, tentacle_config, octomate, registry=registry)
+        )
 
     return octomate

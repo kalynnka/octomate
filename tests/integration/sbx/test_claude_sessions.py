@@ -14,7 +14,7 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
-from octomate.tentacles.claude.ink import ClaudeInk
+from tentacles.claude.ink import ClaudeInk
 from tests.integration.sbx import a_home_volume, remove_sandbox
 from tests.support.managers import a_workspace_manager
 

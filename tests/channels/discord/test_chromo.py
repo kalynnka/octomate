@@ -16,9 +16,9 @@ from octomate.schemas.segments import (
     ReplySegment,
     TextSegment,
 )
-from octomate.tentacles.discord import DiscordChromo
-from octomate.tentacles.discord.schema import DiscordOutboundMessage
 from octomate.types.conversations import ChatType
+from tentacles.discord import DiscordChromo
+from tentacles.discord.schema import DiscordOutboundMessage
 from tests.channels.discord.fakes import (
     a_dm_channel,
     a_message,

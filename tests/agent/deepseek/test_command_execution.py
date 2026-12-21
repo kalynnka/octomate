@@ -26,13 +26,13 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadCommand
 from octomate.signals import CommandSignal
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.deepseek.wire import (
+from octomate.types.json import JsonObject
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
     CommandExecutionValue,
     StreamErrorFrame,
 )
-from octomate.types.json import JsonObject
 from tests.agent.deepseek.test_tentacle import (
     FakeDeepseekApi,
     calls_of,

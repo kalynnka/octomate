@@ -14,8 +14,8 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
-from octomate.tentacles.inkling.memory import HabitatMemoryStore
-from octomate.tentacles.inkling.workspace import HabitatWorkspaceBackend
+from tentacles.inkling.memory import HabitatMemoryStore
+from tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.habitat.agents.test_inkling import (
     test_approved_project_tools_run_in_the_habitat as test_approved_project_tools_run_in_the_habitat,
 )

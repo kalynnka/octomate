@@ -9,18 +9,19 @@ from rich.console import Console
 from rich.style import Style
 
 from octomate import Octomate
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.tentacles.base import TentacleLogFormatter, TentacleLogHandler
-from octomate.tentacles.claude.base import ClaudeTentacle
-from octomate.tentacles.codex.base import CodexTentacle
-from octomate.tentacles.deepseek.base import DeepseekTentacle
-from octomate.tentacles.discord.base import DiscordTentacle
-from octomate.tentacles.inkling.base import InklingTentacle
-from octomate.tentacles.lark.base import LarkTentacle
+from octomate.tentacles.fastapi.base import FastapiTentacle
 from octomate.tentacles.mcp import BareMcpTentacle, OAuthMcpTentacle
-from octomate.tentacles.napcat.base import NapcatTentacle
-from octomate.tentacles.slack.base import SlackTentacle
-from octomate.tentacles.trunkline.base import TrunklineTentacle
+from octomate.tentacles.trunkline import TrunklineTentacle
+from tentacles.claude.base import ClaudeTentacle
+from tentacles.codex.base import CodexTentacle
+from tentacles.deepseek.base import DeepseekTentacle
+from tentacles.discord.base import DiscordTentacle
+from tentacles.inkling.base import InklingTentacle
+from tentacles.lark.base import LarkTentacle
+from tentacles.napcat.base import NapcatTentacle
+from tentacles.slack.base import SlackTentacle
 
 
 def test_tentacles_have_stable_brand_styles() -> None:
@@ -33,6 +34,7 @@ def test_tentacles_have_stable_brand_styles() -> None:
         LarkTentacle.brand_color,
         NapcatTentacle.brand_color,
         SlackTentacle.brand_color,
+        FastapiTentacle.brand_color,
         TrunklineTentacle.brand_color,
     ) == (
         Style(color="#D97757", bold=True),
@@ -43,6 +45,7 @@ def test_tentacles_have_stable_brand_styles() -> None:
         Style(color="#666D82", bold=True),
         Style(color="#6A828B", bold=True),
         Style(color="#746576", bold=True),
+        Style(color="#D4621A", bold=True),
         Style(color="#D4621A", bold=True),
     )
 
@@ -63,8 +66,8 @@ async def test_mcp_logs_do_not_claim_channel_logs(
             token=SecretStr("test"),
         )
     )
-    channel = TrunklineTentacle(
-        "trunkline", octomate, config=TrunklineChannelConfig(agents=["claude"])
+    channel = FastapiTentacle(
+        "trunkline", octomate, config=FastapiChannelConfig(agents=["claude"])
     )
     for tentacle in (mcp, channel) if mcp_first else (channel, mcp):
         octomate.connect(tentacle)
@@ -74,19 +77,25 @@ async def test_mcp_logs_do_not_claim_channel_logs(
 
     formatter = TentacleLogFormatter(octomate, colorize=False)
     assert (
-        "[channel] Channel trunkline: probed as trunkline (Trunkline)"
+        "[channel] Channel trunkline: probed as fastapi (FastAPI)"
         in formatter.format(caplog.records[-1])
     )
-    assert octomate.log_tag("octomate.tentacles.trunkline.routes") == (
+    assert octomate.log_tag("octomate.tentacles.fastapi.routers.threads") == (
         channel.id,
         channel.log_color,
     )
     assert octomate.log_tag("octomate.tentacles.mcp") == (mcp.id, mcp.log_color)
     assert octomate.log_tag("octomate.tentacles.feelers.output")[0] == "feelers"
-    assert octomate.log_tag("octomate.tentacles.deepseek.process")[0] == "deepseek"
+    assert octomate.log_tag("tentacles.deepseek.process")[0] == "deepseek"
     colored = TentacleLogFormatter(octomate, colorize=True)
     record = logging.LogRecord(
-        "octomate.tentacles.trunkline.routes", logging.INFO, "", 0, "ready", (), None
+        "octomate.tentacles.fastapi.routers.threads",
+        logging.INFO,
+        "",
+        0,
+        "ready",
+        (),
+        None,
     )
     assert channel.log_color is not None
     assert channel.log_color.render("[trunkline]") in colored.format(record)
@@ -109,7 +118,7 @@ def test_rich_handler_renders_one_traceback_without_locals() -> None:
         raise RuntimeError("dsh startup failed")
     except RuntimeError:
         record = logging.LogRecord(
-            "octomate.tentacles.deepseek.process",
+            "tentacles.deepseek.process",
             logging.ERROR,
             __file__,
             1,

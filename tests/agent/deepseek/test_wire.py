@@ -16,8 +16,9 @@ from octomate_protocol.deepseek import (
 )
 from pydantic import ValidationError
 
-from octomate.tentacles.deepseek.process import BANNER
-from octomate.tentacles.deepseek.wire import (
+from octomate.types.json import JsonValue
+from tentacles.deepseek.process import BANNER
+from tentacles.deepseek.wire import (
     ReasoningDeltaChunk,
     RemoteInvocation,
     SessionEvent,
@@ -39,7 +40,6 @@ from octomate.tentacles.deepseek.wire import (
     turn_end_of,
     user_message_of,
 )
-from octomate.types.json import JsonValue
 
 
 def event(event_type: str, data: object = None, **extra: object) -> SessionEvent:

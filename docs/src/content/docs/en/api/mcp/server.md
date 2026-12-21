@@ -364,6 +364,7 @@ class DiscoveryKey
 | `mode` | `Literal['auto', 'legacy']` | — | — |
 | `supports_mcp_apps` | `bool` | — | — |
 | `proxy` | `bool` | — | — |
+| `headers` | `McpHeaders` | `()` | — |
 
 ### `DiscoveryProfile`
 
@@ -855,33 +856,6 @@ async def verify_token(
 An httpx transport for MCP endpoints that connects only to public addresses and
 refuses redirects.
 
-**Module Constants & Attributes**
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `IP_ADDRESSES` | — | `TypeAdapter(list[IPvAnyAddress])` | — |
-
-### `PublicMcpNetwork`
-
-```python
-class PublicMcpNetwork(AnyIOBackend)
-```
-
-Resolve and pin each connection to a public address, including reconnects.
-
-#### `connect_tcp`
-
-```python
-async def connect_tcp(
-    self,
-    host: str,
-    port: int,
-    timeout: float | None = None,
-    local_address: str | None = None,
-    socket_options: Iterable[SOCKET_OPTION] | None = None,
-) -> AsyncNetworkStream
-```
-
 ### `McpResponseStream`
 
 ```python
@@ -917,7 +891,7 @@ async def drain(self) -> None
 ### `PublicMcpTransport`
 
 ```python
-class PublicMcpTransport(httpx2.AsyncHTTPTransport)
+class PublicMcpTransport(PublicHTTPTransport)
 ```
 
 #### `handle_async_request`

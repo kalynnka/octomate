@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.config import ChannelConfig, ChannelStreamConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.managers.gateway import GatewayRefusal, OctomateSession
 from octomate.mcp.dependencies import native_session
 from octomate.mcp.server import octomate_mcp
@@ -26,8 +26,8 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.signals import DrivenAwakeSignal, SummonSignal
 from octomate.tentacles.channel import ChannelSurfaces
-from octomate.tentacles.claude.mcp import sdk_tool
-from octomate.tentacles.trunkline import TrunklineTentacle
+from octomate.tentacles.fastapi import FastapiTentacle
+from tentacles.claude.mcp import sdk_tool
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import a_project, a_registry, fixed_session
@@ -445,7 +445,7 @@ async def test_native_summon_attributes_a_console_thread_to_its_owner(
     _session, channel, _caller, receiver = summon_session
     host = channel.octomate
     console = host.connect(
-        TrunklineTentacle("web", host, config=TrunklineChannelConfig(agents=["claude"]))
+        FastapiTentacle("web", host, config=FastapiChannelConfig(agents=["claude"]))
     )
     console.self_profile = await console.ink.inspect()
     session = await native_session(

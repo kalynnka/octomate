@@ -27,9 +27,9 @@ from octomate.schemas.mcp import McpAppInvocation
 from octomate.schemas.messages import ModelResponse
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import MessageBinding
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.codex import pool as codex_pool
 from octomate.types.json import JsonObject
+from tentacles.codex import CodexTentacle
+from tentacles.codex import pool as codex_pool
 from tests.agent.codex.test_tentacle import (
     FakeCodex,
     notification,

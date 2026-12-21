@@ -30,16 +30,17 @@ from octomate.schemas.deferred import (
 from octomate.schemas.triage import SummonDecision
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse, Signal
-from octomate.tentacles.discord.feelers.actions import DiscordComponentRouter
-from octomate.tentacles.discord.feelers.approvals import (
+from octomate.types.deferred import DeferredResponseMode
+from tentacles.discord.feelers.actions import DiscordComponentRouter
+from tentacles.discord.feelers.approvals import (
     APPROVAL_CUSTOM_ID_TEMPLATE,
     DiscordApprovalButton,
     DiscordApprovalFeeler,
     approval_content,
     approval_resolution_content,
 )
-from octomate.tentacles.discord.feelers.oauth import DiscordOAuthFeeler
-from octomate.tentacles.discord.feelers.questions import (
+from tentacles.discord.feelers.oauth import DiscordOAuthFeeler
+from tentacles.discord.feelers.questions import (
     QUESTION_ANSWER_CUSTOM_ID_TEMPLATE,
     QUESTION_CHOICE_CUSTOM_ID_TEMPLATE,
     QUESTION_NAV_CUSTOM_ID_TEMPLATE,
@@ -53,9 +54,8 @@ from octomate.tentacles.discord.feelers.questions import (
     question_summary_content,
     question_view,
 )
-from octomate.tentacles.discord.ink import DiscordInk
-from octomate.tentacles.discord.schema import DiscordOutboundMessage
-from octomate.types.deferred import DeferredResponseMode
+from tentacles.discord.ink import DiscordInk
+from tentacles.discord.schema import DiscordOutboundMessage
 from tests.channels.discord.fakes import a_user
 from tests.support.channels import RecordingSignals
 from tests.support.managers import THREAD_OWNER_ID, a_thread

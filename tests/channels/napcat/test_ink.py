@@ -32,14 +32,14 @@ from octomate.tentacles.feelers.output import (
     DefaultTimelineFeeler,
 )
 from octomate.tentacles.feelers.status import PlainTextStatusFeeler
-from octomate.tentacles.napcat import NapcatChromo, NapcatInk, NapcatTentacle
-from octomate.tentacles.napcat.schema import (
+from octomate.tentacles.siphon import Siphon
+from octomate.types.json import JsonObject
+from tentacles.napcat import NapcatChromo, NapcatInk, NapcatTentacle
+from tentacles.napcat.schema import (
     NapcatFileResource,
     NapcatImageResource,
     NapcatOutboundMessage,
 )
-from octomate.tentacles.siphon import Siphon
-from octomate.types.json import JsonObject
 from tests.channels.napcat.fakes import FakeNapcatHTTP
 from tests.support.channels import FakeChannelTentacle, FakeOctomate, drive
 from tests.support.scenarios import plain_answer, play
@@ -377,7 +377,7 @@ async def test_napcat_tentacle_connects_with_auth_header(monkeypatch) -> None:
 
     channel.sense = sense
     monkeypatch.setattr(
-        "octomate.tentacles.napcat.base.connect",
+        "tentacles.napcat.base.connect",
         FakeConnect,
     )
 

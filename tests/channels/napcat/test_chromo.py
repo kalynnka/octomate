@@ -16,9 +16,9 @@ from octomate.schemas.segments import (
     ReplySegment,
     TextSegment,
 )
-from octomate.tentacles.napcat import NapcatChromo
-from octomate.tentacles.napcat.schema import NapcatFileResource, NapcatOutboundMessage
 from octomate.types.json import JsonObject
+from tentacles.napcat import NapcatChromo
+from tentacles.napcat.schema import NapcatFileResource, NapcatOutboundMessage
 
 
 async def test_napcat_chromo_decodes_group_message_segments() -> None:

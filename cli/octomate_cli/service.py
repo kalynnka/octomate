@@ -293,6 +293,7 @@ def manage_service(action: Literal["start", "stop", "restart", "upgrade"]) -> No
                 service.report(service.maintenance("verify"))
                 service.report("The server is already loaded; no migration was run.")
                 return
+            revision: str | None = None
             if upgrade:
                 dirty = subprocess.check_output(
                     ["git", "status", "--porcelain", "--untracked-files=no"],
@@ -341,7 +342,7 @@ def manage_service(action: Literal["start", "stop", "restart", "upgrade"]) -> No
 
             changed_service = True
             service.stop()
-            if upgrade:
+            if revision is not None:
                 backup = DatabaseBackup.model_validate_json(
                     service.maintenance("backup")
                 )
@@ -357,7 +358,9 @@ def manage_service(action: Literal["start", "stop", "restart", "upgrade"]) -> No
                         "uv",
                         "sync",
                         "--locked",
-                        "--no-dev",
+                        "--no-default-groups",
+                        "--extra",
+                        "all",
                         "--project",
                         str(service.checkout),
                     ],

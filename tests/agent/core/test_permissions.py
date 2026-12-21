@@ -14,9 +14,9 @@ from pydantic import ValidationError
 from octomate import Octomate
 from octomate.config.agents import CodexConfig, DeepseekConfig
 from octomate.config.base import OctomateConfig
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.deepseek import DeepseekTentacle
+from tentacles.claude import ClaudeTentacle
+from tentacles.codex import CodexTentacle
+from tentacles.deepseek import DeepseekTentacle
 from tests.agent.deepseek.test_tentacle import FakeDeepseekApi, patch_gateway
 
 

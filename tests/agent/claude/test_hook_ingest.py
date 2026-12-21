@@ -13,9 +13,9 @@ from octomate.managers.conversation import ConversationManager
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.claude.hooks import ClaudeHookInput
-from octomate.tentacles.claude.ingest import ClaudeHookIngest
-from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer
+from tentacles.claude.hooks import ClaudeHookInput
+from tentacles.claude.ingest import ClaudeHookIngest
+from tentacles.claude.tailer import ClaudeTranscriptTailer
 from tests.support.managers import a_loaded_thread, a_thread
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")

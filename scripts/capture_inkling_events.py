@@ -28,7 +28,6 @@ from pydantic_ai import AgentRunResultEvent, AgentStreamEvent
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
-    ModelMessage,
 )
 from pydantic_ai.output import OutputSpec
 from pydantic_core import to_jsonable_python
@@ -56,23 +55,23 @@ from octomate.providers import ProviderRegistry
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.model import ModelMeta
-from octomate.schemas.segments import ImageSegment, MessageSegment
+from octomate.schemas.segments import FileData, FileSegment, MessageSegment
 from octomate.schemas.triage import (
     AgentRoute,
 )
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import (
+from octomate.types.deferred import ASK_QUESTIONS_TOOL_NAME
+from octomate.types.json import JsonObject
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import (
     InklingOutput,
     InklingTentacle,
 )
-from octomate.tentacles.inkling.capabilities.ask import AskCapability
-from octomate.tentacles.inkling.mcp import OctomateTools
-from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
-from octomate.tentacles.slack.base import SlackTentacle
-from octomate.types.deferred import ASK_QUESTIONS_TOOL_NAME
-from octomate.types.json import JsonObject
+from tentacles.inkling.capabilities.ask import AskCapability
+from tentacles.inkling.mcp import OctomateTools
+from tentacles.inkling.prompts import SYSTEM_PROMPT
+from tentacles.slack.base import SlackTentacle
 
 DEFAULT_PROMPT = (
     "Use your todo tools to create a two-step plan for checking Octomate stream "
@@ -319,7 +318,7 @@ async def capture_case(
     count = 0
     thread = await threads.ensure(address)
     conversation = await conversations.ensure(thread.id, agent_tentacle_id="inkling")
-    message_history = cast("list[ModelMessage]", list(conversation.messages))
+    message_history = list(conversation.messages)
     routes: list[AgentRoute] = []
     channels: dict[str, ChannelTentacle[Any, Any]] = {}
     agents: dict[str, AgentTentacle[Any, Any]] = {}
@@ -368,6 +367,7 @@ async def capture_case(
         manager=McpManager(users=threads.users, cipher=None),
         conversations=conversations,
         skills=host.skills,
+        artifacts=host.artifacts,
     )
     capabilities = OctomateTools.capabilities(
         MCPToolset(Client(server), process_tool_call=OctomateTools.call)
@@ -431,7 +431,8 @@ async def capture_case(
             images = [
                 segment
                 for segment in output
-                if isinstance(segment, ImageSegment)
+                if isinstance(segment, FileSegment)
+                and isinstance(segment.data, FileData)
                 and segment.data.file == case.required_image
             ]
             if not images:

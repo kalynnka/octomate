@@ -28,10 +28,10 @@ from pydantic_ai.messages import CompactionPart
 
 from octomate.config.agents import CodexConfig as AgentCodexConfig
 from octomate.schemas.compactions import NativeMessage
-from octomate.tentacles.codex.client import SharedCodex
-from octomate.tentacles.codex.ink import CodexInk
-from octomate.tentacles.codex.schemas import ThreadStartParams
 from octomate.types.json import JsonObject
+from tentacles.codex.client import SharedCodex
+from tentacles.codex.ink import CodexInk
+from tentacles.codex.schemas import ThreadStartParams
 from tests.agent.codex.test_tentacle import FakeThread
 
 

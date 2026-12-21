@@ -29,12 +29,12 @@ from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingOutput
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.codex import CodexTentacle
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingOutput
 from tests.agent.claude.test_driven_transcript import served
 from tests.integration.native_sandbox.matrix import ToolOutcome
 from tests.integration.native_sandbox.provider import (

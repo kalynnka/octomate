@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import ClassVar, Literal
 
 from octomate_protocol.config import HabitatType
-from openai_codex import CodexConfig as CodexSdkConfig
-from openai_codex.generated.v2_all import ReasoningEffort as CodexReasoningEffort
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from octomate.config.agents.common import AgentConfig, ProtectedPaths
 from octomate.types.permissions import CodexPermissionMode
@@ -21,6 +20,74 @@ type CodexReasoningSummary = Literal[
     "detailed",
     "none",
 ]
+
+
+class CodexReasoningEffort(StrEnum):
+    """Reasoning effort levels accepted by Codex, including forward-compatible names."""
+
+    none = "none"
+    minimal = "minimal"
+    low = "low"
+    medium = "medium"
+    high = "high"
+    xhigh = "xhigh"
+    max = "max"
+    ultra = "ultra"
+
+    @classmethod
+    def _missing_(cls, value: object) -> CodexReasoningEffort | None:
+        if not isinstance(value, str) or not value:
+            return None
+        member = str.__new__(cls, value)
+        member._name_ = value
+        member._value_ = value
+        return member
+
+
+class CodexRuntimeConfig(BaseModel):
+    """Launch and client-identification settings for the local Codex app-server."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    codex_bin: str | None = Field(
+        default=None,
+        description="Explicit path to a local Codex executable.",
+    )
+    launch_args_override: tuple[str, ...] | None = Field(
+        default=None,
+        description="Explicit launch arguments replacing the SDK default command.",
+    )
+    config_overrides: tuple[str, ...] = Field(
+        default=(),
+        description="Extra Codex `-c` configuration overrides.",
+    )
+    cwd: str | None = Field(
+        default=None,
+        description="Working directory for the local Codex app-server.",
+    )
+    env: dict[str, str] | None = Field(
+        default=None,
+        description="Environment overrides passed to the local Codex app-server.",
+    )
+    client_name: str = Field(
+        default="codex_python_sdk",
+        description="Client identifier sent during Codex initialization.",
+    )
+    client_title: str = Field(
+        default="Codex Python SDK",
+        description="Client title sent during Codex initialization.",
+    )
+    client_version: str | None = Field(
+        default=None,
+        description=(
+            "Client version sent during Codex initialization; defaults to the "
+            "installed Codex SDK version when omitted."
+        ),
+    )
+    experimental_api: bool = Field(
+        default=True,
+        description="Whether to advertise Codex experimental API capabilities.",
+    )
 
 
 class CodexConfig(AgentConfig):
@@ -52,8 +119,8 @@ class CodexConfig(AgentConfig):
         description="Export native Codex OTLP spans to Octomate's Logfire project "
         "under the driving trace.",
     )
-    runtime: CodexSdkConfig = Field(
-        default_factory=CodexSdkConfig,
+    runtime: CodexRuntimeConfig = Field(
+        default_factory=CodexRuntimeConfig,
         description=(
             "Default SDK runtime config used to launch the local Codex app-server."
         ),

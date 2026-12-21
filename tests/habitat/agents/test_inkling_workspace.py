@@ -27,7 +27,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace as VolumeWorkspace
-from octomate.tentacles.inkling.workspace import HabitatWorkspaceBackend
+from tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
 

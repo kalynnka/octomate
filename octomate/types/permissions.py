@@ -5,9 +5,18 @@ from __future__ import annotations
 
 from typing import Literal, get_args
 
-from claude_agent_sdk import PermissionMode as ClaudePermissionMode
 from pydantic import BaseModel, ConfigDict, Field
 from typing_extensions import TypeIs
+
+# Matches `claude_agent_sdk.PermissionMode` without importing the SDK at config time.
+ClaudePermissionMode = Literal[
+    "default",
+    "acceptEdits",
+    "plan",
+    "bypassPermissions",
+    "dontAsk",
+    "auto",
+]
 
 # What Inkling implements, from Claude's scale:
 #

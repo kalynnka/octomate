@@ -6,7 +6,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Literal
 
 from mcp.shared.auth import OAuthClientInformationFull
-from pydantic import SecretStr
+from pydantic import UUID7, SecretStr
 
 from octomate.config.github import GithubConfig
 from octomate.config.mcp import (
@@ -16,7 +16,9 @@ from octomate.config.mcp import (
     OAuthMcpConfig,
 )
 from octomate.config.mcp.base import AuthorizationCodeFlowConfig, DeviceFlowConfig
-from octomate.managers.oauth import OAuthConnector
+from octomate.managers.oauth import OAuthConnector, OAuthManager
+from octomate.mcp.discovery import McpHeaders
+from octomate.oauth.base import McpBearerAuth
 from octomate.oauth.flows import (
     AuthorizationCodeFlow,
     DeviceAuthorizationFlow,
@@ -25,6 +27,7 @@ from octomate.oauth.flows import (
 from octomate.oauth.mcp import McpOAuthDiscovery
 from octomate.schemas.mcp import McpTentacleInfo
 from octomate.schemas.oauth import DirectHttpOAuthCallbackTransport
+from octomate.schemas.user import User
 from octomate.tentacles.base import Tentacle
 
 if TYPE_CHECKING:
@@ -58,6 +61,33 @@ class McpTentacle(Tentacle):
         """Whether this tentacle's tools are served at all; a channel may say no."""
         return True
 
+    @property
+    def headers(self) -> McpHeaders:
+        """Non-secret `(name, value)` HTTP header pairs sent to the upstream MCP
+        server on every request.
+
+        Because these headers can affect what upstream exposes, they also
+        participate directly in catalog and discovery caching.
+        """
+        return ()
+
+    def oauth_bearer_auth(
+        self,
+        *,
+        manager: OAuthManager,
+        user: User,
+        mcp_id: UUID7,
+        url: str,
+    ) -> McpBearerAuth:
+        """Bearer auth handler for upstream OAuth MCP requests."""
+        return McpBearerAuth(
+            manager=manager,
+            user=user,
+            mcp_id=mcp_id,
+            connector_id=self.id,
+            url=url,
+        )
+
 
 class OAuthMcpTentacle(McpTentacle):
     """An MCP backed by per-user OAuth authorization."""
@@ -88,9 +118,6 @@ def build_mcp(
     id: str, config: McpConfigVariant | GithubConfig, octomate: Octomate
 ) -> McpTentacle:
     """Build a tentacle and register any configured OAuth application."""
-    # GitHub inherits the MCP bases defined here, so load it after module initialization.
-    from octomate.tentacles.github import GithubTentacle
-
     match config:
         case BareMcpConfig():
             return BareMcpTentacle(id, octomate, url=config.url, token=config.token)
@@ -165,6 +192,9 @@ def build_mcp(
             )
     tentacle: OAuthMcpTentacle
     if isinstance(config, GithubConfig):
+        # GitHub inherits the MCP bases defined here, so load it only when configured.
+        from octomate.tentacles.github import GithubTentacle
+
         tentacle = GithubTentacle(id=id, octomate=octomate)
     else:
         tentacle = OAuthMcpTentacle(id=id, octomate=octomate)

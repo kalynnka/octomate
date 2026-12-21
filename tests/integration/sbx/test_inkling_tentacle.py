@@ -24,10 +24,10 @@ from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingOutput
-from octomate.tentacles.inkling.workspace import HabitatWorkspaceBackend
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingOutput
+from tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.integration.sbx import expire_idle, remove_sandbox
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project, a_registry

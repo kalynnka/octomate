@@ -12,9 +12,10 @@ from pydantic import HttpUrl, TypeAdapter, ValidationError
 from pydantic_ai.exceptions import AgentRunError
 from websockets.asyncio.client import ClientConnection
 
-from octomate.tentacles.deepseek.client import DeepseekApiClient
-from octomate.tentacles.deepseek.ink import DeepseekConnection
-from octomate.tentacles.deepseek.wire import (
+from octomate.types.json import JsonObject, JsonValue
+from tentacles.deepseek.client import DeepseekApiClient
+from tentacles.deepseek.ink import DeepseekConnection
+from tentacles.deepseek.wire import (
     CommandError,
     CommandSuccess,
     MuxFrame,
@@ -22,7 +23,6 @@ from octomate.tentacles.deepseek.wire import (
     SessionEventFrame,
     StreamErrorFrame,
 )
-from octomate.types.json import JsonObject, JsonValue
 
 BASE_URL = "http://127.0.0.1:3080/"
 
@@ -95,7 +95,7 @@ async def test_subscriptions_capture_early_frames_and_isolate_sessions() -> None
 
 @pytest.fixture
 def replies() -> JsonObject:
-    payload = TypeAdapter(JsonObject).validate_json(
+    payload = TypeAdapter[JsonObject](JsonObject).validate_json(
         (Path(__file__).parent / "fixtures/deepseek_command_results.json").read_text()
     )
     replies = payload["replies"]

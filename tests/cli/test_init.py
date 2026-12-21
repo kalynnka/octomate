@@ -694,6 +694,8 @@ def test_prepared_draft_keeps_desktop_identity_without_token_credentials(
             "sync",
             "--locked",
             "--no-default-groups",
+            "--extra",
+            "all",
             "--project",
             str(root / "app"),
         ],

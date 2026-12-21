@@ -47,11 +47,11 @@ from octomate.schemas.compactions import ExternalCompaction
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.checklist import NativeChecklist
-from octomate.tentacles.codex.adapter import CodexRunAccumulator
-from octomate.tentacles.codex.hooks import CodexHookInput
-from octomate.tentacles.codex.tailer import CodexTranscriptTailer, OpenTurn
-from octomate.tentacles.codex.transcript import RolloutLine
 from octomate.types.json import JsonObject, JsonValue
+from tentacles.codex.adapter import CodexRunAccumulator
+from tentacles.codex.hooks import CodexHookInput
+from tentacles.codex.tailer import CodexTranscriptTailer, OpenTurn
+from tentacles.codex.transcript import RolloutLine
 from tests.agent.codex.test_adapter import command_item, notification
 from tests.agent.codex.test_native_ingest import (
     ROLLOUT_LABEL,

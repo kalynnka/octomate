@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
 from contextvars import copy_context
 from unicodedata import name
 
@@ -52,6 +53,21 @@ async def acquire_in_thread[ResultT](
 
         operation.add_done_callback(complete)
         raise
+
+
+@contextmanager
+def require_extra_deps(extra: str, subject: str) -> Generator[None]:
+    """Translate a missing third-party import into an install hint for an optional extra."""
+    try:
+        yield
+    except ImportError as error:
+        if error.name is not None and error.name.startswith(("octomate", "tentacles")):
+            raise
+        raise ImportError(
+            f"{subject} requires optional dependencies; install `octomate[{extra}]`",
+            name=error.name,
+            path=error.path,
+        ) from error
 
 
 def strip_markdown(text: str) -> str:

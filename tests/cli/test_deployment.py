@@ -31,7 +31,7 @@ from octomate.config import CONFIG_FILES, AuthConfig, GithubConfig, OctomateConf
 from octomate.config.acp import AcpAgentConfig
 from octomate.config.agents import AgentConfig, CodexConfig, DeepseekConfig
 from octomate.config.agents.inkling import InklingConfig
-from octomate.config.channels import ChannelConfig, TrunklineChannelConfig
+from octomate.config.channels import ChannelConfig, FastapiChannelConfig
 from octomate.config.database import database_settings
 from octomate.managers.user import UserManager
 from octomate.mcp.base import KnownBearers
@@ -121,7 +121,7 @@ def test_prepare_acp_persists_provider_and_channel_routing(
     assert agent.provider.args == ["--stdio", "two words", ""]
     assert agent.provider.env == {}
     channel = config.tentacles["trunkline"]
-    assert isinstance(channel, TrunklineChannelConfig)
+    assert isinstance(channel, FastapiChannelConfig)
     assert channel.agents == ["acp"]
     assert config.habitats[agent.habitat].provider == ("sbx" if sandbox else "native")
     assert not (preparation / "octomate.db").exists()
@@ -154,7 +154,7 @@ def test_prepare_inkling_persists_model_and_channel_routing(
     assert isinstance(agent, InklingConfig)
     assert [model.name for model in agent.models] == ["openai:gpt-5-mini"]
     channel = config.tentacles["trunkline"]
-    assert isinstance(channel, TrunklineChannelConfig)
+    assert isinstance(channel, FastapiChannelConfig)
     assert channel.agents == ["inkling"]
     assert config.habitats[agent.habitat].provider == ("sbx" if sandbox else "native")
     assert "config/providers.yaml" in (preparation / "CONFIGURATION.md").read_text()
@@ -171,20 +171,19 @@ def test_platform_templates_use_runtime_paths_and_target_checklist(
     deployment.prepare(8123, ["trunkline"], ["codex"], target=target)
     config = OctomateConfig()
     trunkline = config.tentacles["trunkline"]
-    assert isinstance(trunkline, TrunklineChannelConfig)
+    assert isinstance(trunkline, FastapiChannelConfig)
     checklist = (preparation / "CONFIGURATION.md").read_text()
     assert "LaunchAgent" not in checklist
     if target == DeploymentTarget.docker:
         assert config.host == IPv4Address("0.0.0.0")
         assert config.port == 8000
-        assert trunkline.static_dir is None
         assert "separate Trunkline container" in checklist
         assert "docker compose run" in checklist
         assert "systemctl" not in checklist
     else:
         assert config.host == IPv4Address("127.0.0.1")
         assert config.port == 8123
-        assert trunkline.static_dir is None
+        assert "type: trunkline" in checklist
         assert f"--target {target.value}" in checklist
         assert "compose.yaml" not in checklist
     assert not (preparation / "octomate.db").exists()
@@ -265,7 +264,7 @@ def test_prepare_enables_selected_agents_and_routes_console(
         for name, entry in config.tentacles.items()
         if isinstance(entry, AgentConfig) and entry.enabled
     ] == agents
-    assert isinstance(config.tentacles["trunkline"], TrunklineChannelConfig)
+    assert isinstance(config.tentacles["trunkline"], FastapiChannelConfig)
     assert config.tentacles["trunkline"].agents == agents
     if "deepseek" in agents:
         assert isinstance(config.tentacles["deepseek"], DeepseekConfig)
@@ -618,7 +617,7 @@ async def test_verification_checks_protected_mcp_and_console_routes(
     config = OctomateConfig()
     config.host = IPv4Address(host)
     config.tentacles["codex"] = CodexConfig()
-    config.tentacles["trunkline"] = TrunklineChannelConfig(
+    config.tentacles["trunkline"] = FastapiChannelConfig(
         enabled=console_enabled,
         agents=["codex"],
     )
@@ -665,7 +664,7 @@ def test_maintenance_requires_an_explicit_bind_address(
     config = OctomateConfig()
     config.host = IPv4Address(host)
     config.tentacles["codex"] = CodexConfig()
-    config.tentacles["trunkline"] = TrunklineChannelConfig(agents=["codex"])
+    config.tentacles["trunkline"] = FastapiChannelConfig(agents=["codex"])
     monkeypatch.setattr(sys, "argv", ["maintenance", "check"])
     monkeypatch.setattr(deployment, "OctomateConfig", lambda: config)
     deployment.main()

@@ -237,7 +237,7 @@ export function NewThreadStrip() {
                 <ProjectOption
                   key={project.id}
                   name={project.name}
-                  subtitle={project.description ?? project.root ?? ''}
+                  subtitle={project.description ?? ''}
                   on={false}
                   onPick={() => {
                     setNtProjects([...ntProjects, project])

@@ -47,9 +47,9 @@ from pydantic_ai.messages import (
 )
 
 from octomate.events import RunActivityChangedEvent, StreamEvents
-from octomate.tentacles.codex.adapter import CodexRunAccumulator, map_usage
 from octomate.tentacles.feelers.output import render_stream_event_delta
 from octomate.types.json import JsonObject
+from tentacles.codex.adapter import CodexRunAccumulator, map_usage
 
 
 def notification(method: str, payload: NotificationPayload) -> Notification:

@@ -37,11 +37,12 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest as OctomateModelRequest
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import MessageBinding, ThreadCursor, ThreadMessage
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.capabilities.ask import AskCapability
-from octomate.tentacles.inkling.deferred import DeferredResolver
-from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
-from octomate.tentacles.inkling.react import (
+from octomate.tentacles.stream import ReactStreamEvent
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.capabilities.ask import AskCapability
+from tentacles.inkling.deferred import DeferredResolver
+from tentacles.inkling.prompts import SYSTEM_PROMPT
+from tentacles.inkling.react import (
     ReactDeps,
     ReactGraphInput,
     ReactState,
@@ -52,7 +53,6 @@ from octomate.tentacles.inkling.react import (
     build_react_graph,
     iter_react_graph_events,
 )
-from octomate.tentacles.stream import ReactStreamEvent
 from tests.support.agents import (
     ScriptedOutput,
     ScriptedTurn,

@@ -5,19 +5,23 @@ import pytest
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config import FastapiChannelConfig, TrunklineConfig
+from octomate.tentacles.channel import ChannelTentacle
+from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.tentacles.trunkline import TrunklineTentacle
 
 
 @pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("api_enabled", [False, True])
 @pytest.mark.parametrize(
-    "static_dir", [None, "{root}/console-assets", "console-assets", "~/console-assets"]
+    "static_dir", ["{root}/console-assets", "console-assets", "~/console-assets"]
 )
-async def test_frontend_uses_the_enabled_channels_static_directory(
+async def test_frontend_uses_the_enabled_trunkline_static_directory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     enabled: bool,
-    static_dir: str | None,
+    api_enabled: bool,
+    static_dir: str,
 ) -> None:
     directory = tmp_path / "console-assets"
     directory.mkdir()
@@ -26,21 +30,24 @@ async def test_frontend_uses_the_enabled_channels_static_directory(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     octomate = Octomate()
-    if enabled:
+    if api_enabled:
         octomate.connect(
-            TrunklineTentacle(
-                "console",
+            FastapiTentacle(
+                "fastapi",
                 octomate,
-                config=TrunklineChannelConfig.model_validate(
-                    {
-                        "static_dir": static_dir.format(root=tmp_path)
-                        if static_dir is not None
-                        else None,
-                        "agents": ["codex"],
-                    }
-                ),
+                config=FastapiChannelConfig(agents=["codex"]),
             )
         )
+    if enabled:
+        frontend = TrunklineTentacle(
+            "console",
+            octomate,
+            config=TrunklineConfig.model_validate(
+                {"static_dir": static_dir.format(root=tmp_path)}
+            ),
+        )
+        assert not isinstance(frontend, ChannelTentacle)
+        octomate.connect(frontend)
     app = octomate
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://test"
@@ -51,15 +58,15 @@ async def test_frontend_uses_the_enabled_channels_static_directory(
         mcp = await client.post("/mcp", follow_redirects=True)
         assert mcp.history == []
         assert str(mcp.url) == "http://test/mcp"
-    assert index.status_code == (200 if enabled and static_dir is not None else 404)
+    assert index.status_code == (200 if enabled else 404)
     assert asset.status_code == index.status_code
-    if enabled and static_dir is not None:
+    if enabled:
         assert app.url_path_for("console", path="app.js") == "/app.js"
         assert index.text == "<html>Trunkline</html>"
         assert index.headers["x-frame-options"] == "DENY"
         assert index.headers["content-security-policy"] == "frame-ancestors 'none'"
         assert asset.text == "window.trunkline = true;"
-    assert health.status_code == (503 if enabled else 404)
+    assert health.status_code == (503 if api_enabled else 404)
     assert mcp.status_code == 401
 
 
@@ -69,10 +76,7 @@ def test_frontend_rejects_a_missing_static_directory(tmp_path: Path) -> None:
         TrunklineTentacle(
             "trunkline",
             octomate,
-            config=TrunklineChannelConfig(
-                static_dir=tmp_path / "missing",
-                agents=["codex"],
-            ),
+            config=TrunklineConfig(static_dir=tmp_path / "missing"),
         )
     )
     with pytest.raises(RuntimeError, match=r"Directory .* does not exist"):
@@ -90,7 +94,7 @@ async def test_a_console_page_reloads_into_the_console(tmp_path: Path) -> None:
         TrunklineTentacle(
             "trunkline",
             octomate,
-            config=TrunklineChannelConfig(static_dir=tmp_path, agents=["codex"]),
+            config=TrunklineConfig(static_dir=tmp_path),
         )
     )
     page = {"Accept": "text/html,application/xhtml+xml"}

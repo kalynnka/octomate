@@ -7,16 +7,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTrigger
+from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
 from octomate.schemas.deferred import DeferredActionBatch
 from octomate.schemas.thread import Thread
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.discord.feelers.actions import DiscordComponentRouter
-from octomate.tentacles.lark.base import LarkTentacle
-from octomate.tentacles.slack.base import SlackTentacle
-from octomate.tentacles.slack.feelers.actions import SlackBlockAction
+from tentacles.discord.feelers.actions import DiscordComponentRouter
+from tentacles.lark.base import LarkTentacle
+from tentacles.slack.base import SlackTentacle
+from tentacles.slack.feelers.actions import SlackBlockAction
 from tests.channels.discord.test_feelers import create_batch
 from tests.channels.slack.test_feelers import (
     _slack_approval_body,
@@ -26,6 +27,7 @@ from tests.support.channels import FakeOctomate
 from tests.support.managers import THREAD_OWNER_ID
 
 type Responder = Literal["owner", "alias", "other", "visitor", "unknown", "collision"]
+ResponderAdapter = TypeAdapter[Responder](Responder)
 
 
 @pytest.fixture(
@@ -74,7 +76,7 @@ async def owned_request(
 
 @pytest.fixture(params=["owner", "alias", "other", "visitor", "unknown", "collision"])
 def responder(request: pytest.FixtureRequest) -> Responder:
-    return request.param
+    return ResponderAdapter.validate_python(request.param)
 
 
 @pytest.mark.parametrize("approval", [True, False], ids=["approval", "question"])
@@ -142,7 +144,7 @@ async def test_lark_admits_only_owner_callbacks(
         errors.append(task.exception())
         finished.set()
 
-    monkeypatch.setattr("octomate.tentacles.lark.base.log_card_action_result", finish)
+    monkeypatch.setattr("tentacles.lark.base.log_card_action_result", finish)
     value = (
         {"action": "approval_approve", "action_id": str(batch.approvals[0].id)}
         if approval

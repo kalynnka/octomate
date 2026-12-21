@@ -24,12 +24,12 @@ from octomate import Octomate
 from octomate.database import async_session
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.claude.hooks import ClaudeHookInput
-from octomate.tentacles.claude.ingest import ClaudeHookIngest
-from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer
-from octomate.tentacles.codex.hooks import CodexHookInput
-from octomate.tentacles.codex.ingest import CodexHookIngest
-from octomate.tentacles.codex.tailer import CodexTranscriptTailer
+from tentacles.claude.hooks import ClaudeHookInput
+from tentacles.claude.ingest import ClaudeHookIngest
+from tentacles.claude.tailer import ClaudeTranscriptTailer
+from tentacles.codex.hooks import CodexHookInput
+from tentacles.codex.ingest import CodexHookIngest
+from tentacles.codex.tailer import CodexTranscriptTailer
 from tests.agent.codex.test_native_ingest import stream_rollout
 from tests.support.agents import FakeAgent
 from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry

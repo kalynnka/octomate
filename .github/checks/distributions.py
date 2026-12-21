@@ -30,6 +30,7 @@ for wheel in dist.glob("*.whl"):
             dependency.name: dependency
             for value in metadata.get_all("Requires-Dist", [])
             if (dependency := Requirement(value)).name in versions
+            and dependency.name != metadata["Name"]
         }
         expected = {
             "octomate": {"octomate-cli", "octomate-protocol"},
@@ -42,6 +43,7 @@ for wheel in dist.glob("*.whl"):
             assert all(spec.operator != "==" for spec in dependency.specifier)
         if metadata["Name"] == "octomate":
             assert "octomate/app.py" in archive.namelist()
+            assert "tentacles/__init__.py" in archive.namelist()
             assert "octomate/migrations/alembic.ini" in archive.namelist()
             assert any(
                 name.startswith("octomate/migrations/versions/")
@@ -57,6 +59,7 @@ with tempfile.TemporaryDirectory(prefix="octomate-distributions-") as temporary:
             "export",
             "--locked",
             "--no-dev",
+            "--all-extras",
             "--no-emit-workspace",
             "--no-hashes",
             "--output-file",

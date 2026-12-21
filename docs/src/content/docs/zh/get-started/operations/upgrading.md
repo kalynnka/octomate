@@ -57,6 +57,6 @@ export OCTOMATE_DB_URL="sqlite+aiosqlite:///$OCTOMATE_INSTALL_ROOT/octomate.db"
 
 1. 停止服务（`systemctl --user stop octomate.service` 或 `docker compose stop octomate`）。
 2. 生成一致性数据库快照，并备份 `config/` 与密钥（Docker 环境同时备份 `state/` 与 `agent-home/`）。
-3. 拉取并切换新 `octomate-vX.Y.Z` Tag，同步依赖（`uv sync --locked --no-default-groups` 或 `docker compose build`）。
+3. 拉取并切换新 `octomate-vX.Y.Z` Tag，同步依赖（`uv sync --locked --no-default-groups --extra all` 或按需 `--extra <name>`，Docker 使用 `docker compose build`）。
 4. 在备份副本上演练 Migration，通过后再对真实数据库执行 `alembic upgrade head`。
 5. 重新构建 `Trunkline`、重启服务，并验证登录、历史记录与一次真实 Agent 对话。

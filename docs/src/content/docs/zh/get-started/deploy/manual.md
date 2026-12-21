@@ -41,10 +41,10 @@ mkdir -m 700 "$OCTOMATE_INSTALL_ROOT"
 cd "$OCTOMATE_INSTALL_ROOT"
 mkdir config control backups logs
 git clone --branch 'octomate-vX.Y.Z' --depth 1 https://github.com/kalynnka/octomate.git app
-uv sync --locked --no-default-groups --project "$OCTOMATE_INSTALL_ROOT/app" --python 3.13
+uv sync --locked --no-default-groups --extra all --project "$OCTOMATE_INSTALL_ROOT/app" --python 3.13
 ```
 
-请保留完整仓库（包含 `cli/` 与 `protocol/`）。`--no-default-groups` 仅安装运行依赖，不包含开发或文档依赖组。
+请保留完整仓库（包含 `cli/` 与 `protocol/`）。`--no-default-groups` 仅安装运行依赖，不包含开发或文档依赖组；也可以将 `--extra all` 替换为按需组合（可选：`codex`、`claude`、`inkling`、`lark`、`discord`、`slack`，如 `--extra claude --extra codex`）。
 
 ## 2. 设置服务上下文
 
@@ -108,16 +108,18 @@ pnpm build
 cd "$OCTOMATE_INSTALL_ROOT"
 ```
 
-在 `config/tentacles.yaml` 的 `trunkline` 块中添加 `static_dir` 绝对路径：
+在 `config/tentacles.yaml` 中保留 `type: fastapi` 控制台 Channel，并另加一个带 `static_dir` 绝对路径的 `type: trunkline` 块：
 
 ```yaml
   trunkline:
-    type: trunkline
+    type: fastapi
     agents: [claude]
+  trunkline_web:
+    type: trunkline
     static_dir: /home/alice/.local/share/octomate-server/app/trunkline/dist
 ```
 
-未配置 `static_dir` 时 `Trunkline` API 仍可使用，但不会托管前端页面。
+省略 `type: trunkline` 块时 `type: fastapi` API 仍可正常工作，但不会托管前端页面。
 
 ## 7. 运行与验证
 前台启动 Octomate：

@@ -12,7 +12,7 @@ from pydantic import AnyHttpUrl, SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.config import AuthConfig, OAuthConfig, OctomateConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import LinkProfileAuthorizationEvent
 from octomate.managers.gateway import OctomateSession
@@ -21,8 +21,8 @@ from octomate.nerve import Nerves
 from octomate.schemas.auth import LinkProfileSession
 from octomate.schemas.segments import AtData, AtSegment, TextSegment
 from octomate.signals import DrivenAwakeSignal
-from octomate.tentacles.discord.feelers.oauth import DiscordOAuthFeeler
-from octomate.tentacles.trunkline.base import TrunklineTentacle
+from octomate.tentacles.fastapi.base import FastapiTentacle
+from tentacles.discord.feelers.oauth import DiscordOAuthFeeler
 from tests.channels.discord.test_feelers import RecordingDiscordUIInk
 from tests.support.channels import FakeChannelTentacle, FakeOctomate
 from tests.support.managers import fixed_session
@@ -206,8 +206,8 @@ async def test_tool_refuses_trunkline_without_creating_or_delivering_a_ticket(
     channel, scope, server = link_profile_context
     assert scope.conversation_address is not None
     assert scope.user_profile is not None
-    trunkline = TrunklineTentacle(
-        channel_id, channel.octomate, config=TrunklineChannelConfig(agents=["inkling"])
+    trunkline = FastapiTentacle(
+        channel_id, channel.octomate, config=FastapiChannelConfig(agents=["inkling"])
     )
     scope.channels = {channel_id: trunkline}
     scope.conversation_address = replace(

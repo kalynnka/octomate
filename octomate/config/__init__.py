@@ -31,6 +31,8 @@ from octomate.config.channels import (
     ChannelStreamConfig,
     DiscordChannelConfig,
     DiscordStreamConfig,
+    FastapiChannelConfig,
+    FastapiStreamConfig,
     LarkChannelConfig,
     LarkStreamConfig,
     NapcatChannelConfig,
@@ -72,6 +74,7 @@ from octomate.config.providers import (
     VertexProviderConfig,
 )
 from octomate.config.tentacles import TentacleConfigVariant
+from octomate.config.trunkline import TrunklineConfig
 
 # Grouped by subsystem behind the section comments below, which say more than
 # alphabetical order would; sorting this would strand each comment on the wrong name.
@@ -86,6 +89,7 @@ __all__ = [  # noqa: RUF022
     "NativeHabitatConfig",
     "SbxHabitatConfig",
     "SrtHabitatConfig",
+    "TrunklineConfig",
     # agents
     "AgentConfig",
     "AgentRouteModelName",
@@ -132,6 +136,8 @@ __all__ = [  # noqa: RUF022
     "ChannelStreamConfig",
     "DiscordChannelConfig",
     "DiscordStreamConfig",
+    "FastapiChannelConfig",
+    "FastapiStreamConfig",
     "LarkChannelConfig",
     "LarkStreamConfig",
     "NapcatChannelConfig",

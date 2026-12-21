@@ -46,8 +46,8 @@ from octomate.schemas.triage import (
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
-from octomate.tentacles.inkling.mcp import Accomplices
 from octomate.tentacles.stream import ReactStreamEvent
+from tentacles.inkling.mcp import Accomplices
 from tests.support.agents import FakeAgent
 from tests.support.managers import (
     FakeConversationManager,

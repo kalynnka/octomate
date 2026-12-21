@@ -13,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate.habitat import HabitatError
 from octomate.managers import gateway
 from octomate.managers.gateway import GatewayRefusal
-from octomate.tentacles.codex import pool as codex_pool
-from octomate.tentacles.inkling import InklingTentacle
+from tentacles.codex import pool as codex_pool
+from tentacles.inkling import InklingTentacle
 from tests.agent.codex.test_command_execution import turn_started
 from tests.agent.codex.test_tentacle import (
     FakeCodex,

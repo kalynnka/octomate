@@ -23,8 +23,8 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import MarkdownSegment
 from octomate.schemas.thread import ThreadArtifact, ThreadMessage
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.discord import DiscordTentacle
-from octomate.tentacles.discord.feelers.artifacts import DiscordArtifactFeeler
+from tentacles.discord import DiscordTentacle
+from tentacles.discord.feelers.artifacts import DiscordArtifactFeeler
 from tests.channels.discord.fakes import (
     a_dm_channel,
     a_message,

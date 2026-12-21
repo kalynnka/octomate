@@ -534,7 +534,7 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
             (
                 "Channels",
                 "/en/api/config/channels/",
-                "Trunkline, Slack, Lark, Discord, NapCat, ACP channel, and GitHub configs",
+                "FastAPI, Trunkline static UI, Slack, Lark, Discord, NapCat, ACP channel, and GitHub configs",
             ),
             (
                 "MCP Connectors",
@@ -595,10 +595,11 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
     ApiPageSpec(
         rel_path="config/channels.md",
         title="Channels",
-        description="Configuration models for Trunkline, Slack, Lark, Discord, NapCat, ACP channels, and GitHub.",
+        description="Configuration models for FastAPI, Trunkline static UI, Slack, Lark, Discord, NapCat, ACP channels, and GitHub.",
         targets=(
             m("octomate.config.acp", "AcpChannelConfig"),
             m("octomate.config.channels"),
+            m("octomate.config.trunkline"),
             m("octomate.config.github"),
         ),
     ),
@@ -715,11 +716,11 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
         title="Tools",
         description="Inkling capabilities for asking questions, todo tracking, tools, compaction, and persistence.",
         targets=(
-            m("octomate.tentacles.inkling.capabilities.ask"),
-            m("octomate.tentacles.inkling.capabilities.todos"),
-            m("octomate.tentacles.inkling.capabilities.tools"),
-            m("octomate.tentacles.inkling.capabilities.compaction"),
-            m("octomate.tentacles.inkling.capabilities.persistence"),
+            m("tentacles.inkling.capabilities.ask"),
+            m("tentacles.inkling.capabilities.todos"),
+            m("tentacles.inkling.capabilities.tools"),
+            m("tentacles.inkling.capabilities.compaction"),
+            m("tentacles.inkling.capabilities.persistence"),
         ),
     ),
     ApiPageSpec(
@@ -727,10 +728,10 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
         title="Harness",
         description="Inkling agent assembly, execution loop, deferred actions, and MCP client binding.",
         targets=(
-            m("octomate.tentacles.inkling.agent"),
-            m("octomate.tentacles.inkling.react"),
-            m("octomate.tentacles.inkling.deferred"),
-            m("octomate.tentacles.inkling.mcp"),
+            m("tentacles.inkling.agent"),
+            m("tentacles.inkling.react"),
+            m("tentacles.inkling.deferred"),
+            m("tentacles.inkling.mcp"),
         ),
     ),
     # Protocol
@@ -1315,7 +1316,7 @@ def load_packages() -> tuple[dict[str, Module], list[Path], Extensions]:
     extensions = griffe.load_extensions({"griffe_pydantic": {"schema": False}})
     search_paths = [REPO_ROOT, REPO_ROOT / "cli", REPO_ROOT / "protocol"]
     packages: dict[str, Module] = {}
-    for root in ("octomate", "octomate_protocol", "octomate_cli"):
+    for root in ("octomate", "tentacles", "octomate_protocol", "octomate_cli"):
         loaded = griffe.load(
             root,
             search_paths=search_paths,

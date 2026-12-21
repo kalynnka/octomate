@@ -41,9 +41,9 @@ from octomate.config import (
 from octomate.config.channels import (
     ChannelConfigVariant,
     DiscordChannelConfig,
+    FastapiChannelConfig,
     LarkChannelConfig,
     SlackChannelConfig,
-    TrunklineChannelConfig,
 )
 from octomate.config.database import database_settings
 from octomate.config.habitat import (
@@ -135,7 +135,7 @@ def configuration_checklist(
                 + (
                     "The separate Trunkline container serves the frontend; leave `static_dir` unset on the server. "
                     if target == DeploymentTarget.docker
-                    else "Build the frontend separately and set `tentacles.trunkline.static_dir` to its existing build directory to serve it. "
+                    else "Build the frontend separately and add a `type: trunkline` tentacle with `static_dir` pointing to its existing build directory to serve it. "
                 )
                 + "Create an account after database setup "
                 "and verify console sign-in.\n"
@@ -337,7 +337,7 @@ def prepare(
                 bot_token=SecretStr(fields["bot_token"]), agents=routes, enabled=False
             )
         else:
-            configured_channels[channel] = TrunklineChannelConfig(agents=routes)
+            configured_channels[channel] = FastapiChannelConfig(agents=routes)
     if set(configured_tentacles) & set(configured_channels) or set(configured_mcps) & (
         set(configured_tentacles) | set(configured_channels)
     ):
@@ -557,7 +557,7 @@ def migrate(backup: DatabaseBackup) -> None:
 async def verify(config: OctomateConfig) -> None:
     url = f"http://{config.host}:{config.port}"
     console_enabled = any(
-        channel.enabled and channel.type == "trunkline"
+        channel.enabled and channel.type == "fastapi"
         for channel in config.tentacles.values()
     )
     console_status = (

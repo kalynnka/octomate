@@ -39,10 +39,10 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
-from octomate.tentacles.codex import pool as codex_pool
-from octomate.tentacles.codex.client import SharedCodex
-from octomate.tentacles.codex.ink import CodexInk, ThreadBinding
 from octomate.types.json import JsonObject
+from tentacles.codex import pool as codex_pool
+from tentacles.codex.client import SharedCodex
+from tentacles.codex.ink import CodexInk, ThreadBinding
 from tests.habitat.test_contracts import IMAGE
 from tests.support.managers import a_workspace_manager
 

@@ -34,7 +34,7 @@ import type {
   ApiMessageSearchHit,
   ApiPage,
   ApiPermissionModes,
-  ApiProject,
+  ApiProjectInfo,
   ApiRoute,
 } from './events'
 import { channelMeta, liveThreadDetail, threadMetrics, type OlderPage, type ThreadRead, type ThreadReads } from './live'
@@ -91,7 +91,7 @@ export const api = {
   },
 
   /** The projects a new thread can be filed under; empty is a normal answer. */
-  projects(cursor?: string, query = ''): Promise<ApiPage<ApiProject>> {
+  projects(cursor?: string, query = ''): Promise<ApiPage<ApiProjectInfo>> {
     return fetchProjects(cursor, query)
   },
 

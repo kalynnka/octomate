@@ -65,7 +65,7 @@ cd "$OCTOMATE_INSTALL_ROOT"
 1. **服务地址（`config/octomate.yaml`）** — 保持 `host: 127.0.0.1` 与端口 `8000`。
 2. **浏览器登录（`config/auth.yaml`）** — 本机 Loopback HTTP 需设置 `auth.cookie_secure: false`（默认 `true` 要求 HTTPS）。请妥善保留生成的三组认证 Salt。
 3. **Agent（`config/tentacles.yaml`）** — 保持所选 Agent 启用，使用标准审批模式（`Claude Code` 为 `default`，`Codex` 为 `user_review`）。
-4. **控制台（`config/tentacles.yaml` 中的 `trunkline`）** — 确认 `agents` 列表包含已启用的 Agent；构建完成后再填入 `static_dir`。
+4. **控制台（`config/tentacles.yaml` 中的 `type: fastapi`）** — 确认 `agents` 列表包含已启用的 Agent；构建完成后再添加带 `static_dir` 的 `type: trunkline` 块。
 5. **可选 Channel** — 未填完凭据的 Channel 保持禁用。若把凭据放入 `.env`，请删除 YAML 中的同名占位符（YAML 优先级高于环境变量）。
 
 :::note[Driven Run 与本地 Hook 隔离]
@@ -106,7 +106,7 @@ pnpm build
 cd "$OCTOMATE_INSTALL_ROOT"
 ```
 
-将构建产物的绝对路径写入 `config/tentacles.yaml` 的 `trunkline` 配置块（YAML 不会展开环境变量，且目录必须在启动前存在）：
+在 `config/tentacles.yaml` 中保留 `type: fastapi` 控制台 Channel，并另加一个带构建产物绝对路径 `static_dir` 的 `type: trunkline` 块（YAML 不会展开环境变量，且目录必须在启动前存在）：
 
 ```yaml
 tentacles:
@@ -114,8 +114,10 @@ tentacles:
     type: claude
     permission_mode: default
   trunkline:
-    type: trunkline
+    type: fastapi
     agents: [claude]
+  trunkline_web:
+    type: trunkline
     static_dir: /Users/alice/Library/Application Support/Octomate/app/trunkline/dist
 ```
 

@@ -22,10 +22,10 @@ from octomate.schemas.segments import (
     ReplySegment,
 )
 from octomate.schemas.todos import TodoEntry
-from octomate.tentacles.discord.chromo import DiscordChromo
-from octomate.tentacles.discord.feelers.output import DiscordTimelineFeeler
-from octomate.tentacles.discord.ink import DiscordInk
-from octomate.tentacles.discord.schema import DiscordOutboundMessage
+from tentacles.discord.chromo import DiscordChromo
+from tentacles.discord.feelers.output import DiscordTimelineFeeler
+from tentacles.discord.ink import DiscordInk
+from tentacles.discord.schema import DiscordOutboundMessage
 from tests.support.channels import FakeChannelTentacle, drive, stored_segment
 from tests.support.scenarios import (
     checklist,

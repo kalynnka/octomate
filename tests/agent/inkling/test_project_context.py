@@ -42,11 +42,11 @@ from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingOutput
-from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
-from octomate.tentacles.inkling.workspace import HabitatWorkspace
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingOutput
+from tentacles.inkling.prompts import SYSTEM_PROMPT
+from tentacles.inkling.workspace import HabitatWorkspace
 from tests.support.invocations import a_native_invocation, invocation_for, volume_for
 from tests.support.managers import a_project, a_registry
 

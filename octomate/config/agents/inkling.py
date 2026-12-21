@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from enum import StrEnum
 from typing import Annotated, ClassVar, Literal
 
 from octomate_protocol.config import HabitatType
 from pydantic import BaseModel, Field
-from pydantic_ai_harness.tool_output_limits import TruncationStrategy
 
 from octomate.config.agents.common import AgentConfig
 from octomate.config.models import ModelConfig
 from octomate.types.permissions import InklingPermissionMode
+
+
+class TruncationStrategy(StrEnum):
+    """Which end of an oversized tool return survives truncation."""
+
+    head = "head"
+    tail = "tail"
+    head_tail = "head_tail"
 
 
 class TruncateAction(BaseModel):

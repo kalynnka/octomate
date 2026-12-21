@@ -51,12 +51,12 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.triage import SummonDecision, TeleportDecision
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.telemetry import TraceEnvironment
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude import base as claude_base
-from octomate.tentacles.claude import ink as claude_ink
-from octomate.tentacles.claude.adapter import ClaudeRunAccumulator
-from octomate.tentacles.claude.transcript import transcripts_dir
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude import base as claude_base
+from tentacles.claude import ink as claude_ink
+from tentacles.claude.adapter import ClaudeRunAccumulator
+from tentacles.claude.transcript import transcripts_dir
 from tests.agent.claude.test_native_fork import a_native_session
 from tests.support.invocations import a_native_invocation, invocation_for
 from tests.support.managers import (
@@ -529,7 +529,7 @@ async def test_a_driven_subagent_left_open_settles_with_its_run(
             # no SubagentStop.
             yield UserMessage(
                 content=[ToolResultBlock(tool_use_id="call", content="refused")],
-                tool_use_result="User rejected tool use",  # type: ignore[ty:invalid-argument-type]
+                tool_use_result="User rejected tool use",
             )
             yield ResultMessage(
                 subtype="error_during_execution",

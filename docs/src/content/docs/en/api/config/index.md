@@ -14,7 +14,7 @@ Every YAML and environment setting validated at startup, generated directly from
 | [Deployment](/en/api/config/deployment/) | Core server settings, database URL, and `tentacles.yaml` registry |
 | [Habitat](/en/api/config/habitat/) | `native`, `srt`, `sbx`, and `ssh` habitat and volume settings |
 | [Agents](/en/api/config/agents/) | Common agent settings plus Claude Code, Codex, DeepSeek, ACP, and Inkling configs |
-| [Channels](/en/api/config/channels/) | Trunkline, Slack, Lark, Discord, NapCat, ACP channel, and GitHub configs |
+| [Channels](/en/api/config/channels/) | FastAPI, Trunkline static UI, Slack, Lark, Discord, NapCat, ACP channel, and GitHub configs |
 | [MCP Connectors](/en/api/config/mcp/) | Remote MCP connector configuration models |
 | [Accounts & OAuth](/en/api/config/auth/) | Session, token, invitation, and OAuth client settings |
 | [Providers & Models](/en/api/config/providers/) | Model provider credentials and model catalog definitions |

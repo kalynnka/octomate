@@ -121,11 +121,8 @@ export function fetchRoutes(): Promise<ApiRoute[]> {
 }
 
 /** The projects a new thread can be filed under — enabled ones only. */
-export function fetchProjects(cursor?: string, query = ''): Promise<ApiPage<ApiProject>> {
-  const params = new URLSearchParams()
-  if (cursor) params.set('cursor', cursor)
-  if (query) params.set('query', query)
-  return getJson<ApiPage<ApiProject>>(`/api/trunkline/projects?${params}`)
+export function fetchProjects(cursor?: string, query = ''): Promise<ApiPage<ApiProjectInfo>> {
+  return fetchManagedProjects({ enabled: true, cursor, query })
 }
 
 /** Allocate a new owner-scoped project backed by an empty persistent volume. */

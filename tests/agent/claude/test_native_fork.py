@@ -29,8 +29,8 @@ from octomate.nerve import Impulse
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude.transcript import (
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude.transcript import (
     CompactBoundary,
     CompactMetadata,
     CompactSummaryAnchor,

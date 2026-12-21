@@ -851,15 +851,15 @@ export interface ApiProjectInfo {
   enabled: boolean
 }
 
-/** A project read from `/api/trunkline/projects` or `/threads/{id}/projects`,
+/** A project read from `/threads/{id}/projects`,
  *  which includes the resolved host volume `root`. */
 export interface ApiProject extends Omit<ApiProjectInfo, 'volume_id'> {
   volume_id?: string
   root: string
 }
 
-/** A selectable project in the new-thread flow — either paged from
- *  `/api/trunkline/projects` (with `root`) or just created via `/api/projects`. */
+/** A selectable project in the new-thread flow — paged or created via `/api/projects`,
+ *  or seeded from a thread's `/projects` (which carries `root`). */
 export type SelectedProject = Omit<ApiProject, 'root'> & { root?: string }
 
 export interface ProjectCreateBody {

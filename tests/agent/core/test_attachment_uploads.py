@@ -21,9 +21,9 @@ from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from octomate.tentacles.acp.ink import AcpInk
-from octomate.tentacles.deepseek.client import DeepseekApiClient
-from octomate.tentacles.deepseek.ink import DeepseekInk
-from octomate.tentacles.inkling.ink import InklingInk
+from tentacles.deepseek.client import DeepseekApiClient
+from tentacles.deepseek.ink import DeepseekInk
+from tentacles.inkling.ink import InklingInk
 
 IMAGE = BinaryContent(data=b"image", media_type="image/png")
 

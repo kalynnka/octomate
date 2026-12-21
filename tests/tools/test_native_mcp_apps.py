@@ -12,9 +12,9 @@ from octomate.events import ArtifactAvailableEvent
 from octomate.nerve import ThreadTopic
 from octomate.schemas.artifacts import McpAppArtifact, McpAppView
 from octomate.schemas.thread import MessageBinding, ThreadArtifact, ThreadKey
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.codex import CodexTentacle
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.codex import CodexTentacle
 from tests.agent.claude import test_tailer as claude
 from tests.agent.codex import test_native_ingest as codex
 from tests.support.agents import FakeAgent

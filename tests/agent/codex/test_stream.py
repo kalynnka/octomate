@@ -77,9 +77,9 @@ from octomate.schemas.thread import (
     ThreadKey,
 )
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.codex.tailer import CodexTranscriptTailer, TailState
-from octomate.tentacles.codex.transcript import SessionMetadata
+from tentacles.codex import CodexTentacle
+from tentacles.codex.tailer import CodexTranscriptTailer, TailState
+from tentacles.codex.transcript import SessionMetadata
 from tests.agent.codex.test_native_ingest import (
     CHILD_THREAD_ID,
     CHILD_TURN_ONE,

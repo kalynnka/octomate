@@ -12,7 +12,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.auth import current_user
 from octomate.config import OctomateConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.events import ReflexAsleepEvent
 from octomate.nerve import AgentTopic, ThreadTopic
 from octomate.schemas.segments import TextSegment
@@ -20,7 +20,7 @@ from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import SummonDecision
 from octomate.schemas.user import User
 from octomate.signals import AsleepSignal
-from octomate.tentacles.trunkline.base import TrunklineDirective, TrunklineTentacle
+from octomate.tentacles.fastapi.base import FastapiDirective, FastapiTentacle
 from tests.agent.core.test_inbound_run import WaitingAgent
 from tests.support.agents import FakeAgent
 from tests.support.managers import a_project, a_registry
@@ -31,7 +31,7 @@ from tests.support.users import a_user, auth_config
 @pytest.fixture
 async def case(
     in_memory_engine: AsyncEngine,
-) -> tuple[Octomate, TrunklineTentacle, User, Thread, WaitingAgent]:
+) -> tuple[Octomate, FastapiTentacle, User, Thread, WaitingAgent]:
     app = Octomate(config=OctomateConfig(auth=auth_config()))
     owner = await a_user()
     app.dependency_overrides[current_user] = lambda: owner
@@ -49,8 +49,8 @@ async def case(
     )
     agent = app.connect(WaitingAgent(id="second"))
     channel = app.connect(
-        TrunklineTentacle(
-            "trunkline", app, config=TrunklineChannelConfig(agents=["first", "second"])
+        FastapiTentacle(
+            "trunkline", app, config=FastapiChannelConfig(agents=["first", "second"])
         )
     )
     await channel.probe()
@@ -69,7 +69,7 @@ async def case(
 @pytest.mark.parametrize("route", ["first:", "second:"])
 @pytest.mark.parametrize("multiple", [False, True])
 async def test_interrupt_settles_the_receiving_agent_after_handoff(
-    case: tuple[Octomate, TrunklineTentacle, User, Thread, WaitingAgent],
+    case: tuple[Octomate, FastapiTentacle, User, Thread, WaitingAgent],
     route: str,
     multiple: bool,
     tmp_path: Path,
@@ -98,7 +98,7 @@ async def test_interrupt_settles_the_receiving_agent_after_handoff(
         asyncio.timeout(5),
     ):
         await channel.handle_directive(
-            TrunklineDirective(
+            FastapiDirective(
                 user=owner,
                 thread_id=thread.channel_thread_id or "",
                 text="Work",
@@ -152,7 +152,7 @@ async def test_interrupt_settles_the_receiving_agent_after_handoff(
     ],
 )
 async def test_interrupt_preserves_thread_authorization_and_read_only_boundaries(
-    case: tuple[Octomate, TrunklineTentacle, User, Thread, WaitingAgent],
+    case: tuple[Octomate, FastapiTentacle, User, Thread, WaitingAgent],
     reason: str,
     status: int,
     monkeypatch: pytest.MonkeyPatch,

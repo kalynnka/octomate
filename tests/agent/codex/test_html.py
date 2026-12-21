@@ -26,10 +26,10 @@ from octomate.schemas.artifacts import Artifact, HtmlArtifact, HtmlView
 from octomate.schemas.files import Html
 from octomate.schemas.messages import ModelResponse
 from octomate.schemas.thread import MessageBinding, ThreadArtifact
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.codex import pool as codex_pool
-from octomate.tentacles.codex.adapter import CodexRunAccumulator
-from octomate.tentacles.codex.html import HtmlReference, visualization_text
+from tentacles.codex import CodexTentacle
+from tentacles.codex import pool as codex_pool
+from tentacles.codex.adapter import CodexRunAccumulator
+from tentacles.codex.html import HtmlReference, visualization_text
 from tests.agent.codex.test_tentacle import (
     KEY,
     FakeCodex,

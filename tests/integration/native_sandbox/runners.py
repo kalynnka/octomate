@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import socket
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -16,7 +16,7 @@ from pydantic import UUID7, TypeAdapter
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
-    RetryPromptPart,
+    RetryFeedbackPart,
     ToolReturnPart,
 )
 from pydantic_ai.models.function import (
@@ -31,13 +31,13 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
 from octomate.schemas.conversation import ChannelAddress
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingOutput
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.codex import CodexTentacle
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingOutput
 from tests.integration.native_sandbox.matrix import NativeCall, ToolOutcome
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
 from tests.support.invocations import invocation_for
@@ -54,7 +54,7 @@ ADDRESS = ChannelAddress(
 @asynccontextmanager
 async def inkling_runner(
     octomate: Octomate, thread_id: UUID7, *, owner_id: UUID7
-) -> AsyncIterator[NativeCall]:
+) -> AsyncGenerator[NativeCall]:
     async def call(kind: Literal["shell", "file"], argument: str) -> ToolOutcome:
         outcome: ToolOutcome | None = None
 
@@ -67,17 +67,20 @@ async def inkling_runner(
             returned = [
                 part
                 for part in last.parts
-                if isinstance(part, ToolReturnPart | RetryPromptPart)
+                if isinstance(part, ToolReturnPart | RetryFeedbackPart)
             ]
             if returned:
                 part = returned[-1]
                 outcome = (
                     ToolOutcome(part.model_response(), True)
-                    if isinstance(part, RetryPromptPart)
+                    if isinstance(part, RetryFeedbackPart)
                     else ToolOutcome(
                         part.model_response_str(),
-                        kind == "file"
-                        and part.model_response_str().startswith('{"error":'),
+                        part.outcome == "retried"
+                        or (
+                            kind == "file"
+                            and part.model_response_str().startswith('{"error":')
+                        ),
                     )
                 )
                 yield "done"
@@ -129,7 +132,7 @@ async def inkling_runner(
 @asynccontextmanager
 async def codex_runner(
     octomate: Octomate, thread_id: UUID7, tmp_path: Path, *, owner_id: UUID7
-) -> AsyncIterator[NativeCall]:
+) -> AsyncGenerator[NativeCall]:
     state = ScriptedProvider("responses", prompt="Execute the synthetic probe once.")
     home = tmp_path / "codex-home"
     await anyio.Path(home).mkdir(exist_ok=True)
@@ -210,7 +213,7 @@ async def claude_runner(
     monkeypatch: pytest.MonkeyPatch,
     *,
     owner_id: UUID7,
-) -> AsyncIterator[NativeCall]:
+) -> AsyncGenerator[NativeCall]:
     state = ScriptedProvider("anthropic")
     home = tmp_path / "claude-home"
     await anyio.Path(home).mkdir()
@@ -284,7 +287,7 @@ async def deepseek_runner(
     monkeypatch: pytest.MonkeyPatch,
     *,
     owner_id: UUID7,
-) -> AsyncIterator[NativeCall]:
+) -> AsyncGenerator[NativeCall]:
     executable = os.environ.get("DSH_TEST_EXECUTABLE")
     if executable is None:
         pytest.skip(

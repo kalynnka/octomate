@@ -3,7 +3,7 @@ title: Build a Channel Tentacle
 description: Step-by-step quick guide to implementing a new ChannelTentacle — config, Chromo, ChannelInk, Tentacle class, registration, Feelers, and tests.
 ---
 
-A `ChannelTentacle` is a config model, a `Chromo`, a `ChannelInk`, a tentacle class, and two lines of registration. Nothing in the `Reflex` graph or any `AgentTentacle` needs to change. `octomate/tentacles/discord/` is the cleanest worked example to read alongside this guide.
+A `ChannelTentacle` is a config model, a `Chromo`, a `ChannelInk`, a tentacle class, and one branch of registration. Nothing in the `Reflex` graph or any `AgentTentacle` needs to change. `tentacles/discord/` is the cleanest worked example to read alongside this guide.
 
 Before writing code, review the [Tentacle Principles](/en/concepts/protocols/principles/) and [Channel Tentacle Protocol](/en/concepts/protocols/channel/).
 
@@ -123,9 +123,8 @@ Key lifecycle points:
 
 ## 5. Register it
 
-1. Add a `case MyChannelConfig():` branch to `build_channel` in `octomate/tentacles/channel.py`, importing your module inside the case to avoid eager SDK imports.
-2. Add your class to the channel arm in `octomate/app.py`.
-3. Declare `type: mychannel` in `tentacles.yaml`, restart the server, and send a message.
+1. Add a `case MyChannelConfig():` branch to `build_tentacle` in `octomate/app.py`, importing your module inside the case to avoid eager SDK imports.
+2. Declare `type: mychannel` in `tentacles.yaml`, restart the server, and send a message.
 
 At this point the channel works end-to-end with the default `Feelers` (single final message, plain-text approval/question/OAuth/artifact fallbacks).
 

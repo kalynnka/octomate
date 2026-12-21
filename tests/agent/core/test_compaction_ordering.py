@@ -15,8 +15,8 @@ from octomate.schemas.compactions import (
 )
 from octomate.schemas.conversation import ConversationCompaction
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.tentacles.deepseek.compactions import SurfaceCompaction, SurfaceMessage
 from octomate.types.compactions import CompactionStage
+from tentacles.deepseek.compactions import SurfaceCompaction, SurfaceMessage
 from tests.support.managers import a_thread
 
 

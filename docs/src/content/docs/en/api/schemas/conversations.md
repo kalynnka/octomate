@@ -1008,11 +1008,11 @@ renders.
 ```python
 def replace_attachments_with_limit_notice(
     segments: list[MessageSegment],
-    limit: Literal['count', 'size'] = 'count',
+    limit: Literal['count', 'size', 'policy', 'reference'] = 'count',
 ) -> None
 ```
 
-A count violation skips the batch. After storage only oversized uploads remain unresolved.
+Skip a batch, unsupported channel references, or remaining oversized uploads.
 
 ## `octomate.schemas.actions`
 

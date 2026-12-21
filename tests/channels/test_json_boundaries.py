@@ -7,10 +7,10 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from octomate.tentacles.lark.feelers import cards
-from octomate.tentacles.lark.schema import LarkInteractiveCard, LarkRawCard
-from octomate.tentacles.slack.chromo import SlackChromo
-from octomate.tentacles.slack.schema import slack_message_adapter
+from tentacles.lark.feelers import cards
+from tentacles.lark.schema import LarkInteractiveCard, LarkRawCard
+from tentacles.slack.chromo import SlackChromo
+from tentacles.slack.schema import slack_message_adapter
 
 
 async def test_slack_snapshot_preserves_unknown_nested_fields() -> None:

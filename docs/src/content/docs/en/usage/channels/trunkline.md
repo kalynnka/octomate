@@ -7,15 +7,20 @@ description: Octomate's agent-first web workbench — paginated threads, timelin
 
 ## Configuration
 
+The console API (`type: fastapi`) and static SPA serving (`type: trunkline`) are separate tentacles:
+
 ```yaml
 tentacles:
-  trunkline:
-    type: trunkline
+  fastapi:
+    type: fastapi
     agents: [claude, inkling]
-    static_dir: /srv/octomate/app/trunkline/dist   # omit in Docker or API-only mode
+  trunkline:                                       # omit in Docker or API-only mode
+    type: trunkline
+    static_dir: /srv/octomate/app/trunkline/dist
 ```
 
 - Requires an `auth:` block in `config/auth.yaml`. Browser requests authenticate via `HttpOnly` session cookies and require `X-Octomate-Request: 1` on writes (same origin).
+- Keep the `type: fastapi` YAML key stable (e.g. `trunkline` if upgrading an existing installation, or `fastapi` on a new one): threads and profiles store that key as `channel_tentacle_id`.
 - Build locally with `pnpm --dir trunkline install --frozen-lockfile && pnpm --dir trunkline build` (or run `pnpm --dir trunkline dev` on `http://localhost:5173`, proxying `/api` and `/oauth` to `127.0.0.1:8000`).
 
 ### Native companion app OAuth sign-in

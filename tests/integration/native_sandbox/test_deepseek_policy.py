@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from octomate.tentacles.deepseek.process import DeepseekProcess
+from tentacles.deepseek.process import DeepseekProcess
 from tests.integration.native_sandbox.matrix import NativeCall
 
 

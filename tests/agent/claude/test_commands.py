@@ -23,15 +23,15 @@ from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig
 from octomate.schemas.commands import CommandContext, CommandDescriptor
 from octomate.schemas.conversation import ChannelAddress, Conversation
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude import ink as claude_ink
-from octomate.tentacles.claude.catalog import ClaudeCommandDescriptor, ClaudeServerInfo
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude import ink as claude_ink
+from tentacles.claude.catalog import ClaudeCommandDescriptor, ClaudeServerInfo
 
 
 @pytest.fixture
 def payload() -> JsonObject:
-    fixture = TypeAdapter(JsonObject).validate_json(
+    fixture = TypeAdapter[JsonObject](JsonObject).validate_json(
         (Path(__file__).parent / "fixtures/claude_initialize_commands.json").read_text()
     )
     info = fixture["initialize"]

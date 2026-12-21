@@ -35,8 +35,8 @@ from octomate.schemas.triage import (
     SummonDecision,
 )
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.claude.mcp import octomate_mcp_server, sdk_tool
 from octomate.tentacles.mcp import BareMcpTentacle
+from tentacles.claude.mcp import octomate_mcp_server, sdk_tool
 from tests.channels.slack.test_mcp import into
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import (

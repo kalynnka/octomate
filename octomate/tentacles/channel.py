@@ -31,15 +31,7 @@ from pydantic import UUID7
 from pydantic_ai.tools import DeferredToolRequests
 from starlette.datastructures import Headers
 
-from octomate.config.channels import (
-    ChannelConfig,
-    ChannelConfigVariant,
-    DiscordChannelConfig,
-    LarkChannelConfig,
-    NapcatChannelConfig,
-    SlackChannelConfig,
-    TrunklineChannelConfig,
-)
+from octomate.config.channels import ChannelConfig
 from octomate.managers.files import thumbnail_media_type
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress
@@ -77,11 +69,6 @@ if TYPE_CHECKING:
     from octomate.managers.files import FileManager
     from octomate.managers.user import UserManager
     from octomate.schemas.files import OutboundAttachment
-    from octomate.tentacles.discord import DiscordTentacle
-    from octomate.tentacles.lark import LarkTentacle
-    from octomate.tentacles.napcat import NapcatTentacle
-    from octomate.tentacles.slack import SlackTentacle
-    from octomate.tentacles.trunkline import TrunklineTentacle
 
 logger = logging.getLogger(__name__)
 
@@ -677,6 +664,15 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
             raise ValueError("This address cannot contain a thread.")
         return prepared
 
+    def parent_address(self, address: ChannelAddress) -> ChannelAddress:
+        """The container address under which a sibling thread can be opened."""
+        parent = replace(address, channel_thread_id=None)
+        if parent.chat_type == "thread":
+            return replace(
+                parent, chat_type="group" if self.is_shared(address) else "dm"
+            )
+        return parent
+
     async def start_thread(
         self,
         address: ChannelAddress,
@@ -801,43 +797,3 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                 tasks.create_task(store_segment(segment, resource))
         replace_attachments_with_limit_notice(event.segments, limit="size")
         return event
-
-
-def build_channel(
-    id: str,
-    config: ChannelConfigVariant,
-    octomate: Octomate,
-) -> (
-    SlackTentacle | LarkTentacle | DiscordTentacle | NapcatTentacle | TrunklineTentacle
-):
-    """Compose one configured channel into its tentacle.
-
-    The one place a `type:` becomes a platform, mirroring `build_mcp`. The
-    configured key is the tentacle id throughout, which is what lets one platform be
-    mounted more than once — two Lark apps are two keys, and nothing below here
-    learns that they share a class.
-
-    Imported inside the function because each platform module pulls in its vendor
-    SDK, and importing this package must not cost all four.
-    """
-    match config:
-        case SlackChannelConfig():
-            from octomate.tentacles.slack import SlackTentacle
-
-            return SlackTentacle(id, octomate, config=config)
-        case LarkChannelConfig():
-            from octomate.tentacles.lark import LarkTentacle
-
-            return LarkTentacle(id, octomate, config=config)
-        case DiscordChannelConfig():
-            from octomate.tentacles.discord import DiscordTentacle
-
-            return DiscordTentacle(id, octomate, config=config)
-        case NapcatChannelConfig():
-            from octomate.tentacles.napcat import NapcatTentacle
-
-            return NapcatTentacle(id, octomate, config=config)
-        case TrunklineChannelConfig():
-            from octomate.tentacles.trunkline import TrunklineTentacle
-
-            return TrunklineTentacle(id, octomate, config=config)

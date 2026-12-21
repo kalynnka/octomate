@@ -50,13 +50,15 @@ from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.signals import DeferredActionBatchResponse, DrivenAwakeSignal
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.deepseek import base as deepseek_base
-from octomate.tentacles.deepseek import ink as deepseek_ink
-from octomate.tentacles.deepseek.client import DeepseekApiClient
-from octomate.tentacles.deepseek.ink import DeepseekConnection
-from octomate.tentacles.deepseek.schema import DeepseekMcpConnection
-from octomate.tentacles.deepseek.wire import (
+from octomate.tentacles.stream import ReactStreamEvent
+from octomate.types.json import JsonObject, JsonValue
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.deepseek import base as deepseek_base
+from tentacles.deepseek import ink as deepseek_ink
+from tentacles.deepseek.client import DeepseekApiClient
+from tentacles.deepseek.ink import DeepseekConnection
+from tentacles.deepseek.schema import DeepseekMcpConnection
+from tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
     MuxFrame,
     QuestionRequestedFrame,
@@ -64,8 +66,6 @@ from octomate.tentacles.deepseek.wire import (
     SessionEventFrame,
     StreamErrorFrame,
 )
-from octomate.tentacles.stream import ReactStreamEvent
-from octomate.types.json import JsonObject, JsonValue
 from tests.support.channels import MainOnlyChannelTentacle
 from tests.support.invocations import invocation_for
 from tests.support.managers import (

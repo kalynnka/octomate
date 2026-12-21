@@ -19,7 +19,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
-from octomate.tentacles.inkling.workspace import HabitatWorkspaceBackend
+from tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.habitat.test_commands import (
     test_cancellation_reaps_the_command as test_cancellation_reaps_the_command,
 )

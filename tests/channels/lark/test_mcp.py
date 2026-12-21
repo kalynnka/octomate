@@ -23,8 +23,8 @@ from octomate.managers.mcp import McpUnavailable
 from octomate.schemas.mcp import McpInstallRequest
 from octomate.schemas.oauth import AuthorizationLink, OAuthGrant
 from octomate.schemas.user import User
-from octomate.tentacles.lark import LarkTentacle
-from octomate.tentacles.lark.oauth import LarkMcpBearerAuth, LarkOAuthConnector
+from tentacles.lark import LarkTentacle
+from tentacles.lark.oauth import LarkMcpBearerAuth, LarkOAuthConnector
 from tests.channels.slack.test_mcp import into
 from tests.managers.test_oauth_routes import browser
 from tests.support.users import a_user
@@ -224,8 +224,8 @@ async def test_custom_auth_still_refuses_another_destination(
         manager=channel.octomate.oauth,
         user=User(username="alice"),
         mcp_id=uuid7(),
+        connector_id=channel.id,
         url=channel.upstream,
-        tentacle=channel,
     )
     async with httpx2.AsyncClient(auth=auth) as client:
         with pytest.raises(ValueError, match="bound to the installed MCP URL"):

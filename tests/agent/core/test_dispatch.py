@@ -68,11 +68,11 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import DeferredActionBatchResponse, DrivenAwakeSignal
 from octomate.tentacles.base import Tentacle
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingOutput
-from octomate.tentacles.inkling.capabilities.ask import AskCapability
-from octomate.tentacles.slack import SlackTentacle
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingOutput
+from tentacles.inkling.capabilities.ask import AskCapability
+from tentacles.slack import SlackTentacle
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel
 from tests.support.agents import FakeAgent
 from tests.support.channels import (

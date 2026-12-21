@@ -29,7 +29,7 @@ from octomate.schemas.artifacts import (
 from octomate.schemas.files import File
 from octomate.schemas.thread import ThreadArtifact
 from octomate.schemas.user import User
-from octomate.tentacles.claude.mcp import sdk_tool
+from tentacles.claude.mcp import sdk_tool
 from tests.agent.claude.test_mcp import a_turn, the_text
 from tests.support.agents import FakeAgent
 from tests.support.managers import fixed_session

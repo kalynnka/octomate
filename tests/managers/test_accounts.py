@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.config import AuthConfig, OctomateConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.database import AsyncSession, async_session
 from octomate.managers.auth import AuthManager, InvalidCredentials, UsernameUnavailable
 from octomate.managers.user import UserManager
@@ -22,9 +22,9 @@ from octomate.schemas.auth import UserInvitation, UserSession
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.trunkline import TrunklineTentacle
+from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.auth import ApiKeyScope
+from tentacles.inkling import InklingTentacle
 from tests.support.agents import build_scripted_agent
 from tests.support.mcp import served_inkling_mcp
 from tests.support.nerve import listening, settled
@@ -58,10 +58,10 @@ async def app(
         )
     )
     channel = application.connect(
-        TrunklineTentacle(
+        FastapiTentacle(
             "trunkline",
             application,
-            config=TrunklineChannelConfig(agents=["inkling"]),
+            config=FastapiChannelConfig(agents=["inkling"]),
         )
     )
     await channel.probe()

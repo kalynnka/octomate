@@ -31,17 +31,17 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingOutput
-from octomate.tentacles.inkling.react import (
+from octomate.tentacles.stream import ReactStreamEvent
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingOutput
+from tentacles.inkling.react import (
     ReactDeps,
     ReactState,
     ResumeTurn,
     StartTurn,
 )
-from octomate.tentacles.inkling.workspace import HabitatWorkspace
-from octomate.tentacles.stream import ReactStreamEvent
+from tentacles.inkling.workspace import HabitatWorkspace
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
 from tests.support.managers import a_project, a_registry
@@ -230,7 +230,7 @@ async def test_workspace_scope_closes_when_the_graph_fails(
         yield PartStartEvent(index=0, part=TextPart("started"))
         raise error("graph failed")
 
-    monkeypatch.setattr("octomate.tentacles.inkling.base.iter_react_graph_events", fail)
+    monkeypatch.setattr("tentacles.inkling.base.iter_react_graph_events", fail)
     app = Octomate()
     agent: Agent[None, InklingOutput] = Agent(
         TestModel(), deps_type=type(None), output_type=[str, DeferredToolRequests]

@@ -18,13 +18,14 @@ from octomate.schemas.deferred import (
     QuestionRequest,
 )
 from octomate.signals import DeferredActionBatchResponse
-from octomate.tentacles.lark.base import LarkTentacle
-from octomate.tentacles.lark.feelers.actions import LarkCardAction
-from octomate.tentacles.lark.feelers.approvals import (
+from octomate.types.json import JsonObject
+from tentacles.lark.base import LarkTentacle
+from tentacles.lark.feelers.actions import LarkCardAction
+from tentacles.lark.feelers.approvals import (
     LarkApprovalFeeler,
     approval_card_data,
 )
-from octomate.tentacles.lark.feelers.questions import (
+from tentacles.lark.feelers.questions import (
     LarkAskQuestionFeeler,
     LarkQuestionActionValueAdapter,
     ask_question_card,
@@ -32,12 +33,11 @@ from octomate.tentacles.lark.feelers.questions import (
     collect_answers,
     submitted_card_data,
 )
-from octomate.tentacles.lark.ink import LarkInk
-from octomate.types.json import JsonObject
+from tentacles.lark.ink import LarkInk
 from tests.channels.lark.fakes import FakeLarkCardsInk
 from tests.support.channels import CallbackActions, FakeOctomate
 
-JsonObjectAdapter = TypeAdapter(JsonObject)
+JsonObjectAdapter = TypeAdapter[JsonObject](JsonObject)
 
 
 def _key(channel: str = "im") -> ChannelAddress:

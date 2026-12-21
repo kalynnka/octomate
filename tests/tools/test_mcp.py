@@ -68,14 +68,14 @@ from octomate.schemas.oauth import (
 )
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingOutput
-from octomate.tentacles.inkling.mcp import OctomateTools
 from octomate.tentacles.mcp import (
     BareMcpTentacle,
     OAuthMcpTentacle,
 )
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingOutput
+from tentacles.inkling.mcp import OctomateTools
 from tests.channels.slack.test_mcp import into
 from tests.support.invocations import invocation_for
 from tests.support.managers import (

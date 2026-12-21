@@ -19,7 +19,7 @@ from pydantic_ai.usage import RunUsage
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.events import MessageSentEvent
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
@@ -52,8 +52,8 @@ from octomate.schemas.triage import (
 )
 from octomate.schemas.user import UserProfile
 from octomate.signals import NativeGatewaySignal, Signal
-from octomate.tentacles.claude.mcp import sdk_tool
-from octomate.tentacles.trunkline import TrunklineTentacle
+from octomate.tentacles.fastapi import FastapiTentacle
+from tentacles.claude.mcp import sdk_tool
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle, RecordingSignals
 from tests.support.managers import (
@@ -542,8 +542,8 @@ async def test_send_here_reaches_the_console_watching_a_trunkline_thread() -> No
     """A send is a message, not part of the run: on the console it shows on the
     stream watching the thread, and the ledger row is what a reload reads."""
     octomate = Octomate()
-    console = TrunklineTentacle(
-        "trunkline", octomate, config=TrunklineChannelConfig(agents=["inkling"])
+    console = FastapiTentacle(
+        "trunkline", octomate, config=FastapiChannelConfig(agents=["inkling"])
     )
     console.self_profile = await console.ink.inspect()
     threads = FakeThreadManager()

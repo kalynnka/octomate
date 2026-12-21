@@ -28,9 +28,9 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import File
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.codex.transcript import TurnPermissions
 from octomate.types.json import JsonObject
+from tentacles.codex import CodexTentacle
+from tentacles.codex.transcript import TurnPermissions
 from tests.support.managers import a_thread
 from tests.support.users import a_user
 
@@ -56,10 +56,11 @@ async def case(
     octomate = Octomate()
     octomate.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
     home = tmp_path / "codex"
+    runtime = RuntimeConfig(env={"CODEX_HOME": str(home)})
     tentacle = CodexTentacle(
         octomate,
         habitats=octomate.habitats["native"],
-        config=CodexConfig(runtime=RuntimeConfig(env={"CODEX_HOME": str(home)})),
+        config=CodexConfig(runtime=runtime),
         commands=octomate.commands,
         projects=octomate.projects,
         threads=octomate.threads,
@@ -73,7 +74,7 @@ async def case(
         gateway_manager=octomate.gateway,
     )
     client = await tentacle.ink.pool.acquire()
-    client.transport.config = tentacle.config.runtime
+    client.transport.config = runtime
     # The model the native session ran, which its fork resumes on.
     tentacle.models = {"openai:gpt-6-luna": "gpt-6-luna"}
     owner = await a_user()

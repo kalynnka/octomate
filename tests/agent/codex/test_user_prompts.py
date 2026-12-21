@@ -21,11 +21,11 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.codex.content import prompt_content
-from octomate.tentacles.codex.hooks import CodexHookInput
-from octomate.tentacles.codex.tailer import OpenTurn
-from octomate.tentacles.codex.transcript import RolloutLine, UserMessageIdentities
 from octomate.types.json import JsonObject
+from tentacles.codex.content import prompt_content
+from tentacles.codex.hooks import CodexHookInput
+from tentacles.codex.tailer import OpenTurn
+from tentacles.codex.transcript import RolloutLine, UserMessageIdentities
 from tests.agent.codex.test_native_ingest import (
     CHILD_THREAD_ID,
     CHILD_TURN_ONE,

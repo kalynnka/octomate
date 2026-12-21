@@ -14,12 +14,12 @@ import pytest
 from pydantic import HttpUrl, SecretStr
 from uuid_utils.compat import uuid7
 
-from octomate.tentacles.deepseek.process import (
+from tentacles.deepseek.process import (
     NO_OPEN,
     DeepseekProcess,
     HarnessOptionUnsupportedError,
 )
-from octomate.tentacles.deepseek.schema import DeepseekMcpConnection
+from tentacles.deepseek.schema import DeepseekMcpConnection
 
 PORT = 3080
 BASE_URL = HttpUrl(f"http://127.0.0.1:{PORT}")
@@ -249,7 +249,7 @@ async def test_launch_url_is_logged_once_without_writing_a_file(
     binary, argv = fake_dsh(tmp_path, token=token)
     dsh = process(binary, tmp_path, [])
     dsh.browser_url = HttpUrl(browser_url) if browser_url is not None else None
-    caplog.set_level(logging.DEBUG, logger="octomate.tentacles.deepseek.process")
+    caplog.set_level(logging.DEBUG, logger="tentacles.deepseek.process")
 
     try:
         assert await dsh.start() == BASE_URL
@@ -299,7 +299,7 @@ async def test_version_matching_is_visible(
     binary = tmp_path / "dsh"
     binary.write_text(f"#!/bin/sh\necho '{version}'\n")
     binary.chmod(0o755)
-    caplog.set_level(logging.DEBUG, logger="octomate.tentacles.deepseek.process")
+    caplog.set_level(logging.DEBUG, logger="tentacles.deepseek.process")
     await process(binary, tmp_path, []).check_version()
     assert expected in caplog.text
     assert [record.levelno for record in caplog.records] == [level]
@@ -309,7 +309,7 @@ async def test_version_mismatch_does_not_prevent_launch(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     binary, argv = fake_dsh(tmp_path)
-    caplog.set_level(logging.WARNING, logger="octomate.tentacles.deepseek.process")
+    caplog.set_level(logging.WARNING, logger="tentacles.deepseek.process")
     dsh = process(binary, tmp_path, [])
     try:
         assert await dsh.start() == BASE_URL
@@ -358,7 +358,7 @@ async def test_successful_startup_and_model_listing_are_debug_diagnostics(
         )
     )
     dsh = process(binary, tmp_path, [])
-    caplog.set_level(logging.DEBUG, logger="octomate.tentacles.deepseek.process")
+    caplog.set_level(logging.DEBUG, logger="tentacles.deepseek.process")
     try:
         assert await dsh.launch(suppress_browser=True) == BASE_URL
         stderr = asyncio.StreamReader()

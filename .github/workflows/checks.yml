@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "octomate/**"
+      - "tentacles/**"
       - "cli/**"
       - "protocol/**"
       - "tests/**"
@@ -21,6 +22,7 @@ on:
     branches: [main]
     paths:
       - "octomate/**"
+      - "tentacles/**"
       - "cli/**"
       - "protocol/**"
       - "tests/**"

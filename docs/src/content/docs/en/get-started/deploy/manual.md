@@ -41,10 +41,10 @@ mkdir -m 700 "$OCTOMATE_INSTALL_ROOT"
 cd "$OCTOMATE_INSTALL_ROOT"
 mkdir config control backups logs
 git clone --branch 'octomate-vX.Y.Z' --depth 1 https://github.com/kalynnka/octomate.git app
-uv sync --locked --no-default-groups --project "$OCTOMATE_INSTALL_ROOT/app" --python 3.13
+uv sync --locked --no-default-groups --extra all --project "$OCTOMATE_INSTALL_ROOT/app" --python 3.13
 ```
 
-Keep the full checkout (including `cli/` and `protocol/`). `--no-default-groups` installs runtime dependencies without dev or docs groups.
+Keep the full checkout (including `cli/` and `protocol/`). `--no-default-groups` installs runtime dependencies without dev or docs groups. Replace `--extra all` with individual extras (e.g. `--extra claude --extra codex`) from `codex`, `claude`, `inkling`, `lark`, `discord`, `slack` to install only the integrations you enable.
 
 ## 2. Set the service context
 
@@ -108,16 +108,18 @@ pnpm build
 cd "$OCTOMATE_INSTALL_ROOT"
 ```
 
-Add the absolute `static_dir` to `trunkline` in `config/tentacles.yaml`:
+Add a `type: trunkline` block with the absolute `static_dir` to `config/tentacles.yaml` alongside your `type: fastapi` console channel:
 
 ```yaml
   trunkline:
-    type: trunkline
+    type: fastapi
     agents: [claude]
+  trunkline_web:
+    type: trunkline
     static_dir: /home/alice/.local/share/octomate-server/app/trunkline/dist
 ```
 
-Without `static_dir`, `Trunkline`'s API runs normally but the web bundle is not served.
+Without the `type: trunkline` block, the `type: fastapi` API runs normally but the web bundle is not served.
 
 ## 7. Run and verify
 Start Octomate in the foreground:

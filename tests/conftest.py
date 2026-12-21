@@ -31,8 +31,8 @@ from octomate.models import Base
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.tentacles.feelers import status
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.capabilities.persistence import StepPersistence
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.capabilities.persistence import StepPersistence
 from tests.support.config import ISOLATED_HOME, without_dotenv
 from tests.support.managers import FakeConversationManager
 

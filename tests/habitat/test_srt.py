@@ -26,7 +26,7 @@ from octomate.habitat.srt import SrtHabitat
 from octomate.schemas.habitat import HabitatScope, InvocationScope
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.tentacles.claude.transport import workspace as claude_workspace
+from tentacles.claude.transport import workspace as claude_workspace
 from tests.support.users import a_user
 
 

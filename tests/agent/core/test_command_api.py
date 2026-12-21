@@ -35,7 +35,7 @@ from octomate import Octomate
 from octomate.auth import current_user
 from octomate.commands import command_context, discover_commands
 from octomate.config.auth import AuthConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.dependencies import nerves as nervous_system
 from octomate.dependencies import workspace_manager
@@ -72,8 +72,8 @@ from octomate.schemas.user import User, UserProfile
 from octomate.schemas.volumes import Volume
 from octomate.signals import CommandSignal, Signal
 from octomate.tentacles.channel import ChannelOutput
+from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.tentacles.stream import ReactStreamEvent
-from octomate.tentacles.trunkline import TrunklineTentacle
 from octomate.types.permissions import PermissionMode
 from tests.agent.core.test_command_execution import ExecutingAgent
 from tests.agent.core.test_command_manager import DiscoveringAgent
@@ -168,8 +168,8 @@ async def app(
     app.connect(FakeChannelTentacle(octomate=app))
     if address.channel_tentacle_id == "trunkline":
         trunkline = app.connect(
-            TrunklineTentacle(
-                "trunkline", app, config=TrunklineChannelConfig(agents=[agent.id])
+            FastapiTentacle(
+                "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
             )
         )
         trunkline.self_profile = await trunkline.ink.inspect()
@@ -723,7 +723,7 @@ async def test_trunkline_composer_needs_no_existing_profile(
     app: Octomate, user: User
 ) -> None:
     app.connect(
-        TrunklineTentacle("web", app, config=TrunklineChannelConfig(agents=["inkling"]))
+        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=["inkling"]))
     )
     address = ChannelAddress("web", "thread", str(user.id), str(user.id), "draft")
     result = await discover(

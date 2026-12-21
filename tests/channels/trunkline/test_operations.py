@@ -25,7 +25,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.auth import current_user
 from octomate.config import ChannelConfig, DiscordChannelConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import RunActivityChangedEvent
 from octomate.managers.conversation import ConversationManager
@@ -37,11 +37,11 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.acp.ink import AcpInk
-from octomate.tentacles.discord.base import DiscordTentacle
-from octomate.tentacles.discord.schema import DiscordAddress
-from octomate.tentacles.trunkline import TrunklineTentacle
-from octomate.tentacles.trunkline.base import TrunklineDirective
+from octomate.tentacles.fastapi import FastapiTentacle
+from octomate.tentacles.fastapi.base import FastapiDirective
 from octomate.types.deferred import DeferredResponseMode
+from tentacles.discord.base import DiscordTentacle
+from tentacles.discord.schema import DiscordAddress
 from tests.channels.trunkline.test_web_app import ConsoleSocket
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
@@ -58,7 +58,7 @@ class Case:
     agent: FakeAgent
     receiver: FakeAgent
     far: FakeChannelTentacle
-    channel: TrunklineTentacle
+    channel: FastapiTentacle
 
 
 @pytest.fixture
@@ -70,8 +70,8 @@ async def case(in_memory_engine: AsyncEngine, tmp_path: Path) -> Case:
     agent = app.connect(FakeAgent(id="first"))
     receiver = app.connect(FakeAgent(id="second"))
     channel = app.connect(
-        TrunklineTentacle(
-            "trunkline", app, config=TrunklineChannelConfig(agents=[agent.id])
+        FastapiTentacle(
+            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
         )
     )
     far = app.connect(
@@ -703,8 +703,8 @@ async def test_trunkline_has_no_dm_or_sub_thread_surface(case: Case) -> None:
 
 async def test_trunkline_directives_require_a_thread(case: Case) -> None:
     with pytest.raises(ValidationError):
-        TrunklineDirective(thread_id="", user=case.owner, text="hello")
-    directive = TrunklineDirective(thread_id=uuid7().hex, user=case.owner, text="hello")
+        FastapiDirective(thread_id="", user=case.owner, text="hello")
+    directive = FastapiDirective(thread_id=uuid7().hex, user=case.owner, text="hello")
     event = await case.channel.chromo.sip(directive)
     assert event is not None
     assert event.chat_type == "thread"

@@ -10,7 +10,7 @@ from octomate.habitat.reh.filesystem import RemoteFileSystem
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
-from octomate.tentacles.claude import ClaudeTentacle
+from tentacles.claude import ClaudeTentacle
 from tests.agent.claude.test_driven_transcript import (
     FIRST,
     SECOND,

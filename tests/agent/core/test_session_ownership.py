@@ -4,7 +4,7 @@ import pytest
 
 from octomate import Octomate
 from octomate.config import ClaudeCodeConfig
-from octomate.tentacles.claude import ClaudeTentacle
+from tentacles.claude import ClaudeTentacle
 from tests.support.agents import FakeAgent
 
 

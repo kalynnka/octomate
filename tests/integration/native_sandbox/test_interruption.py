@@ -40,9 +40,9 @@ from octomate.schemas.thread import Kick, ThreadKey
 from octomate.schemas.volumes import Volume
 from octomate.signals import AsleepSignal, DrivenAwakeSignal
 from octomate.tentacles.acp.base import AcpAgentTentacle
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.inkling import InklingTentacle
+from tentacles.codex import CodexTentacle
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.inkling import InklingTentacle
 from tests.agent.claude.test_driven_transcript import served
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
 from tests.support.channels import MainOnlyChannelTentacle

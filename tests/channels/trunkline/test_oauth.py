@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.base import Octomate
 from octomate.config.base import OctomateConfig
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent, RunActivityChangedEvent
 from octomate.nerve import AgentTopic, Impulse, ThreadTopic
@@ -29,7 +29,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.signals import DeferredActionBatchResponse
-from octomate.tentacles.trunkline.base import TrunklineTentacle
+from octomate.tentacles.fastapi.base import FastapiTentacle
 from tests.channels.trunkline.test_web_app import ConsoleSocket
 from tests.managers.test_authorization_routes import (
     BROWSER_HEADERS,
@@ -71,8 +71,8 @@ async def connected(
     config.oauth_issuer_url = AnyHttpUrl(ORIGIN)
     server = Octomate(config=OctomateConfig(auth=config))
     server.connect(
-        TrunklineTentacle(
-            "trunkline", server, config=TrunklineChannelConfig(agents=["codex"])
+        FastapiTentacle(
+            "trunkline", server, config=FastapiChannelConfig(agents=["codex"])
         )
     )
     assert server.auth is not None

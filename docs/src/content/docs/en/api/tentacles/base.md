@@ -57,6 +57,17 @@ default. A tentacle that exposes an HTTP surface (e.g. an inbound hook
 endpoint) overrides this. Mounting happens at connect time, off the tentacle's
 async lifecycle: the routes are owned by the Octomate app, not the tentacle.
 
+#### `mounts`
+
+```python
+def mounts(self) -> dict[str, ASGIApp]
+```
+
+ASGI sub-applications keyed by mount path, attached after core API
+routes when building the HTTP stack — empty by default. Used by
+tentacles that serve a catch-all static frontend without shadowing API
+endpoints.
+
 ### `TentacleLogFormatter`
 
 ```python
@@ -991,6 +1002,39 @@ Opening is idempotent wherever it is a call at all.
 cannot open a private chat without saying something. `None` from a caller
 with nothing to say — and ignored by every platform that opens one silently.
 
+### `AttachmentReader`
+
+`dataclass`
+
+```python
+@dataclass(frozen=True, kw_only=True)
+class AttachmentReader
+```
+
+Read a message's files and previews under the same per-file limit.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `ink` | `ChannelInk[MessageT]` | — | — |
+| `message_id` | `str` | — | — |
+| `max_file_size` | `int` | — | — |
+
+#### `open`
+
+```python
+async def open(self, resource: FileData) -> AsyncGenerator[UploadFile | None]
+```
+
+Yield a measured upload, or None if the attachment exceeds the limit.
+
+#### `preview`
+
+```python
+async def preview(self, resource: FileData, original: UploadFile) -> bytes | None
+```
+
 ### `ChannelTentacle`
 
 ```python
@@ -1142,6 +1186,14 @@ Validate the requested parent before any thread or history is created.
 A `private` conversation's landing opens so only its user can read it,
 where the platform allows, and the prepared `shared` says which it got.
 
+#### `parent_address`
+
+```python
+def parent_address(self, address: ChannelAddress) -> ChannelAddress
+```
+
+The container address under which a sibling thread can be opened.
+
 #### `start_thread`
 
 ```python
@@ -1182,28 +1234,15 @@ async def get_user_profile(self, user_id: str) -> UserProfile
 #### `submerge`
 
 ```python
-async def submerge(self, event: MessageEvent) -> None
+async def submerge(
+    self,
+    event: MessageEvent,
+    addressed: bool,
+    required_owner: UUID7 | None,
+) -> MessageEvent
 ```
 
-### `build_channel`
-
-```python
-def build_channel(
-    id: str,
-    config: ChannelConfigVariant,
-    octomate: Octomate,
-) -> SlackTentacle | LarkTentacle | DiscordTentacle | NapcatTentacle | TrunklineTentacle
-```
-
-Compose one configured channel into its tentacle.
-
-The one place a `type:` becomes a platform, mirroring `build_mcp`. The
-configured key is the tentacle id throughout, which is what lets one platform be
-mounted more than once — two Lark apps are two keys, and nothing below here
-learns that they share a class.
-
-Imported inside the function because each platform module pulls in its vendor
-SDK, and importing this package must not cost all four.
+Resolve attachments in place and return the event for recording.
 
 ## `octomate.tentacles.mcp`
 
@@ -1231,6 +1270,21 @@ Connection settings and tool instructions offered for installation.
 | `log_names` | `tuple[str, ...]` | — | — |
 | `info` | `McpTentacleInfo` | — | — |
 | `serving` | `bool` | — | Whether this tentacle's tools are served at all; a channel may say no. |
+| `headers` | `McpHeaders` | — | Non-secret `(name, value)` HTTP header pairs sent to the upstream MCP server on every request. Because these headers can affect what upstream exposes, they also participate directly in catalog and discovery caching. |
+
+#### `oauth_bearer_auth`
+
+```python
+def oauth_bearer_auth(
+    self,
+    manager: OAuthManager,
+    user: User,
+    mcp_id: UUID7,
+    url: str,
+) -> McpBearerAuth
+```
+
+Bearer auth handler for upstream OAuth MCP requests.
 
 ### `OAuthMcpTentacle`
 

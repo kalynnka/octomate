@@ -11,7 +11,7 @@ from typing import Any, ClassVar, NamedTuple
 from cachetools import LRUCache
 from pydantic_ai import AgentCapability
 
-from octomate.config.channels import TrunklineChannelConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.managers.base import Manager
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
@@ -240,7 +240,7 @@ class CommandManager(Manager):
             profile = await self.users.profile(channel.id, context.address.user_id)
             new_composer = (
                 conversation_id is None
-                and isinstance(channel.config, TrunklineChannelConfig)
+                and isinstance(channel.config, FastapiChannelConfig)
                 and context.address.user_id
                 == context.address.chat_id
                 == str(context.user_id)

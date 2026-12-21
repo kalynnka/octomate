@@ -49,10 +49,10 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude.adapter import ClaudeRunAccumulator
-from octomate.tentacles.claude.transport import HabitatTransport
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude.adapter import ClaudeRunAccumulator
+from tentacles.claude.transport import HabitatTransport
 from tests.agent.claude.test_native_fork import a_native_session
 from tests.habitat.test_contracts import IMAGE
 from tests.support.channels import FakeChannelTentacle

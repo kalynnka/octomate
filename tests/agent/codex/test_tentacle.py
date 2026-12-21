@@ -90,22 +90,22 @@ from octomate.schemas.user import UserProfile
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import TraceEnvironment
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.codex import base as codex_base
-from octomate.tentacles.codex import ink as codex_ink
-from octomate.tentacles.codex import pool as codex_pool
-from octomate.tentacles.codex.client import RequestHandler, SharedCodex
-from octomate.tentacles.codex.schemas import (
+from octomate.tentacles.deferred import Interjections
+from octomate.tentacles.stream import ReactStreamEvent
+from octomate.types.json import JsonObject
+from tentacles.codex import CodexTentacle
+from tentacles.codex import base as codex_base
+from tentacles.codex import ink as codex_ink
+from tentacles.codex import pool as codex_pool
+from tentacles.codex.client import RequestHandler, SharedCodex
+from tentacles.codex.schemas import (
     ThreadResumeParams,
     ThreadStartParams,
     TurnStartParams,
 )
-from octomate.tentacles.deferred import Interjections
-from octomate.tentacles.slack.feelers.questions import SlackAskQuestionFeeler
-from octomate.tentacles.slack.ink import SlackInk
-from octomate.tentacles.slack.schema import SlackOutboundMessage
-from octomate.tentacles.stream import ReactStreamEvent
-from octomate.types.json import JsonObject
+from tentacles.slack.feelers.questions import SlackAskQuestionFeeler
+from tentacles.slack.ink import SlackInk
+from tentacles.slack.schema import SlackOutboundMessage
 from tests.support.channels import FakeChannelTentacle, RecordingTimeline, carried
 from tests.support.invocations import invocation_for
 from tests.support.managers import (
