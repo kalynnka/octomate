@@ -9,13 +9,14 @@ from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from io import BytesIO
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import BinaryIO
 
 import opendal
 from anyio import CancelScope, to_thread
 from arcanus.materia.sqlalchemy import joinedload
 from fastapi import UploadFile
+from octomate_protocol.config import data_root
 from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
@@ -138,7 +139,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
     provider: FileProviderName = "filesystem"
     storage: opendal.AsyncOperator = field(
         default_factory=lambda: opendal.AsyncOperator(
-            "fs", root=str(Path(".octomate/files").absolute())
+            "fs", root=str((data_root() / "files").absolute())
         )
     )
     attachments: AttachmentConfig = field(default_factory=AttachmentConfig)

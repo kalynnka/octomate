@@ -1,19 +1,75 @@
 """Start the app-owned service and return its session over Electron's private pipe."""
 
 import json
+import secrets
 import socket
 import sys
 from email.utils import parsedate_to_datetime
 from http.cookies import SimpleCookie
+from importlib.resources import files
+from pathlib import Path
 
 import uvicorn
+import yaml
+from alembic import command
+from alembic.config import Config
 from fastapi import Response
+from octomate_protocol.config import config_home, data_root
+from sqlalchemy.engine import make_url
 from starlette.datastructures import URL
 
 from octomate import Octomate
 from octomate.auth import session_cookies
+from octomate.config.database import database_settings
 from octomate.managers.auth import AuthManager
 from octomate.server import Server
+
+
+def prepare_installation(static_dir: Path) -> None:
+    """Initialize only a fresh, app-managed deployment."""
+    root = data_root()
+    home = config_home()
+    database = root / "octomate.db"
+    dotenv = root / ".env"
+    if home != root / "config" or home.exists() or database.exists() or dotenv.exists():
+        return
+    url = make_url(database_settings.db_url)
+    if (
+        url.drivername != "sqlite+aiosqlite"
+        or url.database != str(database)
+        or url.query
+    ):
+        raise ValueError(
+            "Desktop setup requires the installation's own SQLite database"
+        )
+    if not (static_dir / "index.html").is_file():
+        raise ValueError("Build the Octomate app before starting local setup")
+
+    home.mkdir(mode=0o700)
+    (home / "auth.yaml").write_bytes(
+        Path(__file__).with_name("config").joinpath("auth.yaml").read_bytes()
+    )
+    (home / "tentacles.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "tentacles": {
+                    "trunkline": {"type": "fastapi", "agents": []},
+                    "ui": {"type": "web", "static_dir": str(static_dir)},
+                }
+            },
+            sort_keys=False,
+        )
+    )
+    dotenv.touch(mode=0o600, exist_ok=False)
+    dotenv.write_text(
+        "".join(
+            f"OCTOMATE__AUTH__{key}={secrets.token_urlsafe(32)}\n"
+            for key in ("ACCESS_TOKEN_SALT", "REFRESH_TOKEN_SALT", "API_KEY_SALT")
+        )
+    )
+    database.touch(mode=0o600, exist_ok=False)
+    ini = files("octomate").joinpath("migrations", "alembic.ini")
+    command.upgrade(Config(str(ini)), "head")
 
 
 class DesktopServer(Server):
@@ -70,10 +126,11 @@ class DesktopServer(Server):
 
 
 if __name__ == "__main__":
-    # Importing the deployment factory reads the installation's configuration.
-    from octomate.app import create_app
-
     pipe = socket.socket(fileno=3)
     pipe.set_inheritable(False)
+    prepare_installation(Path(__file__).resolve().parents[1] / "app" / "dist")
+    # Importing the factory reads the configuration created during setup.
+    from octomate.app import create_app
+
     username = sys.argv[1] if len(sys.argv) > 1 else None
     DesktopServer(create_app(), pipe, username).run()

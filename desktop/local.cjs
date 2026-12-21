@@ -1,16 +1,29 @@
 const { spawn } = require('node:child_process')
-const { join } = require('node:path')
+const { closeSync, mkdirSync, openSync } = require('node:fs')
+const { homedir } = require('node:os')
+const { isAbsolute, join } = require('node:path')
 const { json } = require('node:stream/consumers')
 const { app, session } = require('electron')
 
 async function launchLocal(username) {
+  const root = process.env.OCTOMATE_DATA_ROOT ?? join(homedir(), '.octomate')
+  if (!isAbsolute(root)) throw new Error('OCTOMATE_DATA_ROOT must be an absolute path')
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  mkdirSync(join(root, 'logs'), { recursive: true, mode: 0o700 })
+  const log = openSync(join(root, 'logs', 'server.log'), 'a', 0o600)
   const python = join(__dirname, '..', '.venv', 'bin', 'python')
   const args = [join(__dirname, 'host.py')]
   if (username) args.push(username)
-  const child = spawn(python, args, {
-    env: { ...process.env, OCTOMATE_HOME: process.env.OCTOMATE_HOME ?? join(__dirname, 'config') },
-    stdio: ['ignore', 'inherit', 'inherit', 'pipe'],
-  })
+  let child
+  try {
+    child = spawn(python, args, {
+      cwd: root,
+      env: { ...process.env, OCTOMATE_DATA_ROOT: root },
+      stdio: ['ignore', log, log, 'pipe'],
+    })
+  } finally {
+    closeSync(log)
+  }
   app.once('will-quit', () => child.kill())
   child.once('error', error => child.stdio[3].destroy(error))
   const { url, cookies } = await json(child.stdio[3])

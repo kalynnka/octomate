@@ -311,12 +311,13 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         """Every agent's models, with only the configured entry agent's default."""
         routes: list[AgentModelConfig] = []
         agents = self.octomate.agents
-        for agent_id in self.agent_ids:
+        agent_ids = self.agent_ids
+        for agent_id in agent_ids:
             agent = agents.get(agent_id)
             if agent is None or not agent.models:
                 continue
             default_model: str | None = None
-            if agent_id == self.config.agents[0]:
+            if agent_id == agent_ids[0]:
                 default_model = agent.resolve_model()
                 routes.append(AgentModelConfig(agent=agent_id, model=default_model))
             for model in agent.models:
@@ -450,6 +451,8 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         )
 
     async def handle_directive(self, directive: FastapiDirective) -> None:
+        if not self.agent_ids:
+            raise ValueError("Configure an agent before sending a message")
         event = await self.chromo.sip(directive)
         if event is None:
             raise ValueError("directive carried no text, reviews or attachments")
