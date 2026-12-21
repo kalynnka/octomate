@@ -39,14 +39,14 @@ from octomate.schemas.conversation import ChannelAddress, Conversation, Conversa
 from octomate.schemas.messages import ModelResponse as StoredModelResponse
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import TextSegment
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.base import InklingOutput
-from octomate.tentacles.inkling.build import build_inkling
-from octomate.tentacles.inkling.capabilities.compaction import (
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.base import InklingOutput
+from tentacles.inkling.build import build_inkling
+from tentacles.inkling.capabilities.compaction import (
     CompactOnRequest,
     SummarizingCompaction,
 )
-from octomate.tentacles.inkling.react import (
+from tentacles.inkling.react import (
     ReactDeps,
     ReactState,
     StartTurn,

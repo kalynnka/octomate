@@ -29,8 +29,8 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
-from octomate.tentacles.codex.ink import CodexInk
 from octomate.types.json import JsonObject
+from tentacles.codex.ink import CodexInk
 from tests.integration.native_sandbox.conftest import sandbox_tree as sandbox_tree
 from tests.integration.native_sandbox.matrix import (
     SERVER_CANARY,

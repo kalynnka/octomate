@@ -50,8 +50,8 @@ from octomate.mcp.server import (
     octomate_mcp,
 )
 from octomate.schemas.conversation import ChannelAddress
-from octomate.tentacles.slack import SlackTentacle
-from octomate.tentacles.slack.ink import SlackInk
+from tentacles.slack import SlackTentacle
+from tentacles.slack.ink import SlackInk
 from tests.channels.slack.fakes import FakeSlackInk, compose_slack_feelers
 from tests.channels.slack.test_oauth import slack_transport
 from tests.support.channels import FakeChannelTentacle

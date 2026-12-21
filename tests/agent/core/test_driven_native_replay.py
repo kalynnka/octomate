@@ -37,14 +37,14 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.schemas.thread import Kick, MessageBinding, ThreadKey, ThreadMessage
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.claude.hooks import ClaudeHookInput
-from octomate.tentacles.claude.ingest import ClaudeHookIngest
-from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer
-from octomate.tentacles.codex.hooks import CodexHookInput
-from octomate.tentacles.codex.ingest import CodexHookIngest
-from octomate.tentacles.codex.tailer import CodexTranscriptTailer
-from octomate.tentacles.deepseek.tailer import DeepseekEventTailer
-from octomate.tentacles.deepseek.wire import HistoryEntry
+from tentacles.claude.hooks import ClaudeHookInput
+from tentacles.claude.ingest import ClaudeHookIngest
+from tentacles.claude.tailer import ClaudeTranscriptTailer
+from tentacles.codex.hooks import CodexHookInput
+from tentacles.codex.ingest import CodexHookIngest
+from tentacles.codex.tailer import CodexTranscriptTailer
+from tentacles.deepseek.tailer import DeepseekEventTailer
+from tentacles.deepseek.wire import HistoryEntry
 from tests.agent.claude import test_stream as claude
 from tests.agent.claude.test_tailer import (
     assistant_record,

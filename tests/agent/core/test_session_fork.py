@@ -16,7 +16,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.agent import AgentInk
-from octomate.tentacles.inkling import InklingTentacle
+from tentacles.inkling import InklingTentacle
 from tests.support.managers import a_project, a_registry
 from tests.support.users import a_user
 

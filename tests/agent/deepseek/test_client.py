@@ -18,13 +18,13 @@ from octomate_protocol.deepseek import (
 )
 from pydantic import HttpUrl, SecretStr
 
-from octomate.tentacles.deepseek.client import DeepseekApiClient
-from octomate.tentacles.deepseek.wire import (
+from octomate.types.json import JsonObject
+from tentacles.deepseek.client import DeepseekApiClient
+from tentacles.deepseek.wire import (
     MuxFrame,
     RemoteNotification,
     SessionAssistantFrame,
 )
-from octomate.types.json import JsonObject
 
 BASE_URL = "http://127.0.0.1:3080/"
 
@@ -135,7 +135,7 @@ async def test_cookie_exchange_authenticates_http_and_websocket_requests() -> No
         await client.authenticate(SecretStr("launch-token"))
         assert await client.answering()
         with patch(
-            "octomate.tentacles.deepseek.client.connect", new_callable=AsyncMock
+            "tentacles.deepseek.client.connect", new_callable=AsyncMock
         ) as connect:
             connect.return_value.recv.return_value = '{"type":"item","streamId":"$events","value":{"type":"ready","clientId":"test-client"}}'
             await client.open_mux()
@@ -198,7 +198,7 @@ async def test_readiness_still_requires_authentication() -> None:
 async def test_unavailable_readiness_probe_warns_and_allows_connection(
     status: int, caplog: pytest.LogCaptureFixture
 ) -> None:
-    caplog.set_level(logging.WARNING, logger="octomate.tentacles.deepseek.client")
+    caplog.set_level(logging.WARNING, logger="tentacles.deepseek.client")
     response = {
         "type": "server-response",
         "rpcId": "probe",

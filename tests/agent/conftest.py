@@ -10,7 +10,7 @@ from openai_codex.generated.v2_all import ConfigReadResponse, ModelListResponse
 from openai_codex.models import Notification
 
 from octomate.nerve import Impulse, Nerve
-from octomate.tentacles.codex import pool as codex_pool
+from tentacles.codex import pool as codex_pool
 
 
 @pytest.fixture(autouse=True)

@@ -20,7 +20,7 @@ from octomate import Octomate
 from octomate.config import OctomateConfig, SlackChannelConfig
 from octomate.schemas.artifacts import ArtifactOverview
 from octomate.schemas.conversation import ChannelAddress
-from octomate.tentacles.slack import SlackTentacle
+from tentacles.slack import SlackTentacle
 from tests.support.channels import drive
 from tests.support.deferred import CardUpdateScenario, replay_card_updates
 from tests.support.scenarios import (

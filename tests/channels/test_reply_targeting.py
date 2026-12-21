@@ -29,9 +29,9 @@ from octomate.tentacles.feelers.output import (
     DefaultSegmentsFeeler,
     split_reply,
 )
-from octomate.tentacles.lark.chromo import LarkChromo
-from octomate.tentacles.napcat.chromo import NapcatChromo
-from octomate.tentacles.slack.chromo import SlackChromo
+from tentacles.lark.chromo import LarkChromo
+from tentacles.napcat.chromo import NapcatChromo
+from tentacles.slack.chromo import SlackChromo
 from tests.support.channels import FakeChannelTentacle, FakeChromo, RecordingInk
 from tests.support.managers import FakeThreadManager, a_workspace_manager
 from tests.support.mcp import core_tool_server

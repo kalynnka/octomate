@@ -23,10 +23,10 @@ from pydantic_ai.messages import (
 )
 
 from octomate.events import StreamEvents
-from octomate.tentacles.deepseek.adapter import DeepseekRunAccumulator
-from octomate.tentacles.deepseek.wire import SessionEventFrame
 from octomate.tentacles.feelers.output import render_stream_event_delta
 from octomate.types.json import JsonObject, JsonValue
+from tentacles.deepseek.adapter import DeepseekRunAccumulator
+from tentacles.deepseek.wire import SessionEventFrame
 
 
 def frame(

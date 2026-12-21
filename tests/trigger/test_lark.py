@@ -19,7 +19,7 @@ from octomate import Octomate
 from octomate.config import LarkChannelConfig, OctomateConfig
 from octomate.schemas.artifacts import ArtifactOverview
 from octomate.schemas.conversation import ChannelAddress
-from octomate.tentacles.lark import LarkTentacle
+from tentacles.lark import LarkTentacle
 from tests.support.channels import drive
 from tests.support.deferred import CardUpdateScenario, replay_card_updates
 from tests.support.scenarios import (

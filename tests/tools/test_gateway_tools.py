@@ -52,8 +52,8 @@ from octomate.schemas.triage import (
 )
 from octomate.schemas.user import UserProfile
 from octomate.signals import NativeGatewaySignal, Signal
-from octomate.tentacles.claude.mcp import sdk_tool
 from octomate.tentacles.trunkline import TrunklineTentacle
+from tentacles.claude.mcp import sdk_tool
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle, RecordingSignals
 from tests.support.managers import (

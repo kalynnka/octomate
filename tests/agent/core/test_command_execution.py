@@ -40,10 +40,10 @@ from octomate.schemas.user import User, UserProfile
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.signals import CommandSignal
 from octomate.tentacles.channel import ChannelOutput
-from octomate.tentacles.codex.catalog import APP_COMMANDS
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.permissions import PermissionMode
+from tentacles.codex.catalog import APP_COMMANDS
 from tests.agent.core.test_command_manager import DiscoveringAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import RecordingSuspender, a_project, a_registry

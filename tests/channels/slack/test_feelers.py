@@ -21,14 +21,15 @@ from octomate.schemas.deferred import (
     QuestionRequest,
 )
 from octomate.signals import DeferredActionBatchResponse, Signal
-from octomate.tentacles.slack.base import SlackTentacle
-from octomate.tentacles.slack.feelers.actions import SlackBlockAction
-from octomate.tentacles.slack.feelers.approvals import (
+from octomate.types.json import JsonObject
+from tentacles.slack.base import SlackTentacle
+from tentacles.slack.feelers.actions import SlackBlockAction
+from tentacles.slack.feelers.approvals import (
     SlackApprovalActionsAdapter,
     SlackApprovalFeeler,
     approval_blocks,
 )
-from octomate.tentacles.slack.feelers.questions import (
+from tentacles.slack.feelers.questions import (
     SlackAskQuestionFeeler,
     SlackQuestionActionsAdapter,
     ask_question_blocks,
@@ -37,8 +38,8 @@ from octomate.tentacles.slack.feelers.questions import (
     question_choice_block_id,
     submitted_blocks,
 )
-from octomate.tentacles.slack.ink import SlackInk
-from octomate.tentacles.slack.schema import (
+from tentacles.slack.ink import SlackInk
+from tentacles.slack.schema import (
     SlackActionMessage,
     SlackApprovalActionBody,
     SlackApprovalActionValue,
@@ -47,7 +48,6 @@ from octomate.tentacles.slack.schema import (
     SlackQuestionBlockAction,
     SlackQuestionState,
 )
-from octomate.types.json import JsonObject
 from tests.channels.slack.fakes import FakeSlackBlocksInk
 from tests.support.channels import CallbackActions, RecordingSignals
 

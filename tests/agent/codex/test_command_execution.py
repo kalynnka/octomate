@@ -67,15 +67,15 @@ from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
 from octomate.schemas.user import UserProfile
 from octomate.signals import CommandSignal
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.codex import ink as codex_ink
-from octomate.tentacles.codex import pool as codex_pool
-from octomate.tentacles.codex.schemas import (
+from octomate.types.json import JsonObject
+from tentacles.codex import CodexTentacle
+from tentacles.codex import ink as codex_ink
+from tentacles.codex import pool as codex_pool
+from tentacles.codex.schemas import (
     ThreadSettingsUpdateResponse,
     ThreadStartParams,
     TurnStartParams,
 )
-from octomate.types.json import JsonObject
 from tests.agent.codex.test_adapter import token_breakdown
 from tests.agent.codex.test_tentacle import (
     KEY,

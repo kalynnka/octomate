@@ -12,7 +12,7 @@ from websockets.frames import Close
 
 from octomate import Octomate
 from octomate.config import LarkChannelConfig
-from octomate.tentacles.lark import LarkTentacle
+from tentacles.lark import LarkTentacle
 
 
 @pytest.fixture

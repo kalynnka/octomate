@@ -40,12 +40,12 @@ from octomate.schemas.compactions import Compaction
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.deepseek.base import DeepseekBridgeContext
-from octomate.tentacles.deepseek.client import DeepseekApiClient
-from octomate.tentacles.deepseek.process import DeepseekProcess
-from octomate.tentacles.deepseek.tailer import DeepseekEventTailer
-from octomate.tentacles.deepseek.wire import (
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.deepseek.base import DeepseekBridgeContext
+from tentacles.deepseek.client import DeepseekApiClient
+from tentacles.deepseek.process import DeepseekProcess
+from tentacles.deepseek.tailer import DeepseekEventTailer
+from tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
     HistoryEntry,
     QuestionRequestedFrame,
@@ -389,7 +389,7 @@ async def test_real_harness_browser_login_through_a_trusted_proxy(
         ready_timeout=60,
         browser_url=HttpUrl(origin),
     )
-    caplog.set_level(logging.INFO, logger="octomate.tentacles.deepseek.process")
+    caplog.set_level(logging.INFO, logger="tentacles.deepseek.process")
     try:
         base_url = await dsh.start()
         banners = [

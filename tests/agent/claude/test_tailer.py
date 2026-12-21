@@ -47,13 +47,13 @@ from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import StoredFileData, TextSegment
 from octomate.schemas.thread import MessageBinding, ThreadKey
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.claude import tailer as tailer_mod
-from octomate.tentacles.claude.hooks import ClaudeHookInput
-from octomate.tentacles.claude.ingest import ClaudeHookIngest
-from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer, TailState
-from octomate.tentacles.claude.todos import ClaudeChecklist
 from octomate.tentacles.locks import SessionLocks
 from octomate.types.json import JsonObject
+from tentacles.claude import tailer as tailer_mod
+from tentacles.claude.hooks import ClaudeHookInput
+from tentacles.claude.ingest import ClaudeHookIngest
+from tentacles.claude.tailer import ClaudeTranscriptTailer, TailState
+from tentacles.claude.todos import ClaudeChecklist
 from tests.support.managers import a_loaded_thread
 from tests.support.nerve import held, publish_transcript
 from tests.support.users import a_user, an_owned_profile

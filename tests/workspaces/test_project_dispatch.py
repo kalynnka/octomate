@@ -17,10 +17,10 @@ from octomate.database import async_session
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude import ink as claude_ink
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.codex import pool as codex_pool
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude import ink as claude_ink
+from tentacles.codex import CodexTentacle
+from tentacles.codex import pool as codex_pool
 from tests.agent.codex.test_tentacle import (
     FakeCodex,
     reset_fake_codex,

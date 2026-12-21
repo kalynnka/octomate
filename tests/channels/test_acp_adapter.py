@@ -54,7 +54,7 @@ from octomate.schemas.segments import (
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.acp.adapter import AcpTranslator
-from octomate.tentacles.inkling.agent import Agent
+from tentacles.inkling.agent import Agent
 
 
 def test_history_replays_native_tools_and_omits_internal_prompts() -> None:

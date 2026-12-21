@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate import Octomate
 from octomate.habitat.srt import SrtHabitat
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.deepseek.process import DeepseekProcess
+from tentacles.deepseek.process import DeepseekProcess
 from tests.integration.native_sandbox.conftest import sandbox_tree as sandbox_tree
 from tests.integration.native_sandbox.matrix import (
     SERVER_CANARY,

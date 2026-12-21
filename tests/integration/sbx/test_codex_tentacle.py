@@ -35,8 +35,8 @@ from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.codex import CodexTentacle
 from octomate.types.json import JsonObject
+from tentacles.codex import CodexTentacle
 from tests.integration.native_sandbox.matrix import ToolOutcome
 from tests.integration.native_sandbox.provider import (
     ProviderRequest,

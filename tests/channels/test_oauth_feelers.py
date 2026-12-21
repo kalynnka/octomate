@@ -27,22 +27,22 @@ from octomate.schemas.user import UserProfile
 from octomate.tentacles.channel import ChannelInk
 from octomate.tentacles.feelers.oauth import AuthorizationEvent, PlainTextOAuthFeeler
 from octomate.tentacles.feelers.output import DefaultTimelineFeeler
-from octomate.tentacles.lark.feelers.oauth import (
+from octomate.types.json import JsonObject
+from tentacles.lark.feelers.oauth import (
     LarkOAuthFeeler,
     authorization_card_data,
 )
-from octomate.tentacles.lark.ink import LarkInk
-from octomate.tentacles.napcat.base import NapcatTentacle
-from octomate.tentacles.napcat.feelers import NapcatOAuthFeeler
-from octomate.tentacles.napcat.ink import NapcatInk
-from octomate.tentacles.slack.feelers.actions import SlackBlockAction
-from octomate.tentacles.slack.feelers.oauth import (
+from tentacles.lark.ink import LarkInk
+from tentacles.napcat.base import NapcatTentacle
+from tentacles.napcat.feelers import NapcatOAuthFeeler
+from tentacles.napcat.ink import NapcatInk
+from tentacles.slack.feelers.actions import SlackBlockAction
+from tentacles.slack.feelers.oauth import (
     SlackOAuthFeeler,
     authorization_blocks,
 )
-from octomate.tentacles.slack.ink import SlackInk
-from octomate.tentacles.slack.schema import SlackOutboundMessage
-from octomate.types.json import JsonObject
+from tentacles.slack.ink import SlackInk
+from tentacles.slack.schema import SlackOutboundMessage
 from tests.channels.lark.fakes import FakeLarkCardsInk
 from tests.support.channels import FakeOAuthInk, RecordingInk, RecordingMarkdownFeeler
 

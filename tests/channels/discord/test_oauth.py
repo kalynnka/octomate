@@ -17,9 +17,9 @@ from octomate.oauth.flows import AuthorizationCodeFlow
 from octomate.schemas.mcp import Mcp
 from octomate.schemas.oauth import OAuthGrant
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.discord import DiscordTentacle
-from octomate.tentacles.discord.oauth import DiscordOAuthConnector, DiscordTokenExchange
 from octomate.types.json import JsonObject
+from tentacles.discord import DiscordTentacle
+from tentacles.discord.oauth import DiscordOAuthConnector, DiscordTokenExchange
 from tests.support.users import a_user, auth_config
 
 CALLBACK_ORIGIN = AnyHttpUrl("http://127.0.0.1:5173")

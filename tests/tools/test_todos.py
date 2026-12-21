@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate.events import TodoSnapshotEvent
 from octomate.managers.conversation import ConversationManager
 from octomate.schemas.todos import TodoItem
-from octomate.tentacles.inkling.capabilities.todos import TodoCapability
+from tentacles.inkling.capabilities.todos import TodoCapability
 from tests.support.managers import a_thread
 
 

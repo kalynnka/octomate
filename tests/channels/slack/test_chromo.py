@@ -6,9 +6,9 @@ import pytest
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import AtSegment, FileSegment, TextSegment
-from octomate.tentacles.slack import SlackChromo
-from octomate.tentacles.slack.schema import SlackFileResource, SlackMessageEvent
 from octomate.types.conversations import ChatType
+from tentacles.slack import SlackChromo
+from tentacles.slack.schema import SlackFileResource, SlackMessageEvent
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel
 
 

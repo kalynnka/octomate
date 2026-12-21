@@ -139,6 +139,7 @@ shows.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `ClaudePermissionMode` | — | `Literal['default', 'acceptEdits', 'plan', 'bypassPermissions', 'dontAsk', 'auto']` | — |
 | `InklingPermissionMode` | — | `Literal['default', 'dontAsk', 'bypassPermissions']` | — |
 | `CodexPermissionMode` | — | `Literal['user_review', 'auto_review', 'full_access']` | — |
 | `DeepseekPermissionMode` | — | `str` | — |

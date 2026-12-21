@@ -29,8 +29,8 @@ from octomate.config.channels import LarkOAuthClientConfig
 from octomate.database import async_session
 from octomate.schemas.mcp import McpInstallRequest
 from octomate.schemas.oauth import OAuthConnection
-from octomate.tentacles.lark import LarkTentacle
 from octomate.types.permissions import ClaudePermissionMode
+from tentacles.lark import LarkTentacle
 from tests.support.users import a_user
 
 probe_result_adapter: TypeAdapter[dict[str, list[str]]] = TypeAdapter(
@@ -38,19 +38,19 @@ probe_result_adapter: TypeAdapter[dict[str, list[str]]] = TypeAdapter(
 )
 
 LAZY_TENTACLES = (
-    "acp.base",
-    "acp.broker",
-    "acp.routes",
-    "claude",
-    "codex",
-    "deepseek",
-    "discord",
-    "github",
-    "inkling",
-    "lark",
-    "napcat",
-    "slack",
-    "trunkline",
+    "octomate.tentacles.acp.base",
+    "octomate.tentacles.acp.broker",
+    "octomate.tentacles.acp.routes",
+    "octomate.tentacles.github",
+    "octomate.tentacles.trunkline",
+    "tentacles.claude",
+    "tentacles.codex",
+    "tentacles.deepseek",
+    "tentacles.discord",
+    "tentacles.inkling",
+    "tentacles.lark",
+    "tentacles.napcat",
+    "tentacles.slack",
 )
 
 TENTACLE_SDKS = (
@@ -86,11 +86,7 @@ sdks = {TENTACLE_SDKS!r}
 result = {{
     "tentacles": [
         name for name in concrete
-        if any(
-            m == f"octomate.tentacles.{{name}}"
-            or m.startswith(f"octomate.tentacles.{{name}}.")
-            for m in sys.modules
-        )
+        if any(m == name or m.startswith(name + ".") for m in sys.modules)
     ],
     "sdks": [
         sdk for sdk in sdks
@@ -127,11 +123,7 @@ sdks = {TENTACLE_SDKS!r}
 result = {{
     "tentacles": [
         name for name in concrete
-        if any(
-            m == f"octomate.tentacles.{{name}}"
-            or m.startswith(f"octomate.tentacles.{{name}}.")
-            for m in sys.modules
-        )
+        if any(m == name or m.startswith(name + ".") for m in sys.modules)
     ],
     "sdks": [
         sdk for sdk in sdks
@@ -141,7 +133,7 @@ result = {{
 print(json.dumps(result))
 """
     )
-    assert loaded["tentacles"] == ["codex", "trunkline"]
+    assert loaded["tentacles"] == ["octomate.tentacles.trunkline", "tentacles.codex"]
     assert loaded["sdks"] == ["openai_codex"]
 
 

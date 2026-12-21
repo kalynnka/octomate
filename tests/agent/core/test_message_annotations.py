@@ -25,12 +25,12 @@ from octomate.nerve import Impulse
 from octomate.schemas.annotations import MessageAgent, MessageAnnotations
 from octomate.schemas.segments import MarkdownSegment, TextSegment
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.claude.content import prompt_content as claude_prompt
-from octomate.tentacles.claude.transcript import TranscriptOrigin
-from octomate.tentacles.codex.adapter import CodexRunAccumulator
-from octomate.tentacles.codex.content import answer_part
-from octomate.tentacles.codex.content import prompt_content as codex_prompt
 from octomate.tentacles.feelers.output import render_stream_event_delta
+from tentacles.claude.content import prompt_content as claude_prompt
+from tentacles.claude.transcript import TranscriptOrigin
+from tentacles.codex.adapter import CodexRunAccumulator
+from tentacles.codex.content import answer_part
+from tentacles.codex.content import prompt_content as codex_prompt
 from tests.agent.claude import test_tailer as claude
 from tests.agent.codex import test_native_ingest as codex
 from tests.agent.codex.test_user_prompts import user_item

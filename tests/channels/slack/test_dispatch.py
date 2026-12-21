@@ -21,8 +21,8 @@ from slack_sdk.web.async_slack_response import AsyncSlackResponse
 from octomate.config import SlackChannelConfig
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.slack import base as slack_base
-from octomate.tentacles.slack.schema import SlackMessageEvent
+from tentacles.slack import base as slack_base
+from tentacles.slack.schema import SlackMessageEvent
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel
 from tests.support.channels import FakeOctomate
 

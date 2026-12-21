@@ -20,10 +20,10 @@ from pydantic_ai_harness.step_persistence.conversations import conversation_text
 from octomate import Octomate
 from octomate.managers.conversation import ConversationManager
 from octomate.schemas.conversation import ChannelAddress, ChatType
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling import base as inkling_base
-from octomate.tentacles.inkling.capabilities.ask import AskCapability
-from octomate.tentacles.inkling.naming import SessionName
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling import base as inkling_base
+from tentacles.inkling.capabilities.ask import AskCapability
+from tentacles.inkling.naming import SessionName
 from tests.support.invocations import invocation_for
 from tests.support.users import a_user
 

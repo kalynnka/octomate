@@ -18,11 +18,11 @@ from octomate.nerve import Impulse, Nerve, ThreadTopic
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.deepseek.hooks import DeepseekHookInput
-from octomate.tentacles.deepseek.ingest import DeepseekHookIngest
-from octomate.tentacles.deepseek.tailer import DeepseekEventTailer, TailState
-from octomate.tentacles.deepseek.wire import HistoryEntry
 from octomate.types.json import JsonObject, JsonValue
+from tentacles.deepseek.hooks import DeepseekHookInput
+from tentacles.deepseek.ingest import DeepseekHookIngest
+from tentacles.deepseek.tailer import DeepseekEventTailer, TailState
+from tentacles.deepseek.wire import HistoryEntry
 from tests.support.managers import a_loaded_thread, a_thread
 from tests.support.nerve import held, publish_transcript
 

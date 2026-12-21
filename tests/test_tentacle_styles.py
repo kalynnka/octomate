@@ -11,16 +11,16 @@ from rich.style import Style
 from octomate import Octomate
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.tentacles.base import TentacleLogFormatter, TentacleLogHandler
-from octomate.tentacles.claude.base import ClaudeTentacle
-from octomate.tentacles.codex.base import CodexTentacle
-from octomate.tentacles.deepseek.base import DeepseekTentacle
-from octomate.tentacles.discord.base import DiscordTentacle
-from octomate.tentacles.inkling.base import InklingTentacle
-from octomate.tentacles.lark.base import LarkTentacle
 from octomate.tentacles.mcp import BareMcpTentacle, OAuthMcpTentacle
-from octomate.tentacles.napcat.base import NapcatTentacle
-from octomate.tentacles.slack.base import SlackTentacle
 from octomate.tentacles.trunkline.base import TrunklineTentacle
+from tentacles.claude.base import ClaudeTentacle
+from tentacles.codex.base import CodexTentacle
+from tentacles.deepseek.base import DeepseekTentacle
+from tentacles.discord.base import DiscordTentacle
+from tentacles.inkling.base import InklingTentacle
+from tentacles.lark.base import LarkTentacle
+from tentacles.napcat.base import NapcatTentacle
+from tentacles.slack.base import SlackTentacle
 
 
 def test_tentacles_have_stable_brand_styles() -> None:
@@ -83,7 +83,7 @@ async def test_mcp_logs_do_not_claim_channel_logs(
     )
     assert octomate.log_tag("octomate.tentacles.mcp") == (mcp.id, mcp.log_color)
     assert octomate.log_tag("octomate.tentacles.feelers.output")[0] == "feelers"
-    assert octomate.log_tag("octomate.tentacles.deepseek.process")[0] == "deepseek"
+    assert octomate.log_tag("tentacles.deepseek.process")[0] == "deepseek"
     colored = TentacleLogFormatter(octomate, colorize=True)
     record = logging.LogRecord(
         "octomate.tentacles.trunkline.routes", logging.INFO, "", 0, "ready", (), None
@@ -109,7 +109,7 @@ def test_rich_handler_renders_one_traceback_without_locals() -> None:
         raise RuntimeError("dsh startup failed")
     except RuntimeError:
         record = logging.LogRecord(
-            "octomate.tentacles.deepseek.process",
+            "tentacles.deepseek.process",
             logging.ERROR,
             __file__,
             1,

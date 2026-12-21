@@ -142,6 +142,51 @@ model catalog. `claude` runs as a local subprocess.
 
 Codex configuration and SDK option types.
 
+### `CodexReasoningEffort`
+
+```python
+class CodexReasoningEffort(StrEnum)
+```
+
+Reasoning effort levels accepted by Codex, including forward-compatible names.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `none` | — | `'none'` | — |
+| `minimal` | — | `'minimal'` | — |
+| `low` | — | `'low'` | — |
+| `medium` | — | `'medium'` | — |
+| `high` | — | `'high'` | — |
+| `xhigh` | — | `'xhigh'` | — |
+| `max` | — | `'max'` | — |
+| `ultra` | — | `'ultra'` | — |
+
+### `CodexRuntimeConfig`
+
+`pydantic-model`
+
+```python
+class CodexRuntimeConfig(BaseModel)
+```
+
+Launch and client-identification settings for the local Codex app-server.
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `codex_bin` | `str \| None` | `None` | Explicit path to a local Codex executable. |
+| `launch_args_override` | `tuple[str, ...] \| None` | `None` | Explicit launch arguments replacing the SDK default command. |
+| `config_overrides` | `tuple[str, ...]` | `()` | Extra Codex `-c` configuration overrides. |
+| `cwd` | `str \| None` | `None` | Working directory for the local Codex app-server. |
+| `env` | `dict[str, str] \| None` | `None` | Environment overrides passed to the local Codex app-server. |
+| `client_name` | `str` | `'codex_python_sdk'` | Client identifier sent during Codex initialization. |
+| `client_title` | `str` | `'Codex Python SDK'` | Client title sent during Codex initialization. |
+| `client_version` | `str \| None` | `None` | Client version sent during Codex initialization; defaults to the installed Codex SDK version when omitted. |
+| `experimental_api` | `bool` | `True` | Whether to advertise Codex experimental API capabilities. |
+
 ### `CodexConfig`
 
 `pydantic-model`
@@ -166,7 +211,7 @@ per-run overrides before calling the SDK.
 | `protected_paths` | `ProtectedPaths` | `('.codex/auth.json', '.codex/auth.lock')` | — |
 | `enabled` | `bool` | `True` | Whether to register the Codex tentacle when the config block exists. |
 | `instrument` | `bool` | `False` | Export native Codex OTLP spans to Octomate's Logfire project under the driving trace. |
-| `runtime` | `CodexSdkConfig` | — | Default SDK runtime config used to launch the local Codex app-server. |
+| `runtime` | `CodexRuntimeConfig` | — | Default SDK runtime config used to launch the local Codex app-server. |
 | `permission_mode` | `CodexPermissionMode` | `'user_review'` | Codex permission preset: user_review (Ask for approval), auto_review (Approve for me), or full_access (Full access). The first two restrict writes to the workspace and review network access; full_access removes the sandbox and approval prompts. |
 | `base_instructions` | `str \| None` | `None` | Default base instructions for new Codex threads. |
 | `developer_instructions` | `str \| None` | `None` | Default developer instructions for starting or resuming Codex threads. |
@@ -243,6 +288,22 @@ def browser_origin(cls, value: HttpUrl | None) -> HttpUrl | None
 ## `octomate.config.agents.inkling`
 
 Inkling configuration and tool output policies.
+
+### `TruncationStrategy`
+
+```python
+class TruncationStrategy(StrEnum)
+```
+
+Which end of an oversized tool return survives truncation.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `head` | — | `'head'` | — |
+| `tail` | — | `'tail'` | — |
+| `head_tail` | — | `'head_tail'` | — |
 
 ### `TruncateAction`
 

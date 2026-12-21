@@ -19,6 +19,7 @@ COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY cli/ cli/
 COPY protocol/ protocol/
 COPY octomate/ octomate/
+COPY tentacles/ tentacles/
 RUN uv sync --locked --no-default-groups \
     && .venv/bin/python -c 'from pathlib import Path; import claude_agent_sdk; from codex_cli_bin import bundled_codex_path; Path("/usr/local/bin/claude").symlink_to(Path(claude_agent_sdk.__file__).parent / "_bundled/claude"); Path("/usr/local/bin/codex").symlink_to(bundled_codex_path())'
 

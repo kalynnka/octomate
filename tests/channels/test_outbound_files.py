@@ -35,10 +35,10 @@ from octomate.schemas.segments import (
     MessageSegment,
     ReplySegment,
 )
-from octomate.tentacles.discord import DiscordInk
-from octomate.tentacles.lark.ink import LarkInk
-from octomate.tentacles.napcat import NapcatInk
-from octomate.tentacles.slack.ink import SlackInk
+from tentacles.discord import DiscordInk
+from tentacles.lark.ink import LarkInk
+from tentacles.napcat import NapcatInk
+from tentacles.slack.ink import SlackInk
 from tests.channels.discord.fakes import a_message, a_thread
 from tests.support.channels import FakeChannelTentacle, stored_segment
 from tests.support.managers import a_habitat_manager, a_workspace_manager

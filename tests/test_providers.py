@@ -44,7 +44,7 @@ from octomate.config import (
 from octomate.config.agents import InklingConfig
 from octomate.providers import ProviderHttpLogFilter, ProviderRegistry
 from octomate.schemas.model import ModelMeta
-from octomate.tentacles.inkling.build import build_inkling
+from tentacles.inkling.build import build_inkling
 
 
 def make_registry() -> ProviderRegistry:

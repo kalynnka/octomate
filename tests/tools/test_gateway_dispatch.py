@@ -26,8 +26,8 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.signals import DrivenAwakeSignal, SummonSignal
 from octomate.tentacles.channel import ChannelSurfaces
-from octomate.tentacles.claude.mcp import sdk_tool
 from octomate.tentacles.trunkline import TrunklineTentacle
+from tentacles.claude.mcp import sdk_tool
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import a_project, a_registry, fixed_session

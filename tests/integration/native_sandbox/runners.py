@@ -31,13 +31,13 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
 from octomate.schemas.conversation import ChannelAddress
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingOutput
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.codex import CodexTentacle
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingOutput
 from tests.integration.native_sandbox.matrix import NativeCall, ToolOutcome
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
 from tests.support.invocations import invocation_for

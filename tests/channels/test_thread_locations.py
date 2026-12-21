@@ -12,10 +12,10 @@ from octomate import Octomate
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.discord.schema import DiscordAddress
-from octomate.tentacles.lark.ink import LarkInk
-from octomate.tentacles.slack.ink import SlackInk
 from octomate.tentacles.trunkline.base import TrunklineTentacle
+from tentacles.discord.schema import DiscordAddress
+from tentacles.lark.ink import LarkInk
+from tentacles.slack.ink import SlackInk
 from tests.channels.lark.fakes import FakeLarkInk, lark_channel
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel
 from tests.support.channels import FakeChannelTentacle

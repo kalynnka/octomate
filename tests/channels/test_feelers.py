@@ -52,10 +52,10 @@ from octomate.tentacles.feelers.output import (
     render_stream_event_delta,
     should_skip_plan_tool,
 )
-from octomate.tentacles.lark import LarkTentacle
-from octomate.tentacles.napcat import NapcatTentacle
-from octomate.tentacles.slack import SlackTentacle
-from octomate.tentacles.slack.ink import SLACK_MARKDOWN_TEXT_LIMIT
+from tentacles.lark import LarkTentacle
+from tentacles.napcat import NapcatTentacle
+from tentacles.slack import SlackTentacle
+from tentacles.slack.ink import SLACK_MARKDOWN_TEXT_LIMIT
 from tests.support.channels import (
     FakeChannelTentacle,
     FakeOAuthInk,

@@ -42,6 +42,7 @@ for wheel in dist.glob("*.whl"):
             assert all(spec.operator != "==" for spec in dependency.specifier)
         if metadata["Name"] == "octomate":
             assert "octomate/app.py" in archive.namelist()
+            assert "tentacles/__init__.py" in archive.namelist()
             assert "octomate/migrations/alembic.ini" in archive.namelist()
             assert any(
                 name.startswith("octomate/migrations/versions/")

@@ -25,11 +25,11 @@ from octomate import Octomate
 from octomate.config.agents import CodexConfig
 from octomate.schemas.commands import CommandCatalog, CommandContext, CommandDescriptor
 from octomate.schemas.conversation import ChannelAddress
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.codex import pool as codex_pool
-from octomate.tentacles.codex.catalog import APP_COMMANDS
-from octomate.tentacles.codex.schemas import CodexCommandDescriptor
 from octomate.types.json import JsonObject
+from tentacles.codex import CodexTentacle
+from tentacles.codex import pool as codex_pool
+from tentacles.codex.catalog import APP_COMMANDS
+from tentacles.codex.schemas import CodexCommandDescriptor
 from tests.agent.core.test_model_discovery import codex_model
 
 

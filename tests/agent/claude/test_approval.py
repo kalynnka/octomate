@@ -45,9 +45,9 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.signals import DeferredActionBatchResponse
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude import ink as claude_ink
 from octomate.tentacles.stream import ReactStreamEvent
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude import ink as claude_ink
 from tests.support.invocations import invocation_for
 from tests.support.managers import (
     FakeConversation,

@@ -35,8 +35,8 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import CardData, CardSegment
 from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.channel import ChannelOutput
-from octomate.tentacles.lark.schema import LarkStreamCard
 from octomate.types.json import JsonObject
+from tentacles.lark.schema import LarkStreamCard
 from tests.channels.lark.fakes import FakeLarkInk, lark_channel
 from tests.support.channels import (
     RecordingDeferredActions,

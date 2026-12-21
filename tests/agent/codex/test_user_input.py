@@ -16,11 +16,11 @@ from octomate.events import ActionBatchEvent
 from octomate.reflex.suspender import ReflexSuspender
 from octomate.schemas.conversation import ChannelAddress
 from octomate.signals import DeferredActionBatchResponse
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.codex.base import CodexBridgeContext
 from octomate.tentacles.deferred import Interjections
 from octomate.tentacles.trunkline import TrunklineTentacle
 from octomate.types.json import JsonObject
+from tentacles.codex import CodexTentacle
+from tentacles.codex.base import CodexBridgeContext
 from tests.support.nerve import kick_and_wait
 
 

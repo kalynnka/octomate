@@ -48,7 +48,7 @@ Supported provider prefixes: `openai`, `openai-chat`, `deepseek`, `google`, `goo
 - **`ask_questions`:** structured batched questions surfaced as interactive cards.
 - **History & MCP Proxy:** searches cross-channel history and calls the user's authorized [MCP Proxy](/en/usage/workflows/mcp-proxy/) tools.
 - **Gateway orchestration:** includes `commission` (delegate background work to another agent and receive its report) and `whisper` (follow up with that commissioned agent) alongside `summon`, `teleport`, `scheme`, and `send`. See [Gateway](/en/usage/workflows/gateway/).
-- **Conversation todos:** linked accounts gain per-conversation todo tracking (`octomate.tentacles.inkling.capabilities.todos`).
+- **Conversation todos:** linked accounts gain per-conversation todo tracking (`tentacles.inkling.capabilities.todos`).
 - **Project workspace tools:** when bound to a [Project](/en/usage/workflows/workspaces/), Inkling receives approval-gated file, shell, and repository tools rooted in the workspace (with provider API keys stripped from shell environments). Without a project, Inkling has no filesystem access.
 - **Automatic session naming:** updates conversation and thread titles asynchronously in parallel with replies (optionally using `naming_model`).
 

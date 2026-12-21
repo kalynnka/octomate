@@ -57,6 +57,17 @@ default. A tentacle that exposes an HTTP surface (e.g. an inbound hook
 endpoint) overrides this. Mounting happens at connect time, off the tentacle's
 async lifecycle: the routes are owned by the Octomate app, not the tentacle.
 
+#### `mounts`
+
+```python
+def mounts(self) -> dict[str, ASGIApp]
+```
+
+ASGI sub-applications keyed by mount path, attached after core API
+routes when building the HTTP stack — empty by default. Used by
+tentacles that serve a catch-all static frontend without shadowing API
+endpoints.
+
 ### `TentacleLogFormatter`
 
 ```python
@@ -1185,26 +1196,6 @@ async def get_user_profile(self, user_id: str) -> UserProfile
 async def submerge(self, event: MessageEvent) -> None
 ```
 
-### `build_channel`
-
-```python
-def build_channel(
-    id: str,
-    config: ChannelConfigVariant,
-    octomate: Octomate,
-) -> SlackTentacle | LarkTentacle | DiscordTentacle | NapcatTentacle | TrunklineTentacle
-```
-
-Compose one configured channel into its tentacle.
-
-The one place a `type:` becomes a platform, mirroring `build_mcp`. The
-configured key is the tentacle id throughout, which is what lets one platform be
-mounted more than once — two Lark apps are two keys, and nothing below here
-learns that they share a class.
-
-Imported inside the function because each platform module pulls in its vendor
-SDK, and importing this package must not cost all four.
-
 ## `octomate.tentacles.mcp`
 
 Configured MCP declarations from which users create their own MCPs.
@@ -1231,6 +1222,21 @@ Connection settings and tool instructions offered for installation.
 | `log_names` | `tuple[str, ...]` | — | — |
 | `info` | `McpTentacleInfo` | — | — |
 | `serving` | `bool` | — | Whether this tentacle's tools are served at all; a channel may say no. |
+| `headers` | `McpHeaders` | — | Non-secret `(name, value)` HTTP header pairs sent to the upstream MCP server on every request. Because these headers can affect what upstream exposes, they also participate directly in catalog and discovery caching. |
+
+#### `oauth_bearer_auth`
+
+```python
+def oauth_bearer_auth(
+    self,
+    manager: OAuthManager,
+    user: User,
+    mcp_id: UUID7,
+    url: str,
+) -> McpBearerAuth
+```
+
+Bearer auth handler for upstream OAuth MCP requests.
 
 ### `OAuthMcpTentacle`
 

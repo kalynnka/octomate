@@ -13,10 +13,10 @@ from octomate.database import async_session
 from octomate.schemas.deferred import DeferredActionBatch
 from octomate.schemas.thread import Thread
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.discord.feelers.actions import DiscordComponentRouter
-from octomate.tentacles.lark.base import LarkTentacle
-from octomate.tentacles.slack.base import SlackTentacle
-from octomate.tentacles.slack.feelers.actions import SlackBlockAction
+from tentacles.discord.feelers.actions import DiscordComponentRouter
+from tentacles.lark.base import LarkTentacle
+from tentacles.slack.base import SlackTentacle
+from tentacles.slack.feelers.actions import SlackBlockAction
 from tests.channels.discord.test_feelers import create_batch
 from tests.channels.slack.test_feelers import (
     _slack_approval_body,
@@ -142,7 +142,7 @@ async def test_lark_admits_only_owner_callbacks(
         errors.append(task.exception())
         finished.set()
 
-    monkeypatch.setattr("octomate.tentacles.lark.base.log_card_action_result", finish)
+    monkeypatch.setattr("tentacles.lark.base.log_card_action_result", finish)
     value = (
         {"action": "approval_approve", "action_id": str(batch.approvals[0].id)}
         if approval

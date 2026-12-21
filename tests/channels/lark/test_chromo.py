@@ -16,8 +16,8 @@ from octomate.schemas.segments import (
     ReplySegment,
     TextSegment,
 )
-from octomate.tentacles.lark import LarkChromo
 from octomate.types.json import JsonObject
+from tentacles.lark import LarkChromo
 from tests.channels.lark.fakes import FakeLarkInk, lark_channel
 
 JsonObjectAdapter = TypeAdapter[JsonObject](JsonObject)

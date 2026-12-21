@@ -12,10 +12,10 @@ from octomate import Octomate
 from octomate.database import async_session
 from octomate.schemas.compactions import Compaction, ExternalCompaction
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.claude.adapter import ClaudeRunAccumulator
-from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer
 from octomate.types.compactions import CompactionTrigger
 from octomate.types.json import JsonObject
+from tentacles.claude.adapter import ClaudeRunAccumulator
+from tentacles.claude.tailer import ClaudeTranscriptTailer
 from tests.agent.claude.test_tailer import (
     AGENT_ID,
     SESSION_ID,

@@ -18,7 +18,7 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
-from octomate.tentacles.codex.client import SharedCodex
+from tentacles.codex.client import SharedCodex
 from tests.integration.sbx import a_home_volume, cli_pids, remove_sandbox
 from tests.support.managers import a_workspace_manager
 

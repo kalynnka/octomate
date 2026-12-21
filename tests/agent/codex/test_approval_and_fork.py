@@ -28,9 +28,9 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.codex import CodexTentacle
 from octomate.tentacles.trunkline import TrunklineTentacle
 from octomate.types.json import JsonObject
+from tentacles.codex import CodexTentacle
 from tests.agent.codex.test_command_execution import execution as execution
 from tests.agent.codex.test_command_execution import request_for
 from tests.agent.codex.test_tentacle import FakeCodex, failed_script, text_script

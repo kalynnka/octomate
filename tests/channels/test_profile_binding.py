@@ -21,8 +21,8 @@ from octomate.nerve import Nerves
 from octomate.schemas.auth import LinkProfileSession
 from octomate.schemas.segments import AtData, AtSegment, TextSegment
 from octomate.signals import DrivenAwakeSignal
-from octomate.tentacles.discord.feelers.oauth import DiscordOAuthFeeler
 from octomate.tentacles.trunkline.base import TrunklineTentacle
+from tentacles.discord.feelers.oauth import DiscordOAuthFeeler
 from tests.channels.discord.test_feelers import RecordingDiscordUIInk
 from tests.support.channels import FakeChannelTentacle, FakeOctomate
 from tests.support.managers import fixed_session

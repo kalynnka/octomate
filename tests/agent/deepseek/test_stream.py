@@ -48,8 +48,8 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.segments import StoredFileData, TextSegment
 from octomate.schemas.thread import Kick, Thread, ThreadKey
 from octomate.schemas.user import User
-from octomate.tentacles.deepseek import DeepseekTentacle
 from octomate.types.json import JsonObject
+from tentacles.deepseek import DeepseekTentacle
 from tests.agent.deepseek.test_native_ingest import (
     LOG_LABEL,
     SESSION_ADDRESS,

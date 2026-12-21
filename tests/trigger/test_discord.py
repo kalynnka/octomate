@@ -34,7 +34,7 @@ from octomate.schemas.segments import (
     FileSegment,
     MarkdownSegment,
 )
-from octomate.tentacles.discord import DiscordTentacle
+from tentacles.discord import DiscordTentacle
 from tests.support.channels import drive
 from tests.support.deferred import CardUpdateScenario, replay_card_updates
 from tests.support.scenarios import (

@@ -19,18 +19,18 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.files import OutboundAttachment
 from octomate.tentacles.feelers.base import Feelers
 from octomate.tentacles.feelers.output import DefaultSegmentsFeeler
-from octomate.tentacles.lark import LarkChromo, LarkInk, LarkTentacle
-from octomate.tentacles.lark.feelers.approvals import LarkApprovalFeeler
-from octomate.tentacles.lark.feelers.artifacts import LarkArtifactFeeler
-from octomate.tentacles.lark.feelers.oauth import LarkOAuthFeeler
-from octomate.tentacles.lark.feelers.output import (
+from octomate.tentacles.siphon import Siphon
+from tentacles.lark import LarkChromo, LarkInk, LarkTentacle
+from tentacles.lark.feelers.approvals import LarkApprovalFeeler
+from tentacles.lark.feelers.artifacts import LarkArtifactFeeler
+from tentacles.lark.feelers.oauth import LarkOAuthFeeler
+from tentacles.lark.feelers.output import (
     LarkMarkdownFeeler,
     LarkTimelineFeeler,
 )
-from octomate.tentacles.lark.feelers.questions import LarkAskQuestionFeeler
-from octomate.tentacles.lark.feelers.status import LarkStatusFeeler
-from octomate.tentacles.lark.schema import LarkOutboundMessage, LarkStreamCard
-from octomate.tentacles.siphon import Siphon
+from tentacles.lark.feelers.questions import LarkAskQuestionFeeler
+from tentacles.lark.feelers.status import LarkStatusFeeler
+from tentacles.lark.schema import LarkOutboundMessage, LarkStreamCard
 from tests.support.channels import FakeOctomate
 
 

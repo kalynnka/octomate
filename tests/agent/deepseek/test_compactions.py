@@ -18,17 +18,17 @@ from octomate.managers.conversation import ConversationManager
 from octomate.schemas.commands import CommandContext, CommandResult
 from octomate.schemas.compactions import Compaction, CompactionMembership
 from octomate.schemas.conversation import ConversationCompaction
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.deepseek.adapter import DeepseekRunAccumulator
-from octomate.tentacles.deepseek.compactions import DeepseekCompactions
-from octomate.tentacles.deepseek.ink import TurnFrame
-from octomate.tentacles.deepseek.wire import (
+from octomate.types.json import JsonObject
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.deepseek.adapter import DeepseekRunAccumulator
+from tentacles.deepseek.compactions import DeepseekCompactions
+from tentacles.deepseek.ink import TurnFrame
+from tentacles.deepseek.wire import (
     AssistantStreamChunk,
     CommandExecutionValue,
     SessionAssistantFrame,
     SessionEvent,
 )
-from octomate.types.json import JsonObject
 from tests.agent.deepseek.test_native_ingest import (
     LOG_LABEL,
     SENDER,

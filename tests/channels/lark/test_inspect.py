@@ -9,7 +9,7 @@ from lark_oapi.core.model import BaseRequest, Config, RawResponse, RequestOption
 from lark_oapi.core.token import TokenManager
 from pydantic import SecretStr, ValidationError
 
-from octomate.tentacles.lark.ink import LarkInk
+from tentacles.lark.ink import LarkInk
 
 type SDKCall = tuple[BaseRequest, RequestOption | None, int]
 

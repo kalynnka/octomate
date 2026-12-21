@@ -50,10 +50,10 @@ from octomate.schemas.user import User
 from octomate.schemas.volumes import Volume
 from octomate.signals import AsleepSignal
 from octomate.tentacles.acp.channel import AcpChannelTentacle
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude import ink as claude_ink
-from octomate.tentacles.inkling.base import InklingTentacle
-from octomate.tentacles.inkling.capabilities.ask import AskCapability
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude import ink as claude_ink
+from tentacles.inkling.base import InklingTentacle
+from tentacles.inkling.capabilities.ask import AskCapability
 from tests.agent.claude.test_tentacle import FakeClaudeClient
 from tests.support.agents import ScriptedStream, ScriptedTurn
 from tests.support.managers import a_project, a_registry

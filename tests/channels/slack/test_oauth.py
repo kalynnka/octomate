@@ -28,11 +28,11 @@ from octomate.schemas.oauth import (
     OAuthGrant,
 )
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.slack import SlackTentacle
-from octomate.tentacles.slack.ink import SlackInk
-from octomate.tentacles.slack.oauth import SlackOAuthConnector, SlackOAuthGrant
-from octomate.tentacles.slack.schema import SlackUserProfile
 from octomate.types.json import JsonObject
+from tentacles.slack import SlackTentacle
+from tentacles.slack.ink import SlackInk
+from tentacles.slack.oauth import SlackOAuthConnector, SlackOAuthGrant
+from tentacles.slack.schema import SlackUserProfile
 from tests.support.users import auth_config
 
 CALLBACK = AnyHttpUrl("http://127.0.0.1:8000/oauth/slack/callback")

@@ -21,8 +21,8 @@ from octomate.managers.habitat import HabitatManager, Invocation
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import InvocationScope
-from octomate.tentacles.codex.client import SharedCodex
-from octomate.tentacles.codex.ink import (
+from tentacles.codex.client import SharedCodex
+from tentacles.codex.ink import (
     DRIVEN_CONFIG_OVERRIDES,
     WORKSPACE_PROFILE_NAME,
 )

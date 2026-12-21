@@ -30,20 +30,20 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import DeferredActionBatch
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
-from octomate.tentacles.discord.feelers.actions import DiscordComponentRouter
-from octomate.tentacles.discord.feelers.approvals import DiscordApprovalFeeler
-from octomate.tentacles.discord.feelers.questions import DiscordAskQuestionFeeler
-from octomate.tentacles.discord.ink import DiscordInk
 from octomate.tentacles.feelers.output import DefaultTimelineFeeler
-from octomate.tentacles.lark.feelers.approvals import LarkApprovalFeeler
-from octomate.tentacles.lark.feelers.questions import LarkAskQuestionFeeler
-from octomate.tentacles.lark.ink import LarkInk
-from octomate.tentacles.slack.feelers.approvals import SlackApprovalFeeler
-from octomate.tentacles.slack.feelers.questions import SlackAskQuestionFeeler
-from octomate.tentacles.slack.ink import SlackInk
-from octomate.tentacles.slack.schema import SlackBlock
 from octomate.types.deferred import DeferredBatchStatus
 from octomate.types.json import JsonObject
+from tentacles.discord.feelers.actions import DiscordComponentRouter
+from tentacles.discord.feelers.approvals import DiscordApprovalFeeler
+from tentacles.discord.feelers.questions import DiscordAskQuestionFeeler
+from tentacles.discord.ink import DiscordInk
+from tentacles.lark.feelers.approvals import LarkApprovalFeeler
+from tentacles.lark.feelers.questions import LarkAskQuestionFeeler
+from tentacles.lark.ink import LarkInk
+from tentacles.slack.feelers.approvals import SlackApprovalFeeler
+from tentacles.slack.feelers.questions import SlackAskQuestionFeeler
+from tentacles.slack.ink import SlackInk
+from tentacles.slack.schema import SlackBlock
 from tests.support.channels import FakeChannelTentacle
 from tests.support.deferred import CardUpdateScenario, replay_card_updates
 from tests.support.managers import THREAD_OWNER_ID, a_thread

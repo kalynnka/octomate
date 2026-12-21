@@ -53,10 +53,10 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadCommand
 from octomate.schemas.user import UserProfile
 from octomate.signals import CommandSignal
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude import ink as claude_ink
-from octomate.tentacles.claude.adapter import ClaudeRunAccumulator
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude import ink as claude_ink
+from tentacles.claude.adapter import ClaudeRunAccumulator
 from tests.agent.claude.test_driven_transcript import a_driven_turn
 from tests.agent.claude.test_tailer import prompt_record
 from tests.agent.claude.test_tentacle import KEY

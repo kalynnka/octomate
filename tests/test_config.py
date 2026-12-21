@@ -41,10 +41,10 @@ from octomate.config.observability import LogfireConfig
 from octomate.schemas.model import ModelMeta
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
-from octomate.tentacles.claude.base import ClaudeTentacle
-from octomate.tentacles.codex.base import CodexTentacle
-from octomate.tentacles.deepseek.base import DeepseekTentacle
 from octomate.tentacles.github import GithubTentacle
+from tentacles.claude.base import ClaudeTentacle
+from tentacles.codex.base import CodexTentacle
+from tentacles.deepseek.base import DeepseekTentacle
 from tests.support.config import ISOLATED_HOME
 from tests.support.mcp import configured_mcp
 

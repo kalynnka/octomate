@@ -81,7 +81,7 @@ def build_tentacle(
                 config=tentacle_config,
             )
         case InklingConfig():
-            from octomate.tentacles.inkling import build_inkling
+            from tentacles.inkling import build_inkling
 
             return build_inkling(
                 id,
@@ -92,7 +92,7 @@ def build_tentacle(
                 registry=registry or ProviderRegistry(octomate.config.providers),
             )
         case ClaudeCodeConfig():
-            from octomate.tentacles.claude import ClaudeTentacle
+            from tentacles.claude import ClaudeTentacle
 
             return ClaudeTentacle(
                 octomate,
@@ -111,7 +111,7 @@ def build_tentacle(
                 mcp=octomate.mcp,
             )
         case CodexConfig():
-            from octomate.tentacles.codex import CodexTentacle
+            from tentacles.codex import CodexTentacle
 
             return CodexTentacle(
                 octomate,
@@ -130,7 +130,7 @@ def build_tentacle(
                 gateway_manager=octomate.gateway,
             )
         case DeepseekConfig():
-            from octomate.tentacles.deepseek import DeepseekTentacle
+            from tentacles.deepseek import DeepseekTentacle
 
             return DeepseekTentacle(
                 octomate,
@@ -139,19 +139,19 @@ def build_tentacle(
                 config=tentacle_config,
             )
         case SlackChannelConfig():
-            from octomate.tentacles.slack import SlackTentacle
+            from tentacles.slack import SlackTentacle
 
             return SlackTentacle(id, octomate, config=tentacle_config)
         case LarkChannelConfig():
-            from octomate.tentacles.lark import LarkTentacle
+            from tentacles.lark import LarkTentacle
 
             return LarkTentacle(id, octomate, config=tentacle_config)
         case DiscordChannelConfig():
-            from octomate.tentacles.discord import DiscordTentacle
+            from tentacles.discord import DiscordTentacle
 
             return DiscordTentacle(id, octomate, config=tentacle_config)
         case NapcatChannelConfig():
-            from octomate.tentacles.napcat import NapcatTentacle
+            from tentacles.napcat import NapcatTentacle
 
             return NapcatTentacle(id, octomate, config=tentacle_config)
         case TrunklineChannelConfig():

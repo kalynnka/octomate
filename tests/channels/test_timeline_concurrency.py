@@ -29,7 +29,7 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.tentacles.channel import ChannelOutput
-from octomate.tentacles.slack.feelers.output import (
+from tentacles.slack.feelers.output import (
     TEXT_STREAM_ROTATE_AFTER,
     SlackTimelineState,
 )

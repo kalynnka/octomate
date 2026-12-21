@@ -364,6 +364,7 @@ class DiscoveryKey
 | `mode` | `Literal['auto', 'legacy']` | — | — |
 | `supports_mcp_apps` | `bool` | — | — |
 | `proxy` | `bool` | — | — |
+| `headers` | `McpHeaders` | `()` | — |
 
 ### `DiscoveryProfile`
 

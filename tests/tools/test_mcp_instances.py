@@ -22,8 +22,8 @@ from octomate.mcp.server import (
 )
 from octomate.schemas.mcp import McpServerSummary
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.claude.mcp import octomate_mcp_server
 from octomate.tentacles.mcp import BareMcpTentacle
+from tentacles.claude.mcp import octomate_mcp_server
 from tests.channels.slack.test_mcp import into
 from tests.support.agents import FakeAgent
 from tests.support.managers import fixed_session

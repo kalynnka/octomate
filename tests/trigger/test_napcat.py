@@ -34,14 +34,14 @@ from octomate.schemas.segments import (
     ReplySegment,
     TextSegment,
 )
-from octomate.tentacles.napcat import NapcatTentacle
-from octomate.tentacles.napcat.ink import NapcatInk
-from octomate.tentacles.napcat.schema import (
+from octomate.types.json import JsonObject
+from tentacles.napcat import NapcatTentacle
+from tentacles.napcat.ink import NapcatInk
+from tentacles.napcat.schema import (
     ActionResponse,
     NapcatAtSegment,
     NapcatMessageSegment,
 )
-from octomate.types.json import JsonObject
 from tests.support.channels import drive
 from tests.support.scenarios import (
     action_batch,

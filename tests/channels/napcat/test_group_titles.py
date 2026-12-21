@@ -5,8 +5,8 @@ import pytest
 
 from octomate.config import NapcatChannelConfig
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.napcat import NapcatTentacle
-from octomate.tentacles.napcat.ink import NapcatInk
+from tentacles.napcat import NapcatTentacle
+from tentacles.napcat.ink import NapcatInk
 from tests.support.channels import FakeOctomate
 from tests.support.users import a_user
 

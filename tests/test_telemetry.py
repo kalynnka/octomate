@@ -21,10 +21,10 @@ from octomate.telemetry import (
     octomate_logfire,
     octomate_trace_environment,
 )
-from octomate.tentacles.codex.telemetry import TracedCodexClient
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
 from octomate.types.json import JsonObject
+from tentacles.codex.telemetry import TracedCodexClient
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
 from tests.support.invocations import invocation_for
 from tests.support.managers import FakeConversationManager
 

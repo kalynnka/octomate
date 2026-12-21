@@ -25,20 +25,20 @@ from octomate.tentacles.feelers.output import (
     DefaultSegmentsFeeler,
 )
 from octomate.tentacles.siphon import Siphon
-from octomate.tentacles.slack import SlackChromo, SlackTentacle
-from octomate.tentacles.slack.feelers.approvals import SlackApprovalFeeler
-from octomate.tentacles.slack.feelers.artifacts import SlackArtifactFeeler
-from octomate.tentacles.slack.feelers.oauth import SlackOAuthFeeler
-from octomate.tentacles.slack.feelers.output import SlackTimelineFeeler
-from octomate.tentacles.slack.feelers.questions import SlackAskQuestionFeeler
-from octomate.tentacles.slack.feelers.status import SlackStatusFeeler
-from octomate.tentacles.slack.ink import SlackInk as SlackInkType
-from octomate.tentacles.slack.schema import (
+from octomate.types.json import JsonObject
+from tentacles.slack import SlackChromo, SlackTentacle
+from tentacles.slack.feelers.approvals import SlackApprovalFeeler
+from tentacles.slack.feelers.artifacts import SlackArtifactFeeler
+from tentacles.slack.feelers.oauth import SlackOAuthFeeler
+from tentacles.slack.feelers.output import SlackTimelineFeeler
+from tentacles.slack.feelers.questions import SlackAskQuestionFeeler
+from tentacles.slack.feelers.status import SlackStatusFeeler
+from tentacles.slack.ink import SlackInk as SlackInkType
+from tentacles.slack.schema import (
     SlackBlock,
     SlackOutboundMessage,
     SlackPostMessageKwargs,
 )
-from octomate.types.json import JsonObject
 from tests.support.channels import FakeOctomate
 
 

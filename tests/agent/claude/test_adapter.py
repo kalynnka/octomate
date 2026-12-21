@@ -44,13 +44,13 @@ from uuid_utils.compat import uuid7
 
 from octomate.events import RunActivityChangedEvent, TodoSnapshotEvent
 from octomate.managers.conversation import ConversationManager
-from octomate.tentacles.claude.adapter import (
+from octomate.tentacles.feelers.output import render_stream_event_delta
+from octomate.types.json import JsonObject
+from tentacles.claude.adapter import (
     ClaudeRunAccumulator,
     map_usage,
     normalize_tool_result_content,
 )
-from octomate.tentacles.feelers.output import render_stream_event_delta
-from octomate.types.json import JsonObject
 from tests.support.managers import a_thread
 
 
@@ -529,7 +529,7 @@ def test_map_usage_omits_invalid_counts_but_keeps_valid_ones(
 def test_map_usage_warns_when_a_block_carries_no_counts(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    with caplog.at_level(logging.WARNING, logger="octomate.tentacles.claude.adapter"):
+    with caplog.at_level(logging.WARNING, logger="tentacles.claude.adapter"):
         usage = map_usage({"service_tier": "standard", "server_tool_use": {}})
     assert usage.input_tokens == 0
     assert usage.details == {}

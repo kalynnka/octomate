@@ -23,8 +23,8 @@ from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.files import FileVariant, MaterializedFile
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.workspace import HabitatWorkspaceBackend
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.agent.inkling.test_project_context import Scripted
 from tests.managers.test_file_materialization import destination as destination
 from tests.managers.test_file_materialization import files as files

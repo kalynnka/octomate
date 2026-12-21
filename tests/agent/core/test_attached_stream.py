@@ -38,8 +38,8 @@ from octomate.signals import (
     NativeGatewaySignal,
     StillAwake,
 )
-from octomate.tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from octomate.tentacles.stream import ReactStreamEvent
+from tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from tests.agent.codex.test_native_ingest import (
     ROLLOUT_LABEL,
     SENDER,

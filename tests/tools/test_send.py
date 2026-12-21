@@ -44,10 +44,10 @@ from octomate.schemas.triage import DIRECT_TARGET, DirectTarget
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelSurfaces
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.slack import SlackTentacle
 from octomate.tentacles.trunkline.base import TrunklineTentacle
 from octomate.types.json import JsonObject
+from tentacles.inkling.agent import Agent
+from tentacles.slack import SlackTentacle
 from tests.managers.test_file_materialization import destination as destination
 from tests.managers.test_file_materialization import files as files
 from tests.managers.test_file_materialization import stored as stored

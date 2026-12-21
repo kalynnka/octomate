@@ -36,11 +36,11 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.acp.ink import AcpInk
-from octomate.tentacles.discord.base import DiscordTentacle
-from octomate.tentacles.discord.schema import DiscordAddress
 from octomate.tentacles.trunkline import TrunklineTentacle
 from octomate.tentacles.trunkline.base import TrunklineDirective
 from octomate.types.deferred import DeferredResponseMode
+from tentacles.discord.base import DiscordTentacle
+from tentacles.discord.schema import DiscordAddress
 from tests.channels.trunkline.test_web_app import ConsoleSocket
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle

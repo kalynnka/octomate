@@ -42,7 +42,7 @@ from octomate.events import (
     TodoSnapshotEvent,
 )
 from octomate.schemas.segments import MessageSegment
-from octomate.tentacles.inkling.agent import Agent
+from tentacles.inkling.agent import Agent
 
 
 class Row(BaseModel):

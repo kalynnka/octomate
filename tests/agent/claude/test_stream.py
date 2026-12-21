@@ -41,9 +41,9 @@ from octomate.nerve import Impulse, ThreadTopic
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer, TailState
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude.tailer import ClaudeTranscriptTailer, TailState
 from tests.agent.claude.test_tailer import (
     AGENT_ID,
     SESSION_ADDRESS,
@@ -468,7 +468,7 @@ def test_a_tail_that_attaches_after_the_session_ended_is_told_to_drain(
     """A hand-back fires the launcher mid-turn, and the tail it starts can arrive
     once the session is over. It is told to drain instead of idling out; a prompt
     reopens the session for the tail that comes with it."""
-    monkeypatch.setattr("octomate.tentacles.claude.base.LATE_TAIL_GRACE", 0)
+    monkeypatch.setattr("tentacles.claude.base.LATE_TAIL_GRACE", 0)
     client, tentacle = stream_client()
     hook: JsonObject = {"session_id": SESSION_ID, "prompt_id": "p1"}
 

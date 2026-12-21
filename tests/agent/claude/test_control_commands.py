@@ -15,9 +15,9 @@ from octomate.schemas.commands import (
     CommandResult,
 )
 from octomate.schemas.segments import TextSegment
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude.transport import HabitatTransport
 from octomate.types.json import JsonObject
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude.transport import HabitatTransport
 from tests.agent.claude.test_command_execution import (
     execution as execution,
 )

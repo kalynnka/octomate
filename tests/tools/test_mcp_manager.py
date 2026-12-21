@@ -33,8 +33,8 @@ from octomate.schemas.mcp import (
 )
 from octomate.schemas.oauth import OAuthCipher, OAuthConnection, OAuthOperation
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.claude.mcp import sdk_tool
 from octomate.types.oauth import OAuthConnectionStatus
+from tentacles.claude.mcp import sdk_tool
 from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
 from tests.support.mcp import discover, tentacles_mcp

@@ -23,8 +23,8 @@ from octomate.schemas.segments import FileData, FileSegment, StoredFileData, Tex
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.attachments import AttachmentReader
-from octomate.tentacles.discord import DiscordInk, DiscordTentacle
-from octomate.tentacles.discord.schema import DiscordOutboundMessage
+from tentacles.discord import DiscordInk, DiscordTentacle
+from tentacles.discord.schema import DiscordOutboundMessage
 from tests.channels.discord.fakes import (
     a_client_user,
     a_dm_channel,

@@ -22,9 +22,9 @@ from octomate.schemas.auth import UserInvitation, UserSession
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.trunkline import TrunklineTentacle
 from octomate.types.auth import ApiKeyScope
+from tentacles.inkling import InklingTentacle
 from tests.support.agents import build_scripted_agent
 from tests.support.mcp import served_inkling_mcp
 from tests.support.nerve import listening, settled

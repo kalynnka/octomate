@@ -4,8 +4,8 @@ import httpx2
 import pytest
 from pydantic import JsonValue, ValidationError
 
-from octomate.tentacles.napcat.ink import NapcatInk
-from octomate.tentacles.napcat.schema import NapcatOutboundMessage
+from tentacles.napcat.ink import NapcatInk
+from tentacles.napcat.schema import NapcatOutboundMessage
 
 
 @pytest.fixture

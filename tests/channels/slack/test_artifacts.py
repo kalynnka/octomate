@@ -22,10 +22,10 @@ from octomate.schemas.artifacts import ArtifactOverview, McpAppArtifact
 from octomate.schemas.segments import MarkdownSegment
 from octomate.schemas.thread import ThreadArtifact, ThreadMessage
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.slack import SlackTentacle
-from octomate.tentacles.slack.feelers.actions import SlackBlockAction
-from octomate.tentacles.slack.feelers.artifacts import SlackArtifactFeeler
-from octomate.tentacles.slack.ink import SlackInk
+from tentacles.slack import SlackTentacle
+from tentacles.slack.feelers.actions import SlackBlockAction
+from tentacles.slack.feelers.artifacts import SlackArtifactFeeler
+from tentacles.slack.ink import SlackInk
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel, slack_key
 from tests.support.channels import FakeOctomate
 from tests.support.nerve import drawing

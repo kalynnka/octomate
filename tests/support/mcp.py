@@ -27,10 +27,10 @@ from octomate.schemas.mcp import (
     McpInstallRequest,
 )
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.inkling import base as inkling_base
-from octomate.tentacles.inkling.mcp import OctomateTools
 from octomate.tentacles.mcp import McpTentacle
 from octomate.types.json import JsonObject
+from tentacles.inkling import base as inkling_base
+from tentacles.inkling.mcp import OctomateTools
 from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,

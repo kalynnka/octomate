@@ -58,25 +58,25 @@ from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import MessageSegment, Segment, TextSegment
 from octomate.schemas.triage import TELEPORT_DEFER_KIND
 from octomate.signals import DrivenAwakeSignal
-from octomate.tentacles.inkling import (
+from octomate.tentacles.stream import ReactStreamEvent
+from octomate.types.deferred import ASK_DEFERR_KIND
+from octomate.types.permissions import InklingPermissionMode
+from tentacles.inkling import (
     InklingTentacle,
 )
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingDeferrals, InklingOutput
-from octomate.tentacles.inkling.capabilities.ask import AskCapability
-from octomate.tentacles.inkling.capabilities.todos import TodoCapability
-from octomate.tentacles.inkling.deferred import DeclineResolver, PostureResolver
-from octomate.tentacles.inkling.ink import InklingInk
-from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
-from octomate.tentacles.inkling.react import (
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingDeferrals, InklingOutput
+from tentacles.inkling.capabilities.ask import AskCapability
+from tentacles.inkling.capabilities.todos import TodoCapability
+from tentacles.inkling.deferred import DeclineResolver, PostureResolver
+from tentacles.inkling.ink import InklingInk
+from tentacles.inkling.prompts import SYSTEM_PROMPT
+from tentacles.inkling.react import (
     ReactDeps,
     ReactState,
     ResolveDeferred,
     RunAgent,
 )
-from octomate.tentacles.stream import ReactStreamEvent
-from octomate.types.deferred import ASK_DEFERR_KIND
-from octomate.types.permissions import InklingPermissionMode
 from tests.support.agents import (
     ScriptedOutput,
     ScriptedTurn,

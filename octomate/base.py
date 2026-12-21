@@ -88,7 +88,7 @@ def short_log_name(name: str) -> str:
     `octomate.tentacles.feelers.output` -> `feelers`), and a library logger to
     its top-level module (`mcp.client.streamable_http` -> `mcp`; this also
     folds uvicorn's confusingly-named `uvicorn.error` into `uvicorn`)."""
-    for prefix in ("octomate.tentacles.", "octomate."):
+    for prefix in ("octomate.tentacles.", "tentacles.", "octomate."):
         if name.startswith(prefix):
             return name[len(prefix) :].split(".")[0]
     return name.split(".")[0]

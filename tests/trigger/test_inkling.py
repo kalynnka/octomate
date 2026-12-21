@@ -12,8 +12,8 @@ from octomate import Octomate
 from octomate.config import InklingConfig, OctomateConfig
 from octomate.providers import ProviderRegistry
 from octomate.schemas.segments import AtSegment, ReplySegment
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.prompts import SYSTEM_PROMPT
 
 pytestmark = pytest.mark.trigger
 

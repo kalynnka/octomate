@@ -73,11 +73,6 @@ from octomate.schemas.segments import (
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.channel import ChannelTentacle
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.inkling import InklingTentacle
-from octomate.tentacles.inkling.agent import Agent
-from octomate.tentacles.inkling.base import InklingOutput
-from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
 from octomate.tentacles.trunkline import (
     TrunklineTentacle,
     build_trunkline_router,
@@ -91,6 +86,11 @@ from octomate.tentacles.trunkline.base import (
 from octomate.types.deferred import DeferredResponseMode
 from octomate.types.json import JsonObject
 from octomate.types.permissions import InklingPermissionMode, PermissionMode
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.inkling import InklingTentacle
+from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingOutput
+from tentacles.inkling.prompts import SYSTEM_PROMPT
 from tests.agent.claude import test_stream as claude
 from tests.agent.codex import test_stream as codex
 from tests.agent.core.test_inbound_run import WaitingAgent

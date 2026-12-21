@@ -23,12 +23,12 @@ from octomate.config.agents.codex import CodexReasoningEffort
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.schemas.model import ModelMeta
 from octomate.tentacles.agent import AgentTentacle
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude import ink as claude_ink
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.deepseek import DeepseekTentacle
-from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.trunkline import TrunklineTentacle
+from tentacles.claude import ClaudeTentacle
+from tentacles.claude import ink as claude_ink
+from tentacles.codex import CodexTentacle
+from tentacles.deepseek import DeepseekTentacle
+from tentacles.inkling import InklingTentacle
 from tests.agent.deepseek.test_tentacle import (
     KEY,
     FakeDeepseekApi,
