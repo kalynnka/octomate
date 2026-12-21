@@ -25,7 +25,7 @@ from tests.agent.core.test_inbound_run import WaitingAgent
 from tests.support.agents import FakeAgent
 from tests.support.managers import a_project, a_registry
 from tests.support.nerve import listening
-from tests.support.users import a_user, an_owned_profile, auth_config
+from tests.support.users import a_user, auth_config
 
 
 @pytest.fixture
@@ -168,7 +168,7 @@ async def test_interrupt_preserves_thread_authorization_and_read_only_boundaries
         thread,
         agent_tentacle_id="second",
         segments=[TextSegment(data={"text": "Existing conversation"})],
-        sender=an_owned_profile("trunkline", str(owner.id), user=owner),
+        sender=await app.users.link_verified_profile("trunkline", str(owner.id), owner),
     )
     if reason == "other-owner":
         visitor = await a_user("visitor")
