@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
@@ -65,7 +66,7 @@ async def case(in_memory_engine: AsyncEngine, tmp_path: Path) -> Case:
     app = Octomate()
     app.volumes.host_storage.root = (tmp_path / "workspaces").resolve()
     owner = await a_user(profiles={"far": "alice"})
-    app.dependency_overrides[current_user] = lambda: owner
+    app.dependency_overrides[current_user] = partial(app.users.get, owner.id)
     agent = app.connect(FakeAgent(id="first"))
     receiver = app.connect(FakeAgent(id="second"))
     channel = app.connect(
@@ -757,6 +758,7 @@ async def test_external_thread_unknown_privacy_does_not_export_history(
     )
     path = f"/api/trunkline/threads/{thread.id}"
     options = (await client.get(f"{path}/operations")).json()
+    assert options["source"]["user_id"] == profile.channel_user_id
     assert options["source"]["shared"] is True
     assert options["teleport"]["destinations"] == []
     assert "Shared history" in options["teleport"]["reason"]
