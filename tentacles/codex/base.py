@@ -14,7 +14,7 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator, Generator, Sequence
 from contextvars import Context, copy_context
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
 from io import BytesIO
@@ -110,7 +110,6 @@ from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
-from octomate.config.channels import FastapiChannelConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
@@ -1060,13 +1059,8 @@ class CodexTentacle(AgentTentacle[str, None]):
                 )
                 if source_thread is None:
                     raise FileNotFoundError("No conversation")
-                parent = replace(context.address, channel_thread_id=None)
-                if parent.chat_type == "thread" and not isinstance(
-                    channel.config, FastapiChannelConfig
-                ):
-                    parent = replace(parent, chat_type="group")
                 destination = await channel.start_thread(
-                    parent,
+                    channel.parent_address(context.address),
                     self.threads.fork_title(conversation, source_thread) or "Fork",
                 )
                 target = await self.fork(

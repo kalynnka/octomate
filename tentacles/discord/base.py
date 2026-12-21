@@ -261,6 +261,12 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
 
         task.add_done_callback(finish)
 
+    def parent_address(self, address: ChannelAddress) -> ChannelAddress:
+        parent = replace(address, channel_thread_id=None)
+        if parent.chat_type == "thread":
+            return replace(parent, chat_type="group")
+        return parent
+
     async def start_thread(
         self,
         address: ChannelAddress,

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import suppress
+from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar, Literal, Self
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -390,6 +391,9 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
     def landing_unavailable(self) -> None:
         """Never: a landing here is a new thread of its own, under no parent."""
         return None
+
+    def parent_address(self, address: ChannelAddress) -> ChannelAddress:
+        return replace(address, chat_type="thread", channel_thread_id=None)
 
     async def start_thread(
         self,

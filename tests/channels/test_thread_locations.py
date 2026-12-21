@@ -2,17 +2,19 @@
 
 import json
 from dataclasses import asdict
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
+import discord
 import pytest
 from pydantic import SecretStr
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config.channels import FastapiChannelConfig
+from octomate.config.channels import DiscordChannelConfig, FastapiChannelConfig
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.fastapi.base import FastapiTentacle
+from tentacles.discord.base import DiscordTentacle
 from tentacles.discord.schema import DiscordAddress
 from tentacles.lark.ink import LarkInk
 from tentacles.slack.ink import SlackInk
@@ -199,3 +201,52 @@ def test_a_channel_tells_who_can_read_a_thread_from_its_address() -> None:
     # A channel with nothing to read it from takes a thread for shared.
     assert plain.is_shared(ChannelAddress("chat", "thread", "room", "alice", "t1"))
     assert not plain.is_shared(ChannelAddress("chat", "dm", "alice", "alice"))
+
+
+def test_parent_address_reflects_each_channels_container_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slack = slack_channel(FakeSlackInk())
+    lark = lark_channel(FakeLarkInk())
+    discord_channel = DiscordTentacle(
+        "discord",
+        Octomate(),
+        config=DiscordChannelConfig(bot_token=SecretStr("test"), agents=["first"]),
+    )
+    private_thread = Mock(spec=discord.Thread)
+    private_thread.type = discord.ChannelType.private_thread
+    monkeypatch.setattr(
+        discord_channel.ink.client,
+        "get_channel",
+        lambda channel_id: private_thread if channel_id == 900 else None,
+    )
+    web = FastapiTentacle(
+        "web", Octomate(), config=FastapiChannelConfig(agents=["first"])
+    )
+    plain = FakeChannelTentacle("chat")
+
+    assert slack.parent_address(
+        ChannelAddress("slack", "thread", "C1", "U1", "17.1", shared=True)
+    ) == ChannelAddress("slack", "group", "C1", "U1", shared=True)
+    assert slack.parent_address(
+        ChannelAddress("slack", "thread", "D1", "U1", "17.1")
+    ) == ChannelAddress("slack", "dm", "D1", "U1")
+    assert lark.parent_address(
+        ChannelAddress("lark", "thread", "oc_room", "ou_alice", "om_1", shared=True)
+    ) == ChannelAddress("lark", "group", "oc_room", "ou_alice", shared=True)
+    assert lark.parent_address(
+        ChannelAddress("lark", "thread", "ou_alice", "ou_alice", "om_1")
+    ) == ChannelAddress("lark", "dm", "ou_alice", "ou_alice")
+    # Discord private threads report is_shared=False but still belong to a group channel.
+    assert discord_channel.parent_address(
+        ChannelAddress("discord", "thread", "400", "100", "900")
+    ) == ChannelAddress("discord", "group", "400", "100")
+    assert web.parent_address(
+        ChannelAddress("web", "thread", "owner", "owner", "t1")
+    ) == ChannelAddress("web", "thread", "owner", "owner")
+    assert plain.parent_address(
+        ChannelAddress("chat", "thread", "room", "alice", "t1", shared=True)
+    ) == ChannelAddress("chat", "group", "room", "alice", shared=True)
+    assert plain.parent_address(
+        ChannelAddress("chat", "dm", "alice", "alice")
+    ) == ChannelAddress("chat", "dm", "alice", "alice")

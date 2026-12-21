@@ -593,6 +593,15 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
             raise ValueError("This address cannot contain a thread.")
         return prepared
 
+    def parent_address(self, address: ChannelAddress) -> ChannelAddress:
+        """The container address under which a sibling thread can be opened."""
+        parent = replace(address, channel_thread_id=None)
+        if parent.chat_type == "thread":
+            return replace(
+                parent, chat_type="group" if self.is_shared(address) else "dm"
+            )
+        return parent
+
     async def start_thread(
         self,
         address: ChannelAddress,
