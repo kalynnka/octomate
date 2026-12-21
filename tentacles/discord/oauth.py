@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import Literal
 
 import httpx2
+from mcp.shared.auth import OAuthToken
 from pydantic import BaseModel, Field
 
 from octomate.managers.oauth import OAuthConnector
-from octomate.oauth.flows import OAuthTokenExchange
+from octomate.oauth.flows import OAuthTokenExchange, TokenError
 from octomate.schemas.oauth import OAuthGrant
 from octomate.schemas.user import UserProfile
 
@@ -50,8 +51,10 @@ class DiscordTokenExchange(OAuthTokenExchange):
     """Discord's token exchange: requires an `identify` bearer token and names
     the account via `/users/@me`."""
 
-    async def grant(self, response: httpx2.Response) -> DiscordOAuthGrant:
-        grant = await super().grant(response)
+    async def grant(
+        self, response: httpx2.Response, token: OAuthToken | TokenError | None = None
+    ) -> DiscordOAuthGrant:
+        grant = await super().grant(response, token)
         if "identify" not in grant.scopes or grant.token_type.lower() != "bearer":
             raise ValueError("Discord authorization requires an identify bearer token")
         async with self.httpx_client_factory() as client:

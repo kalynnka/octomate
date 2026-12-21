@@ -30,7 +30,7 @@ description: 基于 Octomate HTTP 与 WebSocket 客户端接口构建 Web、桌�
 - `GET /api/trunkline/agents` —— 已启用的 `AgentTentacle` 列表、可用 Model、Effort 档位与 Permission Mode。
 - `GET /api/trunkline/channels` —— 已启用的 `ChannelTentacle` 及其 `Surface` 能力。
 - `GET /api/trunkline/routes` —— 可用路由组合。
-- `GET /api/trunkline/projects` —— 已注册 `Project` 及其 `Workspace` 路径。
+- `GET /api/projects` —— 已注册 `Project`（传 `?enabled=true` 过滤启用中的项目供新建会话选择器使用）。
 
 ## 3. 先建 WebSocket 订阅，再读 HTTP 账本
 

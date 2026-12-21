@@ -126,7 +126,9 @@ async def test_enter_connects_socket_mode_without_parking(
     assert channel.handler is None
 
 
-async def test_on_message_does_not_block_on_the_run() -> None:
+async def test_on_message_does_not_block_on_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     channel = slack_channel(FakeSlackInk())
     channel.self_profile = UserProfile(channel_user_id="bot")
     channel.ingest_tasks = set()
@@ -134,11 +136,11 @@ async def test_on_message_does_not_block_on_the_run() -> None:
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def slow_ingest(event: object) -> None:
+    async def slow_ingest(raw: SlackMessageEvent) -> None:
         started.set()
         await release.wait()
 
-    channel.ingest = slow_ingest  # type: ignore[method-assign]
+    monkeypatch.setattr(channel, "ingest", slow_ingest)
     event = cast(SlackMessageEvent, {"user": "U1", "text": "hi"})
 
     # If on_message awaited ingest, this would hang (release is never set yet).
@@ -155,30 +157,25 @@ async def test_on_message_does_not_block_on_the_run() -> None:
     assert channel.ingest_tasks == set()  # done-callback cleaned up the reference
 
 
-async def test_on_message_ignores_bot_and_subtype_events() -> None:
+async def test_on_message_ignores_bot_and_subtype_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     channel = slack_channel(FakeSlackInk())
     channel.self_profile = UserProfile(channel_user_id="bot")
     channel.ingest_tasks = set()
 
-    calls: list[object] = []
+    calls: list[SlackMessageEvent] = []
 
-    async def record_ingest(event: object) -> None:
-        calls.append(event)
+    async def record_ingest(raw: SlackMessageEvent) -> None:
+        calls.append(raw)
 
-    channel.ingest = record_ingest  # type: ignore[method-assign]
+    monkeypatch.setattr(channel, "ingest", record_ingest)
 
-    await channel.on_message(
-        cast(SlackMessageEvent, {"subtype": "bot_message"}), cast(AsyncSay, None)
-    )
-    await channel.on_message(
-        cast(SlackMessageEvent, {"user": "bot"}), cast(AsyncSay, None)
-    )
+    await channel.on_message({"subtype": "bot_message"}, cast(AsyncSay, None))
+    await channel.on_message({"user": "bot"}, cast(AsyncSay, None))
     # The root Slack writes for a new assistant chat: a title, not the user's words.
     await channel.on_message(
-        cast(
-            SlackMessageEvent,
-            {"subtype": "assistant_app_thread", "user": "U1", "channel_type": "im"},
-        ),
+        {"subtype": "assistant_app_thread", "user": "U1", "channel_type": "im"},
         cast(AsyncSay, None),
     )
     await asyncio.sleep(0)

@@ -534,7 +534,7 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
             (
                 "Channels",
                 "/en/api/config/channels/",
-                "Trunkline, Slack, Lark, Discord, NapCat, ACP channel, and GitHub configs",
+                "FastAPI, Trunkline static UI, Slack, Lark, Discord, NapCat, ACP channel, and GitHub configs",
             ),
             (
                 "MCP Connectors",
@@ -595,10 +595,11 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
     ApiPageSpec(
         rel_path="config/channels.md",
         title="Channels",
-        description="Configuration models for Trunkline, Slack, Lark, Discord, NapCat, ACP channels, and GitHub.",
+        description="Configuration models for FastAPI, Trunkline static UI, Slack, Lark, Discord, NapCat, ACP channels, and GitHub.",
         targets=(
             m("octomate.config.acp", "AcpChannelConfig"),
             m("octomate.config.channels"),
+            m("octomate.config.trunkline"),
             m("octomate.config.github"),
         ),
     ),

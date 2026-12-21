@@ -33,9 +33,9 @@ flowchart BT
 
 | 维度 | 当前实现 | 规划演进（*Planned*） |
 |---|---|---|
-| Core 与具体 Tentacle | 同在 `octomate/` 下（`octomate/tentacles/<vendor>/`），由构造器懒加载 | 拆分为同级 Python 包（`octomate`、`octomate_tentacles`、`octomate_app`），仍以单 Wheel 统一发布 |
-| `Octomate` 宿主类 | 在 `octomate/base.py` 中继承 `FastAPI` | 退回纯领域协调器，由 `octomate_app` 装配并挂载至 REST/WebSocket（及可选本地 RPC）传输层 |
-| `Trunkline` 后端 | 位于 `octomate/tentacles/trunkline/`（`/api/trunkline/...`） | 抽象为通用 Client API，供 `Trunkline` Web、规划中的 `Electron` 桌面端、CLI 及第三方客户端共用 |
+| Core 与具体 Tentacle | 已拆分为同级 Python 包（`octomate/` 为核心与内置 Tentacle，`tentacles/` 为外部平台/运行时实现），仍在单个 Wheel 中统一发布；`octomate/app.py` 按需懒加载，SDK 依赖声明为 `pyproject.toml` 可选 extras | 视桌面端与传输层演进按需抽离独立的装配包（`octomate_app`） |
+| `Octomate` 宿主类 | 在 `octomate/base.py` 中继承 `FastAPI` | 退回纯领域协调器，由应用装配层挂载至 REST/WebSocket（及可选本地 RPC）传输层 |
+| 客户端 API 与 `Trunkline` | 已拆分为内置 `FastapiTentacle`（`octomate/tentacles/fastapi/`，按领域分组路由，暂保留 `/api/trunkline/...` 前缀）与静态 SPA 托管 `TrunklineTentacle`（`octomate/tentacles/trunkline.py`） | 抽象为通用 Client API，供 `Trunkline` Web、规划中的 `Electron` 桌面端、CLI 及第三方客户端共用 |
 | 共享 Workspace 包 | `protocol/`（`octomate_protocol`）与 `cli/`（`octomate_cli`）已独立为 `uv` Workspace 包 | 保持不变，确保 CLI 轻量化且不依赖服务端运行时 |
 
 新增代码请严格遵循上述单向依赖规则，确保后续模块化拆分仅涉及机械迁移。延伸阅读：[Tentacle Principles](/zh/concepts/protocols/principles/)。

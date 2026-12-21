@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTrigger
+from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
@@ -26,6 +27,7 @@ from tests.support.channels import FakeOctomate
 from tests.support.managers import THREAD_OWNER_ID
 
 type Responder = Literal["owner", "alias", "other", "visitor", "unknown", "collision"]
+ResponderAdapter = TypeAdapter[Responder](Responder)
 
 
 @pytest.fixture(
@@ -74,7 +76,7 @@ async def owned_request(
 
 @pytest.fixture(params=["owner", "alias", "other", "visitor", "unknown", "collision"])
 def responder(request: pytest.FixtureRequest) -> Responder:
-    return request.param
+    return ResponderAdapter.validate_python(request.param)
 
 
 @pytest.mark.parametrize("approval", [True, False], ids=["approval", "question"])

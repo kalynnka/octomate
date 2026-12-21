@@ -30,7 +30,7 @@ After authenticating, query the server's catalog endpoints to populate your clie
 - `GET /api/trunkline/agents` — enabled `AgentTentacle`s, models, effort levels, and permission modes.
 - `GET /api/trunkline/channels` — enabled `ChannelTentacle`s and their surfaces.
 - `GET /api/trunkline/routes` — available agent routing pairs.
-- `GET /api/trunkline/projects` — registered projects and workspace roots.
+- `GET /api/projects` — registered projects (`?enabled=true` filters to active projects for the new-thread picker).
 
 ## 3. Subscribe first, then hydrate the ledger
 

@@ -93,7 +93,7 @@ class Agent(PydanticAgent[AgentDepsT, OutputDataT]):
         message_history: Sequence[ModelMessage] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         conversation_id: str | None = None,
-        deps: AgentDepsT = None,
+        deps: AgentDepsT = None,  # type: ignore[ty:invalid-parameter-default]
         model: Model | KnownModelName | str | None = None,
         instructions: AgentInstructions[AgentDepsT] = None,
         model_settings: AgentModelSettings[AgentDepsT] | None = None,
@@ -121,7 +121,7 @@ class Agent(PydanticAgent[AgentDepsT, OutputDataT]):
         message_history: Sequence[ModelMessage] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         conversation_id: str | None = None,
-        deps: AgentDepsT = None,
+        deps: AgentDepsT = None,  # type: ignore[ty:invalid-parameter-default]
         model: Model | KnownModelName | str | None = None,
         instructions: AgentInstructions[AgentDepsT] = None,
         model_settings: AgentModelSettings[AgentDepsT] | None = None,
@@ -148,7 +148,7 @@ class Agent(PydanticAgent[AgentDepsT, OutputDataT]):
         message_history: Sequence[ModelMessage] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         conversation_id: str | None = None,
-        deps: AgentDepsT = None,
+        deps: AgentDepsT = None,  # type: ignore[ty:invalid-parameter-default]
         model: Model | KnownModelName | str | None = None,
         instructions: AgentInstructions[AgentDepsT] = None,
         model_settings: AgentModelSettings[AgentDepsT] | None = None,

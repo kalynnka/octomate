@@ -7,19 +7,19 @@ Agent、Channel、ACP 与 MCP Connector 都是 **Tentacle**，统一在 `config/
 
 ## 最小可用配置
 
-以一个 Agent 加 `Trunkline` 起步：
+以一个 Agent 加 FastAPI 控制台 Channel 起步：
 
 ```yaml
 tentacles:
   claude:
     type: claude
     permission_mode: default
-  trunkline:
-    type: trunkline
+  fastapi:
+    type: fastapi
     agents: [claude]
 ```
 
-构建前端后在 `trunkline` 块补上 `static_dir`（Docker 部署由独立 `trunkline` 容器托管前端，无需设置该字段）。使用 `Codex` 时将 `type` 设为 `codex`、`permission_mode` 设为 `user_review`。
+构建前端后另加一个带 `static_dir` 的 `type: trunkline` 块，由 Octomate 直接托管静态前端（Docker 部署由独立 `trunkline` 容器托管前端，无需添加该块）。使用 `Codex` 时将 `type` 设为 `codex`、`permission_mode` 设为 `user_review`。
 
 ## 支持的 Tentacle 类型
 
@@ -27,7 +27,8 @@ tentacles:
 |---|---|---|
 | **Agents** | `claude`、`codex`、`deepseek`、`inkling`、`acp_agent` | [使用指南 → Agents](/zh/usage/agents/) |
 | **ACP Server** | `acp` | [使用指南 → ACP](/zh/usage/agents/acp/) |
-| **Channels** | `trunkline`、`slack`、`lark`、`discord`、`napcat` | [使用指南 → Channels](/zh/usage/channels/) |
+| **Channels** | `fastapi`、`slack`、`lark`、`discord`、`napcat` | [使用指南 → Channels](/zh/usage/channels/) |
+| **Web UI** | `trunkline` | [使用指南 → Trunkline](/zh/usage/channels/trunkline/) |
 | **MCP Connectors** | `bare`、`oauth`、`oauth_discovery` | [使用指南 → MCP Connectors](/zh/usage/mcp/) |
 
 ## 添加 Channel 或 MCP Connector

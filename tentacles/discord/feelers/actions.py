@@ -95,7 +95,8 @@ class DiscordComponentRouter:
                 (
                     candidate
                     for candidate in batch.approvals
-                    if candidate.id == action_id
+                    if isinstance(candidate, DeferredApproval)
+                    and candidate.id == action_id
                 ),
                 None,
             )

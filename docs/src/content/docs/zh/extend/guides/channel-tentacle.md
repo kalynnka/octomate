@@ -3,7 +3,7 @@ title: 开发 Channel Tentacle
 description: 从零实现新 ChannelTentacle 的快速指南：配置模型、Chromo、ChannelInk、Tentacle 主体、注册、Feelers 与测试。
 ---
 
-实现一个新的 `ChannelTentacle` 只需要五样东西：配置模型、`Chromo`、`ChannelInk`、`Tentacle` 类以及两处注册。`Reflex` 图与所有 `AgentTentacle` 都无需改动。开发时建议对照 `octomate/tentacles/discord/` 阅读本指南。
+实现一个新的 `ChannelTentacle` 只需要五样东西：配置模型、`Chromo`、`ChannelInk`、`Tentacle` 类以及一处注册分支。`Reflex` 图与所有 `AgentTentacle` 都无需改动。开发时建议对照 `tentacles/discord/` 阅读本指南。
 
 动工前建议先读一遍 [Tentacle Principles](/zh/concepts/protocols/principles/) 与 [Channel Tentacle Protocol](/zh/concepts/protocols/channel/)。
 
@@ -123,9 +123,8 @@ class MyTentacle(ChannelTentacle[MyRawEvent, MyOutboundMessage]):
 
 ## 5. 注册接入
 
-1. 在 `octomate/tentacles/channel.py` 的 `build_channel` 中新增 `case MyChannelConfig():` 分支，并在分支内延迟导入模块，避免未启用时拉起平台 SDK。
-2. 在 `octomate/app.py` 的 `Channel` 匹配分支中加入新类。
-3. 在 `tentacles.yaml` 中配置 `type: mychannel`，重启服务并发送测试消息。
+1. 在 `octomate/app.py` 的 `build_tentacle` 中新增 `case MyChannelConfig():` 分支，并在分支内延迟导入模块，避免未启用时拉起平台 SDK。
+2. 在 `tentacles.yaml` 中配置 `type: mychannel`，重启服务并发送测试消息。
 
 完成这一步后，渠道已经能用默认的 `Feelers` 完整跑通（结束时发一条最终消息，审批/提问/OAuth/产物以纯文本回退渲染）。
 

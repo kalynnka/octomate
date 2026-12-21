@@ -65,7 +65,7 @@ Work through `CONFIGURATION.md` in order:
 1. **Server address (`config/octomate.yaml`)** — keep `host: 127.0.0.1` and port `8000`.
 2. **Browser sign-in (`config/auth.yaml`)** — set `auth.cookie_secure: false` for loopback HTTP (the generated default is `true`, which requires HTTPS). Preserve the generated authentication salts.
 3. **Agent (`config/tentacles.yaml`)** — keep your chosen agent enabled with its standard approval mode (`default` for `Claude Code`, `user_review` for `Codex`).
-4. **Console (`trunkline` in `config/tentacles.yaml`)** — keep your agent listed under `agents`. You will add `static_dir` after building `Trunkline`.
+4. **Console (`type: fastapi` in `config/tentacles.yaml`)** — keep your agent listed under `agents`. You will add a separate `type: trunkline` block with `static_dir` after building `Trunkline`.
 5. **Optional channels** — leave unfinished channels disabled. If you store credentials in `.env`, delete matching YAML placeholders because YAML takes precedence.
 
 :::note[Driven runs and inherited hooks]
@@ -106,7 +106,7 @@ pnpm build
 cd "$OCTOMATE_INSTALL_ROOT"
 ```
 
-Add the absolute `static_dir` path to the `trunkline` block in `config/tentacles.yaml` (YAML does not expand shell variables, and the directory must exist at startup):
+Add a `type: trunkline` block with the absolute `static_dir` path to `config/tentacles.yaml` alongside your `type: fastapi` console channel (YAML does not expand shell variables, and the directory must exist at startup):
 
 ```yaml
 tentacles:
@@ -114,8 +114,10 @@ tentacles:
     type: claude
     permission_mode: default
   trunkline:
-    type: trunkline
+    type: fastapi
     agents: [claude]
+  trunkline_web:
+    type: trunkline
     static_dir: /Users/alice/Library/Application Support/Octomate/app/trunkline/dist
 ```
 

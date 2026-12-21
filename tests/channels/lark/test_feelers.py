@@ -37,7 +37,7 @@ from tentacles.lark.ink import LarkInk
 from tests.channels.lark.fakes import FakeLarkCardsInk
 from tests.support.channels import CallbackActions, FakeOctomate
 
-JsonObjectAdapter = TypeAdapter(JsonObject)
+JsonObjectAdapter = TypeAdapter[JsonObject](JsonObject)
 
 
 def _key(channel: str = "im") -> ChannelAddress:

@@ -61,12 +61,12 @@ Supply the optional `resolve_profile` callback on `OAuthConnector` if a successf
 
 ## 3. Dual `ChannelTentacle` + `McpTentacle`
 
-A single tentacle can serve both a chat channel and an MCP connector by inheriting from both `ChannelTentacle` and `OAuthMcpTentacle` (see `octomate/tentacles/slack/`). Gate the MCP offering on a config flag (such as `config.mcp`) in the `serving` property so operators can enable the chat bot without exposing the MCP tools.
+A single tentacle can serve both a chat channel and an MCP connector by inheriting from both `ChannelTentacle` and `OAuthMcpTentacle` (see `tentacles/slack/`). Gate the MCP offering on a config flag (such as `config.mcp`) in the `serving` property so operators can enable the chat bot without exposing the MCP tools.
 
 ## 4. Register it
 
 1. Add your config class to `McpConfigVariant` in `octomate/config/mcp.py`.
-2. Add a `case` branch to `build_mcp` in `octomate/tentacles/mcp.py` (importing your module inside the case).
+2. Add a `case` branch to `build_tentacle` in `octomate/app.py` (importing your module inside the case).
 3. `Octomate.connect` registers every `McpTentacle` with `McpManager`, making it immediately available in `Trunkline` and through the `Octomate MCP` management tools.
 
 See [MCP & OAuth Architecture](/en/concepts/architecture/mcp/) and [API Reference: MCP & OAuth](/en/api/mcp/oauth/).

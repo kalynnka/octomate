@@ -1153,6 +1153,14 @@ Validate the requested parent before any thread or history is created.
 A `private` conversation's landing opens so only its user can read it,
 where the platform allows, and the prepared `shared` says which it got.
 
+#### `parent_address`
+
+```python
+def parent_address(self, address: ChannelAddress) -> ChannelAddress
+```
+
+The container address under which a sibling thread can be opened.
+
 #### `start_thread`
 
 ```python

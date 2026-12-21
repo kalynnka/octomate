@@ -104,6 +104,7 @@ async def test_pending_actions_do_not_split_continuing_text(
     platform: Literal["slack", "discord"],
 ) -> None:
     marked = AsyncMock()
+    manager: FakeActionManager | None = None
     if platform == "slack":
         ink = FakeSlackInk()
         manager = FakeActionManager()
@@ -147,6 +148,7 @@ async def test_pending_actions_do_not_split_continuing_text(
 
     assert flushed == ["Before buffered"]
     if isinstance(ink, FakeSlackInk):
+        assert manager is not None
         assert len(manager.presented) == 2
         assert len(ink.stream_objects) == 1
         assert ink.stream_objects[0].stopped

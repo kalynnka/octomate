@@ -12,12 +12,12 @@ From the repository root:
 ```sh
 git clone https://github.com/kalynnka/octomate.git
 cd octomate
-uv sync
+uv sync --all-extras
 uv run alembic upgrade head          # creates a dev database under .octomate/
 uv run octomate service serve --reload
 ```
 
-- `uv sync` installs the runtime, development, and docs groups into `.venv/`.
+- `uv sync --all-extras` installs the runtime, optional tentacle extras (`codex`, `claude`, `inkling`, `lark`, `discord`, `slack`), development, and docs groups into `.venv/`. Omit `--all-extras` (or pass specific `--extra <name>` flags) for a slimmer environment.
 - The local development database lives at `.octomate/octomate.db` inside the checkout. The pytest suite always runs against an in-memory SQLite database and never touches `.octomate/octomate.db`.
 
 ## 2. `Trunkline` web workbench

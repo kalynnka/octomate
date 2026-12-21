@@ -28,7 +28,7 @@ from tests.agent.deepseek.test_tentacle import FakeDeepseekApi, patch_gateway
 
 @pytest.fixture
 def payload() -> JsonObject:
-    return TypeAdapter(JsonObject).validate_json(
+    return TypeAdapter[JsonObject](JsonObject).validate_json(
         (Path(__file__).parent / "fixtures/deepseek_commands.json").read_text()
     )
 

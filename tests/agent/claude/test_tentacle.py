@@ -529,7 +529,7 @@ async def test_a_driven_subagent_left_open_settles_with_its_run(
             # no SubagentStop.
             yield UserMessage(
                 content=[ToolResultBlock(tool_use_id="call", content="refused")],
-                tool_use_result="User rejected tool use",  # type: ignore[ty:invalid-argument-type]
+                tool_use_result="User rejected tool use",
             )
             yield ResultMessage(
                 subtype="error_during_execution",

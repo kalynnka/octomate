@@ -95,7 +95,7 @@ async def test_subscriptions_capture_early_frames_and_isolate_sessions() -> None
 
 @pytest.fixture
 def replies() -> JsonObject:
-    payload = TypeAdapter(JsonObject).validate_json(
+    payload = TypeAdapter[JsonObject](JsonObject).validate_json(
         (Path(__file__).parent / "fixtures/deepseek_command_results.json").read_text()
     )
     replies = payload["replies"]

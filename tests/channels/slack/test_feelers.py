@@ -12,6 +12,7 @@ from pydantic import UUID7, JsonValue, TypeAdapter
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
+from octomate.managers.deferred import DeferredActionManager
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import (
@@ -51,7 +52,7 @@ from tentacles.slack.schema import (
 from tests.channels.slack.fakes import FakeSlackBlocksInk
 from tests.support.channels import CallbackActions, RecordingSignals
 
-JsonObjectAdapter = TypeAdapter(JsonObject)
+JsonObjectAdapter = TypeAdapter[JsonObject](JsonObject)
 
 
 def _key(channel: str = "im") -> ChannelAddress:
@@ -134,7 +135,7 @@ def _loaded_json_object(value: str) -> JsonObject:
 class FakeOctomate:
     kicks: list[Signal] = field(default_factory=list)
     events: list[str] = field(default_factory=list)
-    deferred_actions: CallbackActions = field(default_factory=CallbackActions)
+    deferred_actions: DeferredActionManager = field(default_factory=CallbackActions)
     nerves: Nerves = field(init=False)
 
     def __post_init__(self) -> None:

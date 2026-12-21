@@ -61,12 +61,12 @@ class MyServiceTentacle(OAuthMcpTentacle):
 
 ## 3. `ChannelTentacle` + `McpTentacle` 双栖实现
 
-单个 `Tentacle` 可以同时继承 `ChannelTentacle` 与 `OAuthMcpTentacle`（参考 `octomate/tentacles/slack/`），同时承担聊天渠道和 MCP 工具连接器两种角色。在 `serving` 属性中用配置开关（如 `config.mcp`）控制是否开放 MCP，方便运维单独启用聊天机器人。
+单个 `Tentacle` 可以同时继承 `ChannelTentacle` 与 `OAuthMcpTentacle`（参考 `tentacles/slack/`），同时承担聊天渠道和 MCP 工具连接器两种角色。在 `serving` 属性中用配置开关（如 `config.mcp`）控制是否开放 MCP，方便运维单独启用聊天机器人。
 
 ## 4. 注册接入
 
 1. 在 `octomate/config/mcp.py` 的 `McpConfigVariant` 中加入配置模型。
-2. 在 `octomate/tentacles/mcp.py` 的 `build_mcp` 中增加对应 `case` 分支（在分支内延迟导入模块）。
+2. 在 `octomate/app.py` 的 `build_tentacle` 中增加对应 `case` 分支（在分支内延迟导入模块）。
 3. `Octomate.connect` 会自动将所有 `McpTentacle` 注册到 `McpManager`，随即在 `Trunkline` 和 `Octomate MCP` 管理工具中可见。
 
 延伸阅读：[MCP & OAuth 架构](/zh/concepts/architecture/mcp/) 与 [API Reference: MCP & OAuth](/zh/api/mcp/oauth/)。

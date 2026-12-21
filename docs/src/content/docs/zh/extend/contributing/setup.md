@@ -12,12 +12,12 @@ description: 在本地运行 Octomate 后端、Trunkline 前端、Astro Starligh
 ```sh
 git clone https://github.com/kalynnka/octomate.git
 cd octomate
-uv sync
+uv sync --all-extras
 uv run alembic upgrade head          # 在 .octomate/ 下初始化本地开发数据库
 uv run octomate service serve --reload
 ```
 
-- `uv sync` 会将运行时、开发与文档依赖组安装至 `.venv/`。
+- `uv sync --all-extras` 会将运行时、全部可选 Tentacle extras（`codex`、`claude`、`inkling`、`lark`、`discord`、`slack`）、开发与文档依赖组安装至 `.venv/`；也可以按需改用 `--extra <name>` 仅安装所需集成。
 - 本地开发数据库位于仓库内的 `.octomate/octomate.db`。pytest 套件始终使用内存 SQLite，绝不会触碰 `.octomate/octomate.db`。
 
 ## 2. `Trunkline` 前端工作台

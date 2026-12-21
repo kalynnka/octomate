@@ -54,7 +54,7 @@ octomate service init --prepare --target systemd --root "$OCTOMATE_INSTALL_ROOT"
 按顺序执行 [手动部署](/zh/get-started/deploy/manual/) 中的共享步骤：
 
 1. [校验配置并初始化数据库](/zh/get-started/deploy/manual/#5-校验配置并初始化数据库)。
-2. [构建 Trunkline](/zh/get-started/deploy/manual/#6-构建-trunkline) 并配置 `static_dir`。
+2. [构建 Trunkline](/zh/get-started/deploy/manual/#6-构建-trunkline) 并添加带 `static_dir` 的 `type: trunkline` 配置块。
 3. [运行与验证](/zh/get-started/deploy/manual/#7-运行与验证)，随后[注册首个账号](/zh/get-started/operations/accounts/#注册首个账号)。
 4. 在 `Trunkline` 中发送测试消息并确认 Agent 正常回复。
 

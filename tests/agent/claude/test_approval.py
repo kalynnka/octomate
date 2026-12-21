@@ -30,7 +30,6 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import Message, ToolPermissionContext
 from pydantic import UUID7, SecretStr
-from pydantic_ai.tools import DeferredToolRequests
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
@@ -46,6 +45,7 @@ from octomate.schemas.deferred import (
 )
 from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.stream import ReactStreamEvent
+from octomate.types.permissions import ClaudePermissionMode
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink
 from tests.support.invocations import invocation_for
@@ -394,20 +394,20 @@ async def test_permission_mode_drives_the_sdk(
 async def test_the_conversations_posture_reaches_the_sdk(
     monkeypatch: pytest.MonkeyPatch,
     stored: str | None,
-    configured: str,
+    configured: ClaudePermissionMode,
     expected: str,
 ) -> None:
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", ScriptedClaudeClient)
     monkeypatch.setattr(ScriptedClaudeClient, "mode", "approval")
     tentacle, _dam, suspender = _build(
         FakePresentedBatch(),
-        config=ClaudeCodeConfig(permission_mode=configured),  # pyright: ignore[reportArgumentType]
+        config=ClaudeCodeConfig(permission_mode=configured),
         # Pre-granted so the scripted gated call needs no card; the posture is what
         # this asserts, not the gating.
         conversation=FakeConversation(
             thread_id=_THREAD,
             agent_tentacle_id="claude",
-            permission_mode=stored,  # pyright: ignore[reportArgumentType]
+            permission_mode=stored,
             allowed_tools=["Bash"],
         ),
     )
@@ -517,7 +517,7 @@ async def test_ask_user_question_keeps_every_option_under_the_cap(
     await task
 
     [presented] = suspender.paused
-    args = cast(DeferredToolRequests, presented).calls[0].args_as_dict()
+    args = presented.calls[0].args_as_dict()
     choices = args["questions"][0]["choices"]
     assert choices == ["A", "B", "C", "D"]
     assert len(choices) <= MAX_QUESTION_CHOICES
@@ -548,7 +548,7 @@ async def test_ask_user_question_keeps_a_multi_select(
     await task
 
     [presented] = suspender.paused
-    [asked] = cast(DeferredToolRequests, presented).calls[0].args_as_dict()["questions"]
+    [asked] = presented.calls[0].args_as_dict()["questions"]
     assert asked["multi_select"] is True
     reason = cast(dict[str, dict[str, str]], ScriptedClaudeClient.decisions[0])[
         "hookSpecificOutput"

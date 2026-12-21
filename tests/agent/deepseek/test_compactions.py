@@ -311,7 +311,7 @@ async def test_automatic_driven_compaction_survives_the_enclosing_run(
     assert row.messages[0].message_text == "<summary>Earlier work summarized</summary>"
     assert row.membership_complete
     context = await app.conversations.get(row.conversation_id, with_messages=True)
-    assert [message.message_text for message in context.messages] == [
+    assert [message.message_text for message in context.ledger_messages] == [
         row.messages[0].message_text,
         "done",
     ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import NamedTuple
 
@@ -51,7 +52,8 @@ class SurfaceMessage(NamedTuple):
     seqs: list[int]
 
 
-class SurfaceCompaction(NamedTuple):
+@dataclass(frozen=True)
+class SurfaceCompaction:
     """A completed checkpoint and the exact native span it replaces."""
 
     record: Compaction

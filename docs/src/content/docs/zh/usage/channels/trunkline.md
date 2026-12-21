@@ -7,15 +7,20 @@ description: Octomate 原生 Web 工作台 —— 分页 Thread 侧栏、时间�
 
 ## 配置与构建
 
+控制台 API（`type: fastapi`）与静态 SPA 托管（`type: trunkline`）拆分为两个独立 Tentacle：
+
 ```yaml
 tentacles:
-  trunkline:
-    type: trunkline
+  fastapi:
+    type: fastapi
     agents: [claude, inkling]
-    static_dir: /srv/octomate/app/trunkline/dist   # Docker 或纯 API 模式可省略
+  trunkline:                                       # Docker 或纯 API 模式可省略
+    type: trunkline
+    static_dir: /srv/octomate/app/trunkline/dist
 ```
 
 - 需要在 `config/auth.yaml` 中配置 `auth:`。浏览器同源请求采用 `HttpOnly` Session Cookie 认证，所有写请求须携带 `X-Octomate-Request: 1`。
+- 请保持 `type: fastapi` 块的 YAML 键名稳定（存量部署保留原 `trunkline` 键名，全新部署可使用 `fastapi`）：Thread 与 Profile 会将该键名记录为 `channel_tentacle_id`。
 - 本地构建执行 `pnpm --dir trunkline install --frozen-lockfile && pnpm --dir trunkline build`（开发模式运行 `pnpm --dir trunkline dev` 于 `http://localhost:5173`，自动代理 `/api` 与 `/oauth` 至 `127.0.0.1:8000`）。
 
 ### 原生配套应用与 `Habitat SSH` OAuth 登录

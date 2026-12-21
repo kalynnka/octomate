@@ -57,6 +57,6 @@ After upgrading, rebuild `Trunkline` from `app/trunkline` if frontend files chan
 
 1. Stop the server (`systemctl --user stop octomate.service` or `docker compose stop octomate`).
 2. Take a consistent database backup and back up `config/` + secrets (or `state/` + `agent-home/` in Docker).
-3. Fetch and check out the new `octomate-vX.Y.Z` tag, sync dependencies (`uv sync --locked --no-default-groups` or `docker compose build`).
+3. Fetch and check out the new `octomate-vX.Y.Z` tag, sync dependencies (`uv sync --locked --no-default-groups --extra all` — or your selected `--extra <name>` flags — or `docker compose build`).
 4. Rehearse migrations on a backup copy, then run `alembic upgrade head` against the real database.
 5. Rebuild `Trunkline`, restart the service, and verify sign-in, history, and a live agent reply.

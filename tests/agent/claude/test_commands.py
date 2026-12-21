@@ -31,7 +31,7 @@ from tentacles.claude.catalog import ClaudeCommandDescriptor, ClaudeServerInfo
 
 @pytest.fixture
 def payload() -> JsonObject:
-    fixture = TypeAdapter(JsonObject).validate_json(
+    fixture = TypeAdapter[JsonObject](JsonObject).validate_json(
         (Path(__file__).parent / "fixtures/claude_initialize_commands.json").read_text()
     )
     info = fixture["initialize"]

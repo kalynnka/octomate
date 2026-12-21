@@ -41,8 +41,8 @@ tentacles:
       args: []
       env:
         CODEX_CONFIG: '{"tools.update_plan.enabled":true}'
-  trunkline:
-    type: trunkline
+  fastapi:
+    type: fastapi
     agents: [codex_acp]
 ```
 
