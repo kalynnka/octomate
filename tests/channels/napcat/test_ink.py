@@ -44,7 +44,8 @@ from tests.support.scenarios import plain_answer, play
 @pytest.mark.parametrize("direct", [True, False])
 @pytest.mark.parametrize("oversized", [True, False])
 async def test_native_image_download_is_bounded(direct: bool, oversized: bool) -> None:
-    url = "https://image.test/photo.png?token=private"
+    host = "gchat.qpic.cn" if direct else "multimedia.nt.qq.com.cn"
+    url = f"https://{host}/photo.png?token=private"
     image = NapcatImageResource(file="image-key", url=url if direct else None, size=1)
 
     async def chunks() -> AsyncIterator[bytes]:
@@ -71,6 +72,7 @@ async def test_native_image_download_is_bounded(direct: bool, oversized: bool) -
             )
         assert str(request.url) == url
         assert "Authorization" not in request.headers
+        assert "Cookie" not in request.headers
         return response
 
     ink = NapcatInk("http://napcat.test", SecretStr("token"))
@@ -78,6 +80,7 @@ async def test_native_image_download_is_bounded(direct: bool, oversized: bool) -
     async with httpx2.AsyncClient(
         base_url=ink.http_url,
         headers={"Authorization": "Bearer token"},
+        cookies={"session": "private"},
         transport=httpx2.MockTransport(respond),
     ) as client:
         ink.httpx = client
@@ -91,6 +94,37 @@ async def test_native_image_download_is_bounded(direct: bool, oversized: bool) -
                 assert upload.content_type == "image/jpeg"
                 assert upload.filename == "photo.png"
         assert response.is_closed
+
+
+@pytest.mark.parametrize(
+    ("resource", "url"),
+    [
+        (NapcatImageResource(file="key", url="https://example.org/photo"), ""),
+        (NapcatImageResource(file="key"), "https://gchat.qpic.cn.example.org/photo"),
+        (NapcatImageResource(file="key"), "http://gchat.qpic.cn/photo"),
+        (NapcatImageResource(file="key"), "https://user@gchat.qpic.cn/photo"),
+        (NapcatFileResource(file="key", user_id="1"), "/private"),
+        (NapcatFileResource(file="key", user_id="1"), "file:///tmp/file"),
+        (NapcatFileResource(file="key", user_id="1"), "https://user@files.test/file"),
+    ],
+)
+async def test_napcat_rejects_untrusted_media_before_download(
+    resource: FileData,
+    url: str,
+) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "POST"
+        return httpx2.Response(
+            200, json={"status": "ok", "retcode": 0, "data": {"url": url}}
+        )
+
+    ink = NapcatInk("http://napcat.test")
+    await ink.httpx.aclose()
+    async with httpx2.AsyncClient(
+        base_url=ink.http_url, transport=httpx2.MockTransport(respond)
+    ) as ink.httpx:
+        with pytest.raises(httpx2.InvalidURL):
+            await ink.download_file(resource, "1")
 
 
 @pytest.mark.parametrize("chat_type", ["group", "dm"])
@@ -491,8 +525,10 @@ async def test_generic_file_download_resolves_remote_url(group_id: str | None) -
     assert "Authorization" not in download.headers
 
 
-@pytest.mark.parametrize("api_failure", [True, False])
-async def test_generic_file_download_propagates_failures(api_failure: bool) -> None:
+@pytest.mark.parametrize("failure", ["api", "expired", "redirect"])
+async def test_generic_file_download_propagates_failures(failure: str) -> None:
+    api_failure = failure == "api"
+
     def respond(request: httpx2.Request) -> httpx2.Response:
         if request.method == "POST":
             return httpx2.Response(
@@ -505,12 +541,17 @@ async def test_generic_file_download_propagates_failures(api_failure: bool) -> N
                     else {"url": "https://files.test/expired"},
                 },
             )
+        assert str(request.url) == "https://files.test/expired"
+        if failure == "redirect":
+            return httpx2.Response(302, headers={"Location": "https://example.org/"})
         return httpx2.Response(403)
 
     ink = NapcatInk("http://napcat.test")
     await ink.httpx.aclose()
     async with httpx2.AsyncClient(
-        base_url=ink.http_url, transport=httpx2.MockTransport(respond)
+        base_url=ink.http_url,
+        transport=httpx2.MockTransport(respond),
+        follow_redirects=True,
     ) as client:
         ink.httpx = client
         reader = AttachmentReader(ink=ink, message_id="1001", max_file_size=3)

@@ -49,7 +49,7 @@ from tests.channels.lark.fakes import FakeLarkInk, lark_channel
         (FileData(file="document-key", name="report.pdf", size=1), "file"),
     ],
 )
-@pytest.mark.parametrize("result", ["valid", "oversized", "expired"])
+@pytest.mark.parametrize("result", ["valid", "oversized", "expired", "redirect"])
 async def test_download_streams_native_message_resource(
     monkeypatch: pytest.MonkeyPatch, resource: FileData, resource_type: str, result: str
 ) -> None:
@@ -61,7 +61,7 @@ async def test_download_streams_native_message_resource(
         return "test-token"
 
     async def chunks() -> AsyncIterator[bytes]:
-        assert result != "expired"
+        assert result not in {"expired", "redirect"}
         yield b"im"
         yield b"age"
         if result == "oversized":
@@ -73,12 +73,14 @@ async def test_download_streams_native_message_resource(
         headers["content-disposition"] = "attachment; filename*=UTF-8''my%20image.png"
     else:
         headers["content-type"] = "image/png"
-    response = httpx2.Response(
-        403 if result == "expired" else 200, headers=headers, content=chunks()
-    )
+    if result == "redirect":
+        headers["location"] = "https://example.org/file"
+    status = {"expired": 403, "redirect": 302}.get(result, 200)
+    response = httpx2.Response(status, headers=headers, content=chunks())
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         assert request.method == "GET"
+        assert request.url.origin == httpx2.Origin(ink.config.domain)
         assert request.headers["Authorization"] == "Bearer test-token"
         path = f"/open-apis/im/v1/messages/message%2Fid/resources/{resource.file}"
         assert request.url.raw_path == f"{path}?type={resource_type}".encode()
@@ -88,13 +90,15 @@ async def test_download_streams_native_message_resource(
     monkeypatch.setattr(
         httpx2,
         "AsyncClient",
-        partial(httpx2.AsyncClient, transport=httpx2.MockTransport(respond)),
+        partial(
+            httpx2.AsyncClient,
+            transport=httpx2.MockTransport(respond),
+            follow_redirects=True,
+        ),
     )
     ink = LarkInk("app", SecretStr("secret"))
     reader = AttachmentReader(ink=ink, message_id="message/id", max_file_size=5)
-    with (
-        pytest.raises(httpx2.HTTPStatusError) if result == "expired" else nullcontext()
-    ):
+    with pytest.raises(httpx2.HTTPStatusError) if status != 200 else nullcontext():
         async with ink, reader.open(resource) as upload:
             if result == "oversized":
                 assert upload is None

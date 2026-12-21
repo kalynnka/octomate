@@ -31,6 +31,11 @@ from octomate.types.json import JsonObject
 
 logger = logging.getLogger(__name__)
 
+QQ_IMAGE_ORIGINS = {
+    httpx2.Origin("https://gchat.qpic.cn"),
+    httpx2.Origin("https://multimedia.nt.qq.com.cn"),
+}
+
 
 class NapcatInk(ChannelInk[NapcatOutboundMessage]):
     """OneBot HTTP transport: private and group sends, stranger lookups and image
@@ -164,9 +169,21 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
                 raise ValueError("NapCat requires a native image or file resource")
         if not url:
             raise ValueError("NapCat could not resolve the attached file")
-        request = self.httpx.build_request("GET", url)
-        request.headers.pop("Authorization", None)
-        return aclosing(await self.httpx.send(request, stream=True))
+        target = httpx2.URL(url)
+        if target.scheme not in {"http", "https"} or not target.host or target.userinfo:
+            raise httpx2.InvalidURL("Invalid NapCat attachment URL")
+        if (
+            isinstance(file, NapcatImageResource)
+            and target.origin not in QQ_IMAGE_ORIGINS
+        ):
+            raise httpx2.InvalidURL("Untrusted QQ image URL")
+        # Share the pool without inheriting OneBot headers or cookies.
+        request = httpx2.Request("GET", target)
+        return aclosing(
+            await self.httpx.send(
+                request, auth=None, stream=True, follow_redirects=False
+            )
+        )
 
     async def open_dm(self, user_id: str, opener: str | None = None) -> str | None:
         """A QQ user's own id is their private chat id, so nothing has to be opened."""
