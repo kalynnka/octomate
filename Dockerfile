@@ -20,8 +20,21 @@ COPY cli/ cli/
 COPY protocol/ protocol/
 COPY octomate/ octomate/
 COPY tentacles/ tentacles/
-RUN uv sync --locked --no-default-groups \
-    && .venv/bin/python -c 'from pathlib import Path; import claude_agent_sdk; from codex_cli_bin import bundled_codex_path; Path("/usr/local/bin/claude").symlink_to(Path(claude_agent_sdk.__file__).parent / "_bundled/claude"); Path("/usr/local/bin/codex").symlink_to(bundled_codex_path())'
+ARG OCTOMATE_EXTRAS=all
+RUN set -eu; \
+    extra_args=""; \
+    old_ifs="$IFS"; IFS=","; \
+    for extra in $OCTOMATE_EXTRAS; do \
+        [ -n "$extra" ] && extra_args="$extra_args --extra $extra"; \
+    done; \
+    IFS="$old_ifs"; \
+    uv sync --locked --no-default-groups $extra_args; \
+    if .venv/bin/python -c 'import importlib.util, sys; sys.exit(0 if importlib.util.find_spec("claude_agent_sdk") else 1)'; then \
+        .venv/bin/python -c 'from pathlib import Path; import claude_agent_sdk; Path("/usr/local/bin/claude").symlink_to(Path(claude_agent_sdk.__file__).parent / "_bundled/claude")'; \
+    fi; \
+    if .venv/bin/python -c 'import importlib.util, sys; sys.exit(0 if importlib.util.find_spec("codex_cli_bin") else 1)'; then \
+        .venv/bin/python -c 'from pathlib import Path; from codex_cli_bin import bundled_codex_path; Path("/usr/local/bin/codex").symlink_to(bundled_codex_path())'; \
+    fi
 
 ARG OCTOMATE_UID=1000
 ARG OCTOMATE_GID=1000

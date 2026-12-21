@@ -1904,7 +1904,6 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },
-    { name = "aiohttp" },
     { name = "aiosqlite" },
     { name = "alembic" },
     { name = "anyio" },
@@ -1913,33 +1912,26 @@ dependencies = [
     { name = "asyncssh" },
     { name = "av" },
     { name = "cachetools" },
-    { name = "claude-agent-sdk" },
     { name = "cryptography" },
-    { name = "discord-py" },
     { name = "email-validator" },
     { name = "fastapi" },
     { name = "fastmcp-slim", extra = ["server"] },
-    { name = "google-genai" },
     { name = "httpcore2" },
     { name = "httpx2" },
-    { name = "lark-oapi" },
     { name = "logfire", extra = ["httpx", "sqlalchemy"] },
     { name = "octomate-cli" },
     { name = "octomate-protocol" },
-    { name = "openai-codex" },
     { name = "opendal" },
     { name = "pillow" },
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
-    { name = "pydantic-ai", extra = ["bedrock"] },
-    { name = "pydantic-ai-harness", extra = ["code-mode"] },
+    { name = "pydantic-ai-slim" },
     { name = "pydantic-graph" },
     { name = "pydantic-settings" },
     { name = "pypdfium2" },
     { name = "pyyaml" },
     { name = "rich" },
     { name = "sh" },
-    { name = "slack-bolt" },
     { name = "sqlalchemy", extra = ["aiosqlite"] },
     { name = "typer" },
     { name = "typing-extensions", version = "4.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
@@ -1948,10 +1940,46 @@ dependencies = [
     { name = "uvicorn" },
     { name = "watchfiles" },
     { name = "websockets" },
+    { name = "yarl" },
+]
+
+[package.optional-dependencies]
+all = [
+    { name = "aiohttp" },
+    { name = "claude-agent-sdk" },
+    { name = "discord-py" },
+    { name = "google-genai" },
+    { name = "lark-oapi" },
+    { name = "openai-codex" },
+    { name = "pydantic-ai", extra = ["bedrock"] },
+    { name = "pydantic-ai-harness", extra = ["code-mode"] },
+    { name = "slack-bolt" },
+]
+claude = [
+    { name = "claude-agent-sdk" },
+]
+codex = [
+    { name = "openai-codex" },
+]
+discord = [
+    { name = "discord-py" },
+]
+inkling = [
+    { name = "google-genai" },
+    { name = "pydantic-ai", extra = ["bedrock"] },
+    { name = "pydantic-ai-harness", extra = ["code-mode"] },
+]
+lark = [
+    { name = "lark-oapi" },
+]
+slack = [
+    { name = "aiohttp" },
+    { name = "slack-bolt" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "octomate", extra = ["all"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-env" },
@@ -1969,7 +1997,7 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "agent-client-protocol", specifier = ">=0.11,<0.12" },
-    { name = "aiohttp", specifier = ">=3.9" },
+    { name = "aiohttp", marker = "extra == 'slack'", specifier = ">=3.9" },
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "alembic", specifier = ">=1.15" },
     { name = "anyio", specifier = ">=4.11" },
@@ -1978,32 +2006,34 @@ requires-dist = [
     { name = "asyncssh", specifier = ">=2.24.2,<3" },
     { name = "av", specifier = ">=19.1,<20" },
     { name = "cachetools", specifier = ">=7.1.1,<8" },
-    { name = "claude-agent-sdk", specifier = ">=0.2.200" },
+    { name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = ">=0.2.200" },
     { name = "cryptography", specifier = ">=48" },
-    { name = "discord-py", specifier = ">=2.7.1" },
+    { name = "discord-py", marker = "extra == 'discord'", specifier = ">=2.7.1" },
     { name = "email-validator" },
     { name = "fastapi", specifier = ">=0.164" },
     { name = "fastmcp-slim", extras = ["server"], specifier = ">=4.2.3,<5" },
-    { name = "google-genai", specifier = ">=1.55.0" },
+    { name = "google-genai", marker = "extra == 'inkling'", specifier = ">=1.55.0" },
     { name = "httpcore2", specifier = ">=2.12.0,<3" },
     { name = "httpx2", specifier = ">=2" },
-    { name = "lark-oapi", specifier = ">=1.7.5" },
+    { name = "lark-oapi", marker = "extra == 'lark'", specifier = ">=1.7.5" },
     { name = "logfire", extras = ["httpx", "sqlalchemy"], specifier = ">=4.29.0" },
+    { name = "octomate", extras = ["codex", "claude", "inkling", "lark", "discord", "slack"], marker = "extra == 'all'" },
     { name = "octomate-cli", editable = "cli" },
     { name = "octomate-protocol", editable = "protocol" },
-    { name = "openai-codex", specifier = ">=0.179.0" },
+    { name = "openai-codex", marker = "extra == 'codex'", specifier = ">=0.179.0" },
     { name = "opendal", specifier = ">=0.47.10,<0.48" },
     { name = "pillow", specifier = ">=13" },
     { name = "pydantic", specifier = ">=2.12.5" },
-    { name = "pydantic-ai", extras = ["bedrock"], specifier = ">=2.77.0,<3" },
-    { name = "pydantic-ai-harness", extras = ["code-mode"], specifier = ">=0.77.0" },
+    { name = "pydantic-ai", extras = ["bedrock"], marker = "extra == 'inkling'", specifier = ">=2.77.0,<3" },
+    { name = "pydantic-ai-harness", extras = ["code-mode"], marker = "extra == 'inkling'", specifier = ">=0.77.0" },
+    { name = "pydantic-ai-slim", specifier = ">=2.77.0,<3" },
     { name = "pydantic-graph", specifier = ">=2.20.0" },
     { name = "pydantic-settings", specifier = ">=2" },
     { name = "pypdfium2", specifier = ">=5.15,<6" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "rich", specifier = ">=13" },
     { name = "sh", specifier = ">=2.4,<3" },
-    { name = "slack-bolt", specifier = ">=1.18" },
+    { name = "slack-bolt", marker = "extra == 'slack'", specifier = ">=1.18" },
     { name = "sqlalchemy", extras = ["aiosqlite"], specifier = ">=2.0.58" },
     { name = "typer", specifier = ">=0.25.1" },
     { name = "typing-extensions", specifier = ">=4.10" },
@@ -2011,10 +2041,13 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.55.0" },
     { name = "watchfiles", specifier = ">=1.1.1" },
     { name = "websockets", specifier = ">=15" },
+    { name = "yarl", specifier = ">=1.20" },
 ]
+provides-extras = ["codex", "claude", "inkling", "lark", "discord", "slack", "all"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "octomate", extras = ["all"] },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24" },
     { name = "pytest-env", specifier = ">=1.1" },

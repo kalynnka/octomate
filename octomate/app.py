@@ -32,6 +32,7 @@ from octomate.database import engine as db_engine
 from octomate.providers import ProviderHttpLogFilter, ProviderRegistry
 from octomate.tentacles.base import Tentacle, TentacleLogFormatter, TentacleLogHandler
 from octomate.tentacles.mcp import build_mcp
+from octomate.utils import require_extra_deps
 
 config = OctomateConfig()
 
@@ -81,18 +82,20 @@ def build_tentacle(
                 config=tentacle_config,
             )
         case InklingConfig():
-            from tentacles.inkling import build_inkling
+            with require_extra_deps("inkling", f"Tentacle {id!r}"):
+                from tentacles.inkling import build_inkling
 
-            return build_inkling(
-                id,
-                tentacle_config,
-                octomate,
-                auth=octomate.auth,
-                habitats=octomate.habitats[tentacle_config.habitat],
-                registry=registry or ProviderRegistry(octomate.config.providers),
-            )
+                return build_inkling(
+                    id,
+                    tentacle_config,
+                    octomate,
+                    auth=octomate.auth,
+                    habitats=octomate.habitats[tentacle_config.habitat],
+                    registry=registry or ProviderRegistry(octomate.config.providers),
+                )
         case ClaudeCodeConfig():
-            from tentacles.claude import ClaudeTentacle
+            with require_extra_deps("claude", f"Tentacle {id!r}"):
+                from tentacles.claude import ClaudeTentacle
 
             return ClaudeTentacle(
                 octomate,
@@ -111,7 +114,8 @@ def build_tentacle(
                 mcp=octomate.mcp,
             )
         case CodexConfig():
-            from tentacles.codex import CodexTentacle
+            with require_extra_deps("codex", f"Tentacle {id!r}"):
+                from tentacles.codex import CodexTentacle
 
             return CodexTentacle(
                 octomate,
@@ -139,15 +143,18 @@ def build_tentacle(
                 config=tentacle_config,
             )
         case SlackChannelConfig():
-            from tentacles.slack import SlackTentacle
+            with require_extra_deps("slack", f"Tentacle {id!r}"):
+                from tentacles.slack import SlackTentacle
 
             return SlackTentacle(id, octomate, config=tentacle_config)
         case LarkChannelConfig():
-            from tentacles.lark import LarkTentacle
+            with require_extra_deps("lark", f"Tentacle {id!r}"):
+                from tentacles.lark import LarkTentacle
 
             return LarkTentacle(id, octomate, config=tentacle_config)
         case DiscordChannelConfig():
-            from tentacles.discord import DiscordTentacle
+            with require_extra_deps("discord", f"Tentacle {id!r}"):
+                from tentacles.discord import DiscordTentacle
 
             return DiscordTentacle(id, octomate, config=tentacle_config)
         case NapcatChannelConfig():

@@ -7,8 +7,13 @@ import dataclasses
 import subprocess
 import sys
 from base64 import urlsafe_b64encode
+from collections.abc import Sequence
+from importlib.abc import MetaPathFinder
+from importlib.machinery import ModuleSpec
+from types import ModuleType
 from typing import get_args
 
+import pytest
 from claude_agent_sdk import PermissionMode as ClaudeSdkPermissionMode
 from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex.generated.v2_all import ReasoningEffort as CodexSdkReasoningEffort
@@ -19,7 +24,8 @@ from pydantic_ai_harness.tool_output_limits import (
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
-from octomate.config import LarkChannelConfig
+from octomate.app import build_tentacle
+from octomate.config import LarkChannelConfig, ProvidersConfig
 from octomate.config.agents import (
     CodexReasoningEffort,
     CodexRuntimeConfig,
@@ -27,6 +33,7 @@ from octomate.config.agents import (
 )
 from octomate.config.channels import LarkOAuthClientConfig
 from octomate.database import async_session
+from octomate.providers import ProviderRegistry
 from octomate.schemas.mcp import McpInstallRequest
 from octomate.schemas.oauth import OAuthConnection
 from octomate.types.permissions import ClaudePermissionMode
@@ -55,9 +62,14 @@ LAZY_TENTACLES = (
 
 TENTACLE_SDKS = (
     "acp",
+    "anthropic",
+    "boto3",
+    "botocore",
     "claude_agent_sdk",
     "discord",
+    "google.genai",
     "lark_oapi",
+    "openai",
     "openai_codex",
     "pydantic_ai_harness",
     "slack_bolt",
@@ -198,3 +210,83 @@ async def test_lark_catalog_context_tracks_configured_mcp_tools(
     finally:
         tentacle.ws_client._cache._cron.cancel()
         await asyncio.gather(tentacle.ws_client._cache._cron, return_exceptions=True)
+
+
+class FailingImportFinder(MetaPathFinder):
+    def __init__(self, target: str, error: ImportError) -> None:
+        self.target = target
+        self.error = error
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: Sequence[str] | None,
+        target: ModuleType | None = None,
+    ) -> ModuleSpec | None:
+        if fullname == self.target:
+            raise self.error
+        return None
+
+
+def block_import(
+    monkeypatch: pytest.MonkeyPatch, target: str, error: ImportError
+) -> None:
+    monkeypatch.delitem(sys.modules, target, raising=False)
+    monkeypatch.setattr(
+        sys, "meta_path", [FailingImportFinder(target, error), *sys.meta_path]
+    )
+
+
+def test_build_tentacle_reports_missing_optional_extra(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    block_import(
+        monkeypatch,
+        "tentacles.lark",
+        ModuleNotFoundError("No module named 'lark_oapi'", name="lark_oapi"),
+    )
+    host = Octomate()
+    config = LarkChannelConfig(
+        app_id="cli-dev",
+        app_secret=SecretStr("secret"),
+        agents=["codex"],
+    )
+    with pytest.raises(ImportError, match=r"octomate\[lark\]"):
+        build_tentacle("lark", config, host)
+
+
+def test_build_tentacle_does_not_mask_internal_import_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    block_import(
+        monkeypatch,
+        "tentacles.lark",
+        ModuleNotFoundError(
+            "No module named 'tentacles.lark.broken'",
+            name="tentacles.lark.broken",
+        ),
+    )
+    host = Octomate()
+    config = LarkChannelConfig(
+        app_id="cli-dev",
+        app_secret=SecretStr("secret"),
+        agents=["codex"],
+    )
+    with pytest.raises(ModuleNotFoundError, match=r"tentacles\.lark\.broken") as exc:
+        build_tentacle("lark", config, host)
+    assert "octomate[lark]" not in str(exc.value)
+
+
+def test_provider_registry_reports_missing_inkling_extra(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    block_import(
+        monkeypatch,
+        "pydantic_ai.providers.anthropic",
+        ImportError(
+            'Please install the `anthropic` package — `pip install "pydantic-ai-slim[anthropic]"`'
+        ),
+    )
+    registry = ProviderRegistry(ProvidersConfig())
+    with pytest.raises(ImportError, match=r"octomate\[inkling\]"):
+        registry.build_provider("anthropic")

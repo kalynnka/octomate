@@ -30,6 +30,7 @@ for wheel in dist.glob("*.whl"):
             dependency.name: dependency
             for value in metadata.get_all("Requires-Dist", [])
             if (dependency := Requirement(value)).name in versions
+            and dependency.name != metadata["Name"]
         }
         expected = {
             "octomate": {"octomate-cli", "octomate-protocol"},
@@ -58,6 +59,7 @@ with tempfile.TemporaryDirectory(prefix="octomate-distributions-") as temporary:
             "export",
             "--locked",
             "--no-dev",
+            "--all-extras",
             "--no-emit-workspace",
             "--no-hashes",
             "--output-file",
