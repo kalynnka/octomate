@@ -1,13 +1,18 @@
 """Start the app-owned service and return its session over Electron's private pipe."""
 
+import asyncio
 import json
+import os
 import secrets
 import socket
+import subprocess
 import sys
 from email.utils import parsedate_to_datetime
 from http.cookies import SimpleCookie
 from importlib.resources import files
+from importlib.util import find_spec
 from pathlib import Path
+from typing import Literal
 
 import uvicorn
 import yaml
@@ -20,7 +25,9 @@ from starlette.datastructures import URL
 
 from octomate import Octomate
 from octomate.auth import session_cookies
+from octomate.config import OctomateConfig
 from octomate.config.database import database_settings
+from octomate.config.habitat import NativeHabitatConfig
 from octomate.managers.auth import AuthManager
 from octomate.server import Server
 
@@ -49,17 +56,6 @@ def prepare_installation(static_dir: Path) -> None:
     (home / "auth.yaml").write_bytes(
         Path(__file__).with_name("config").joinpath("auth.yaml").read_bytes()
     )
-    (home / "tentacles.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "tentacles": {
-                    "trunkline": {"type": "fastapi", "agents": []},
-                    "ui": {"type": "web", "static_dir": str(static_dir)},
-                }
-            },
-            sort_keys=False,
-        )
-    )
     dotenv.touch(mode=0o600, exist_ok=False)
     dotenv.write_text(
         "".join(
@@ -67,9 +63,91 @@ def prepare_installation(static_dir: Path) -> None:
             for key in ("ACCESS_TOKEN_SALT", "REFRESH_TOKEN_SALT", "API_KEY_SALT")
         )
     )
+    agents = asyncio.run(discover_agents(OctomateConfig()))
+    (home / "tentacles.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "tentacles": {
+                    **{name: {"type": name} for name in agents},
+                    "trunkline": {"type": "fastapi", "agents": []},
+                    "ui": {"type": "web", "static_dir": str(static_dir)},
+                }
+            },
+            sort_keys=False,
+        )
+    )
     database.touch(mode=0o600, exist_ok=False)
     ini = files("octomate").joinpath("migrations", "alembic.ini")
     command.upgrade(Config(str(ini)), "head")
+
+
+def agent_status(
+    agent: Literal["codex", "claude"],
+) -> Literal[
+    "unavailable", "unconfigured", "signed out", "check failed", "credentials detected"
+]:
+    """Check the same bundled CLI the native tentacle uses, without reading its secrets."""
+    if agent == "codex":
+        if find_spec("openai_codex") is None:
+            return "unavailable"
+        package = find_spec("codex_cli_bin")
+        executable = "bin/codex"
+        args = ("login", "status")
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    else:
+        package = find_spec("claude_agent_sdk")
+        executable = "_bundled/claude"
+        args = ("auth", "status")
+        home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    if package is None or not package.origin:
+        return "unavailable"
+    binary = Path(package.origin).parent / executable
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        return "unavailable"
+    # Both CLIs can create state even for a status check.
+    if not home.expanduser().is_dir():
+        return "unconfigured"
+    try:
+        status = subprocess.run(
+            [binary, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "check failed"
+    match status.returncode:
+        case 0:
+            return "credentials detected"
+        case 1:
+            return "signed out"
+        case _:
+            return "check failed"
+
+
+async def discover_agents(config: OctomateConfig) -> list[str]:
+    """Select signed-in native agents for the initial desktop configuration."""
+    if (
+        config.auth is None
+        or not config.auth.local.enabled
+        or not isinstance(config.habitats.get("native"), NativeHabitatConfig)
+    ):
+        return []
+    async with asyncio.TaskGroup() as group:
+        probes = {
+            name: group.create_task(asyncio.to_thread(agent_status, name))
+            for name in ("codex", "claude")
+            if name not in config.tentacles
+        }
+    agents: list[str] = []
+    for name, probe in probes.items():
+        status = probe.result()
+        print(f"Desktop discovery [{name}] {status}", file=sys.stderr)
+        if status == "credentials detected":
+            agents.append(name)
+    return agents
 
 
 class DesktopServer(Server):

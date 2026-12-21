@@ -1,7 +1,10 @@
 import asyncio
 import json
 import socket
+import subprocess
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx2
 import pytest
@@ -9,9 +12,9 @@ from octomate_protocol.config import config_home
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from desktop.host import DesktopServer, prepare_installation
+from desktop.host import DesktopServer, agent_status, prepare_installation
 from octomate import Octomate
-from octomate.config import OctomateConfig
+from octomate.config import ClaudeCodeConfig, CodexConfig, OctomateConfig
 from octomate.config.channels import FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.habitat import NativeHabitatConfig
@@ -46,8 +49,9 @@ async def test_data_root_is_independent_of_launch_directory(
     assert DatabaseSettings().db_url == "sqlite+aiosqlite:///:memory:"
 
 
+@pytest.mark.parametrize("agents", [(), ("codex",), ("claude",), ("codex", "claude")])
 def test_prepare_fresh_installation_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agents: tuple[str, ...]
 ) -> None:
     root = tmp_path / "app data"
     root.mkdir()
@@ -66,12 +70,23 @@ def test_prepare_fresh_installation_once(
     static_dir = tmp_path / "web"
     static_dir.mkdir()
     (static_dir / "index.html").write_text("Octomate")
-    prepare_installation(static_dir)
+
+    def status(name: str) -> str:
+        return "credentials detected" if name in agents else "signed out"
+
+    with patch("desktop.host.agent_status", side_effect=status) as probe:
+        prepare_installation(static_dir)
+        assert sorted(call.args[0] for call in probe.call_args_list) == [
+            "claude",
+            "codex",
+        ]
     config = OctomateConfig()
     assert config.auth is not None
     assert config.auth.local.enabled
     assert isinstance(config.habitats["native"], NativeHabitatConfig)
     assert config.tentacles == {
+        **({"codex": CodexConfig()} if "codex" in agents else {}),
+        **({"claude": ClaudeCodeConfig()} if "claude" in agents else {}),
         "trunkline": FastapiChannelConfig(agents=[]),
         "ui": TrunklineConfig(static_dir=static_dir),
     }
@@ -79,7 +94,18 @@ def test_prepare_fresh_installation_once(
     assert (root / ".env").stat().st_mode & 0o077 == 0
     original = (root / ".env").read_bytes()
     (config_home() / "octomate.yaml").write_text("port: 9001\n")
-    prepare_installation(static_dir)
+    tentacles = config_home() / "tentacles.yaml"
+    manual = (
+        "tentacles:\n"
+        "  codex: {type: codex, enabled: false}\n"
+        "  custom: {type: acp_agent, provider: {command: my-agent}}\n"
+        "  api: {type: fastapi, agents: [custom]}\n"
+    )
+    tentacles.write_text(manual)
+    with patch("desktop.host.agent_status") as probe:
+        prepare_installation(static_dir)
+        probe.assert_not_called()
+    assert tentacles.read_text() == manual
     assert (root / ".env").read_bytes() == original
     assert OctomateConfig().port == 9001
 
@@ -95,6 +121,56 @@ def test_setup_does_not_adopt_an_existing_database(
     assert database.read_bytes() == b"existing installation"
     assert not config_home().exists()
     assert not (tmp_path / ".env").exists()
+
+
+def test_agent_status_uses_custom_homes_and_discards_cli_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "custom-codex"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom-claude"))
+    (tmp_path / "custom-codex").mkdir()
+    (tmp_path / "custom-claude").mkdir()
+    for name, command in (
+        ("bin/codex", "login status"),
+        ("_bundled/claude", "auth status"),
+    ):
+        binary = tmp_path / name
+        binary.parent.mkdir()
+        binary.write_text(
+            f'#!/bin/sh\n[ "$*" = "{command}" ] || exit 2\n'
+            "echo private-output >&2\necho private-output\n"
+            'test -f "$0.signed-in"\n'
+        )
+        binary.chmod(0o700)
+    package = ModuleSpec("fixture", None, origin=str(tmp_path / "__init__.py"))
+    with patch("desktop.host.find_spec", return_value=package):
+        (tmp_path / "bin/codex.signed-in").touch()
+        assert agent_status("codex") == "credentials detected"
+        assert agent_status("claude") == "signed out"
+        (tmp_path / "_bundled/claude.signed-in").touch()
+        assert agent_status("claude") == "credentials detected"
+    captured = capfd.readouterr()
+    assert "private-output" not in captured.out + captured.err
+
+
+def test_discovery_skips_missing_and_broken_runtimes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
+    with patch("desktop.host.find_spec", return_value=None):
+        assert agent_status("codex") == "unavailable"
+    package = ModuleSpec("fixture", None, origin=str(tmp_path / "__init__.py"))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/codex").touch(mode=0o700)
+    with (
+        patch("desktop.host.find_spec", return_value=package),
+        patch("desktop.host.subprocess.run") as run,
+    ):
+        assert agent_status("codex") == "unconfigured"
+        run.assert_not_called()
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        run.side_effect = subprocess.TimeoutExpired("codex", 5)
+        assert agent_status("codex") == "check failed"
 
 
 def test_desktop_requires_local_auth() -> None:
