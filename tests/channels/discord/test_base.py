@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine
+from collections.abc import Coroutine
 from dataclasses import dataclass, replace
-from typing import ClassVar
+from typing import ClassVar, Protocol
 from unittest.mock import AsyncMock, Mock
 
 import discord
@@ -12,10 +12,11 @@ import pytest
 from pydantic import SecretStr
 
 from octomate import Octomate
+from octomate.app import build_tentacle
 from octomate.config import DiscordChannelConfig
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.channel import ChannelSurfaces, build_channel
+from octomate.tentacles.channel import ChannelSurfaces
 from octomate.tentacles.discord import (
     DiscordChromo,
     DiscordInk,
@@ -34,7 +35,11 @@ from tests.channels.discord.fakes import (
     a_user,
 )
 
-DiscordMessageListener = Callable[[discord.Message], Coroutine[None, None, None]]
+
+class DiscordMessageListener(Protocol):
+    __name__: str
+
+    def __call__(self, message: discord.Message, /) -> Coroutine[None, None, None]: ...
 
 
 @dataclass
@@ -103,7 +108,7 @@ def config() -> DiscordChannelConfig:
 def test_build_channel_composes_discord_components(
     config: DiscordChannelConfig,
 ) -> None:
-    channel = build_channel("discord-main", config, Octomate())
+    channel = build_tentacle("discord-main", config, Octomate())
 
     assert isinstance(channel, DiscordTentacle)
     assert isinstance(channel.ink, DiscordInk)

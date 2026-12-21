@@ -37,6 +37,7 @@ from octomate.mcp.discovery import (
     CachedDiscoveryTransport,
     DiscoveryKey,
     DiscoveryProfile,
+    McpHeaders,
 )
 from octomate.mcp.transport import PublicMcpTransport, mcp_http_client
 from octomate.oauth.base import McpBearerAuth
@@ -79,8 +80,6 @@ from octomate.schemas.oauth import (
     OAuthStartResult,
 )
 from octomate.schemas.user import User, UserProfile
-from octomate.tentacles.lark import LarkTentacle
-from octomate.tentacles.lark.oauth import LarkMcpBearerAuth
 from octomate.types.oauth import OAuthFlowKind
 
 if TYPE_CHECKING:
@@ -803,6 +802,7 @@ class McpManager(Manager, Locks[UUID7]):
                 (connection.id, connection.subject, sorted(connection.scopes))
             )
         tentacle = self.tentacles.get(instance.tentacle_id or "")
+        headers: McpHeaders = tentacle.headers if tentacle is not None else ()
         return sha256(
             repr(
                 (
@@ -812,9 +812,7 @@ class McpManager(Manager, Locks[UUID7]):
                     instance.instructions,
                     instance.tentacle_id,
                     authorization,
-                    tentacle.config.mcp_tools
-                    if isinstance(tentacle, LarkTentacle)
-                    else None,
+                    headers,
                 )
             ).encode()
         ).hexdigest()
@@ -1070,8 +1068,9 @@ class McpManager(Manager, Locks[UUID7]):
             ):
                 self.invalidate_profiles(instance.id)
             authorization = f"{connection.id}:{connection.updated_at.isoformat()}"
-        headers: dict[str, str] = {}
         tentacle = self.tentacles.get(instance.tentacle_id or "")
+        tentacle_headers: McpHeaders = tentacle.headers if tentacle is not None else ()
+        headers: dict[str, str] = dict(tentacle_headers)
         if isinstance(instance, BearerMcp):
             if self.cipher is None:
                 raise ValueError("MCP credential encryption is not configured")
@@ -1082,24 +1081,22 @@ class McpManager(Manager, Locks[UUID7]):
             authorization = sha256(instance.encrypted_token).hexdigest()
         auth: McpBearerAuth | None = None
         if isinstance(instance, OAuthMcp) and self.oauth is not None:
-            if isinstance(tentacle, LarkTentacle):
-                # Feishu renamed the bearer header and bolted on a tool allowlist.
-                auth = LarkMcpBearerAuth(
+            auth = (
+                tentacle.oauth_bearer_auth(
                     manager=self.oauth,
                     user=user,
                     mcp_id=instance.id,
                     url=instance.url,
-                    tentacle=tentacle,
                 )
-                authorization += repr(tentacle.config.mcp_tools)
-            else:
-                auth = McpBearerAuth(
+                if tentacle is not None
+                else McpBearerAuth(
                     manager=self.oauth,
                     user=user,
                     mcp_id=instance.id,
                     connector_id=instance.tentacle_id or "mcp",
                     url=instance.url,
                 )
+            )
         return CachedDiscoveryTransport(
             key=DiscoveryKey(
                 installation_id=instance.id,
@@ -1109,6 +1106,7 @@ class McpManager(Manager, Locks[UUID7]):
                 mode=mode,
                 supports_mcp_apps=supports_mcp_apps,
                 proxy=proxy,
+                headers=tentacle_headers,
             ),
             profiles=self.profiles,
             headers=headers,

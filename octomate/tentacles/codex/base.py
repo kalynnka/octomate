@@ -73,7 +73,6 @@ from openai_codex.generated.v2_all import (
     ItemGuardianApprovalReviewCompletedNotification,
     McpToolCallThreadItem,
     Personality,
-    ReasoningEffort,
     ReasoningSummary,
     ReasoningSummaryValue,
     ReviewTarget,
@@ -1217,14 +1216,15 @@ class CodexTentacle(AgentTentacle[str, None]):
                     status="unavailable",
                     message="Select a model before changing planning mode.",
                 )
-            effort = await self.resolve_effort(conversation, model=selected)
+            effort = (
+                await self.resolve_effort(conversation, model=selected)
+                or self.config.effort
+            )
             await self.ink.set_plan_mode(
                 thread_id,
                 enabled=argument != "off",
                 model=model.model_name if isinstance(model, Model) else model,
-                effort=ReasoningEffort(effort)
-                if effort is not None
-                else self.config.effort,
+                effort=effort,
             )
         text = f"Planning mode {'disabled' if argument == 'off' else 'enabled'} for subsequent turns."
         return CommandResult(segments=[TextSegment(data={"text": text})])
@@ -1956,11 +1956,9 @@ class CodexTentacle(AgentTentacle[str, None]):
             conversation = await self.conversations.get(
                 conversation.id, with_runs=False
             )
-            effort = await self.resolve_effort(
-                conversation, model=sdk_model, effort=effort
-            )
             turn_effort = (
-                ReasoningEffort(effort) if effort is not None else self.config.effort
+                await self.resolve_effort(conversation, model=sdk_model, effort=effort)
+                or self.config.effort
             )
             permission_mode = (
                 conversation.permission_mode or self.config.permission_mode

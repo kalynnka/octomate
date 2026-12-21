@@ -451,7 +451,6 @@ class Octomate(FastAPI):
         from octomate.oauth.routes import oauth_router
         from octomate.projects import project_router
         from octomate.skills.routes import skill_router
-        from octomate.tentacles.trunkline.base import ConsoleFiles, TrunklineTentacle
         from octomate.workspaces import workspace_router
 
         self.include_router(artifact_router)
@@ -518,17 +517,13 @@ class Octomate(FastAPI):
             )
         )
 
-        for channel in self.channels.values():
-            if (
-                isinstance(channel, TrunklineTentacle)
-                and channel.config.static_dir is not None
-            ):
-                self.mount(
-                    "/",
-                    ConsoleFiles(directory=channel.config.static_dir, html=True),
-                    name=channel.id,
-                )
-                break
+        mounted_paths: set[str] = set()
+        for tentacle in self.tentacles.values():
+            for path, subapp in tentacle.mounts().items():
+                if path in mounted_paths:
+                    continue
+                self.mount(path, subapp, name=tentacle.id)
+                mounted_paths.add(path)
 
         app = super().build_middleware_stack()
         if cors_origins:

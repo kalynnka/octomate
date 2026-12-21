@@ -20,6 +20,7 @@ from fastmcp.apps.config import UI_MIME_TYPE
 from httpx2 import URL
 from octomate_protocol.gateway import GatewayTool, gateway_tool
 from openai_codex import AsyncThread, AsyncTurnHandle, ImageInput, InputItem, TextInput
+from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex._approval_mode import _approval_mode_settings
 from openai_codex._inputs import _normalize_run_input, _to_wire_input
 from openai_codex.api import ApprovalMode, Sandbox
@@ -241,8 +242,22 @@ class CodexInk(AgentInk):
                     + json.dumps(trace_environment.endpoint),
                     'otel.trace_exporter.otlp-http.protocol="binary"',
                 )
+        sdk_runtime = CodexSdkConfig(
+            codex_bin=config.runtime.codex_bin,
+            launch_args_override=config.runtime.launch_args_override,
+            config_overrides=overrides,
+            cwd=config.runtime.cwd,
+            env=env,
+            client_name=config.runtime.client_name,
+            client_title=config.runtime.client_title,
+            experimental_api=config.runtime.experimental_api,
+        )
+        if config.runtime.client_version is not None:
+            sdk_runtime = replace(
+                sdk_runtime, client_version=config.runtime.client_version
+            )
         self.pool = CodexClientPool(
-            replace(config.runtime, env=env, config_overrides=overrides),
+            sdk_runtime,
             handler=handler,
             instrument=config.instrument,
             handle_request=self.handle_request,
@@ -1041,7 +1056,7 @@ class CodexInk(AgentInk):
         *,
         enabled: bool,
         model: str,
-        effort: ReasoningEffort | None,
+        effort: str | None,
     ) -> None:
         """Queue the native collaboration preset without submitting a turn.
 
@@ -1050,7 +1065,12 @@ class CodexInk(AgentInk):
         """
         mode = CollaborationMode(
             mode=ModeKind.plan if enabled else ModeKind.default,
-            settings=Settings(model=model, reasoning_effort=effort),
+            settings=Settings(
+                model=model,
+                reasoning_effort=ReasoningEffort(effort)
+                if effort is not None
+                else None,
+            ),
         )
         client = await self.pool.acquire(thread_id=thread_id)
         await client._client.request(
@@ -1265,7 +1285,7 @@ class CodexInk(AgentInk):
         approval_mode: ApprovalMode | None,
         sandbox: Sandbox,
         cwd: str,
-        effort: ReasoningEffort | None,
+        effort: str | None,
         model: str | None,
         output_schema: JsonObject | None,
         personality: Personality | None,
@@ -1283,6 +1303,7 @@ class CodexInk(AgentInk):
                 ApprovalsReviewer.user,
             )
         )
+        sdk_effort = ReasoningEffort(effort) if effort is not None else None
         if review is not None:
             # review/start inherits thread settings instead of accepting turn overrides.
             await client._client.request(
@@ -1303,7 +1324,7 @@ class CodexInk(AgentInk):
                         else {}
                     ),
                     "model": model,
-                    "effort": effort.value if effort is not None else None,
+                    "effort": sdk_effort.value if sdk_effort is not None else None,
                     "personality": personality.value
                     if personality is not None
                     else None,
@@ -1327,7 +1348,7 @@ class CodexInk(AgentInk):
                     "approvals_reviewer": reviewer,
                     **self.execution_policy(client, sandbox),
                     "cwd": cwd,
-                    "effort": effort,
+                    "effort": sdk_effort,
                     "model": model,
                     "output_schema": output_schema,
                     "personality": personality,

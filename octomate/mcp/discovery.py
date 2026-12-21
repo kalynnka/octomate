@@ -17,6 +17,10 @@ from mcp.shared._httpx_utils import McpHttpClientFactory
 from mcp.types import DiscoverResult
 from pydantic import UUID7
 
+# Immutable, hashable `(name, value)` HTTP header pairs sent to an upstream MCP
+# server and included directly in `DiscoveryKey` cache keys.
+type McpHeaders = tuple[tuple[str, str], ...]
+
 
 @dataclass(frozen=True)
 class DiscoveryKey:
@@ -27,6 +31,7 @@ class DiscoveryKey:
     mode: Literal["auto", "legacy"]
     supports_mcp_apps: bool
     proxy: bool
+    headers: McpHeaders = ()  # Non-secret tentacle request headers.
 
 
 @dataclass(frozen=True)

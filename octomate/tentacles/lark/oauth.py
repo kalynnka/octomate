@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 import httpx2
-from pydantic import UUID7, BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 
-from octomate.managers.oauth import OAuthConnector, OAuthManager
+from octomate.managers.oauth import OAuthConnector
 from octomate.oauth.base import McpBearerAuth
 from octomate.oauth.flows import OAuthTokenExchange
 from octomate.schemas.oauth import OAuthGrant
-from octomate.schemas.user import User, UserProfile
-
-if TYPE_CHECKING:
-    from octomate.tentacles.lark.base import LarkTentacle
+from octomate.schemas.user import UserProfile
 
 
 class LarkMcpBearerAuth(McpBearerAuth):
@@ -26,49 +23,13 @@ class LarkMcpBearerAuth(McpBearerAuth):
     adds no protection against a caller holding the token. It does force an
     otherwise generic OAuth client to grow a provider-specific adapter.
 
-    `X-Lark-MCP-Allowed-Tools` carries the comma-separated `mcp_tools` list.
-    [Feishu's contract](https://open.feishu.cn/document/mcp_open_tools/developers-call-remote-mcp-server)
-    uses it to filter discovery and calls; omitting it exposes no tools.
-    That makes it useful for selecting tools. Calling the header "Allowed"
-    does not turn a caller's wish list into authorization: a client or agent
-    holding the token and controlling HTTP requests can submit a wider list
-    with the same credential, including on a new connection. This design adds
-    integration work without establishing a separate permission boundary.
-
-    Octomate sets these headers from deployment configuration; proxied tool
-    arguments cannot override them. The limitation concerns clients that hold
-    the credential themselves. Keep grants narrow using OAuth scopes and the
-    provider's app and resource permissions. Changing this header grants none
-    of those permissions and does not restrict the token outside this client.
+    `X-Lark-MCP-Allowed-Tools` is sent separately via `LarkTentacle.headers`.
+    Keep grants narrow using OAuth scopes and the provider's app and resource
+    permissions.
     """
 
-    tools: list[str]
-
-    def __init__(
-        self,
-        *,
-        manager: OAuthManager,
-        user: User,
-        mcp_id: UUID7,
-        url: str,
-        tentacle: LarkTentacle,
-    ) -> None:
-        super().__init__(
-            manager=manager,
-            user=user,
-            mcp_id=mcp_id,
-            connector_id=tentacle.id,
-            url=url,
-        )
-        self.tools = tentacle.config.mcp_tools
-
     def headers(self, token: SecretStr) -> dict[str, str]:
-        # A caller-written allowlist is no authority over the token holder.
-        # Keep this proprietary tool filter confined to the Feishu adapter.
-        return {
-            "X-Lark-MCP-UAT": token.get_secret_value(),
-            "X-Lark-MCP-Allowed-Tools": ",".join(self.tools),
-        }
+        return {"X-Lark-MCP-UAT": token.get_secret_value()}
 
 
 class LarkOAuthIdentity(BaseModel):

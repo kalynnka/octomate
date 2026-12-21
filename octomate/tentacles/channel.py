@@ -25,15 +25,7 @@ import httpx2
 from opentelemetry import trace
 from pydantic_ai.tools import DeferredToolRequests
 
-from octomate.config.channels import (
-    ChannelConfig,
-    ChannelConfigVariant,
-    DiscordChannelConfig,
-    LarkChannelConfig,
-    NapcatChannelConfig,
-    SlackChannelConfig,
-    TrunklineChannelConfig,
-)
+from octomate.config.channels import ChannelConfig
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
@@ -71,11 +63,6 @@ if TYPE_CHECKING:
     from octomate.managers.files import FileManager
     from octomate.managers.user import UserManager
     from octomate.schemas.files import OutboundAttachment
-    from octomate.tentacles.discord import DiscordTentacle
-    from octomate.tentacles.lark import LarkTentacle
-    from octomate.tentacles.napcat import NapcatTentacle
-    from octomate.tentacles.slack import SlackTentacle
-    from octomate.tentacles.trunkline import TrunklineTentacle
 
 logger = logging.getLogger(__name__)
 
@@ -709,43 +696,3 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
             for segment, resource in pending:
                 tasks.create_task(store_segment(segment, resource))
         replace_attachments_with_limit_notice(event.segments, limit="size")
-
-
-def build_channel(
-    id: str,
-    config: ChannelConfigVariant,
-    octomate: Octomate,
-) -> (
-    SlackTentacle | LarkTentacle | DiscordTentacle | NapcatTentacle | TrunklineTentacle
-):
-    """Compose one configured channel into its tentacle.
-
-    The one place a `type:` becomes a platform, mirroring `build_mcp`. The
-    configured key is the tentacle id throughout, which is what lets one platform be
-    mounted more than once — two Lark apps are two keys, and nothing below here
-    learns that they share a class.
-
-    Imported inside the function because each platform module pulls in its vendor
-    SDK, and importing this package must not cost all four.
-    """
-    match config:
-        case SlackChannelConfig():
-            from octomate.tentacles.slack import SlackTentacle
-
-            return SlackTentacle(id, octomate, config=config)
-        case LarkChannelConfig():
-            from octomate.tentacles.lark import LarkTentacle
-
-            return LarkTentacle(id, octomate, config=config)
-        case DiscordChannelConfig():
-            from octomate.tentacles.discord import DiscordTentacle
-
-            return DiscordTentacle(id, octomate, config=config)
-        case NapcatChannelConfig():
-            from octomate.tentacles.napcat import NapcatTentacle
-
-            return NapcatTentacle(id, octomate, config=config)
-        case TrunklineChannelConfig():
-            from octomate.tentacles.trunkline import TrunklineTentacle
-
-            return TrunklineTentacle(id, octomate, config=config)

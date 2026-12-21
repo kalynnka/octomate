@@ -20,14 +20,18 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
     P2CardActionTriggerResponse,
 )
 from mcp.shared.auth import OAuthClientInformationFull
-from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
+from pydantic import UUID7, AnyHttpUrl, TypeAdapter, ValidationError
 from rich.style import Style
 
 from octomate.config import LarkChannelConfig
+from octomate.managers.oauth import OAuthManager
+from octomate.mcp.discovery import McpHeaders
 from octomate.nerve import AgentTopic
+from octomate.oauth.base import McpBearerAuth
 from octomate.oauth.flows import AuthorizationCodeFlow, OAuthTokenExchange
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.oauth import DirectHttpOAuthCallbackTransport
+from octomate.schemas.user import User
 from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.channel import (
     ChannelSurfaces,
@@ -55,7 +59,7 @@ from octomate.tentacles.lark.feelers.questions import (
 )
 from octomate.tentacles.lark.feelers.status import LarkStatusFeeler
 from octomate.tentacles.lark.ink import LarkInk, LarkWebSocketClient
-from octomate.tentacles.lark.oauth import LarkOAuthConnector
+from octomate.tentacles.lark.oauth import LarkMcpBearerAuth, LarkOAuthConnector
 from octomate.tentacles.lark.schema import (
     LarkApprovalActionValue,
     LarkOutboundMessage,
@@ -209,6 +213,43 @@ class LarkTentacle(
     @property
     def serving(self) -> bool:
         return self.config.mcp
+
+    @property
+    def headers(self) -> McpHeaders:
+        """`X-Lark-MCP-Allowed-Tools` carries the comma-separated `mcp_tools` list.
+
+        [Feishu's contract](https://open.feishu.cn/document/mcp_open_tools/developers-call-remote-mcp-server)
+        uses it to filter discovery and calls; omitting it exposes no tools.
+        That makes it useful for selecting tools. Calling the header "Allowed"
+        does not turn a caller's wish list into authorization: a client or agent
+        holding the token and controlling HTTP requests can submit a wider list
+        with the same credential, including on a new connection. This design adds
+        integration work without establishing a separate permission boundary.
+
+        Octomate sets this header from deployment configuration; proxied tool
+        arguments cannot override it. The limitation concerns clients that hold
+        the credential themselves. Keep grants narrow using OAuth scopes and the
+        provider's app and resource permissions. Changing this header grants none
+        of those permissions and does not restrict the token outside this client.
+        """
+        return (("X-Lark-MCP-Allowed-Tools", ",".join(self.config.mcp_tools)),)
+
+    def oauth_bearer_auth(
+        self,
+        *,
+        manager: OAuthManager,
+        user: User,
+        mcp_id: UUID7,
+        url: str,
+    ) -> McpBearerAuth:
+        # Feishu carries the user token in X-Lark-MCP-UAT instead of Authorization.
+        return LarkMcpBearerAuth(
+            manager=manager,
+            user=user,
+            mcp_id=mcp_id,
+            connector_id=self.id,
+            url=url,
+        )
 
     async def __aenter__(self) -> Self:
         await super().__aenter__()

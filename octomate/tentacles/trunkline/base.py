@@ -29,7 +29,7 @@ from rich.style import Style
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
-from starlette.types import Scope
+from starlette.types import ASGIApp, Scope
 from uuid_utils.compat import uuid7
 
 from octomate.config.channels import AgentModelConfig, TrunklineChannelConfig
@@ -336,6 +336,11 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
             build_trunkline_router(self.octomate, channel_id=self.id),
             build_trunkline_live_router(self),
         )
+
+    def mounts(self) -> dict[str, ASGIApp]:
+        if self.config.static_dir is None:
+            return {}
+        return {"/": ConsoleFiles(directory=self.config.static_dir, html=True)}
 
     @property
     def agent_ids(self) -> list[str]:

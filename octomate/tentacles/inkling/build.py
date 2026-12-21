@@ -51,6 +51,9 @@ def build_inkling(
         ToolOutputLimits,
         Truncate,
     )
+    from pydantic_ai_harness.tool_output_limits import (
+        TruncationStrategy as HarnessTruncationStrategy,
+    )
     from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
     from octomate.managers.spills import SpillStore
@@ -81,7 +84,10 @@ def build_inkling(
         for band in config.tool_output.bands:
             match band.action:
                 case TruncateAction(strategy=strategy, max_chars=max_chars):
-                    action = Truncate(strategy=strategy, max_chars=max_chars)
+                    action = Truncate(
+                        strategy=HarnessTruncationStrategy(strategy.value),
+                        max_chars=max_chars,
+                    )
                 case SpillAction(preview_chars=preview_chars):
                     action = Spill(preview_chars=preview_chars, then=Truncate())
                 case SummarizeAction():

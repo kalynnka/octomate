@@ -1,0 +1,208 @@
+"""Import isolation and lazy loading for concrete tentacle implementations."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import subprocess
+import sys
+from base64 import urlsafe_b64encode
+from typing import get_args
+
+from claude_agent_sdk import PermissionMode as ClaudeSdkPermissionMode
+from openai_codex import CodexConfig as CodexSdkConfig
+from openai_codex.generated.v2_all import ReasoningEffort as CodexSdkReasoningEffort
+from pydantic import AnyHttpUrl, SecretStr, TypeAdapter
+from pydantic_ai_harness.tool_output_limits import (
+    TruncationStrategy as HarnessTruncationStrategy,
+)
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from octomate import Octomate
+from octomate.config import LarkChannelConfig
+from octomate.config.agents import (
+    CodexReasoningEffort,
+    CodexRuntimeConfig,
+    TruncationStrategy,
+)
+from octomate.config.channels import LarkOAuthClientConfig
+from octomate.database import async_session
+from octomate.schemas.mcp import McpInstallRequest
+from octomate.schemas.oauth import OAuthConnection
+from octomate.tentacles.lark import LarkTentacle
+from octomate.types.permissions import ClaudePermissionMode
+from tests.support.users import a_user
+
+probe_result_adapter: TypeAdapter[dict[str, list[str]]] = TypeAdapter(
+    dict[str, list[str]]
+)
+
+LAZY_TENTACLES = (
+    "acp.base",
+    "acp.broker",
+    "acp.routes",
+    "claude",
+    "codex",
+    "deepseek",
+    "discord",
+    "github",
+    "inkling",
+    "lark",
+    "napcat",
+    "slack",
+    "trunkline",
+)
+
+TENTACLE_SDKS = (
+    "acp",
+    "claude_agent_sdk",
+    "discord",
+    "lark_oapi",
+    "openai_codex",
+    "pydantic_ai_harness",
+    "slack_bolt",
+)
+
+
+def run_probe(script: str) -> dict[str, list[str]]:
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    return probe_result_adapter.validate_json(completed.stdout)
+
+
+def test_importing_core_and_app_loads_no_concrete_tentacles_or_sdks() -> None:
+    loaded = run_probe(
+        f"""
+import json, sys
+import octomate
+import octomate.app
+
+concrete = {LAZY_TENTACLES!r}
+sdks = {TENTACLE_SDKS!r}
+result = {{
+    "tentacles": [
+        name for name in concrete
+        if any(
+            m == f"octomate.tentacles.{{name}}"
+            or m.startswith(f"octomate.tentacles.{{name}}.")
+            for m in sys.modules
+        )
+    ],
+    "sdks": [
+        sdk for sdk in sdks
+        if any(m == sdk or m.startswith(sdk + ".") for m in sys.modules)
+    ],
+}}
+print(json.dumps(result))
+"""
+    )
+    assert loaded == {"tentacles": [], "sdks": []}
+
+
+def test_build_tentacle_loads_only_configured_implementations() -> None:
+    loaded = run_probe(
+        f"""
+import json, sys
+from octomate import Octomate
+from octomate.app import build_tentacle
+from octomate.config import CodexConfig, OctomateConfig
+from octomate.config.channels import TrunklineChannelConfig
+
+config = OctomateConfig(
+    tentacles={{
+        "codex": CodexConfig(),
+        "trunkline": TrunklineChannelConfig(agents=["codex"]),
+    }}
+)
+host = Octomate(config=config)
+for tentacle_id, tentacle_config in config.tentacles.items():
+    host.connect(build_tentacle(tentacle_id, tentacle_config, host))
+
+concrete = {LAZY_TENTACLES!r}
+sdks = {TENTACLE_SDKS!r}
+result = {{
+    "tentacles": [
+        name for name in concrete
+        if any(
+            m == f"octomate.tentacles.{{name}}"
+            or m.startswith(f"octomate.tentacles.{{name}}.")
+            for m in sys.modules
+        )
+    ],
+    "sdks": [
+        sdk for sdk in sdks
+        if any(m == sdk or m.startswith(sdk + ".") for m in sys.modules)
+    ],
+}}
+print(json.dumps(result))
+"""
+    )
+    assert loaded["tentacles"] == ["codex", "trunkline"]
+    assert loaded["sdks"] == ["openai_codex"]
+
+
+def test_core_config_and_permission_types_match_sdk_contracts() -> None:
+    assert get_args(ClaudePermissionMode) == get_args(ClaudeSdkPermissionMode)
+    assert [member.value for member in CodexReasoningEffort] == [
+        member.value for member in CodexSdkReasoningEffort
+    ]
+    assert set(CodexRuntimeConfig.model_fields) == {
+        field.name for field in dataclasses.fields(CodexSdkConfig)
+    }
+    assert [member.value for member in TruncationStrategy] == [
+        member.value for member in HarnessTruncationStrategy
+    ]
+
+
+async def test_lark_catalog_context_tracks_configured_mcp_tools(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    key = SecretStr(urlsafe_b64encode(bytes(range(32))).decode())
+    host = Octomate(oauth_encryption_key=key)
+    tentacle = host.connect(
+        LarkTentacle(
+            "lark",
+            host,
+            config=LarkChannelConfig(
+                app_id="cli-dev",
+                app_secret=SecretStr("app-secret"),
+                agents=["inkling"],
+                mcp=True,
+                oauth=LarkOAuthClientConfig(),
+                mcp_tools=["get-user"],
+            ),
+        )
+    )
+    try:
+        user = await a_user("alice")
+        installed = await host.mcp.install(
+            user.id,
+            McpInstallRequest(
+                name="Feishu",
+                namespace="personal/lark",
+                url=AnyHttpUrl(tentacle.upstream),
+                tentacle_id="lark",
+            ),
+        )
+        async with async_session() as session:
+            session.add(
+                OAuthConnection(
+                    user_id=user.id,
+                    connector_id="lark",
+                    mcp_id=installed.id,
+                    status="active",
+                    encrypted_tokens=b"token",
+                )
+            )
+            await session.commit()
+        before = await host.mcp.catalog_context(user, installed)
+        tentacle.config.mcp_tools = ["get-user", "search-doc"]
+        after = await host.mcp.catalog_context(user, installed)
+        assert before != after
+    finally:
+        tentacle.ws_client._cache._cron.cancel()
+        await asyncio.gather(tentacle.ws_client._cache._cron, return_exceptions=True)

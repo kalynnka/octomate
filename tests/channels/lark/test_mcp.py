@@ -224,8 +224,8 @@ async def test_custom_auth_still_refuses_another_destination(
         manager=channel.octomate.oauth,
         user=User(username="alice"),
         mcp_id=uuid7(),
+        connector_id=channel.id,
         url=channel.upstream,
-        tentacle=channel,
     )
     async with httpx2.AsyncClient(auth=auth) as client:
         with pytest.raises(ValueError, match="bound to the installed MCP URL"):

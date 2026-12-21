@@ -12,6 +12,7 @@ from fastapi import APIRouter
 from rich.logging import RichHandler
 from rich.style import Style
 from rich.text import Text
+from starlette.types import ASGIApp
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -58,6 +59,13 @@ class Tentacle:
         endpoint) overrides this. Mounting happens at connect time, off the tentacle's
         async lifecycle: the routes are owned by the Octomate app, not the tentacle."""
         return ()
+
+    def mounts(self) -> dict[str, ASGIApp]:
+        """ASGI sub-applications keyed by mount path, attached after core API
+        routes when building the HTTP stack — empty by default. Used by
+        tentacles that serve a catch-all static frontend without shadowing API
+        endpoints."""
+        return {}
 
     async def __aenter__(self) -> Self:
         """Start any long-lived platform resources owned by the tentacle."""

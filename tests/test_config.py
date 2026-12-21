@@ -11,8 +11,6 @@ from unittest.mock import patch
 import pytest
 from fastapi.routing import APIWebSocketRoute, iter_route_contexts
 from mcp.server.streamable_http import StreamableHTTPServerTransport
-from openai_codex import CodexConfig as CodexSdkConfig
-from openai_codex.generated.v2_all import ReasoningEffort
 from pydantic import ValidationError
 
 from octomate.config import (
@@ -35,6 +33,7 @@ from octomate.config import (
     OctomateConfig,
     SlackChannelConfig,
 )
+from octomate.config.agents import CodexReasoningEffort, CodexRuntimeConfig
 from octomate.config.base import CONFIG_FILES, DEFAULTS_DIR, config_home
 from octomate.config.channels import SLACK_MCP_SCOPES, TrunklineChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
@@ -348,7 +347,7 @@ def test_codex_config_parses_sdk_runtime_config() -> None:
         }
     )
 
-    assert isinstance(config.runtime, CodexSdkConfig)
+    assert isinstance(config.runtime, CodexRuntimeConfig)
     assert config.runtime.codex_bin == "/opt/codex"
     assert config.runtime.launch_args_override == (
         "codex",
@@ -384,7 +383,7 @@ def test_codex_config_accepts_sdk_thread_and_turn_settings(effort: str) -> None:
     assert config.developer_instructions == "work carefully"
     assert config.ephemeral is True
     assert config.personality == "pragmatic"
-    assert isinstance(config.effort, ReasoningEffort)
+    assert isinstance(config.effort, CodexReasoningEffort)
     assert config.effort.value == effort
     assert config.model_dump(mode="json")["effort"] == effort
     assert config.summary == "detailed"
