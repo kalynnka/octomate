@@ -34,7 +34,7 @@ from sse_starlette.sse import AppStatus
 from octomate import Octomate
 from octomate.managers.mcp import McpManager
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS
-from octomate.mcp.transport import PublicMcpNetwork
+from octomate.network import PublicNetwork
 from octomate.schemas.user import User, UserProfile
 from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
@@ -111,7 +111,7 @@ async def baseline(
     monkeypatch.setattr(AppStatus, "should_exit", False)
     monkeypatch.setattr(AppStatus, "enable_automatic_graceful_drain", False)
     connect = AsyncMock(wraps=AnyIOBackend().connect_tcp)
-    monkeypatch.setattr(PublicMcpNetwork, "connect_tcp", connect)
+    monkeypatch.setattr(PublicNetwork, "connect_tcp", connect)
     host = Octomate()
     user = await a_user()
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))

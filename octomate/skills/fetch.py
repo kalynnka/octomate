@@ -17,7 +17,7 @@ from fastmcp import Skill
 from httpcore2 import AsyncNetworkStream, NetworkError
 from pydantic import AliasPath, BaseModel, Field, ValidationError
 
-from octomate.mcp.transport import PublicMcpNetwork
+from octomate.network import PublicNetwork
 
 
 class GitHubRepository(BaseModel):
@@ -263,7 +263,7 @@ class GitSkillFetcher:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
-        upstream = await PublicMcpNetwork().connect_tcp("github.com", 443, timeout=15)
+        upstream = await PublicNetwork().connect_tcp("github.com", 443, timeout=15)
         try:
             writer.write(b"\x05\x00\x00\x01" + b"\x00" * 6)
             await writer.drain()

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sse_starlette.sse import AppStatus
 
 from octomate import Octomate
-from octomate.mcp.transport import PublicMcpNetwork
+from octomate.network import PublicNetwork
 from octomate.schemas.user import UserProfile
 from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
@@ -108,7 +108,7 @@ async def test_fresh_clients_reuse_tcp_and_application_shutdown_closes_pool(
     json_response: bool,
 ) -> None:
     connect = AsyncMock(wraps=AnyIOBackend().connect_tcp)
-    monkeypatch.setattr(PublicMcpNetwork, "connect_tcp", connect)
+    monkeypatch.setattr(PublicNetwork, "connect_tcp", connect)
     host = Octomate(oauth_encryption_key=ENCRYPTION_KEY)
     close = AsyncMock(wraps=host.mcp.http_transport._pool.aclose)
     monkeypatch.setattr(host.mcp.http_transport._pool, "aclose", close)
@@ -163,7 +163,7 @@ async def test_fresh_clients_reuse_tcp_and_application_shutdown_closes_pool(
 async def test_overlapping_frontends_keep_progress_and_elicitation_separate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(PublicMcpNetwork, "connect_tcp", AnyIOBackend.connect_tcp)
+    monkeypatch.setattr(PublicNetwork, "connect_tcp", AnyIOBackend.connect_tcp)
     host = Octomate()
     user = await a_user()
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))

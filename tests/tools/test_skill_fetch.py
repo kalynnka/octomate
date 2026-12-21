@@ -144,7 +144,7 @@ async def test_proxy_rejects_other_hosts_ports_addresses_and_operations(
     packet: bytes,
 ) -> None:
     connect = AsyncMock(side_effect=AssertionError("Unexpected connection"))
-    monkeypatch.setattr("octomate.skills.fetch.PublicMcpNetwork.connect_tcp", connect)
+    monkeypatch.setattr("octomate.skills.fetch.PublicNetwork.connect_tcp", connect)
     # Keep the socket path short enough for macOS's Unix socket limit.
     async with anyio.TemporaryDirectory(dir="/tmp", prefix="skill-test-") as directory:
         server = await asyncio.start_unix_server(
