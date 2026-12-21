@@ -52,6 +52,48 @@ def test_foreground_run_passes_bind_and_reload_options(
 
 
 @pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("127.0.0.1", "127.0.0.1"),
+        ("::1", "::1"),
+        ("localhost", "127.0.0.1"),
+        ("0.0.0.0", None),
+        ("::", None),
+        ("server.example", None),
+    ],
+)
+def test_local_auth_checks_the_bind_override(
+    monkeypatch: pytest.MonkeyPatch, host: str, expected: str | None
+) -> None:
+    for name in ("ACCESS_TOKEN_SALT", "REFRESH_TOKEN_SALT", "API_KEY_SALT"):
+        monkeypatch.setenv(f"OCTOMATE__AUTH__{name}", f"test-{name.lower()}")
+    monkeypatch.setenv("OCTOMATE__AUTH__LOCAL__ENABLED", "true")
+    monkeypatch.setenv("OCTOMATE__HOST", "127.0.0.1")
+    with patch("octomate.server.run") as run:
+        result = CliRunner().invoke(
+            app, ["service", "serve", "--host", host, "--reload"]
+        )
+    if expected is None:
+        run.assert_not_called()
+        assert result.exit_code != 0
+        assert "loopback" in result.output
+        return
+    assert result.exit_code == 0, result.output
+    run.assert_called_once()
+    assert run.call_args.args[0].host == expected
+    assert os.environ["OCTOMATE__HOST"] == expected
+
+
+def test_server_without_local_auth_accepts_hostname_override() -> None:
+    with patch("octomate.server.run") as run:
+        result = CliRunner().invoke(
+            app, ["service", "serve", "--host", "server.example"]
+        )
+    assert result.exit_code == 0, result.output
+    assert run.call_args.args[0].host == "server.example"
+
+
+@pytest.mark.parametrize(
     ("started", "error", "exit_code"),
     [
         (True, KeyboardInterrupt(), 0),

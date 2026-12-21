@@ -48,6 +48,7 @@ from tentacles.codex.base import CodexTentacle
 from tentacles.deepseek.base import DeepseekTentacle
 from tests.support.config import ISOLATED_HOME
 from tests.support.mcp import configured_mcp
+from tests.support.users import auth_config
 
 IN_MEMORY_DB_URL = "sqlite+aiosqlite:///:memory:"
 
@@ -936,6 +937,39 @@ def test_artifact_viewer_cannot_use_the_sandbox_origin(sandbox: str) -> None:
 def test_artifact_path_requires_a_root_relative_prefix(path: str) -> None:
     with pytest.raises(ValidationError, match=r"artifacts\.path"):
         OctomateConfig.model_validate({"artifacts": {"path": path}})
+
+
+def test_only_desktop_opts_in_to_local_auth_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("ACCESS_TOKEN_SALT", "REFRESH_TOKEN_SALT", "API_KEY_SALT"):
+        monkeypatch.setenv(f"OCTOMATE__AUTH__{name}", f"test-{name.lower()}")
+
+    server = OctomateConfig()
+    assert server.auth is not None
+    assert server.auth.local.enabled is False
+
+    desktop = Path(__file__).resolve().parents[1] / "desktop" / "config"
+    monkeypatch.setenv("OCTOMATE_HOME", str(desktop))
+    app = OctomateConfig()
+    assert app.auth is not None
+    assert app.auth.local.enabled is True
+
+    monkeypatch.setenv("OCTOMATE__AUTH__LOCAL__ENABLED", "false")
+    overridden = OctomateConfig()
+    assert overridden.auth is not None
+    assert overridden.auth.local.enabled is False
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.1", "2001:db8::1"])
+def test_local_auth_requires_a_loopback_host(host: str) -> None:
+    auth = auth_config()
+    OctomateConfig.model_validate({"host": host, "auth": auth})
+    auth.local.enabled = True
+    with pytest.raises(
+        ValidationError, match=r"auth\.local\.enabled requires a loopback"
+    ):
+        OctomateConfig.model_validate({"host": host, "auth": auth})
 
 
 def test_oauth_refresh_leeway_loads_from_yaml_and_environment(

@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7, SecretStr
-from sqlalchemy import ForeignKey, Integer, String, UniqueConstraint, Uuid
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    Uuid,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from uuid_utils.compat import uuid7
 
@@ -42,6 +49,23 @@ class User(Base, TransmuterProxiedMixin):
         "UserProfile",
         back_populates="user",
         lazy="selectin",
+    )
+
+
+class LocalOwner(Base, TransmuterProxiedMixin):
+    """The single account bound to this installation for local authentication."""
+
+    __tablename__ = "local_owner"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_local_owner_singleton"),)
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=False, comment="The only owner slot."
+    )
+    user_id: Mapped[UUID7] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        comment="Account provisioned by local setup.",
     )
 
 

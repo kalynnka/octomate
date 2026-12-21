@@ -14,7 +14,7 @@ from octomate.config.auth import AuthConfig
 from octomate.database import AsyncSession, async_session
 from octomate.managers.auth import AuthManager, InvalidCredentials
 from octomate.schemas.auth import SessionTokens, UserApiKey, UserSession
-from octomate.schemas.user import User
+from octomate.schemas.user import LocalOwner, User
 
 PASSWORD = SecretStr("a correct horse battery staple")
 
@@ -45,6 +45,63 @@ async def user(auth: AuthManager) -> User:
         session.add(user)
         await session.commit()
     return user
+
+
+async def test_local_owner_requires_explicit_opt_in(auth: AuthManager) -> None:
+    with pytest.raises(ValueError, match="disabled"):
+        await auth.local_owner(create_as="alice")
+    async with async_session() as session:
+        assert await session.count(User) == 0
+
+
+async def test_local_owner_survives_restart_without_credentials(
+    auth: AuthManager,
+) -> None:
+    auth.config.local.enabled = True
+    assert await auth.local_owner() is None
+    owner = await auth.local_owner(create_as="alice")
+    assert owner is not None
+    assert owner.username == owner.name == "alice"
+    assert owner.password_hash is None
+
+    restarted = AuthManager(auth.config)
+    reopened = await restarted.local_owner()
+    assert reopened is not None
+    assert reopened.id == owner.id
+    repeated = await restarted.local_owner(create_as="alice")
+    assert repeated is not None
+    assert repeated.id == owner.id
+    with pytest.raises(ValueError, match="different local owner"):
+        await restarted.local_owner(create_as="bob")
+    with pytest.raises(InvalidCredentials):
+        await restarted.login("alice", PASSWORD)
+    async with async_session() as session:
+        assert await session.count(User) == 1
+        [binding] = await session.list(LocalOwner)
+        assert binding.user_id == owner.id
+        assert await session.count(UserSession) == 0
+
+
+@pytest.mark.parametrize("username", ["", " alice", "alice ", "a" * 101])
+async def test_local_owner_rejects_invalid_username(
+    auth: AuthManager, username: str
+) -> None:
+    auth.config.local.enabled = True
+    with pytest.raises(ValueError, match="Username"):
+        await auth.local_owner(create_as=username)
+    assert await auth.local_owner() is None
+
+
+async def test_local_owner_cannot_claim_existing_accounts(
+    auth: AuthManager, user: User
+) -> None:
+    auth.config.local.enabled = True
+    for username in (user.username, "bob"):
+        with pytest.raises(ValueError, match="existing users"):
+            await auth.local_owner(create_as=username)
+    async with async_session() as session:
+        assert await session.count(LocalOwner) == 0
+        assert await session.count(User) == 1
 
 
 async def test_login_persists_hashes_and_redacts_credentials(

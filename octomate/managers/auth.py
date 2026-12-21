@@ -34,7 +34,7 @@ from octomate.schemas.authorization import (
     OAuthPrincipal,
     OAuthToken,
 )
-from octomate.schemas.user import User
+from octomate.schemas.user import LocalOwner, User
 from octomate.types.auth import ApiKeyScope, NewPasswordAdapter, OAuthScope
 
 
@@ -103,13 +103,48 @@ class AuthManager(Manager, Locks[str]):
             await session.commit()
             return token
 
-    async def register(
-        self, username: str, password: SecretStr, invitation: SecretStr, *, name: str
-    ) -> User:
+    @staticmethod
+    def validate_username(username: str) -> None:
         if not username or username != username.strip() or len(username) > 100:
             raise ValueError(
                 "Username must contain 1-100 characters without surrounding spaces"
             )
+
+    async def local_owner(self, *, create_as: str | None = None) -> User | None:
+        """Look up the local owner by ID, optionally provisioning an empty installation.
+
+        Only trusted setup may supply a username. This operation issues no session.
+        """
+        if not self.config.local.enabled:
+            raise ValueError("Local authentication is disabled")
+        if create_as is not None:
+            self.validate_username(create_as)
+        async with self.lock("local-owner"), async_session() as session:
+            owner = await session.get(LocalOwner, 1)
+            if owner is not None:
+                user = await session.get(User, owner.user_id)
+                if user is None:
+                    raise ValueError("The local owner account is missing")
+                if create_as is not None and user.username != create_as:
+                    raise ValueError(
+                        "This installation already has a different local owner"
+                    )
+                return user
+            if await session.count(User):
+                raise ValueError("Cannot set up local ownership with existing users")
+            if create_as is None:
+                return None
+            user = User(username=create_as, name=create_as)
+            session.add(user)
+            await session.flush()
+            session.add(LocalOwner(user_id=user.id))
+            await session.commit()
+            return user
+
+    async def register(
+        self, username: str, password: SecretStr, invitation: SecretStr, *, name: str
+    ) -> User:
+        self.validate_username(username)
         password = NewPasswordAdapter.validate_python(password)
         if not 1 <= len(name) <= 100:
             raise ValueError("Display name must contain 1-100 characters")

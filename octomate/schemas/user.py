@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from arcanus import (
     BaseTransmuter,
@@ -14,6 +14,7 @@ from arcanus import (
 from pydantic import UUID7, BaseModel, ConfigDict, Field, SecretStr
 from uuid_utils.compat import uuid7
 
+from octomate.models.user import LocalOwner as LocalOwnerModel
 from octomate.models.user import User as UserModel
 from octomate.models.user import UserProfile as UserProfileModel
 from octomate.schemas.base import sqlalchemy_materia
@@ -106,6 +107,16 @@ class User(BaseTransmuter):
 # incomplete until this runs. Subclasses inherit that, and a cold import of one —
 # napcat's sender — fails to validate rather than to build.
 UserProfile.model_rebuild()
+
+
+@sqlalchemy_materia.bless(LocalOwnerModel)
+class LocalOwner(BaseTransmuter):
+    """The account bound to this installation for local authentication."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: Annotated[Literal[1], Identity] = Field(default=1, frozen=True)
+    user_id: UUID7 = Field(frozen=True)
 
 
 class ProfileInfo(BaseModel):
