@@ -21,8 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import FileData, FileSegment, StoredFileData
-from octomate.schemas.user import UserProfile
-from octomate.tentacles.attachments import AttachmentReader
+from octomate.tentacles.channel import AttachmentReader
 from tentacles.slack.ink import SLACK_MARKDOWN_TEXT_LIMIT, SlackInk
 from tentacles.slack.schema import SlackOutboundMessage
 from tests.channels.slack.fakes import FakeSlackClient, FakeSlackInk, slack_channel
@@ -223,6 +222,49 @@ async def test_slack_unnamed_attachment_uses_url_path_without_query() -> None:
     assert segment.data.media_type == "application/octet-stream"
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/files-pri/report",
+        "http://files.slack.com/report",
+        "https://files.slack.com.example.org/report",
+        "https://files.slack.com:8443/report",
+        "https://user@files.slack.com/report",
+    ],
+)
+async def test_slack_rejects_untrusted_downloads_before_sending(url: str) -> None:
+    ink = SlackInk(SecretStr("test"))
+    transport = httpx2.MockTransport(lambda request: pytest.fail("unexpected request"))
+    async with httpx2.AsyncClient(transport=transport) as ink.http:
+        with pytest.raises(httpx2.InvalidURL):
+            await ink.download_file(FileData(file=url), "message")
+
+
+@pytest.mark.parametrize("location", ["/final", "https://example.org/final"])
+async def test_slack_rejects_file_redirects_without_reading_the_body(
+    location: str,
+) -> None:
+    ink = SlackInk(SecretStr("test"))
+    reader = AttachmentReader(ink=ink, message_id="message", max_file_size=3)
+    file = FileData(file="https://files.slack-gov.com/start")
+
+    async def body() -> AsyncGenerator[bytes]:
+        yield b"redirect"
+
+    response = httpx2.Response(302, headers={"Location": location}, content=body())
+    respond = Mock(return_value=response)
+    transport = httpx2.MockTransport(respond)
+    async with httpx2.AsyncClient(
+        transport=transport, follow_redirects=True
+    ) as ink.http:
+        with pytest.raises(httpx2.HTTPStatusError):
+            async with reader.open(file):
+                pytest.fail("unexpected download")
+    respond.assert_called_once()
+    assert response.is_closed
+    assert not response.is_stream_consumed
+
+
 @pytest.mark.parametrize("result", ["valid", "oversized", "failed"])
 async def test_download_file_retains_platform_metadata(
     monkeypatch: pytest.MonkeyPatch, result: str
@@ -270,7 +312,15 @@ async def test_download_file_retains_platform_metadata(
 
 @pytest.mark.parametrize(
     "preview",
-    ["valid", "oversized", "expired", "unreadable", "external", "interrupted"],
+    [
+        "valid",
+        "oversized",
+        "expired",
+        "unreadable",
+        "external",
+        "redirect",
+        "interrupted",
+    ],
 )
 async def test_slack_attachment_prefers_private_preview_and_falls_back_to_original(
     preview: str,
@@ -304,6 +354,8 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
 
     requests: list[str] = []
     thumbnail = httpx2.Response(403 if preview == "expired" else 200, content=chunks())
+    if preview == "redirect":
+        thumbnail = httpx2.Response(302, headers={"Location": "https://example.org/"})
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         assert request.headers["Authorization"] == "Bearer test"
@@ -332,9 +384,8 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
         }
     )
     assert event is not None
-    event.sender = UserProfile(channel_user_id="U1")
     async with channel.ink:
-        await channel.submerge(event)
+        await channel.submerge(event, addressed=True, required_owner=None)
         assert not channel.ink.http.is_closed
     client.assert_called_once()
     assert channel.ink.http.is_closed

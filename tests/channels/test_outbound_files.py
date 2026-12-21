@@ -349,13 +349,10 @@ async def test_napcat_sends_binary_content_inline(
         )
 
     monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", receive)
-    ink = NapcatInk("http://napcat.test", SecretStr("token"))
     address = ChannelAddress("napcat", "dm" if image else "group", "42", "1")
     source = replace(attachment(image), name=name, size=size, chunks=chunks())
-    try:
+    async with NapcatInk("http://napcat.test", SecretStr("token")) as ink:
         assert await ink.send_file(address, source, reply_to="7") == "msg-1"
-    finally:
-        await ink.close()
     payload = json.loads(b"".join(parts))
     assert payload["user_id" if image else "group_id"] == "42"
     assert payload["message"] == [

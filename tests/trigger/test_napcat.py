@@ -80,11 +80,9 @@ async def napcat_run(
         chat_id=target.chat_id,
         user_id=target.user_id,
     )
-    try:
+    async with channel.ink:
         await channel.feelers.markdown.present(address, run_banner("replays follow."))
         yield channel, address
-    finally:
-        await channel.ink.close()
 
 
 @pytest.fixture

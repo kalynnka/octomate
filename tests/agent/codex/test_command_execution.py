@@ -132,7 +132,7 @@ async def execution(
             gateway_manager=app.gateway,
         )
     )
-    user = await a_user("alice")
+    user = await a_user("alice", profiles={KEY.channel_tentacle_id: KEY.user_id})
     thread = await app.threads.ensure(KEY, owner_id=user.id)
     await app.threads.record_inbounds(
         [

@@ -10,10 +10,10 @@ from httpcore2._backends.anyio import AnyIOBackend
 
 from octomate.mcp.transport import (
     McpResponseStream,
-    PublicMcpNetwork,
     PublicMcpTransport,
     mcp_http_client,
 )
+from octomate.network import PublicNetwork
 
 
 class ResponseStream(httpx2.AsyncByteStream):
@@ -53,7 +53,7 @@ async def test_connections_reject_private_destinations(
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
     monkeypatch.setattr(AnyIOBackend, "connect_tcp", connect)
     with pytest.raises(ConnectError, match="public addresses"):
-        await PublicMcpNetwork().connect_tcp(host="mcp.example", port=443)
+        await PublicNetwork().connect_tcp(host="mcp.example", port=443)
     connect.assert_not_awaited()
 
 
@@ -70,7 +70,7 @@ async def test_dns_is_checked_again_and_socket_uses_checked_address(
     connect = AsyncMock(return_value=stream)
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
     monkeypatch.setattr(AnyIOBackend, "connect_tcp", connect)
-    network = PublicMcpNetwork()
+    network = PublicNetwork()
     assert await network.connect_tcp(host="mcp.example", port=443) is stream
     connect.assert_awaited_once_with(
         host="8.8.8.8",

@@ -311,6 +311,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
             _build_url(self.config.domain, request.uri, request.paths),
             headers=_build_header(request, option, self.config),
             params=tuple(request.queries),
+            follow_redirects=False,
             timeout=self.config.timeout,
         )
 

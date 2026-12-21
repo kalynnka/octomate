@@ -35,6 +35,7 @@ from tests.channels.discord.test_feelers import RecordingDiscordUIInk
 from tests.channels.discord.test_streaming import RecordingDiscordInk
 from tests.support.channels import RecordingStatusFeeler
 from tests.support.nerve import drawing
+from tests.support.users import a_linked_profile
 from tests.tools.test_mcp_app_ledger import app_artifact as app_artifact
 
 
@@ -84,9 +85,7 @@ async def test_card_reaches_discord_with_its_own_ledger_id(
         )
     elif isinstance(destination, discord.TextChannel):
         address = ChannelAddress("discord", "group", str(destination.id), "100")
-    await host.users.ensure_profile(
-        "discord", UserProfile(channel_user_id="100", user_id=app_artifact.owner_id)
-    )
+    await a_linked_profile(host.users, "discord", "100", app_artifact.owner_id)
     bot = UserProfile(channel_user_id="42")
     thread = await host.threads.ensure(
         address, owner_id=app_artifact.owner_id if address.chat_type == "dm" else None

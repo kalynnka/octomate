@@ -153,6 +153,10 @@ class NativeRun:
         if driven is not None:
             state.recorded.add(run_id)
             return None
+        if state.sender.user_id is not None and (user := state.sender.user.peek()):
+            await threads.users.link_verified_profile(
+                address.channel_tentacle_id, user.username, user
+            )
         return cls(
             run_id, threads, locks, address, state.sender, messages, state.recorded
         )

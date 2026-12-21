@@ -134,16 +134,14 @@ async def ensure_profile(
     self,
     channel_tentacle_id: str,
     observed: UserProfile,
+    channel_user_id: str | None = None,
 ) -> UserProfile
 ```
 
-Persist the latest channel snapshot and return its registry profile.
+Refresh display fields without changing ownership.
 
-First sight creates an ownerless visitor profile. An existing profile
-keeps its ownership while observations refresh its display fields. An
-`observed.user_id` is the one exception: no channel ever sets it —
-only a verified bearer's transient anchor (`native_profile`) carries
-one — so an identity that arrives owned stays owned.
+Inbound events supply the platform sender ID independently of the observed
+profile. Ordinary observations cannot create, transfer or restore a link.
 
 #### `hash_link_token`
 
@@ -155,10 +153,15 @@ def hash_link_token(token: SecretStr) -> SecretStr
 #### `link_verified_profile`
 
 ```python
-async def link_verified_profile(self, profile: UserProfile, user: User) -> None
+async def link_verified_profile(
+    self,
+    channel_tentacle_id: str,
+    channel_user_id: str,
+    user: User,
+) -> UserProfile
 ```
 
-Link an OAuth-verified profile without replacing an existing owner.
+Bind a verified account without replacing an existing owner.
 
 #### `start_link_profile`
 

@@ -48,7 +48,7 @@ from tests.agent.core.test_command_manager import DiscoveringAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import RecordingSuspender, a_project, a_registry
 from tests.support.nerve import kicked
-from tests.support.users import a_user, an_owned_profile
+from tests.support.users import a_linked_profile, a_user, an_owned_profile
 
 
 @dataclass
@@ -167,7 +167,9 @@ async def context(
                 chat_id=address.chat_id,
                 channel_thread_id=address.channel_thread_id,
                 user_id=address.user_id,
-                sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
+                sender=await a_linked_profile(
+                    app.users, address.channel_tentacle_id, address.user_id, user.id
+                ),
             )
         ]
     )
@@ -189,7 +191,7 @@ async def context(
 async def test_signal_admission_rejects_a_participant_before_catalog_discovery(
     app: Octomate, agent: ExecutingAgent, context: CommandContext
 ) -> None:
-    bob = await a_user("bob")
+    bob = await a_user("bob", profiles={context.address.channel_tentacle_id: "bob"})
     address = replace(context.address, user_id="bob")
     await app.threads.record_inbounds(
         [
@@ -734,9 +736,7 @@ async def test_execution_rejects_foreign_or_unavailable_conversations(
         async with async_session() as session:
             session.add(other)
             await session.commit()
-        await app.users.ensure_profile(
-            "im", UserProfile(channel_user_id="bob", user_id=other.id)
-        )
+        await a_linked_profile(app.users, "im", "bob", other.id)
         context = replace(
             context, user_id=other.id, address=replace(context.address, user_id="bob")
         )

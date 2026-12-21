@@ -71,7 +71,7 @@ from tests.agent.core.test_command_execution import ExecutingAgent
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.nerve import drawing, held, kicked
-from tests.support.users import a_user
+from tests.support.users import a_linked_profile, a_user
 
 
 @pytest.fixture
@@ -97,7 +97,9 @@ async def scenario(
                 chat_id=address.chat_id,
                 channel_thread_id=address.channel_thread_id,
                 user_id=address.user_id,
-                sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
+                sender=await a_linked_profile(
+                    app.users, address.channel_tentacle_id, address.user_id, user.id
+                ),
                 segments=[TextSegment(data={"text": "Earlier chat context"})],
             )
         ]
@@ -131,7 +133,7 @@ async def test_admission_refuses_a_participant_before_graph_side_effects(
     app, agent, channel, command = scenario
     conversation = command.context.conversation
     assert conversation is not None
-    bob = await a_user("bob")
+    bob = await a_user("bob", profiles={channel.id: "bob"})
     sender = UserProfile(channel_user_id="bob", user_id=bob.id)
     address = replace(command.context.address, user_id="bob")
     message = MessageEvent(
@@ -610,8 +612,8 @@ async def test_a_commands_events_reach_its_trunkline_thread(
                 chat_id=address.chat_id,
                 channel_thread_id=address.channel_thread_id,
                 user_id=address.user_id,
-                sender=UserProfile(
-                    channel_user_id=address.user_id, user_id=signal.context.user_id
+                sender=await a_linked_profile(
+                    app.users, channel.id, address.user_id, signal.context.user_id
                 ),
             )
         ]

@@ -180,12 +180,13 @@ it, and how it streams and recaps.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `type` | `str` | — | — |
-| `mention_only` | `bool` | `True` | — |
 | `enabled` | `bool` | `True` | — |
 | `stream` | `ChannelStreamConfig` | — | — |
 | `recap` | `ChatRecapConfig` | — | — |
 | `agents` | `list[str]` | — | Bound agent ids, in entry order. The first agent handles new conversations using its native default; every bound agent exposes its full model catalog. |
 | `mcp` | `bool` | `False` | Whether this channel offers its own MCP tools to the agents driven on it. The server is one per channel type, so the flag decides what a call may do here, never which tools an agent sees. |
+| `mention_only` | `bool` | `True` | — |
+| `attachment_policy` | `Literal['never', 'addressed', 'all']` | `'addressed'` | When to download incoming IM attachments. 'addressed' follows the channel's mention and reply rules, 'all' includes ignored messages, and 'never' skips every download. Only linked senders qualify. In owned DMs and threads, only the owner qualifies. All modes respect the per-message attachment limit. |
 
 ### `SlackOAuthClientConfig`
 

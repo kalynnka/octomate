@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
@@ -46,7 +47,7 @@ from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import a_project
 from tests.support.nerve import listening, settled
-from tests.support.users import a_user, an_owned_profile
+from tests.support.users import a_linked_profile, a_user, an_owned_profile
 
 
 @dataclass
@@ -65,7 +66,7 @@ async def case(in_memory_engine: AsyncEngine, tmp_path: Path) -> Case:
     app = Octomate()
     app.volumes.host_storage.root = (tmp_path / "workspaces").resolve()
     owner = await a_user(profiles={"far": "alice"})
-    app.dependency_overrides[current_user] = lambda: owner
+    app.dependency_overrides[current_user] = partial(app.users.get, owner.id)
     agent = app.connect(FakeAgent(id="first"))
     receiver = app.connect(FakeAgent(id="second"))
     channel = app.connect(
@@ -96,7 +97,7 @@ async def case(in_memory_engine: AsyncEngine, tmp_path: Path) -> Case:
         thread,
         agent_tentacle_id=agent.id,
         segments=[TextSegment(data={"text": "Original history"})],
-        sender=UserProfile(channel_user_id=str(owner.id), user_id=owner.id),
+        sender=await app.users.link_verified_profile(channel.id, str(owner.id), owner),
     )
     return Case(app, thread, owner, agent, receiver, far, channel)
 
@@ -121,7 +122,7 @@ async def test_participant_can_read_but_cannot_control_the_task(
     mode: DeferredResponseMode,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    bob = await a_user("bob")
+    bob = await a_user("bob", profiles={case.channel.id: "bob"})
     await case.app.threads.record_inbounds(
         [
             MessageEvent(
@@ -468,9 +469,7 @@ async def test_a_turn_the_agent_moved_ends_where_it_landed(
         case.agent.reception_teleport = "carrying on over there"
         case.agent.reception_teleport_destination = "far"
         # The far account the fake's crossing names.
-        await case.app.users.ensure_profile(
-            "far", UserProfile(channel_user_id="ou_alice", user_id=case.owner.id)
-        )
+        await a_linked_profile(case.app.users, "far", "ou_alice", case.owner.id)
 
     async with case.app.nerves.events.subscribe(ThreadTopic(case.thread.key)) as live:
         response = await client.post(
@@ -759,6 +758,7 @@ async def test_external_thread_unknown_privacy_does_not_export_history(
     )
     path = f"/api/trunkline/threads/{thread.id}"
     options = (await client.get(f"{path}/operations")).json()
+    assert options["source"]["user_id"] == profile.channel_user_id
     assert options["source"]["shared"] is True
     assert options["teleport"]["destinations"] == []
     assert "Shared history" in options["teleport"]["reason"]
@@ -884,7 +884,9 @@ async def test_native_teleport_requires_a_transcript_fork_agent(
     await case.app.threads.record_outbound(
         thread,
         agent_tentacle_id="codex",
-        sender=UserProfile(channel_user_id=str(case.owner.id), user_id=case.owner.id),
+        sender=await case.app.users.link_verified_profile(
+            "codex", case.owner.username, case.owner
+        ),
         segments=[TextSegment(data={"text": "native"})],
     )
     path = f"/api/trunkline/threads/{thread.id}"
@@ -973,8 +975,8 @@ async def test_discord_dm_threads_are_not_offered(case: Case) -> None:
         )
     )
     discord.self_profile = UserProfile(channel_user_id="bot", name="Discord")
-    profile = await case.app.users.ensure_profile(
-        "discord", UserProfile(channel_user_id="discord-user", user_id=case.owner.id)
+    profile = await a_linked_profile(
+        case.app.users, "discord", "discord-user", case.owner.id
     )
     session = OctomateSession(
         nerves=Nerves(),
@@ -1144,7 +1146,7 @@ async def test_execution_details_require_the_owner(
     tmp_path: Path,
     viewer: Literal["owner", "participant", "stranger", "unowned"],
 ) -> None:
-    participant = await a_user("participant")
+    participant = await a_user("participant", profiles={case.channel.id: "participant"})
     await case.app.threads.record_inbounds(
         [
             MessageEvent(

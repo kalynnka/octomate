@@ -91,14 +91,22 @@ from tests.support.nerve import (
     settled,
 )
 from tests.support.scenarios import mid_run_notice
-from tests.support.users import GATEWAY_OWNER, a_user
+from tests.support.users import GATEWAY_OWNER, a_linked_profile, a_user
 
 
 @pytest.fixture(autouse=True)
-async def _db(in_memory_engine: AsyncEngine) -> None:
+async def alice(in_memory_engine: AsyncEngine) -> User:
+    owner = User(id=GATEWAY_OWNER.id, username="alice")
     async with async_session() as session:
-        session.add(User(id=GATEWAY_OWNER.id, username=GATEWAY_OWNER.username))
+        session.add(owner)
+        await session.flush()
+        session.add(
+            UserProfile(
+                channel_tentacle_id="im", channel_user_id="alice", user_id=owner.id
+            )
+        )
         await session.commit()
+    return owner
 
 
 def _entry_config(*, stream: bool, entry: str = "inkling") -> ChannelConfig:
@@ -219,8 +227,9 @@ async def test_entry_agent_answers_in_main_conversation_without_a_handoff() -> N
     assert thread.active_agent_tentacle_id == entry.id
 
 
-async def test_only_the_first_registered_caller_can_continue_the_thread() -> None:
-    alice = await a_user("alice", profiles={"im": "alice"})
+async def test_only_the_first_registered_caller_can_continue_the_thread(
+    alice: User,
+) -> None:
     bob = await a_user("bob", profiles={"im": "bob"})
     app = Octomate()
     entry = app.connect(FakeAgent(reception_output="handled"))
@@ -489,7 +498,7 @@ async def test_a_message_on_an_awake_thread_waits_in_the_ledger(
             await channel.ingest(
                 {
                     "message_id": "m2",
-                    "user_id": "alice",
+                    "user_id": "visitor",
                     "chat_id": "alice",
                     "chat_type": "thread",
                     "thread_id": "t1",
@@ -679,6 +688,7 @@ async def test_kick_builds_prompt_from_pending_thread_messages() -> None:
     _register_agents(octomate, entry)
     octomate.connect(channel)
 
+    await a_linked_profile(octomate.users, "im", "bob", GATEWAY_OWNER.id)
     events = [
         _event(message_id="m1", text="first detail"),
         _event(message_id="m2", user_id="bob", text="second detail"),
@@ -692,9 +702,9 @@ async def test_kick_builds_prompt_from_pending_thread_messages() -> None:
     )
 
     assert entry.turns[0].prompt == (
-        "anonymous (alice, user:gateway-owner) #msg:m1:\nfirst detail\n\n"
-        "anonymous (bob, user:gateway-owner) #msg:m2:\nsecond detail\n\n"
-        "anonymous (alice, user:gateway-owner) #msg:m3:\nwake now"
+        "anonymous (alice, user:alice) #msg:m1:\nfirst detail\n\n"
+        "anonymous (bob, user:alice) #msg:m2:\nsecond detail\n\n"
+        "anonymous (alice, user:alice) #msg:m3:\nwake now"
     )
     assert entry.turns[0].source_thread_message_ids == [m.id for m in stored]
 
@@ -702,9 +712,8 @@ async def test_kick_builds_prompt_from_pending_thread_messages() -> None:
 @pytest.mark.parametrize("from_ledger", [False, True], ids=["signal", "ledger"])
 @pytest.mark.parametrize("chat_type", ["dm", "thread"])
 async def test_owner_call_includes_all_participants_pending_messages(
-    from_ledger: bool, chat_type: ChatType
+    alice: User, from_ledger: bool, chat_type: ChatType
 ) -> None:
-    alice = await a_user("alice", profiles={"im": "alice"})
     bob = await a_user("bob", profiles={"im": "bob"})
     app = Octomate()
     entry = app.connect(FakeAgent(reception_output="handled"))
@@ -748,11 +757,11 @@ async def test_owner_call_includes_all_participants_pending_messages(
 @pytest.mark.parametrize("context_messages", [0, 1])
 @pytest.mark.parametrize("chat_type", ["group", "dm"])
 async def test_task_main_uses_a_window_without_discarding_ledger_messages(
+    alice: User,
     context_messages: int,
     chat_type: ChatType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    alice = await a_user("alice", profiles={"im": "alice"})
     bob = await a_user("bob", profiles={"im": "bob"})
     app = Octomate()
     entry = app.connect(FakeAgent(reception_output="handled"))
@@ -886,9 +895,9 @@ async def test_group_context_excludes_nonhuman_messages_and_model_bindings() -> 
 
 @pytest.mark.parametrize("transition", ["followup", "summon", "deferred"])
 async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
+    alice: User,
     transition: str,
 ) -> None:
-    alice = await a_user("alice", profiles={"im": "alice"})
     bob = await a_user("bob", profiles={"im": "bob"})
     app = Octomate()
     agent = app.connect(FakeAgent(reception_output="handled"))
@@ -1027,12 +1036,12 @@ async def test_flat_group_tasks_use_an_internal_conversation() -> None:
 )
 @pytest.mark.parametrize("quote_content", [False, True])
 async def test_group_quotes_continue_or_fork_only_the_callers_history(
+    alice: User,
     platform_threads: bool,
     quote_answer: bool,
     quote_content: bool,
 ) -> None:
     app = Octomate()
-    alice = await a_user("alice", profiles={"im": "alice"})
     bob = await a_user("bob", profiles={"im": "bob"})
     inputs: list[str] = []
 
@@ -1164,7 +1173,7 @@ async def test_a_group_kick_sees_the_chat_before_it() -> None:
     # What a person wrote is the body, outside the marking — and it is all that is
     # left once a render takes the system's own additions back out.
     assert untagged(prompt) == (
-        "anonymous (alice, user:gateway-owner) #msg:m2:\nwhat did we decide"
+        "anonymous (alice, user:alice) #msg:m2:\nwhat did we decide"
     )
     assert entry.turns[-1].source_thread_message_ids == []
     assert entry.turns[0].thread_id != entry.turns[1].thread_id
@@ -1263,8 +1272,9 @@ def _inkling(octomate: Octomate, stream_text: str) -> InklingTentacle:
     )
 
 
-async def test_group_task_memory_is_shared_only_with_the_same_owner() -> None:
-    alice = await a_user("alice", profiles={"im": "alice"})
+async def test_group_task_memory_is_shared_only_with_the_same_owner(
+    alice: User,
+) -> None:
     bob = await a_user("bob", profiles={"im": "bob"})
     app = Octomate()
     agent = app.connect(_inkling(app, "done"))

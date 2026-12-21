@@ -8,11 +8,14 @@ Type variables:
 from __future__ import annotations
 
 import logging
+import mimetypes
 from abc import ABC, abstractmethod
 from asyncio import TaskGroup
-from collections.abc import Sequence
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
+from email.message import Message
+from io import BytesIO
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -22,10 +25,14 @@ from typing import (
 )
 
 import httpx2
+from fastapi import UploadFile
 from opentelemetry import trace
+from pydantic import UUID7
 from pydantic_ai.tools import DeferredToolRequests
+from starlette.datastructures import Headers
 
 from octomate.config.channels import ChannelConfig
+from octomate.managers.files import thumbnail_media_type
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
@@ -40,7 +47,6 @@ from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.signals import DrivenAwakeSignal
 from octomate.telemetry import channel_logfire
-from octomate.tentacles.attachments import AttachmentReader
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.feelers.artifacts import PlainTextArtifactFeeler
 from octomate.tentacles.feelers.base import Feelers
@@ -223,6 +229,71 @@ class ChannelInk[MessageT](ABC):
         with nothing to say — and ignored by every platform that opens one silently.
         """
         return None
+
+
+@dataclass(frozen=True, kw_only=True)
+class AttachmentReader[MessageT]:
+    """Read a message's files and previews under the same per-file limit."""
+
+    ink: ChannelInk[MessageT]
+    message_id: str
+    max_file_size: int
+
+    @asynccontextmanager
+    async def open(self, resource: FileData) -> AsyncGenerator[UploadFile | None]:
+        """Yield a measured upload, or None if the attachment exceeds the limit."""
+        if resource.size > self.max_file_size:
+            yield None
+            return
+        download = await self.ink.download_file(resource, self.message_id)
+        data = BytesIO()
+        async with download as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes():
+                if data.tell() + len(chunk) > self.max_file_size:
+                    data.close()
+                    yield None
+                    return
+                data.write(chunk)
+        with data:
+            data.seek(0)
+            filename = None
+            if disposition := response.headers.get("content-disposition"):
+                headers = Message()
+                headers["Content-Disposition"] = disposition
+                filename = headers.get_filename()
+            name = (
+                resource.name
+                or filename
+                or response.url.path.rsplit("/", 1)[-1]
+                or resource.file
+            )
+            media_type = (
+                resource.media_type
+                or response.headers.get("content-type")
+                or mimetypes.guess_type(filename or name)[0]
+                or "application/octet-stream"
+            )
+            yield UploadFile(
+                data,
+                filename=name,
+                headers=Headers({"content-type": media_type}),
+            )
+
+    async def preview(self, resource: FileData, original: UploadFile) -> bytes | None:
+        if not thumbnail_media_type(original):
+            return None
+        preview = self.ink.thumbnail_resource(resource)
+        if preview is None:
+            return None
+        try:
+            async with self.open(preview) as upload:
+                if upload is None:
+                    return None
+                return await upload.read()
+        except (httpx2.HTTPError, httpx2.InvalidURL):
+            logger.warning("Could not download preview for message %s", self.message_id)
+            return None
 
 
 class ChannelTentacle[RawT, MessageT](Tentacle):
@@ -412,15 +483,8 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                     address,
                 )
                 return
-            await self.submerge(event)
-            [thread_message] = await self.octomate.threads.record_inbounds([event])
-            if (
-                thread.kind != "group"
-                and thread.owner_id is not None
-                and event.sender.user_id != thread.owner_id
-            ):
-                return
-            if self.config.mention_only and event.shared:
+            addressed = not self.config.mention_only or not event.shared
+            if not addressed:
                 # Only a surface others can read has to be addressed, and a thread an
                 # agent already owns counts as addressed — its next turn continues
                 # work that is already this agent's. A group main requires a
@@ -447,17 +511,24 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                         )
                     )
                 )
-                if not addressed:
-                    # Warn, not debug: this is a message nobody will answer, and the
-                    # level it used to sit at was below the configured one, so the
-                    # drop left nothing behind on the console or in Logfire.
-                    logger.warning(
-                        "Channel %s: ignored an unaddressed %s message %s",
-                        self.id,
-                        event.chat_type,
-                        address,
-                    )
-                    return
+            required_owner = thread.owner_id if thread.kind != "group" else None
+            event = await self.submerge(
+                event, addressed=addressed, required_owner=required_owner
+            )
+            [thread_message] = await self.octomate.threads.record_inbounds([event])
+            if required_owner is not None and event.sender.user_id != required_owner:
+                return
+            if not addressed:
+                # Warn, not debug: this is a message nobody will answer, and the
+                # level it used to sit at was below the configured one, so the
+                # drop left nothing behind on the console or in Logfire.
+                logger.warning(
+                    "Channel %s: ignored an unaddressed %s message %s",
+                    self.id,
+                    event.chat_type,
+                    address,
+                )
+                return
             signal = await self.awake_signal(event, thread_message)
             self.nerves.signals.dispatch(
                 AgentTopic(
@@ -670,19 +741,39 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         self.user_profiles[user_id] = profile
         return profile
 
-    async def submerge(self, event: MessageEvent) -> None:
-        if self.files.too_many_attachments(event.segments):
-            replace_attachments_with_limit_notice(event.segments)
-            return
-        pending = [
-            (segment, segment.data)
-            for segment in event.segments
-            if isinstance(segment, FileSegment) and isinstance(segment.data, FileData)
-        ]
+    async def submerge(
+        self, event: MessageEvent, *, addressed: bool, required_owner: UUID7 | None
+    ) -> MessageEvent:
+        """Resolve attachments in place and return the event for recording."""
+        over_limit = self.files.too_many_attachments(event.segments)
+        policy = self.config.attachment_policy
+        allowed = policy == "all" or (policy == "addressed" and addressed)
+        if over_limit or not allowed:
+            replace_attachments_with_limit_notice(
+                event.segments, limit="count" if over_limit else "policy"
+            )
+            return event
+
+        pending: list[tuple[FileSegment, FileData]] = []
+        has_references = False
+        for segment in event.segments:
+            match segment:
+                case FileSegment(data=FileData() as resource):
+                    pending.append((segment, resource))
+                case FileSegment():
+                    has_references = True
+        if has_references:
+            replace_attachments_with_limit_notice(event.segments, limit="reference")
         if not pending:
-            return
-        sender = await self.users.ensure_profile(self.id, event.sender)
-        event.sender = sender
+            return event
+        sender = await self.users.profile(self.id, event.user_id)
+        if (
+            sender is None
+            or sender.user_id is None
+            or (required_owner is not None and sender.user_id != required_owner)
+        ):
+            replace_attachments_with_limit_notice(event.segments, limit="policy")
+            return event
 
         attachments = AttachmentReader(
             ink=self.ink,
@@ -705,3 +796,4 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
             for segment, resource in pending:
                 tasks.create_task(store_segment(segment, resource))
         replace_attachments_with_limit_notice(event.segments, limit="size")
+        return event

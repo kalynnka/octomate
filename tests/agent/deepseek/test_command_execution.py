@@ -25,7 +25,6 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadCommand
-from octomate.schemas.user import UserProfile
 from octomate.signals import CommandSignal
 from octomate.types.json import JsonObject
 from tentacles.deepseek import DeepseekTentacle
@@ -43,7 +42,7 @@ from tests.agent.deepseek.test_tentacle import (
 from tests.support.channels import FakeChannelTentacle
 from tests.support.invocations import invocation_for
 from tests.support.nerve import kick_and_wait, kicked
-from tests.support.users import a_user
+from tests.support.users import a_linked_profile, a_user
 
 type Scenario = tuple[Octomate, DeepseekTentacle, FakeChannelTentacle, CommandSignal]
 
@@ -88,7 +87,9 @@ async def scenario(
                 chat_id=address.chat_id,
                 channel_thread_id=address.channel_thread_id,
                 user_id=address.user_id,
-                sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
+                sender=await a_linked_profile(
+                    app.users, channel.id, address.user_id, user.id
+                ),
                 segments=[TextSegment(data={"text": "Earlier prompt"})],
             )
         ]

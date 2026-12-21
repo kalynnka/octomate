@@ -32,7 +32,7 @@ async def test_fork_refuses_another_owners_destination(
         habitats=app.habitats["native"],
         models={"test": TestModel()},
     )
-    owner = await a_user("alice")
+    owner = await a_user("alice", profiles={"trunkline": "alice"})
     other = await a_user("bob")
     sender = UserProfile(channel_user_id="alice", user_id=owner.id)
     key = ThreadKey(
@@ -83,7 +83,7 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         habitats=app.habitats["native"],
         models={"test": TestModel()},
     )
-    owner = await a_user()
+    owner = await a_user(profiles={"trunkline": "owner"})
     sender = UserProfile(channel_user_id="owner", user_id=owner.id)
     key = ThreadKey(
         channel_tentacle_id="trunkline",

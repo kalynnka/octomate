@@ -317,8 +317,12 @@ async def test_inbound_profiles_progress_independently_and_keep_sender_order(
     ensure_profile = users.ensure_profile
     bob_ready = asyncio.Event()
 
-    async def observe(channel: str, observed: UserProfile) -> UserProfile:
-        profile = await ensure_profile(channel, observed)
+    async def observe(
+        channel: str, observed: UserProfile, *, channel_user_id: str
+    ) -> UserProfile:
+        profile = await ensure_profile(
+            channel, observed, channel_user_id=channel_user_id
+        )
         if observed.channel_user_id == "bob":
             bob_ready.set()
         return profile

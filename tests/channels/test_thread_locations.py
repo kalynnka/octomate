@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import discord
 import pytest
 from pydantic import SecretStr
-from uuid_utils.compat import uuid7
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.config.channels import DiscordChannelConfig, FastapiChannelConfig
@@ -21,6 +21,7 @@ from tentacles.slack.ink import SlackInk
 from tests.channels.lark.fakes import FakeLarkInk, lark_channel
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel
 from tests.support.channels import FakeChannelTentacle
+from tests.support.users import a_user
 
 
 async def test_addresses_survive_multiple_choices_and_reordering(
@@ -75,21 +76,21 @@ async def test_linked_dm_is_discovered_without_opening(platform: str) -> None:
         await ink.prepare_address(ChannelAddress(platform, "dm", "another", "alice"))
 
 
-async def test_trunkline_address_uses_registered_identity_from_any_channel() -> None:
+async def test_trunkline_address_uses_registered_identity_from_any_channel(
+    in_memory_engine: AsyncEngine,
+) -> None:
     channel = FastapiTentacle(
         "web", Octomate(), config=FastapiChannelConfig(agents=["first"])
     )
     channel.self_profile = await channel.ink.inspect()
-    user_id = uuid7()
-    profile = UserProfile(
-        channel_tentacle_id="discord", channel_user_id="100", user_id=user_id
-    )
+    user = await a_user()
+    profile = await channel.users.link_verified_profile("discord", "100", user)
     [address] = await channel.suggest_addresses(profile)
-    assert address == ChannelAddress("web", "thread", str(user_id), str(user_id))
+    assert address == ChannelAddress("web", "thread", str(user.id), str(user.id))
     assert await channel.prepare_address(address) == address
     opened = await channel.start_thread(address, "Continue")
     assert opened.channel_thread_id
-    assert opened.chat_id == str(user_id)
+    assert opened.chat_id == str(user.id)
     assert (
         await channel.suggest_addresses(
             UserProfile(channel_tentacle_id="discord", channel_user_id="100")

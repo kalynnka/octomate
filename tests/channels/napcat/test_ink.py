@@ -2,19 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 from collections.abc import AsyncIterator
 from types import SimpleNamespace, TracebackType
 from typing import cast
+from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
+from httpcore2 import AsyncMockStream
+from httpcore2._backends.anyio import AnyIOBackend
 from pydantic import SecretStr
 from websockets.asyncio.client import ClientConnection
 
 from octomate.managers.deferred import DeferredActionManager
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import FileData, FileSegment, TextSegment
-from octomate.tentacles.attachments import AttachmentReader
+from octomate.tentacles.channel import AttachmentReader
 from octomate.tentacles.feelers.artifacts import PlainTextArtifactFeeler
 from octomate.tentacles.feelers.base import Feelers
 from octomate.tentacles.feelers.deferred import (
@@ -43,8 +47,11 @@ from tests.support.scenarios import plain_answer, play
 
 @pytest.mark.parametrize("direct", [True, False])
 @pytest.mark.parametrize("oversized", [True, False])
-async def test_native_image_download_is_bounded(direct: bool, oversized: bool) -> None:
-    url = "https://image.test/photo.png?token=private"
+async def test_native_image_download_is_bounded(
+    monkeypatch: pytest.MonkeyPatch, direct: bool, oversized: bool
+) -> None:
+    host = "gchat.qpic.cn" if direct else "multimedia.nt.qq.com.cn"
+    url = f"https://{host}/photo.png?token=private"
     image = NapcatImageResource(file="image-key", url=url if direct else None, size=1)
 
     async def chunks() -> AsyncIterator[bytes]:
@@ -71,16 +78,17 @@ async def test_native_image_download_is_bounded(direct: bool, oversized: bool) -
             )
         assert str(request.url) == url
         assert "Authorization" not in request.headers
+        assert "Cookie" not in request.headers
         return response
 
-    ink = NapcatInk("http://napcat.test", SecretStr("token"))
-    await ink.httpx.aclose()
-    async with httpx2.AsyncClient(
-        base_url=ink.http_url,
-        headers={"Authorization": "Bearer token"},
-        transport=httpx2.MockTransport(respond),
-    ) as client:
-        ink.httpx = client
+    monkeypatch.setattr(
+        httpx2.AsyncHTTPTransport,
+        "handle_async_request",
+        httpx2.MockTransport(respond).handle_async_request,
+    )
+    async with NapcatInk("http://napcat.test", SecretStr("token")) as ink:
+        ink.httpx.cookies.set("session", "private")
+        ink.downloads.cookies.set("other", "private")
         reader = AttachmentReader(ink=ink, message_id="1", max_file_size=5)
         async with reader.open(image) as upload:
             if oversized:
@@ -91,6 +99,39 @@ async def test_native_image_download_is_bounded(direct: bool, oversized: bool) -
                 assert upload.content_type == "image/jpeg"
                 assert upload.filename == "photo.png"
         assert response.is_closed
+
+
+@pytest.mark.parametrize(
+    ("resource", "url"),
+    [
+        (NapcatImageResource(file="key", url="https://example.org/photo"), ""),
+        (NapcatImageResource(file="key"), "https://gchat.qpic.cn.example.org/photo"),
+        (NapcatImageResource(file="key"), "http://gchat.qpic.cn/photo"),
+        (NapcatImageResource(file="key"), "https://user@gchat.qpic.cn/photo"),
+        (NapcatFileResource(file="key", user_id="1"), "/private"),
+        (NapcatFileResource(file="key", user_id="1"), "file:///tmp/file"),
+        (NapcatFileResource(file="key", user_id="1"), "https://user@files.test/file"),
+    ],
+)
+async def test_napcat_rejects_untrusted_media_before_download(
+    monkeypatch: pytest.MonkeyPatch,
+    resource: FileData,
+    url: str,
+) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "POST"
+        return httpx2.Response(
+            200, json={"status": "ok", "retcode": 0, "data": {"url": url}}
+        )
+
+    monkeypatch.setattr(
+        httpx2.AsyncHTTPTransport,
+        "handle_async_request",
+        httpx2.MockTransport(respond).handle_async_request,
+    )
+    async with NapcatInk("http://napcat.test") as ink:
+        with pytest.raises(httpx2.InvalidURL):
+            await ink.download_file(resource, "1")
 
 
 @pytest.mark.parametrize("chat_type", ["group", "dm"])
@@ -172,16 +213,13 @@ async def test_napcat_send_rejects_unsuccessful_onebot_responses(
 
 
 async def test_napcat_rejects_subthread_destinations() -> None:
-    ink = NapcatInk("http://napcat.test")
-    try:
+    async with NapcatInk("http://napcat.test") as ink:
         assert (
             await ink.suggest_addresses(ChannelAddress("napcat", "dm", "", "1001"))
             == []
         )
         with pytest.raises(ValueError, match="only group chats and DMs"):
             await ink.send_message("2002", "thread", [], channel_thread_id="1001")
-    finally:
-        await ink.close()
 
 
 async def test_napcat_inspect_uses_login_identity() -> None:
@@ -353,9 +391,8 @@ async def test_napcat_tentacle_connects_with_auth_header(monkeypatch) -> None:
 async def test_napcat_context_manager_runs_serve_until_exit(monkeypatch) -> None:
     channel = object.__new__(NapcatTentacle)
     channel.id = "napcat"
-    # Entering the tentacle enters the ink's context; the base ink holds no
-    # resources, so a bare instance is enough.
-    channel.ink = object.__new__(NapcatInk)
+    ink = NapcatInk("http://napcat.test")
+    channel.ink = ink
     channel.ws_client = None
     channel.stop_event = None
     channel.serve_task = None
@@ -383,6 +420,8 @@ async def test_napcat_context_manager_runs_serve_until_exit(monkeypatch) -> None
 
     # __aexit__ cancels and joins the never-completing serve loop.
     assert channel.serve_task is None
+    assert ink.httpx.is_closed
+    assert ink.downloads.is_closed
 
 
 async def test_napcat_consume_renders_plain_answer_via_default_timeline() -> None:
@@ -445,7 +484,42 @@ async def test_napcat_consume_renders_plain_answer_via_default_timeline() -> Non
 
 
 @pytest.mark.parametrize("group_id", [None, "2002"])
-async def test_generic_file_download_resolves_remote_url(group_id: str | None) -> None:
+async def test_only_napcat_api_can_connect_to_private_addresses(
+    monkeypatch: pytest.MonkeyPatch, group_id: str | None
+) -> None:
+    monkeypatch.setenv("NO_PROXY", "*")
+    body = b'{"status":"ok","data":{"url":"http://files.test:8080/report"}}'
+    lookup = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+    download = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\npdf"
+    connect = AsyncMock(
+        side_effect=[AsyncMockStream([lookup] * 3), AsyncMockStream([download] * 2)]
+    )
+    monkeypatch.setattr(AnyIOBackend, "connect_tcp", connect)
+    public = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 8080))
+    private = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 8080))
+    resolve = AsyncMock(side_effect=[[public, private], [public]])
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+    file = NapcatFileResource(file="key", user_id="1", group_id=group_id)
+    async with NapcatInk("http://127.0.0.1:3000") as ink:
+        reader = AttachmentReader(ink=ink, message_id="1", max_file_size=3)
+        with pytest.raises(httpx2.ConnectError, match="public addresses"):
+            async with reader.open(file):
+                pytest.fail("unexpected download")
+        assert connect.await_count == 1
+        for _ in range(2):
+            async with reader.open(file) as upload:
+                assert upload is not None
+                assert await upload.read() == b"pdf"
+    api, media = connect.await_args_list
+    assert api.args[:2] == ("127.0.0.1", 3000)
+    assert media.kwargs["host"] == "8.8.8.8"
+    assert media.kwargs["port"] == 8080
+
+
+@pytest.mark.parametrize("group_id", [None, "2002"])
+async def test_generic_file_download_resolves_remote_url(
+    monkeypatch: pytest.MonkeyPatch, group_id: str | None
+) -> None:
     requests: list[httpx2.Request] = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
@@ -461,14 +535,12 @@ async def test_generic_file_download_resolves_remote_url(group_id: str | None) -
             )
         return httpx2.Response(200, content=b"pdf")
 
-    ink = NapcatInk("http://napcat.test", SecretStr("token"))
-    await ink.httpx.aclose()
-    async with httpx2.AsyncClient(
-        base_url=ink.http_url,
-        headers={"Authorization": "Bearer token"},
-        transport=httpx2.MockTransport(respond),
-    ) as client:
-        ink.httpx = client
+    monkeypatch.setattr(
+        httpx2.AsyncHTTPTransport,
+        "handle_async_request",
+        httpx2.MockTransport(respond).handle_async_request,
+    )
+    async with NapcatInk("http://napcat.test", SecretStr("token")) as ink:
         reader = AttachmentReader(ink=ink, message_id="1001", max_file_size=3)
         file = NapcatFileResource(
             file="file-key", name="report.pdf", user_id="3003", group_id=group_id
@@ -491,8 +563,12 @@ async def test_generic_file_download_resolves_remote_url(group_id: str | None) -
     assert "Authorization" not in download.headers
 
 
-@pytest.mark.parametrize("api_failure", [True, False])
-async def test_generic_file_download_propagates_failures(api_failure: bool) -> None:
+@pytest.mark.parametrize("failure", ["api", "expired", "redirect"])
+async def test_generic_file_download_propagates_failures(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    api_failure = failure == "api"
+
     def respond(request: httpx2.Request) -> httpx2.Response:
         if request.method == "POST":
             return httpx2.Response(
@@ -505,14 +581,18 @@ async def test_generic_file_download_propagates_failures(api_failure: bool) -> N
                     else {"url": "https://files.test/expired"},
                 },
             )
+        assert str(request.url) == "https://files.test/expired"
+        if failure == "redirect":
+            return httpx2.Response(302, headers={"Location": "https://example.org/"})
         return httpx2.Response(403)
 
-    ink = NapcatInk("http://napcat.test")
-    await ink.httpx.aclose()
-    async with httpx2.AsyncClient(
-        base_url=ink.http_url, transport=httpx2.MockTransport(respond)
-    ) as client:
-        ink.httpx = client
+    monkeypatch.setattr(
+        httpx2.AsyncHTTPTransport,
+        "handle_async_request",
+        httpx2.MockTransport(respond).handle_async_request,
+    )
+    async with NapcatInk("http://napcat.test") as ink:
+        ink.downloads.follow_redirects = True
         reader = AttachmentReader(ink=ink, message_id="1001", max_file_size=3)
         file = NapcatFileResource(file="file-key", name="report.pdf", user_id="3003")
         with pytest.raises(RuntimeError if api_failure else httpx2.HTTPStatusError):

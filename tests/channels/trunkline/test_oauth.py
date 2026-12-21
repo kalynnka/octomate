@@ -40,7 +40,7 @@ from tests.managers.test_authorization_routes import (
     sign_in,
     start,
 )
-from tests.support.users import a_user, an_owned_profile, auth_config
+from tests.support.users import a_linked_profile, a_user, auth_config
 
 RESOURCE = f"{ORIGIN}/api"
 
@@ -124,7 +124,7 @@ async def test_native_identity_sessions_pending_requests_and_live_events(
         thread.key.address("alice"),
         message_id="prompt",
         text="Remote task",
-        sender=an_owned_profile("codex", "alice", user=user),
+        sender=await server.users.link_verified_profile("codex", user.username, user),
         timestamp=datetime.now(UTC),
     )
     conversation = Conversation(
@@ -388,7 +388,7 @@ async def test_session_access_matches_browser_for_shared_and_private_threads(
                 chat_type="group",
                 chat_id="shared",
                 user_id="alice",
-                sender=an_owned_profile("slack", "alice", user=user),
+                sender=await a_linked_profile(server.users, "slack", "alice", user.id),
                 segments=[TextSegment(data={"text": "Hello"})],
             )
         ]
@@ -469,7 +469,9 @@ async def pending_batch(connected: NativeConnection) -> DeferredActionBatch:
                 chat_id=str(user.id),
                 channel_thread_id="task",
                 user_id=str(user.id),
-                sender=an_owned_profile("trunkline", str(user.id), user=user),
+                sender=await server.users.link_verified_profile(
+                    "trunkline", str(user.id), user
+                ),
                 segments=[TextSegment(data={"text": "A task"})],
             )
         ]

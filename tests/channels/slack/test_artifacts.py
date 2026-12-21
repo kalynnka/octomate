@@ -29,6 +29,7 @@ from tentacles.slack.ink import SlackInk
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel, slack_key
 from tests.support.channels import FakeOctomate
 from tests.support.nerve import drawing
+from tests.support.users import a_linked_profile
 from tests.tools.test_mcp_app_ledger import app_artifact as app_artifact
 
 
@@ -46,9 +47,7 @@ async def test_artifact_card_is_delivered_in_its_thread(
     upstream = AsyncMock(side_effect=AssertionError("Cards must not load app HTML"))
     monkeypatch.setattr(host.mcp, "app_resource", upstream)
     address = slack_key()
-    await host.users.ensure_profile(
-        "slack", UserProfile(channel_user_id="U1", user_id=app_artifact.owner_id)
-    )
+    await a_linked_profile(host.users, "slack", "U1", app_artifact.owner_id)
     bot = UserProfile(channel_user_id="bot")
     thread = await host.threads.ensure(address)
     entry = await host.threads.record_artifact(

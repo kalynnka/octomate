@@ -206,34 +206,34 @@ async def test_plain_status_coalesces_changes_without_repeating_or_claiming_comp
 
     monkeypatch.setattr(feeler, "present", observe)
     address = ChannelAddress("qq", "group", "123", "456")
-    feeler.feed(address, RunActivityChangedEvent(activity="thinking"))
-    key = ThreadKey.model_validate(address)
-    try:
-        assert await asyncio.wait_for(presented.get(), 1) == "Thinking…"
-        feeler.feed(address, RunActivityChangedEvent(activity="using_tools"))
-        feeler.feed(address, RunActivityChangedEvent(activity="writing"))
-        await asyncio.sleep(0)
-        assert sends.await_count == 1
-        advance_time(11)
-        assert await asyncio.wait_for(presented.get(), 1) == "Writing…"
-        assert sends.call_args is not None
-        args, kwargs = sends.call_args
-        assert args[:2] == ("123", "group")
-        assert args[2][0].segments == [
-            {"type": "text", "data": {"text": "Activity update: Writing…"}}
-        ]
-        assert kwargs["channel_thread_id"] == "123"
-        feeler.feed(address, RunActivityChangedEvent(activity="writing"))
-        advance_time(11)
-        await asyncio.sleep(0)
-        assert sends.await_count == 2
-        feeler.feed(address, RunEndedEvent())
-        await feeler.close()
-        assert sends.await_count == 2
-        assert key not in feeler.queues
-    finally:
-        await feeler.close()
-        await ink.close()
+    async with ink:
+        feeler.feed(address, RunActivityChangedEvent(activity="thinking"))
+        key = ThreadKey.model_validate(address)
+        try:
+            assert await asyncio.wait_for(presented.get(), 1) == "Thinking…"
+            feeler.feed(address, RunActivityChangedEvent(activity="using_tools"))
+            feeler.feed(address, RunActivityChangedEvent(activity="writing"))
+            await asyncio.sleep(0)
+            assert sends.await_count == 1
+            advance_time(11)
+            assert await asyncio.wait_for(presented.get(), 1) == "Writing…"
+            assert sends.call_args is not None
+            args, kwargs = sends.call_args
+            assert args[:2] == ("123", "group")
+            assert args[2][0].segments == [
+                {"type": "text", "data": {"text": "Activity update: Writing…"}}
+            ]
+            assert kwargs["channel_thread_id"] == "123"
+            feeler.feed(address, RunActivityChangedEvent(activity="writing"))
+            advance_time(11)
+            await asyncio.sleep(0)
+            assert sends.await_count == 2
+            feeler.feed(address, RunEndedEvent())
+            await feeler.close()
+            assert sends.await_count == 2
+            assert key not in feeler.queues
+        finally:
+            await feeler.close()
 
 
 @pytest.mark.parametrize("surface", ["discord", "lark"])

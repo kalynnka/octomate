@@ -20,6 +20,7 @@ import logging
 from contextlib import suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar, Literal, Self
+from uuid import UUID
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import UUID7, BaseModel, Field
@@ -410,6 +411,11 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
             or address.chat_id != address.user_id
         ):
             raise ValueError("Trunkline requires a new thread for its requesting user.")
+        # A native fork can be this user's first console message.
+        user = await self.users.get(UUID(address.user_id))
+        if user is None:
+            raise ValueError("Unknown Trunkline user")
+        await self.users.link_verified_profile(self.id, str(user.id), user)
         return ChannelAddress(
             channel_tentacle_id=self.id,
             chat_type="thread",
@@ -452,13 +458,6 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         )
         event.tentacle_id = self.id
         event.self_id = self.self_profile.channel_user_id
-        event.sender = UserProfile(
-            channel_tentacle_id=self.id,
-            channel_user_id=event.user_id,
-            user_id=directive.user.id,
-            name=directive.user.name,
-            nickname=directive.user.nickname,
-        )
         address = ChannelAddress(
             channel_tentacle_id=self.id,
             chat_type=event.chat_type,
@@ -499,6 +498,9 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
                 conversation, model=thread.active_model, effort=directive.effort
             )
             await self.octomate.conversations.set_effort(conversation, effort)
+        event.sender = await self.users.link_verified_profile(
+            self.id, str(directive.user.id), directive.user
+        )
         [thread_message] = await self.octomate.threads.record_inbounds([event])
         self.nerves.signals.dispatch(
             AgentTopic(thread.active_agent_tentacle_id or self.agent_ids[0]),

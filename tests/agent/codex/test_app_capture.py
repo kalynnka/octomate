@@ -27,7 +27,6 @@ from octomate.schemas.mcp import McpAppInvocation
 from octomate.schemas.messages import ModelResponse
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import MessageBinding
-from octomate.schemas.user import UserProfile
 from octomate.types.json import JsonObject
 from tentacles.codex import CodexTentacle
 from tentacles.codex import pool as codex_pool
@@ -42,7 +41,7 @@ from tests.agent.codex.test_tentacle import (
 )
 from tests.support.channels import FakeChannelTentacle
 from tests.support.invocations import invocation_for
-from tests.support.users import a_user, auth_config
+from tests.support.users import a_linked_profile, a_user, auth_config
 
 
 @pytest.mark.parametrize("server", ["apps", "octomate_driven", "proxy"])
@@ -55,9 +54,7 @@ async def test_driven_app_survives_its_session_and_reuses_the_owned_viewer(
     host.config.artifacts.viewer_origin = AnyHttpUrl("https://console.example")
     host.config.artifacts.sandbox_origin = AnyHttpUrl("https://sandbox.example")
     owner = await a_user("alice")
-    profile = await host.users.ensure_profile(
-        "im", UserProfile(channel_user_id="alice", user_id=owner.id)
-    )
+    profile = await a_linked_profile(host.users, "im", "alice", owner.id)
     channel = FakeChannelTentacle(octomate=host)
     address = ChannelAddress(
         channel_tentacle_id="im",

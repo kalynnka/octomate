@@ -162,9 +162,7 @@ async def test_turns_stream_resume_and_use_guest_paths(
         )
     )
     owner = await a_user("acp-owner")
-    sender = await host.users.native_profile(agent.id, owner.username)
-    assert sender is not None
-    sender = await host.users.ensure_profile(agent.id, sender)
+    sender = await host.users.link_verified_profile(agent.id, owner.username, owner)
     thread = await host.threads.ensure(
         ThreadKey(
             channel_tentacle_id=agent.id,

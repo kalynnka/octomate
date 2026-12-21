@@ -80,7 +80,7 @@ from tests.agent.core.test_command_manager import DiscoveringAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import a_project, a_registry, a_workspace_manager
 from tests.support.nerve import drawing, held, listening
-from tests.support.users import a_user
+from tests.support.users import a_linked_profile, a_user
 
 
 def command_outcome(response: httpx2.Response) -> CommandOutcomeEvent:
@@ -191,7 +191,9 @@ async def conversation(
                 chat_type=address.chat_type,
                 channel_thread_id=address.channel_thread_id,
                 user_id=address.user_id,
-                sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
+                sender=await a_linked_profile(
+                    app.users, address.channel_tentacle_id, address.user_id, user.id
+                ),
             )
         ]
     )
@@ -240,7 +242,7 @@ async def test_participant_cannot_control_another_owners_conversation(
     endpoint: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    bob = await a_user("bob")
+    bob = await a_user("bob", profiles={address.channel_tentacle_id: "bob"})
     await app.threads.record_inbounds(
         [
             MessageEvent(
@@ -302,9 +304,7 @@ async def test_http_direct_command_before_conversation_creates_no_runtime_record
     monkeypatch.setattr(agent, "user_capabilities", user_capabilities)
     address = replace(address, channel_thread_id=None)
     if address.channel_tentacle_id == "im":
-        await app.users.ensure_profile(
-            "im", UserProfile(channel_user_id=address.user_id, user_id=user.id)
-        )
+        await a_linked_profile(app.users, "im", address.user_id, user.id)
     async with async_session() as session:
         profiles_before = await session.count(UserProfile)
     async with app.nerves.events.subscribe(

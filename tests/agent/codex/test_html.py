@@ -26,7 +26,6 @@ from octomate.schemas.artifacts import Artifact, HtmlArtifact, HtmlView
 from octomate.schemas.files import Html
 from octomate.schemas.messages import ModelResponse
 from octomate.schemas.thread import MessageBinding, ThreadArtifact
-from octomate.schemas.user import UserProfile
 from tentacles.codex import CodexTentacle
 from tentacles.codex import pool as codex_pool
 from tentacles.codex.adapter import CodexRunAccumulator
@@ -43,7 +42,7 @@ from tests.agent.codex.test_tentacle import (
 )
 from tests.support.channels import FakeChannelTentacle
 from tests.support.invocations import invocation_for
-from tests.support.users import a_user, auth_config
+from tests.support.users import a_linked_profile, a_user, auth_config
 
 
 @pytest.mark.parametrize(
@@ -140,9 +139,7 @@ async def test_driven_html_reaches_the_owned_viewer_and_channel_card(
     host.config.artifacts.viewer_origin = AnyHttpUrl("https://console.example")
     host.config.artifacts.sandbox_origin = AnyHttpUrl("https://sandbox.example")
     owner = await a_user("alice")
-    profile = await host.users.ensure_profile(
-        "im", UserProfile(channel_user_id="alice", user_id=owner.id)
-    )
+    profile = await a_linked_profile(host.users, "im", "alice", owner.id)
     channel = FakeChannelTentacle(octomate=host)
     thread = await host.threads.enter(KEY, owner_id=owner.id)
     conversation = await host.conversations.ensure(thread.id, agent_tentacle_id="codex")

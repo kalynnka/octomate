@@ -421,7 +421,7 @@ async def execution(
     await agent.discover_models()
     client.reset_mock()
     captured_options.clear()
-    user = await a_user("alice")
+    user = await a_user("alice", profiles={KEY.channel_tentacle_id: KEY.user_id})
     thread = await app.threads.ensure(KEY, owner_id=user.id)
     await app.threads.record_inbounds(
         [

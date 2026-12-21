@@ -303,17 +303,24 @@ MessageSegment = Annotated[
 
 
 def replace_attachments_with_limit_notice(
-    segments: list[MessageSegment], *, limit: Literal["count", "size"] = "count"
+    segments: list[MessageSegment],
+    *,
+    limit: Literal["count", "size", "policy", "reference"] = "count",
 ) -> None:
-    """A count violation skips the batch. After storage only oversized uploads remain unresolved."""
+    """Skip a batch, unsupported channel references, or remaining oversized uploads."""
     kept: list[MessageSegment] = []
     skipped: list[str] = []
     for segment in segments:
         match segment:
             case FileSegment() if limit == "count":
                 continue
-            case FileSegment(data=FileData() as resource):
+            case FileSegment(data=FileData() as resource) if limit != "reference":
                 skipped.append(resource.name or f"Attachment {len(skipped) + 1}")
+            case FileSegment(data=StoredFileData() | HabitatFileData()) if limit in (
+                "policy",
+                "reference",
+            ):
+                skipped.append(f"Attachment {len(skipped) + 1}")
             case _:
                 kept.append(segment)
     count = len(segments) - len(kept)
@@ -332,11 +339,14 @@ def replace_attachments_with_limit_notice(
     annotations = text.data.get("annotations") or MessageAnnotations(
         source="channel", raw=text.data["text"]
     )
+    note = (
+        "Attachment skipped by channel policy."
+        if limit in ("policy", "reference")
+        else f"Attachment {limit} limit exceeded."
+    )
     for index, name in enumerate(skipped, 1):
         if any(ref.path == name for ref in annotations.references):
             name = f"{name} ({index})"
-        annotations.reference(
-            name, "Unimported attachment", note=f"Attachment {limit} limit exceeded."
-        )
+        annotations.reference(name, "Unimported attachment", note=note)
     text.data["annotations"] = annotations
     segments[:] = kept

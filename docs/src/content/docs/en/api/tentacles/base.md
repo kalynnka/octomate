@@ -1002,6 +1002,39 @@ Opening is idempotent wherever it is a call at all.
 cannot open a private chat without saying something. `None` from a caller
 with nothing to say — and ignored by every platform that opens one silently.
 
+### `AttachmentReader`
+
+`dataclass`
+
+```python
+@dataclass(frozen=True, kw_only=True)
+class AttachmentReader
+```
+
+Read a message's files and previews under the same per-file limit.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `ink` | `ChannelInk[MessageT]` | — | — |
+| `message_id` | `str` | — | — |
+| `max_file_size` | `int` | — | — |
+
+#### `open`
+
+```python
+async def open(self, resource: FileData) -> AsyncGenerator[UploadFile | None]
+```
+
+Yield a measured upload, or None if the attachment exceeds the limit.
+
+#### `preview`
+
+```python
+async def preview(self, resource: FileData, original: UploadFile) -> bytes | None
+```
+
 ### `ChannelTentacle`
 
 ```python
@@ -1201,8 +1234,15 @@ async def get_user_profile(self, user_id: str) -> UserProfile
 #### `submerge`
 
 ```python
-async def submerge(self, event: MessageEvent) -> None
+async def submerge(
+    self,
+    event: MessageEvent,
+    addressed: bool,
+    required_owner: UUID7 | None,
+) -> MessageEvent
 ```
+
+Resolve attachments in place and return the event for recording.
 
 ## `octomate.tentacles.mcp`
 
