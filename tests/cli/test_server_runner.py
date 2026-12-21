@@ -109,7 +109,7 @@ def test_foreground_exit_status(
     with patch("octomate.server.Server") as server_type:
         server = server_type.return_value
         server.started = started
-        server.run.side_effect = error
+        server.run_worker.side_effect = error
         result = CliRunner().invoke(app, ["service", "serve"])
 
     assert result.exit_code == exit_code, result.output

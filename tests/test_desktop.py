@@ -14,7 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from desktop.host import DesktopServer, agent_status, prepare_installation
 from octomate import Octomate
-from octomate.config import ClaudeCodeConfig, CodexConfig, OctomateConfig
+from octomate.config import (
+    ClaudeCodeConfig,
+    CodexConfig,
+    DeepseekConfig,
+    OctomateConfig,
+)
 from octomate.config.channels import FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.habitat import NativeHabitatConfig
@@ -49,7 +54,10 @@ async def test_data_root_is_independent_of_launch_directory(
     assert DatabaseSettings().db_url == "sqlite+aiosqlite:///:memory:"
 
 
-@pytest.mark.parametrize("agents", [(), ("codex",), ("claude",), ("codex", "claude")])
+@pytest.mark.parametrize(
+    "agents",
+    [(), ("codex",), ("claude",), ("deepseek",), ("codex", "claude", "deepseek")],
+)
 def test_prepare_fresh_installation_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agents: tuple[str, ...]
 ) -> None:
@@ -59,6 +67,11 @@ def test_prepare_fresh_installation_once(
     monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(root))
     monkeypatch.delenv("OCTOMATE_HOME")
     monkeypatch.delenv("OCTOMATE_DB_URL")
+    monkeypatch.delenv("DSH_HOME", raising=False)
+    deepseek = DeepseekConfig()
+    if agents == ("deepseek",):
+        deepseek.native.dsh_home = tmp_path.resolve() / "custom-dsh"
+        monkeypatch.setenv("DSH_HOME", str(deepseek.native.dsh_home))
     monkeypatch.setattr(
         OctomateConfig,
         "model_config",
@@ -79,6 +92,7 @@ def test_prepare_fresh_installation_once(
         assert sorted(call.args[0] for call in probe.call_args_list) == [
             "claude",
             "codex",
+            "deepseek",
         ]
     config = OctomateConfig()
     assert config.auth is not None
@@ -87,6 +101,7 @@ def test_prepare_fresh_installation_once(
     assert config.tentacles == {
         **({"codex": CodexConfig()} if "codex" in agents else {}),
         **({"claude": ClaudeCodeConfig()} if "claude" in agents else {}),
+        **({"deepseek": deepseek} if "deepseek" in agents else {}),
         "trunkline": FastapiChannelConfig(agents=[]),
         "ui": TrunklineConfig(static_dir=static_dir),
     }
@@ -151,6 +166,31 @@ def test_agent_status_uses_custom_homes_and_discards_cli_output(
         assert agent_status("claude") == "credentials detected"
     captured = capfd.readouterr()
     assert "private-output" not in captured.out + captured.err
+
+
+def test_dsh_discovery_requires_a_runtime_and_provider_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    assert agent_status("deepseek") == "unavailable"
+    dsh = tmp_path / "dsh"
+    dsh.write_text('#!/bin/sh\necho private-output\n[ "$1" = "--version" ]\n')
+    dsh.chmod(0o700)
+    assert agent_status("deepseek") == "unconfigured"
+    store = tmp_path / ".credentials.yaml"
+    store.write_text("version: 1\nrefs: {MCP_TOKEN: other}\n")
+    assert agent_status("deepseek") == "unconfigured"
+    store.write_text("version: 1\nrefs: {DEEPSEEK_API_KEY: private-key}\n")
+    assert agent_status("deepseek") == "credentials detected"
+    store.write_text("refs: [")
+    assert agent_status("deepseek") == "check failed"
+    store.unlink()
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "private-key")
+    assert agent_status("deepseek") == "credentials detected"
+    captured = capfd.readouterr()
+    assert "private" not in captured.out + captured.err
 
 
 def test_discovery_skips_missing_and_broken_runtimes(

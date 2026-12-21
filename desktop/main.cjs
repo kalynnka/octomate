@@ -55,7 +55,7 @@ async function openWorkbench() {
   }
 }
 
-app.whenReady().then(async () => {
+async function start() {
   if (app.commandLine.hasSwitch('local')) {
     if (process.env.OCTOMATE_DESKTOP_URL !== undefined) {
       dialog.showErrorBox('Conflicting launch options', 'Use --local or OCTOMATE_DESKTOP_URL.')
@@ -63,14 +63,23 @@ app.whenReady().then(async () => {
       return
     }
     try {
-      const { origin, local } = await launchLocal(app.commandLine.getSwitchValue('username'))
-      startUrl = origin
-      webPreferences.session = local
+      const service = await launchLocal(app.commandLine.getSwitchValue('username'))
+      if (!service) return app.quit()
+      startUrl = service.origin
+      webPreferences.session = service.local
+      app.on('second-instance', () => {
+        if (!mainWindow) return openWorkbench()
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+        mainWindow.focus()
+      })
     } catch {
       dialog.showErrorBox('Could not start local Octomate', 'Check the service logs and supply --username on first launch.')
       app.quit()
       return
     }
+  } else {
+    await app.whenReady()
   }
   if (!isWebPage(startUrl)) {
     dialog.showErrorBox('Invalid OCTOMATE_DESKTOP_URL', 'Use HTTPS or a loopback HTTP address without credentials.')
@@ -91,7 +100,9 @@ app.whenReady().then(async () => {
     if (!mainWindow) openWorkbench()
   })
   return openWorkbench()
-})
+}
+
+start()
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

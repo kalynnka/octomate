@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -20,16 +21,18 @@ from alembic import command
 from alembic.config import Config
 from fastapi import Response
 from octomate_protocol.config import config_home, data_root
+from pydantic import JsonValue
 from sqlalchemy.engine import make_url
 from starlette.datastructures import URL
 
 from octomate import Octomate
 from octomate.auth import session_cookies
 from octomate.config import OctomateConfig
+from octomate.config.agents.deepseek import DeepseekNativeConfig
 from octomate.config.database import database_settings
 from octomate.config.habitat import NativeHabitatConfig
 from octomate.managers.auth import AuthManager
-from octomate.server import Server
+from octomate.server import ReplicaAlreadyRunning, Server, single_replica
 
 
 def prepare_installation(static_dir: Path) -> None:
@@ -64,11 +67,15 @@ def prepare_installation(static_dir: Path) -> None:
         )
     )
     agents = asyncio.run(discover_agents(OctomateConfig()))
+    if "deepseek" in agents and (dsh_home := os.environ.get("DSH_HOME")):
+        agents["deepseek"]["native"] = {
+            "dsh_home": str(Path(dsh_home).expanduser().resolve())
+        }
     (home / "tentacles.yaml").write_text(
         yaml.safe_dump(
             {
                 "tentacles": {
-                    **{name: {"type": name} for name in agents},
+                    **agents,
                     "trunkline": {"type": "fastapi", "agents": []},
                     "ui": {"type": "web", "static_dir": str(static_dir)},
                 }
@@ -81,32 +88,60 @@ def prepare_installation(static_dir: Path) -> None:
     command.upgrade(Config(str(ini)), "head")
 
 
+def dsh_configured(native: DeepseekNativeConfig) -> bool:
+    # DSH has no login status command. Its store also holds unrelated MCP keys.
+    if os.environ.get("DEEPSEEK_API_KEY", "").strip():
+        return True
+    home = Path(os.environ.get("DSH_HOME") or native.dsh_home).expanduser()
+    credentials = home / ".credentials.yaml"
+    if not credentials.is_file():
+        return False
+    match yaml.safe_load(credentials.read_text()):
+        case {"version": 1, "refs": {"DEEPSEEK_API_KEY": str(key)}}:
+            return bool(key.strip())
+        case _:
+            return False
+
+
 def agent_status(
-    agent: Literal["codex", "claude"],
+    agent: Literal["codex", "claude", "deepseek"],
 ) -> Literal[
     "unavailable", "unconfigured", "signed out", "check failed", "credentials detected"
 ]:
-    """Check the same bundled CLI the native tentacle uses, without reading its secrets."""
-    if agent == "codex":
-        if find_spec("openai_codex") is None:
+    """Check the native CLI and local credential configuration without a model call."""
+    if agent == "deepseek":
+        native = DeepseekNativeConfig()
+        executable = shutil.which(native.executable)
+        if not executable:
             return "unavailable"
-        package = find_spec("codex_cli_bin")
-        executable = "bin/codex"
-        args = ("login", "status")
-        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        try:
+            if not dsh_configured(native):
+                return "unconfigured"
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return "check failed"
+        binary = Path(executable)
+        args = ("--version",)
     else:
-        package = find_spec("claude_agent_sdk")
-        executable = "_bundled/claude"
-        args = ("auth", "status")
-        home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    if package is None or not package.origin:
-        return "unavailable"
-    binary = Path(package.origin).parent / executable
+        if agent == "codex":
+            if find_spec("openai_codex") is None:
+                return "unavailable"
+            package = find_spec("codex_cli_bin")
+            executable = "bin/codex"
+            args = ("login", "status")
+            home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        else:
+            package = find_spec("claude_agent_sdk")
+            executable = "_bundled/claude"
+            args = ("auth", "status")
+            home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        if package is None or not package.origin:
+            return "unavailable"
+        binary = Path(package.origin).parent / executable
+        # Both bundled CLIs can create state even for a status check.
+        if not home.expanduser().is_dir():
+            return "unconfigured"
     if not binary.is_file() or not os.access(binary, os.X_OK):
         return "unavailable"
-    # Both CLIs can create state even for a status check.
-    if not home.expanduser().is_dir():
-        return "unconfigured"
     try:
         status = subprocess.run(
             [binary, *args],
@@ -121,32 +156,32 @@ def agent_status(
     match status.returncode:
         case 0:
             return "credentials detected"
-        case 1:
+        case 1 if agent != "deepseek":
             return "signed out"
         case _:
             return "check failed"
 
 
-async def discover_agents(config: OctomateConfig) -> list[str]:
-    """Select signed-in native agents for the initial desktop configuration."""
+async def discover_agents(config: OctomateConfig) -> dict[str, dict[str, JsonValue]]:
+    """Build native agent entries for the initial desktop configuration."""
     if (
         config.auth is None
         or not config.auth.local.enabled
         or not isinstance(config.habitats.get("native"), NativeHabitatConfig)
     ):
-        return []
+        return {}
     async with asyncio.TaskGroup() as group:
         probes = {
             name: group.create_task(asyncio.to_thread(agent_status, name))
-            for name in ("codex", "claude")
+            for name in ("codex", "claude", "deepseek")
             if name not in config.tentacles
         }
-    agents: list[str] = []
+    agents: dict[str, dict[str, JsonValue]] = {}
     for name, probe in probes.items():
         status = probe.result()
         print(f"Desktop discovery [{name}] {status}", file=sys.stderr)
         if status == "credentials detected":
-            agents.append(name)
+            agents[name] = {"type": name}
     return agents
 
 
@@ -206,9 +241,15 @@ class DesktopServer(Server):
 if __name__ == "__main__":
     pipe = socket.socket(fileno=3)
     pipe.set_inheritable(False)
-    prepare_installation(Path(__file__).resolve().parents[1] / "app" / "dist")
-    # Importing the factory reads the configuration created during setup.
-    from octomate.app import create_app
+    try:
+        with single_replica():
+            prepare_installation(Path(__file__).resolve().parents[1] / "app" / "dist")
+            # Importing the factory reads the configuration created during setup.
+            from octomate.app import create_app
 
-    username = sys.argv[1] if len(sys.argv) > 1 else None
-    DesktopServer(create_app(), pipe, username).run()
+            username = sys.argv[1] if len(sys.argv) > 1 else None
+            DesktopServer(create_app(), pipe, username).run()
+    except ReplicaAlreadyRunning as error:
+        with pipe:
+            pipe.sendall(json.dumps({"error": str(error)}).encode())
+        raise
