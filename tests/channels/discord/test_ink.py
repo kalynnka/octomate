@@ -383,14 +383,48 @@ async def test_download_image_file_preserves_mime_and_closes_http(
     assert download_channel.ink.http.is_closed
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/attachments/file",
+        "http://cdn.discordapp.com/file",
+        "https://cdn.discordapp.com.example.org/file",
+        "https://cdn.discordapp.com:8443/file",
+        "https://user@cdn.discordapp.com/file",
+    ],
+)
+async def test_discord_rejects_untrusted_downloads_before_sending(
+    download_channel: DiscordTentacle, url: str
+) -> None:
+    reader = AttachmentReader(
+        ink=download_channel.ink, message_id="700", max_file_size=5
+    )
+    async with download_channel.ink:
+        with pytest.raises(httpx2.InvalidURL):
+            async with reader.open(FileData(file=url)):
+                pytest.fail("unexpected download")
+
+
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [
+        (403, {}),
+        (302, {"Location": "/other"}),
+        (307, {"Location": "https://example.org/file"}),
+    ],
+)
 async def test_failed_download_closes_response_without_reading_body(
-    download_channel: DiscordTentacle, cdn: dict[str, httpx2.Response]
+    download_channel: DiscordTentacle,
+    cdn: dict[str, httpx2.Response],
+    status: int,
+    headers: dict[str, str],
 ) -> None:
     async def chunks() -> AsyncIterator[bytes]:
         yield b"forbidden"
 
     url = "https://cdn.discordapp.com/expired"
-    cdn[url] = httpx2.Response(403, content=chunks())
+    cdn[url] = httpx2.Response(status, headers=headers, content=chunks())
+    download_channel.ink.http.follow_redirects = True
     reader = AttachmentReader(
         ink=download_channel.ink, message_id="700", max_file_size=5
     )

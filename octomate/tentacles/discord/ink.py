@@ -42,6 +42,7 @@ type DiscordParent = discord.TextChannel | discord.ForumChannel
 logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_REQUEST_BYTES = 25 * 1024 * 1024  # Includes multipart overhead.
+DISCORD_CDN_ORIGIN = httpx2.Origin("https://cdn.discordapp.com")
 
 
 class DiscordSendKwargs(TypedDict, total=False):
@@ -64,7 +65,7 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
         http: httpx2.AsyncClient | None = None,
     ) -> None:
         self.client = client
-        self.http = http or httpx2.AsyncClient(follow_redirects=True)
+        self.http = http or httpx2.AsyncClient()
 
     async def __aexit__(self, *exc: object) -> None:
         await self.http.aclose()
@@ -92,7 +93,10 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
     async def download_file(
         self, file: FileData, message_id: str
     ) -> AbstractAsyncContextManager[httpx2.Response]:
-        return self.http.stream("GET", file.file)
+        url = httpx2.URL(file.file)
+        if url.is_relative_url or url.userinfo or url.origin != DISCORD_CDN_ORIGIN:
+            raise httpx2.InvalidURL("Untrusted Discord attachment URL")
+        return self.http.stream("GET", url, follow_redirects=False)
 
     async def resolve_channel(
         self, channel_id: str
