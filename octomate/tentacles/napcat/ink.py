@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -11,6 +12,7 @@ from contextlib import AbstractAsyncContextManager, aclosing
 import httpx2
 from pydantic import JsonValue, SecretStr
 
+from octomate.network import PublicHTTPTransport
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.files import OutboundAttachment
 from octomate.schemas.segments import FileData
@@ -31,6 +33,11 @@ from octomate.types.json import JsonObject
 
 logger = logging.getLogger(__name__)
 
+QQ_IMAGE_ORIGINS = {
+    httpx2.Origin("https://gchat.qpic.cn"),
+    httpx2.Origin("https://multimedia.nt.qq.com.cn"),
+}
+
 
 class NapcatInk(ChannelInk[NapcatOutboundMessage]):
     """OneBot HTTP transport: private and group sends, stranger lookups and image
@@ -39,6 +46,7 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
     http_url: str
     access_token: SecretStr | None
     httpx: httpx2.AsyncClient
+    downloads: httpx2.AsyncClient
 
     def __init__(self, http_url: str, access_token: SecretStr | None = None) -> None:
         self.http_url = str(http_url).rstrip("/")
@@ -47,6 +55,19 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
         if access_token:
             headers["Authorization"] = f"Bearer {access_token.get_secret_value()}"
         self.httpx = httpx2.AsyncClient(base_url=self.http_url, headers=headers)
+        self.downloads = httpx2.AsyncClient(
+            transport=PublicHTTPTransport(), trust_env=False
+        )
+
+    async def __aexit__(self, *exc: object) -> None:
+        results = await asyncio.gather(
+            self.downloads.aclose(),
+            self.httpx.aclose(),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     async def call_api[DataT](
         self,
@@ -164,9 +185,19 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
                 raise ValueError("NapCat requires a native image or file resource")
         if not url:
             raise ValueError("NapCat could not resolve the attached file")
-        request = self.httpx.build_request("GET", url)
-        request.headers.pop("Authorization", None)
-        return aclosing(await self.httpx.send(request, stream=True))
+        target = httpx2.URL(url)
+        if target.scheme not in {"http", "https"} or not target.host or target.userinfo:
+            raise httpx2.InvalidURL("Invalid NapCat attachment URL")
+        if (
+            isinstance(file, NapcatImageResource)
+            and target.origin not in QQ_IMAGE_ORIGINS
+        ):
+            raise httpx2.InvalidURL("Untrusted QQ image URL")
+        # A fresh request keeps cookies from earlier downloads out of this one.
+        request = httpx2.Request("GET", target)
+        return aclosing(
+            await self.downloads.send(request, stream=True, follow_redirects=False)
+        )
 
     async def open_dm(self, user_id: str, opener: str | None = None) -> str | None:
         """A QQ user's own id is their private chat id, so nothing has to be opened."""
@@ -221,6 +252,3 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
                 raise ValueError(f"NapCat {endpoint} returned no message_id")
             first_msg_id = first_msg_id or data.message_id
         return first_msg_id
-
-    async def close(self) -> None:
-        await self.httpx.aclose()

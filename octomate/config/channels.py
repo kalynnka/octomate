@@ -100,7 +100,6 @@ class ChannelConfig(BaseModel):
     it, and how it streams and recaps."""
 
     type: str
-    mention_only: bool = True
     enabled: bool = True
     stream: ChannelStreamConfig = Field(default_factory=ChannelStreamConfig)
     recap: ChatRecapConfig = Field(default_factory=ChatRecapConfig)
@@ -118,6 +117,18 @@ class ChannelConfig(BaseModel):
             "Whether this channel offers its own MCP tools to the agents driven on "
             "it. The server is one per channel type, so the flag decides what a "
             "call may do here, never which tools an agent sees."
+        ),
+    )
+
+    mention_only: bool = True
+    attachment_policy: Literal["never", "addressed", "all"] = Field(
+        default="addressed",
+        description=(
+            "When to download incoming IM attachments. 'addressed' follows the "
+            "channel's mention and reply rules, 'all' includes ignored messages, "
+            "and 'never' skips every download. Only linked senders qualify. "
+            "In owned DMs and threads, only the owner qualifies. All modes "
+            "respect the per-message attachment limit."
         ),
     )
 

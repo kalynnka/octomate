@@ -4,6 +4,7 @@ from pydantic import UUID7, SecretStr
 from octomate.config import AuthConfig
 from octomate.database import async_session
 from octomate.managers.auth import AuthManager
+from octomate.managers.user import UserManager
 from octomate.schemas.auth import RuntimeApiKey, UserApiKey
 from octomate.schemas.user import User, UserProfile
 from octomate.types.auth import ApiKeyScope
@@ -53,6 +54,15 @@ async def a_user(
             )
         await session.commit()
     return user
+
+
+async def a_linked_profile(
+    users: UserManager, channel: str, account: str, owner_id: UUID7
+) -> UserProfile:
+    """Link an existing test account through the registry's verified path."""
+    owner = await users.get(owner_id)
+    assert owner is not None
+    return await users.link_verified_profile(channel, account, owner)
 
 
 def auth_config() -> AuthConfig:

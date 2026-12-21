@@ -33,7 +33,7 @@ from octomate.schemas.thread import (
 from octomate.schemas.user import UserProfile
 from tests.support.managers import a_project, a_registry
 from tests.support.nerve import held
-from tests.support.users import a_user
+from tests.support.users import a_linked_profile, a_user
 
 KEY = ThreadKey(
     channel_tentacle_id="im",
@@ -76,9 +76,7 @@ async def test_first_participation_notifies_each_user_once_and_only_on_user_topi
     alice = await a_user("alice", profiles={"im": "alice"})
     bob = await a_user("bob", profiles={"im": "bob"})
     carol = await a_user("carol", profiles={"im": "carol"})
-    await app.users.ensure_profile(
-        "im", UserProfile(channel_user_id="alice-alias", user_id=alice.id)
-    )
+    await a_linked_profile(app.users, "im", "alice-alias", alice.id)
     async with (
         app.nerves.events.subscribe(UserTopic(alice.id)) as first,
         app.nerves.events.subscribe(UserTopic(bob.id)) as second,
@@ -115,9 +113,7 @@ async def test_first_participation_notifies_each_user_once_and_only_on_user_topi
         assert (await app.threads.list_thread(user_id=carol.id)).total == 0
         assert await app.threads.get(thread.id, user_id=alice.id) is not None
         assert await app.threads.get(thread.id, user_id=carol.id) is None
-        await app.users.ensure_profile(
-            "im", UserProfile(channel_user_id="visitor", user_id=carol.id)
-        )
+        await a_linked_profile(app.users, "im", "visitor", carol.id)
         bob_profile = await app.users.profile("im", "bob")
         assert bob_profile is not None
         await app.users.unlink_profile(bob, bob_profile.id)

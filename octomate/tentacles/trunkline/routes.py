@@ -308,21 +308,25 @@ async def thread_gateway(
     channel = app.channels.get(thread.channel_tentacle_id)
     if not native and (channel is None or agent_id not in app.agents):
         raise HTTPException(409, "The source channel or agent is not connected.")
-    profile = UserProfile(user_id=user.id, channel_user_id=str(user.id), name=user.name)
-    if isinstance(channel, TrunklineTentacle):
-        # The row a directive's sender resolves to, so what the operation's turn
-        # writes under this profile — an authorization, a handoff — names a stored one.
-        profile = await users.ensure_profile(channel.id, profile)
-    elif channel is not None:
-        linked = await users.linked_profiles(profile)
-        source_profile = next(
-            (one for one in linked if one.channel_tentacle_id == channel.id), None
-        )
-        if source_profile is None:
-            raise HTTPException(403, "Link your account on the source channel first.")
-        profile = source_profile
-    else:
-        profile.channel_tentacle_id = thread.channel_tentacle_id
+    match channel:
+        case TrunklineTentacle():
+            profile = await users.link_verified_profile(channel.id, str(user.id), user)
+        case None:
+            profile = UserProfile(
+                channel_tentacle_id=thread.channel_tentacle_id,
+                channel_user_id=str(user.id),
+                user_id=user.id,
+                name=user.name,
+            )
+        case _:
+            for candidate in user.profiles:
+                profile: UserProfile = candidate
+                if profile.channel_tentacle_id == channel.id:
+                    break
+            else:
+                raise HTTPException(
+                    403, "Link your account on the source channel first."
+                )
     address = thread.key.address(profile.channel_user_id)
     return OctomateSession(
         channel_routes=gateway.available_routes(app.channels, app.agents),

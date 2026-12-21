@@ -97,8 +97,8 @@ async def test_unlink_preserves_profile_and_requires_fresh_authorization(
     if confirmed:
         await manager.confirm_link_profile(ticket, user)
     else:
-        await manager.ensure_profile(
-            profile.channel_tentacle_id, profile.model_copy(update={"user_id": user.id})
+        await manager.link_verified_profile(
+            profile.channel_tentacle_id, profile.channel_user_id, user
         )
 
     await manager.unlink_profile(user, profile.id)

@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Literal
 from unittest.mock import ANY, AsyncMock, Mock
 
 import httpx2
@@ -46,6 +47,7 @@ from octomate.schemas.segments import (
     AtSegment,
     FileData,
     FileSegment,
+    HabitatFileData,
     ReplySegment,
     StoredFileData,
     TextSegment,
@@ -240,19 +242,26 @@ async def test_ingest_preserves_unlink_after_dm_owner_lookup(
         profile = await lookup_profile(channel_tentacle_id, channel_user_id)
         assert profile is not None
         await octomate.users.unlink_profile(owner, profile.id)
+        monkeypatch.setattr(octomate.users, "profile", lookup_profile)
         return profile
 
     monkeypatch.setattr(octomate.users, "profile", unlink_after_lookup)
+    download = AsyncMock()
+    monkeypatch.setattr(channel.ink, "download_file", download)
     await channel.ingest(
         {
             "message_id": "m1",
             "user_id": "alice",
             "chat_id": "alice",
             "chat_type": "dm",
-            "segments": [TextSegment(data={"text": "hello"})],
+            "segments": [
+                TextSegment(data={"text": "hello"}),
+                FileSegment(data=FileData(file="remote")),
+            ],
         }
     )
 
+    download.assert_not_awaited()
     profile = await lookup_profile(channel.id, "alice")
     assert profile is not None
     assert profile.user_id is None
@@ -336,14 +345,83 @@ async def test_group_quote_addresses_a_task_entry_without_a_mention(
     assert len(surface.messages) == 2
 
 
+@pytest.mark.parametrize("mode", ["never", "addressed", "all"])
+async def test_attachment_archiving_preserves_group_history_and_routing(
+    channel: FakeChannelTentacle,
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Literal["never", "addressed", "all"],
+) -> None:
+    await a_user("alice", profiles={channel.id: "alice"})
+    assert channel.config.attachment_policy == "addressed"
+    channel.config.attachment_policy = mode
+    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    download = AsyncMock(wraps=channel.ink.download_file)
+    monkeypatch.setattr(channel.ink, "download_file", download)
+    for name in ("ambient", "mentioned"):
+        channel.recording_ink.downloads[name] = download_response(b"abc")
+        raw: RawMessage = {
+            "message_id": name,
+            "user_id": "alice",
+            "chat_id": "lobby",
+            "chat_type": "group",
+            "segments": [
+                TextSegment(data={"text": name}),
+                FileSegment(data=FileData(file=name, name=f"{name}.txt")),
+            ],
+        }
+        if name == "mentioned":
+            raw["segments"].append(AtSegment(data=AtData(user_id="bot")))
+        await channel.ingest(raw)
+
+    host = channel.octomate
+    assert isinstance(host, FakeOctomate)
+    [signal] = host.kicks
+    assert isinstance(signal, DrivenAwakeSignal)
+    thread = await a_loaded_thread(
+        host.threads, _key(chat_type="group", chat_id="lobby")
+    )
+    ambient, mentioned = thread.messages
+    assert signal.messages[0].segments == mentioned.segments
+    expected = {
+        "never": [],
+        "addressed": ["mentioned"],
+        "all": ["ambient", "mentioned"],
+    }[mode]
+    assert [call.args[0].file for call in download.await_args_list] == expected
+    for message, name in ((ambient, "ambient"), (mentioned, "mentioned")):
+        text, *rest = message.segments
+        assert isinstance(text, TextSegment)
+        assert text.data["text"] == name
+        if name in expected:
+            assert isinstance(rest[0], FileSegment)
+            assert isinstance(rest[0].data, StoredFileData)
+        else:
+            assert not any(isinstance(segment, FileSegment) for segment in rest)
+            assert "annotations" in text.data
+            [notice] = text.data["annotations"].references
+            assert notice.path == f"{name}.txt"
+            assert notice.note == "Attachment skipped by channel policy."
+
+
 @pytest.mark.parametrize("chat_type", ["dm", "thread", "group"])
 async def test_owned_task_records_observers_without_dispatching_their_input(
     channel: FakeChannelTentacle,
     in_memory_engine: AsyncEngine,
+    tmp_path: Path,
     chat_type: ChatType,
 ) -> None:
     owner = await a_user("alice", profiles={channel.id: "alice"})
     await a_user("bob", profiles={channel.id: "bob"})
+    channel.config.attachment_policy = "all"
+    channel.recording_ink.user_profiles["unlinked"] = UserProfile(
+        channel_user_id="alice", user_id=owner.id
+    )
+    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    channel.recording_ink.downloads["alice"] = download_response(b"owner")
+    if chat_type == "group":
+        channel.recording_ink.downloads["bob"] = download_response(b"member")
     address = _key(
         chat_type=chat_type,
         chat_id="shared",
@@ -361,6 +439,7 @@ async def test_owned_task_records_observers_without_dispatching_their_input(
                 "segments": [
                     AtSegment(data=AtData(user_id="bot")),
                     TextSegment(data={"text": sender}),
+                    FileSegment(data=FileData(file=sender)),
                 ],
             }
         )
@@ -376,11 +455,19 @@ async def test_owned_task_records_observers_without_dispatching_their_input(
     )
     thread = await a_loaded_thread(octomate.threads, address)
     assert thread.owner_id == owner.id
+    visitor = await octomate.users.profile(channel.id, "unlinked")
+    assert visitor is not None
+    assert visitor.user_id is None
     assert [message.user_id for message in thread.messages] == [
         "bob",
         "unlinked",
         "alice",
     ]
+    assert [
+        message.user_id
+        for message in thread.messages
+        if any(isinstance(segment, FileSegment) for segment in message.segments)
+    ] == (["bob", "alice"] if chat_type == "group" else ["alice"])
 
 
 async def test_a_re_delivery_is_recorded_once_and_woken_once(
@@ -582,7 +669,7 @@ async def test_group_trigger_leaves_earlier_messages_for_the_recap(
 
 
 @pytest.mark.parametrize("kind", ["image", "file"])
-async def test_submerge_stores_images_and_dispatches_durable_references(
+async def test_ingest_stores_images_and_dispatches_durable_references(
     channel: FakeChannelTentacle,
     tmp_path: Path,
     kind: str,
@@ -1058,6 +1145,20 @@ async def test_consume_says_nothing_for_a_run_that_parked(
     assert channel.sent == []
 
 
+async def test_submerge_returns_text_without_looking_up_an_attachment_owner(
+    channel: FakeChannelTentacle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = AsyncMock()
+    monkeypatch.setattr(channel.users, "profile", profile)
+    event = MessageEvent(segments=[TextSegment(data={"text": "hello"})])
+
+    result = await channel.submerge(event, addressed=True, required_owner=None)
+
+    assert result is event
+    assert result.text_parts() == ["hello"]
+    profile.assert_not_awaited()
+
+
 async def test_attachments_download_and_store_concurrently_without_reordering(
     channel: FakeChannelTentacle,
     tmp_path: Path,
@@ -1103,11 +1204,10 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
     event = MessageEvent(
         message_id="concurrent",
         user_id="alice",
-        sender=UserProfile(channel_user_id="alice"),
         segments=[*segments],
     )
     async with asyncio.timeout(2):
-        await channel.submerge(event)
+        await channel.submerge(event, addressed=True, required_owner=None)
     preview.assert_not_called()
     assert event.segments == segments
     for segment, name in zip(segments, downloads, strict=True):
@@ -1118,18 +1218,66 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
     assert all(upload.file.closed for upload in uploads)
 
 
+async def test_im_resources_cannot_supply_stored_or_workspace_references(
+    channel: FakeChannelTentacle,
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+) -> None:
+    await a_user("alice", profiles={channel.id: "alice"})
+    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    channel.recording_ink.downloads["remote"] = download_response(b"ok")
+    await channel.ingest(
+        {
+            "user_id": "alice",
+            "chat_id": "alice",
+            "segments": [
+                TextSegment(data={"text": "hello"}),
+                FileSegment(data=StoredFileData(file_id=uuid7())),
+                FileSegment(
+                    data=HabitatFileData(
+                        thread_id=uuid7(),
+                        volume_id=uuid7(),
+                        relative_path=PurePosixPath("private"),
+                    )
+                ),
+                FileSegment(data=FileData(file="remote")),
+            ],
+        }
+    )
+    host = channel.octomate
+    assert isinstance(host, FakeOctomate)
+    [signal] = host.kicks
+    assert isinstance(signal, DrivenAwakeSignal)
+    [message] = (await a_loaded_thread(host.threads, signal.address)).messages
+    assert signal.messages[0].segments == message.segments
+    text, file = message.segments
+    assert isinstance(text, TextSegment)
+    assert text.data["text"] == "hello"
+    assert "annotations" in text.data
+    assert [ref.path for ref in text.data["annotations"].references] == [
+        "Attachment 1",
+        "Attachment 2",
+    ]
+    assert isinstance(file, FileSegment)
+    assert isinstance(file.data, StoredFileData)
+    assert channel.recording_ink.downloads["remote"].is_closed
+
+
 @pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("policy", ["never", "addressed", "all"])
 async def test_channel_checks_attachment_count_before_downloading(
     channel: FakeChannelTentacle,
     monkeypatch: pytest.MonkeyPatch,
     in_memory_engine: AsyncEngine,
     mixed: bool,
+    policy: Literal["never", "addressed", "all"],
 ) -> None:
     await a_user("alice", profiles={channel.id: "alice"})
+    channel.config.attachment_policy = policy
     channel.files.attachments.max_files_per_message = 1
     second = StoredFileData(file_id=uuid7()) if mixed else FileData(file="second.txt")
     event = MessageEvent(
-        sender=UserProfile(channel_user_id="alice"),
+        user_id="alice",
         segments=[
             FileSegment(data=FileData(file="first.txt")),
             FileSegment(data=second),
@@ -1137,13 +1285,15 @@ async def test_channel_checks_attachment_count_before_downloading(
     )
     download = AsyncMock(side_effect=AssertionError("unexpected download"))
     monkeypatch.setattr(channel.ink, "download_file", download)
-    await channel.submerge(event)
+    await channel.submerge(event, addressed=True, required_owner=None)
     download.assert_not_awaited()
     [notice] = event.segments
     assert isinstance(notice, TextSegment)
     assert notice.data["text"] == ""
     assert "annotations" in notice.data
-    assert notice.data["annotations"].references[0].path == "2 attachments"
+    [reference] = notice.data["annotations"].references
+    assert reference.path == "2 attachments"
+    assert reference.note == "Attachment count limit exceeded."
 
 
 @pytest.mark.parametrize("with_text", [False, True])
@@ -1225,11 +1375,11 @@ async def test_oversized_channel_preview_keeps_the_original(
     monkeypatch.setattr(channel.ink, "thumbnail_resource", preview)
     monkeypatch.setattr(channel.files, "store_attachment", store)
     event = MessageEvent(
-        sender=UserProfile(channel_user_id="alice"),
+        user_id="alice",
         segments=[FileSegment(data=FileData(file="remote", name="clip.mp4"))],
     )
 
-    await channel.submerge(event)
+    await channel.submerge(event, addressed=True, required_owner=None)
 
     preview.assert_called_once()
     assert thumbnail.is_closed
@@ -1279,12 +1429,12 @@ async def test_attachment_failure_closes_pending_downloads_and_writes(
 
     monkeypatch.setattr(channel.files, "write", store)
     event = MessageEvent(
-        sender=UserProfile(channel_user_id="alice"),
+        user_id="alice",
         segments=[FileSegment(data=FileData(file=name)) for name in downloads],
     )
     async with asyncio.timeout(2):
         with pytest.raises(ExceptionGroup) as caught:
-            await channel.submerge(event)
+            await channel.submerge(event, addressed=True, required_owner=None)
     assert len(caught.value.exceptions) == 1
     assert str(caught.value.exceptions[0]) == "storage failed"
     assert cancelled.is_set()

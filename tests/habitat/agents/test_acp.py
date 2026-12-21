@@ -167,9 +167,7 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
         )
     )
     user = await a_user("alice")
-    sender = await app.users.native_profile(agent.id, user.username)
-    assert sender is not None
-    sender = await app.users.ensure_profile(agent.id, sender)
+    sender = await app.users.link_verified_profile(agent.id, user.username, user)
     thread = await app.threads.ensure(
         ThreadKey(
             channel_tentacle_id=agent.id,

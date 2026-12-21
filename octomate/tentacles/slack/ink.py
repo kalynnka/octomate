@@ -37,6 +37,10 @@ logger = logging.getLogger(__name__)
 
 
 STREAM_BUFFER_SIZE = 1024
+SLACK_FILE_ORIGINS = {
+    httpx2.Origin("https://files.slack.com"),
+    httpx2.Origin("https://files.slack-gov.com"),
+}
 LONG_MARKDOWN_FILENAME = "octomate-response.md"
 LONG_MARKDOWN_NOTE = (
     "Response was too long for a Slack message, so I uploaded it as a Markdown file."
@@ -240,19 +244,18 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
     async def download_file(
         self, file: FileData, message_id: str
     ) -> AbstractAsyncContextManager[httpx2.Response]:
+        url = httpx2.URL(file.file)
+        if url.is_relative_url or url.userinfo or url.origin not in SLACK_FILE_ORIGINS:
+            raise httpx2.InvalidURL("Untrusted Slack file URL")
         return self.http.stream(
             "GET",
-            file.file,
+            url,
             headers={"Authorization": f"Bearer {self.bot_token.get_secret_value()}"},
-            follow_redirects=True,
+            follow_redirects=False,
         )
 
     def thumbnail_resource(self, file: FileData) -> FileData | None:
         if not isinstance(file, SlackFileResource) or not file.thumbnail_url:
-            return None
-        if not file.thumbnail_url.startswith(
-            ("https://files.slack.com/", "https://files.slack-gov.com/")
-        ):
             return None
         return FileData(file=file.thumbnail_url)
 

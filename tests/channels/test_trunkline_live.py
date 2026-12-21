@@ -29,7 +29,7 @@ from octomate.tentacles.trunkline import base as trunkline_base
 from octomate.tentacles.trunkline.base import TrunklineSiphon, TrunklineTentacle
 from tests.agent.core.test_inbound_run import WaitingAgent
 from tests.support.nerve import kick_and_wait
-from tests.support.users import a_user, an_owned_profile
+from tests.support.users import a_user
 
 KEY = ThreadKey(
     channel_tentacle_id="web", chat_type="thread", chat_id="lu", channel_thread_id="t1"
@@ -124,7 +124,7 @@ async def test_socket_disconnect_does_not_cancel_a_running_reflex(
                 chat_id="lu",
                 channel_thread_id="t1",
                 user_id="lu",
-                sender=an_owned_profile("web", "lu", user=user),
+                sender=await host.users.link_verified_profile("web", "lu", user),
                 segments=[TextSegment(data={"text": "work"})],
             )
         ]

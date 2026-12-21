@@ -27,7 +27,6 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
-from octomate.schemas.user import UserProfile
 from octomate.tentacles.codex import CodexTentacle
 from octomate.tentacles.trunkline import TrunklineTentacle
 from octomate.types.json import JsonObject
@@ -36,6 +35,7 @@ from tests.agent.codex.test_command_execution import request_for
 from tests.agent.codex.test_tentacle import FakeCodex, failed_script, text_script
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project
+from tests.support.users import a_linked_profile
 
 
 def review_notification(
@@ -368,8 +368,8 @@ async def test_fork_copies_history_settings_and_preserves_source(
                     chat_id=address.chat_id,
                     channel_thread_id="source",
                     user_id=address.user_id,
-                    sender=UserProfile(
-                        channel_user_id=address.user_id, user_id=context.user_id
+                    sender=await a_linked_profile(
+                        app.users, "trunkline", address.user_id, context.user_id
                     ),
                 )
             ]

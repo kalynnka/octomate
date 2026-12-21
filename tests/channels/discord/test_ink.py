@@ -21,8 +21,7 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileData, FileSegment, StoredFileData, TextSegment
 from octomate.schemas.thread import ThreadMessage
-from octomate.schemas.user import UserProfile
-from octomate.tentacles.attachments import AttachmentReader
+from octomate.tentacles.channel import AttachmentReader
 from octomate.tentacles.discord import DiscordInk, DiscordTentacle
 from octomate.tentacles.discord.schema import DiscordOutboundMessage
 from tests.channels.discord.fakes import (
@@ -383,14 +382,48 @@ async def test_download_image_file_preserves_mime_and_closes_http(
     assert download_channel.ink.http.is_closed
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/attachments/file",
+        "http://cdn.discordapp.com/file",
+        "https://cdn.discordapp.com.example.org/file",
+        "https://cdn.discordapp.com:8443/file",
+        "https://user@cdn.discordapp.com/file",
+    ],
+)
+async def test_discord_rejects_untrusted_downloads_before_sending(
+    download_channel: DiscordTentacle, url: str
+) -> None:
+    reader = AttachmentReader(
+        ink=download_channel.ink, message_id="700", max_file_size=5
+    )
+    async with download_channel.ink:
+        with pytest.raises(httpx2.InvalidURL):
+            async with reader.open(FileData(file=url)):
+                pytest.fail("unexpected download")
+
+
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [
+        (403, {}),
+        (302, {"Location": "/other"}),
+        (307, {"Location": "https://example.org/file"}),
+    ],
+)
 async def test_failed_download_closes_response_without_reading_body(
-    download_channel: DiscordTentacle, cdn: dict[str, httpx2.Response]
+    download_channel: DiscordTentacle,
+    cdn: dict[str, httpx2.Response],
+    status: int,
+    headers: dict[str, str],
 ) -> None:
     async def chunks() -> AsyncIterator[bytes]:
         yield b"forbidden"
 
     url = "https://cdn.discordapp.com/expired"
-    cdn[url] = httpx2.Response(403, content=chunks())
+    cdn[url] = httpx2.Response(status, headers=headers, content=chunks())
+    download_channel.ink.http.follow_redirects = True
     reader = AttachmentReader(
         ink=download_channel.ink, message_id="700", max_file_size=5
     )
@@ -886,7 +919,7 @@ async def test_discord_stops_reading_only_the_oversized_attachment(
             pytest.fail("read past the chunk that exceeded the limit")
 
     event = MessageEvent(
-        sender=UserProfile(channel_user_id="100"),
+        user_id="100",
         segments=[TextSegment(data={"text": "read this"})],
     )
     for name in ("big", "small"):
@@ -901,7 +934,7 @@ async def test_discord_stops_reading_only_the_oversized_attachment(
         )
 
     async with channel.ink:
-        await channel.submerge(event)
+        await channel.submerge(event, addressed=True, required_owner=None)
     assert all(response.is_closed for response in cdn.values())
     text, kept = event.segments
     assert isinstance(text, TextSegment)
