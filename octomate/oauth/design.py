@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 # Wheels carry the shared design assets; editable checkouts use their source.
 DESIGN_ROOT = Path(__file__).parent.parent / "static/authorization"
 if not DESIGN_ROOT.is_dir():
-    DESIGN_ROOT = Path(__file__).parent.parent.parent / "trunkline"
+    DESIGN_ROOT = Path(__file__).parent.parent.parent / "app"
 DESIGN_STYLE = "\n".join(
     line
     for line in (DESIGN_ROOT / "src/styles/lonetrail.css").read_text().splitlines()

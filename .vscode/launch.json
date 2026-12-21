@@ -48,7 +48,15 @@
       "request": "launch",
       "runtimeExecutable": "pnpm",
       "runtimeArgs": ["dev"],
-      "cwd": "${workspaceFolder}/trunkline"
+      "cwd": "${workspaceFolder}/app"
+    },
+    {
+      "name": "Octomate Desktop",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["start"],
+      "cwd": "${workspaceFolder}/desktop"
     },
   ],
   "compounds": [

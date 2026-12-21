@@ -22,7 +22,7 @@ services:
   trunkline:
     build:
       context: .
-      dockerfile: trunkline/Dockerfile
+      dockerfile: app/Dockerfile
     restart: unless-stopped
     depends_on:
       - octomate

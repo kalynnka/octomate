@@ -102,24 +102,24 @@ Server startup never applies migrations automatically.
 
 ## 6. Build Trunkline
 ```sh
-cd "$OCTOMATE_INSTALL_ROOT/app/trunkline"
+cd "$OCTOMATE_INSTALL_ROOT/app/app"
 pnpm install --frozen-lockfile
 pnpm build
 cd "$OCTOMATE_INSTALL_ROOT"
 ```
 
-Add a `type: trunkline` block with the absolute `static_dir` to `config/tentacles.yaml` alongside your `type: fastapi` console channel:
+Add a `type: web` block with the absolute `static_dir` to `config/tentacles.yaml` alongside your `type: fastapi` console channel:
 
 ```yaml
   trunkline:
     type: fastapi
     agents: [claude]
-  trunkline_web:
-    type: trunkline
-    static_dir: /home/alice/.local/share/octomate-server/app/trunkline/dist
+  ui:
+    type: web
+    static_dir: /home/alice/.local/share/octomate-server/app/app/dist
 ```
 
-Without the `type: trunkline` block, the `type: fastapi` API runs normally but the web bundle is not served.
+Without the `type: web` block, the `type: fastapi` API runs normally but the web bundle is not served.
 
 ## 7. Run and verify
 Start Octomate in the foreground:

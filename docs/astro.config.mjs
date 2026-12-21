@@ -8,17 +8,17 @@ import mermaid from 'astro-mermaid';
 import { GLOSSARY } from './src/data/glossary.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-const trunklineSrc = fileURLToPath(new URL('../trunkline/src', import.meta.url));
+const trunklineSrc = fileURLToPath(new URL('../app/src', import.meta.url));
 const trunklineStylePaths = [
-  fileURLToPath(new URL('../trunkline/src/styles/lonetrail.css', import.meta.url)),
-  fileURLToPath(new URL('../trunkline/src/styles/decorators.css', import.meta.url)),
-  fileURLToPath(new URL('../trunkline/src/styles/motion.css', import.meta.url)),
+  fileURLToPath(new URL('../app/src/styles/lonetrail.css', import.meta.url)),
+  fileURLToPath(new URL('../app/src/styles/decorators.css', import.meta.url)),
+  fileURLToPath(new URL('../app/src/styles/motion.css', import.meta.url)),
 ];
 
 /**
  * Inline Trunkline's real `lonetrail.css`, `decorators.css`, and `motion.css`
  * directly into `docs/src/styles/lonetrail.css` during Vite's pre-transform step,
- * rewriting `/fonts/...` to `../../../trunkline/public/fonts/...`.
+ * rewriting `/fonts/...` to `../../../app/public/fonts/...`.
  *
  * This guarantees a single bundled stylesheet in both `astro dev` and `astro build`
  * (zero fragile `/@fs/` CSS module links), automatic HMR when Trunkline styles change,
@@ -35,7 +35,7 @@ function trunklineStylesPlugin() {
         this.addWatchFile(filePath);
         let css = readFileSync(filePath, 'utf8');
         if (filePath.endsWith('lonetrail.css')) {
-          css = css.replaceAll('url("/fonts/', 'url("../../../trunkline/public/fonts/');
+          css = css.replaceAll('url("/fonts/', 'url("../../../app/public/fonts/');
         }
         return css;
       });

@@ -22,18 +22,18 @@ uv run octomate service serve --reload
 
 ## 2. `Trunkline` 前端工作台
 
-`Trunkline` 是位于 `trunkline/` 下的独立 React 19 + Vite 工程：
+`Trunkline` 是位于 `app/` 下的独立 React 19 + Vite 工程：
 
 ```sh
-pnpm --dir trunkline install
-pnpm --dir trunkline dev
+pnpm --dir app install
+pnpm --dir app dev
 ```
 
 Vite 开发服务器会自动将 `/api` 与 WebSocket 代理到本地 Octomate 服务。
 
 ## 3. 文档站（Astro Starlight）
 
-双语文档站位于 `docs/`，并直接复用 `trunkline/` 中的 Lonetrail 设计 Token 与字体资源：
+双语文档站位于 `docs/`，并直接复用 `app/` 中的 Lonetrail 设计 Token 与字体资源：
 
 ```sh
 pnpm --dir docs install

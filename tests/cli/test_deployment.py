@@ -177,13 +177,13 @@ def test_platform_templates_use_runtime_paths_and_target_checklist(
     if target == DeploymentTarget.docker:
         assert config.host == IPv4Address("0.0.0.0")
         assert config.port == 8000
-        assert "separate Trunkline container" in checklist
+        assert "separate `trunkline` container" in checklist
         assert "docker compose run" in checklist
         assert "systemctl" not in checklist
     else:
         assert config.host == IPv4Address("127.0.0.1")
         assert config.port == 8123
-        assert "type: trunkline" in checklist
+        assert "type: web" in checklist
         assert f"--target {target.value}" in checklist
         assert "compose.yaml" not in checklist
     assert not (preparation / "octomate.db").exists()

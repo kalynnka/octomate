@@ -69,7 +69,7 @@ docker compose run --rm octomate python -m octomate_cli.deployment prepare --tar
 
 对照 `state/CONFIGURATION.md`、[Server 与路径](/zh/get-started/config/server/) 与 [Tentacles 配置](/zh/get-started/config/tentacles/)：
 
-- 无需添加 `type: trunkline` 静态托管块 —— 静态前端由独立的 `trunkline` Nginx 容器托管，`octomate` 容器通过 `type: fastapi` 提供 API。
+- 无需添加 `type: web` 静态托管块 —— 静态前端由独立的 `trunkline` Nginx 容器托管，`octomate` 容器通过 `type: fastapi` 提供 API。
 - `octomate` Dockerfile 默认 `ARG OCTOMATE_EXTRAS=all`（安装全部可选 Tentacle SDK）；如需精简镜像，可传 `--build-arg OCTOMATE_EXTRAS=claude,codex` 仅安装启用的集成。
 - 首次本地 HTTP（`http://127.0.0.1:8000`）调试时，在 `state/config/auth.yaml` 中设置 `auth.cookie_secure: false`，接入 HTTPS 后改回 `true`。
 - Compose 会自动加载 `state/.env`；由于 YAML 优先级高于环境变量，通过 `.env` 注入 Secret 时请删除 YAML 中的同名占位符。

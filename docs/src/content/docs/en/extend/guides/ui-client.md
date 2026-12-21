@@ -71,4 +71,4 @@ If a WebSocket closes due to network loss or slow-consumer eviction, do not assu
 
 ## 6. Reference implementation
 
-Explore `trunkline/src/` in this repository for the reference React 19 client, including its WebSocket store, command palette, approval cards, remote file explorer, diff viewer, and sandboxed artifact host.
+Explore `app/src/` in this repository for the reference React 19 client, including its WebSocket store, command palette, approval cards, remote file explorer, diff viewer, and sandboxed artifact host.

@@ -365,7 +365,7 @@ def test_docker_prepares_in_image_without_host_agent_credentials(
     frontend = compose["services"]["trunkline"]
     assert frontend["build"] == {
         "context": "./app",
-        "dockerfile": "trunkline/Dockerfile",
+        "dockerfile": "app/Dockerfile",
     }
     assert frontend["ports"] == ["127.0.0.1:8123:8080"]
     assert "volumes" not in frontend
@@ -1123,7 +1123,7 @@ def test_selection_shows_each_tentacle_with_its_capabilities(
         "DSH (experimental) [Agent]",
         "ACP provider [Agent]",
         "Inkling [Agent]",
-        "Trunkline [Web] [Channel]",
+        "Octomate [Web] [Channel]",
         "Slack [Channel · MCP]",
         "Lark [Channel]",
         "Discord [Channel]",

@@ -63,7 +63,7 @@ def create(
         raise password_error(error) from error
     except ValueError as error:
         raise typer.BadParameter(str(error)) from error
-    typer.echo(f"Registered {username}. Sign in through Trunkline.")
+    typer.echo(f"Registered {username}. Sign in through the Octomate app.")
 
 
 @user_typer.command("reset-password")

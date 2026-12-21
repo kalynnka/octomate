@@ -3,7 +3,7 @@
     "target": "es2023",
     "lib": ["ES2023"],
     "module": "esnext",
-    "typeRoots": ["./trunkline/node_modules/@types"],
+    "typeRoots": ["./app/node_modules/@types"],
     "types": ["node"],
     "strict": true,
     "erasableSyntaxOnly": true,

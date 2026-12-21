@@ -39,7 +39,7 @@ Octomate 采用先落书面方案再分步评审的协作方式，并通过 Rele
 | `octomate-cli` | `cli/` | `octomate-cli-vX.Y.Z` |
 | `octomate-protocol` | `protocol/` | `octomate-protocol-vX.Y.Z` |
 
-- Release Please 根据改动路径归类提交（`tests/`、`docs/`、`trunkline/`、CI 与编辑器配置均排除在服务端发版触发之外，见 `release-please-config.json`）。
+- Release Please 根据改动路径归类提交（`tests/`、`docs/`、`app/`、CI 与编辑器配置均排除在服务端发版触发之外，见 `release-please-config.json`）。
 - 在 `1.0.0` 之前，破坏性变更升级次版本号（minor），新功能与修复升级修订号（patch）。
 - 发布分支更新时，工作流会自动运行 `uv lock` 并提交 lockfile 变更以触发完整 CI 检查。
 - 合并发布 PR 后，Release Please 为发生变动的包创建 GitHub Release 与 Tag，CI 在 Python 3.12 与 3.13 上验证并在临时环境中安装测试客户端/服务端 Wheel，全部通过后由各包的 Trusted Publisher 任务推送到 PyPI。

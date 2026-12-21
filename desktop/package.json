@@ -1,0 +1,13 @@
+{
+  "name": "octomate-desktop",
+  "productName": "Octomate",
+  "private": true,
+  "version": "0.0.0",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "env -u ELECTRON_RUN_AS_NODE electron ."
+  },
+  "devDependencies": {
+    "electron": "45.8.2"
+  }
+}

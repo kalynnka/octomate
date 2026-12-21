@@ -60,8 +60,8 @@ uv run --no-sync pytest tests/integration/native_sandbox --native-sandbox -ra --
 ## 4. `Trunkline` UI & Docs checks
 
 ```sh
-pnpm --dir trunkline test            # Node unit tests (CI gate)
-pnpm --dir trunkline test:browser    # Headless Playwright Chrome layout & interaction tests
+pnpm --dir app test                  # Node unit tests (CI gate)
+pnpm --dir app test:browser          # Headless Playwright Chrome layout & interaction tests
 ```
 
 ```sh
@@ -75,6 +75,6 @@ pnpm --dir docs build                # Production Starlight build + Pagefind ind
 | Workflow | Trigger | What it verifies |
 |---|---|---|
 | `checks.yml` | Python (`octomate/`, `cli/`, `protocol/`, tests) | Ruff, `ty`, parallel pytest across Python 3.12 & 3.13, builds all 3 wheels and installs them in throwaway envs |
-| `trunkline.yml` | `trunkline/` changes | Lint, typecheck, Node unit tests, production bundle |
+| `app.yml` | `app/` changes | Lint, typecheck, Node unit tests, production bundle |
 | `docs.yml` | Every PR to `main` & push to `main` | Regenerates static Griffe API pages, runs `astro check`, builds Starlight site |
 | `pr-title.yml` | Every PR | Enforces Conventional Commit PR title format |

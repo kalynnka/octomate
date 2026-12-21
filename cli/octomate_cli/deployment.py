@@ -131,11 +131,11 @@ def configuration_checklist(
     for channel in channels:
         if channel == "trunkline":
             instructions.append(
-                "- [ ] Trunkline API is enabled in `config/tentacles.yaml`. "
+                "- [ ] The Octomate API is enabled in `config/tentacles.yaml`. "
                 + (
-                    "The separate Trunkline container serves the frontend; leave `static_dir` unset on the server. "
+                    "The separate `trunkline` container serves the frontend; leave `static_dir` unset on the server. "
                     if target == DeploymentTarget.docker
-                    else "Build the frontend separately and add a `type: trunkline` tentacle with `static_dir` pointing to its existing build directory to serve it. "
+                    else "Build the frontend separately and add a `type: web` tentacle with `static_dir` pointing to its existing build directory to serve it. "
                 )
                 + "Create an account after database setup "
                 "and verify console sign-in.\n"

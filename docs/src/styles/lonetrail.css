@@ -7,7 +7,7 @@
 
 /* ----------------------------------------------------------------------------
    1. TRUNKLINE COMPONENT SHARED TOKENS & HOVER UTILITIES
-      Mirrors the small set of primitives from trunkline/src/styles/console.css
+      Mirrors the small set of primitives from app/src/styles/console.css
       consumed by Brackets, BracketTabs, Button, and Table.
    -------------------------------------------------------------------------- */
 :root {
@@ -185,7 +185,7 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* Trunkline thread micro dot-grid (verbatim from trunkline/src/styles/console.css .trk-dot-grid) */
+/* Trunkline thread micro dot-grid (verbatim from app/src/styles/console.css .trk-dot-grid) */
 body {
   --trk-grain: 3.2%;
   background-image:
@@ -729,7 +729,7 @@ starlight-toc a[aria-current='true'] {
   color: var(--color-ink);
 }
 
-/* Tables (modeled directly on trunkline/src/components/Table.tsx) */
+/* Tables (modeled directly on app/src/components/Table.tsx) */
 .sl-markdown-content table {
   display: block;
   width: max-content;

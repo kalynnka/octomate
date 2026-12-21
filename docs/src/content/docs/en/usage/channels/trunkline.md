@@ -7,21 +7,23 @@ description: Octomate's agent-first web workbench — paginated threads, timelin
 
 ## Configuration
 
-The console API (`type: fastapi`) and static SPA serving (`type: trunkline`) are separate tentacles:
+The console API (`type: fastapi`) and static SPA serving (`type: web`) are separate tentacles:
 
 ```yaml
 tentacles:
   fastapi:
     type: fastapi
     agents: [claude, inkling]
-  trunkline:                                       # omit in Docker or API-only mode
-    type: trunkline
-    static_dir: /srv/octomate/app/trunkline/dist
+  my_ui:                 # omit in Docker or API-only mode
+    type: web
+    static_dir: /srv/my-ui/dist
 ```
+
+The name `my_ui` is yours to choose. Set `static_dir` to the directory containing `index.html` for the Octomate app or your own frontend. Enable one web frontend per server. It serves the app at `/`.
 
 - Requires an `auth:` block in `config/auth.yaml`. Browser requests authenticate via `HttpOnly` session cookies and require `X-Octomate-Request: 1` on writes (same origin).
 - Keep the `type: fastapi` YAML key stable (e.g. `trunkline` if upgrading an existing installation, or `fastapi` on a new one): threads and profiles store that key as `channel_tentacle_id`.
-- Build locally with `pnpm --dir trunkline install --frozen-lockfile && pnpm --dir trunkline build` (or run `pnpm --dir trunkline dev` on `http://localhost:5173`, proxying `/api` and `/oauth` to `127.0.0.1:8000`).
+- Build locally with `pnpm --dir app install --frozen-lockfile && pnpm --dir app build` (or run `pnpm --dir app dev` on `http://localhost:5173`, proxying `/api` and `/oauth` to `127.0.0.1:8000`).
 
 ### Native companion app OAuth sign-in
 

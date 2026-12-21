@@ -60,8 +60,8 @@ uv run --no-sync pytest tests/integration/native_sandbox --native-sandbox -ra --
 ## 4. `Trunkline` 前端与文档站检查
 
 ```sh
-pnpm --dir trunkline test            # Node 单元测试（CI 门禁）
-pnpm --dir trunkline test:browser    # Headless Playwright Chrome 布局与交互测试
+pnpm --dir app test                  # Node 单元测试（CI 门禁）
+pnpm --dir app test:browser          # Headless Playwright Chrome 布局与交互测试
 ```
 
 ```sh
@@ -75,6 +75,6 @@ pnpm --dir docs build                # Starlight 生产构建 + Pagefind 搜索�
 | Workflow | 触发范围 | 检查内容 |
 |---|---|---|
 | `checks.yml` | Python（`octomate/`、`cli/`、`protocol/`、tests） | Ruff、`ty`、Python 3.12 / 3.13 并行 pytest，并构建全部 3 个 Wheel 在隔离环境中验证安装 |
-| `trunkline.yml` | `trunkline/` 变更 | Lint、类型检查、Node 单元测试与生产构建 |
+| `app.yml` | `app/` 变更 | Lint、类型检查、Node 单元测试与生产构建 |
 | `docs.yml` | 所有指向 `main` 的 PR 与推送 | 静态刷新 Griffe API 页面、运行 `astro check` 并构建 Starlight 站点 |
 | `pr-title.yml` | 所有 PR | 校验 PR 标题符合 Conventional Commits 规范 |

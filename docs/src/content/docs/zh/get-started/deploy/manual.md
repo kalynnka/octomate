@@ -102,24 +102,24 @@ cp -n "$OCTOMATE_INSTALL_ROOT/app/octomate/config/defaults/"*.yaml "$OCTOMATE_HO
 
 ## 6. 构建 Trunkline
 ```sh
-cd "$OCTOMATE_INSTALL_ROOT/app/trunkline"
+cd "$OCTOMATE_INSTALL_ROOT/app/app"
 pnpm install --frozen-lockfile
 pnpm build
 cd "$OCTOMATE_INSTALL_ROOT"
 ```
 
-在 `config/tentacles.yaml` 中保留 `type: fastapi` 控制台 Channel，并另加一个带 `static_dir` 绝对路径的 `type: trunkline` 块：
+在 `config/tentacles.yaml` 中保留 `type: fastapi` 控制台 Channel，并另加一个带 `static_dir` 绝对路径的 `type: web` 块：
 
 ```yaml
   trunkline:
     type: fastapi
     agents: [claude]
-  trunkline_web:
-    type: trunkline
-    static_dir: /home/alice/.local/share/octomate-server/app/trunkline/dist
+  ui:
+    type: web
+    static_dir: /home/alice/.local/share/octomate-server/app/app/dist
 ```
 
-省略 `type: trunkline` 块时 `type: fastapi` API 仍可正常工作，但不会托管前端页面。
+省略 `type: web` 块时 `type: fastapi` API 仍可正常工作，但不会托管前端页面。
 
 ## 7. 运行与验证
 前台启动 Octomate：

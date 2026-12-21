@@ -1446,7 +1446,7 @@ def test_the_console_stream_cannot_be_turned_off() -> None:
 
 def test_trunkline_config_accepts_only_static_frontend_fields(tmp_path: Path) -> None:
     parsed = OctomateConfig.model_validate(
-        {"tentacles": {"ui": {"type": "trunkline", "static_dir": str(tmp_path)}}}
+        {"tentacles": {"ui": {"type": "web", "static_dir": str(tmp_path)}}}
     )
     assert isinstance(parsed.tentacles["ui"], TrunklineConfig)
     with pytest.raises(ValidationError):
@@ -1454,7 +1454,7 @@ def test_trunkline_config_accepts_only_static_frontend_fields(tmp_path: Path) ->
             {
                 "tentacles": {
                     "ui": {
-                        "type": "trunkline",
+                        "type": "web",
                         "static_dir": str(tmp_path),
                         "agents": ["codex"],
                     }

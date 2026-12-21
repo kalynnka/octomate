@@ -69,7 +69,7 @@ Replace `--agent codex` with `--agent claude` or pass both. Leave the container 
 
 Work through `state/CONFIGURATION.md` alongside [Server & Paths](/en/get-started/config/server/) and [Tentacles Registry](/en/get-started/config/tentacles/):
 
-- Do not add a `type: trunkline` static-serving block — the dedicated `trunkline` Nginx container serves the built UI while the `octomate` container serves its `type: fastapi` API.
+- Do not add a `type: web` static-serving block — the dedicated `trunkline` Nginx container serves the built UI while the `octomate` container serves its `type: fastapi` API.
 - The `octomate` Dockerfile defaults to `ARG OCTOMATE_EXTRAS=all` (installing all optional tentacle SDKs); pass `--build-arg OCTOMATE_EXTRAS=claude,codex` to build a slimmer image with only the integrations you enable.
 - Set `auth.cookie_secure: false` in `state/config/auth.yaml` for initial local HTTP (`http://127.0.0.1:8000`), and restore `true` behind HTTPS.
 - Compose loads `state/.env` automatically if present; remember YAML values take precedence over environment variables, so delete matching YAML placeholders if supplying secrets via `.env`.

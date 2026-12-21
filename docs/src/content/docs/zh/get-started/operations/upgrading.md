@@ -51,7 +51,7 @@ export OCTOMATE_DB_URL="sqlite+aiosqlite:///$OCTOMATE_INSTALL_ROOT/octomate.db"
 6. 在快照副本上演练待执行 Migration（校验完整性与外键约束），通过后再迁移真实数据库。
 7. 重新启动服务并校验受保护路由。
 
-若前端有更新，升级后需在 `app/trunkline` 中重新构建 `Trunkline`。
+若本机托管前端，将静态托管配置改为 `type: web`，保持 API Channel ID 不变。在 `$OCTOMATE_INSTALL_ROOT/app/app` 中重新构建 Octomate 应用，并将 `static_dir` 指向其中的 `dist/` 目录。
 
 ## 手动 / Linux / Docker 升级
 
