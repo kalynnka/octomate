@@ -57,10 +57,24 @@ def bubblewrap_args(
     return [*args, "--remount-ro", "/"]
 
 
+def bubblewrap_python_paths() -> tuple[str, Path | None]:
+    """Normalize the launcher directory but keep the venv's Python symlink."""
+    path = Path(sys.executable)
+    launcher = path.parent.resolve() / path.name
+    # uv can point the venv at a minor-version alias of the installed Python.
+    executable = launcher
+    while executable.is_symlink():
+        executable = executable.parent / executable.readlink()
+    alias = executable.parent.parent
+    if alias.is_symlink() and alias.resolve() == Path(sys.base_prefix):
+        return str(launcher), alias
+    return str(launcher), None
+
+
 @asynccontextmanager
 async def sandboxed_python(script: Path, *args: str) -> AsyncGenerator[Process]:
     """Run a script with read-only runtime access and reap it on context exit."""
-    command = [sys.executable, "-I", "-B", str(script), *args]
+    executable = sys.executable
     runtime = [
         Path(sys.base_prefix) / "lib",
         Path(sys.base_prefix) / "bin",
@@ -77,15 +91,19 @@ async def sandboxed_python(script: Path, *args: str) -> AsyncGenerator[Process]:
                 extra_rules='(allow file-read* file-map-executable (literal "/dev/random"))',
             )
         case "linux":
-            sandbox = [
-                "/usr/bin/bwrap",
-                *bubblewrap_args(
+            sandbox = ["/usr/bin/bwrap"]
+            executable, alias = bubblewrap_python_paths()
+            if alias is not None:
+                sandbox.extend(["--symlink", sys.base_prefix, str(alias)])
+            sandbox.extend(
+                bubblewrap_args(
                     [Path("/usr/lib"), Path("/etc/ld.so.cache"), *runtime],
                     library_path=Path(sys.base_prefix) / "lib",
-                ),
-            ]
+                )
+            )
         case _:
             raise OSError("Sandboxed Python requires Seatbelt or Bubblewrap")
+    command = [executable, "-I", "-B", str(script), *args]
     async with await anyio.open_process(
         [*sandbox, *command], cwd="/", env={}, stderr=asyncio.subprocess.DEVNULL
     ) as process:
