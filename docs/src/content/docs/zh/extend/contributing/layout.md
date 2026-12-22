@@ -28,7 +28,7 @@ octomate/
 │   └── migrations/          Alembic 数据库迁移脚本
 ├── protocol/                octomate-protocol：服务端与 CLI 共享的线协议契约
 ├── cli/octomate_cli/        octomate-cli：运维命令行与本机 Hook / 流式客户端
-├── trunkline/               React 19 + Vite 工作台与 Lonetrail 设计系统
+├── app/                     React 19 + Vite 工作台与 Lonetrail 设计系统
 ├── docs/                    双语 Astro Starlight 文档站（EN + ZH）
 │   ├── astro.config.mjs     5-Tab 侧栏结构、多语言配置与 Trunkline 样式桥接
 │   ├── scripts/             静态 Griffe API 参考页生成器（generate_api.py）

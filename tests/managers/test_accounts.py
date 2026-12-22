@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
+from fastapi import Response
 from pydantic import SecretStr
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import DeferredToolRequests
@@ -12,12 +13,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
+from octomate.auth import session_cookies
 from octomate.config import AuthConfig, OctomateConfig
 from octomate.config.channels import FastapiChannelConfig
 from octomate.database import AsyncSession, async_session
 from octomate.managers.auth import AuthManager, InvalidCredentials, UsernameUnavailable
 from octomate.managers.user import UserManager
-from octomate.nerve import ThreadTopic
+from octomate.nerve import ThreadTopic, UserTopic
 from octomate.schemas.auth import UserInvitation, UserSession
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
@@ -25,6 +27,7 @@ from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.auth import ApiKeyScope
 from tentacles.inkling import InklingTentacle
+from tests.channels.trunkline.test_web_app import ConsoleSocket
 from tests.support.agents import build_scripted_agent
 from tests.support.mcp import served_inkling_mcp
 from tests.support.nerve import listening, settled
@@ -275,6 +278,71 @@ async def test_registration_login_rotation_and_logout(
         )
     ).status_code == 204
     assert (await client.get("/api/auth/me")).json()["id"] == account["id"]
+
+
+async def test_local_session_uses_existing_browser_auth(
+    client: httpx2.AsyncClient, auth: AuthManager
+) -> None:
+    auth.config.local.enabled = True
+    owner = await auth.local_owner(create_as="alice")
+    assert owner is not None
+    tokens = await auth.login(local=True)
+    assert tokens.user_id == owner.id
+
+    assert (await client.get("/api/auth/me")).status_code == 401
+    assert (await client.post("/api/auth/refresh")).status_code == 401
+    assert (
+        await client.post("/api/auth/login", json={"local": True})
+    ).status_code == 422
+    assert (
+        await client.post(
+            "/api/auth/login",
+            json={"username": owner.username, "password": PASSWORD, "local": True},
+        )
+    ).status_code == 401
+    assert not client.cookies
+
+    response = Response()
+    session_cookies(response, tokens, auth)
+    client.cookies.extract_cookies(
+        httpx2.Response(
+            204, headers=response.raw_headers, request=client.build_request("GET", "/")
+        )
+    )
+    assert (await client.get("/api/auth/me")).json()["id"] == str(owner.id)
+    assert (await client.post("/api/auth/refresh")).status_code == 204
+    assert await auth.authenticate_session(tokens.access_token) is None
+    assert (await client.get("/api/auth/me")).json()["id"] == str(owner.id)
+    assert (await client.post("/api/auth/logout")).status_code == 204
+    assert not client.cookies
+    assert (await client.get("/api/auth/me")).status_code == 401
+
+
+async def test_local_session_authenticates_user_socket_until_logout(
+    app: Octomate, auth: AuthManager
+) -> None:
+    auth.config.local.enabled = True
+    owner = await auth.local_owner(create_as="alice")
+    assert owner is not None
+    tokens = await auth.login(local=True)
+    path = "/api/trunkline/live/user"
+    headers = [
+        (
+            b"cookie",
+            b"octomate_access=" + tokens.access_token.get_secret_value().encode(),
+        )
+    ]
+    socket = ConsoleSocket(app, path=path, headers=headers)
+    try:
+        assert (await socket.outbound.get())["type"] == "websocket.accept"
+        assert UserTopic(owner.id) in app.nerves.events.subscribers
+    finally:
+        await socket.leave()
+
+    await auth.logout(tokens.access_token, tokens.refresh_token)
+    refused = ConsoleSocket(app, path=path, headers=headers)
+    await refused.leave()
+    assert refused.outbound.get_nowait()["status"] == 401
 
 
 async def test_registered_identity_and_bindings_survive_restart(

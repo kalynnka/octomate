@@ -22,18 +22,18 @@ uv run octomate service serve --reload
 
 ## 2. `Trunkline` web workbench
 
-`Trunkline` is a standalone React 19 + Vite workspace under `trunkline/`:
+`Trunkline` is a standalone React 19 + Vite workspace under `app/`:
 
 ```sh
-pnpm --dir trunkline install
-pnpm --dir trunkline dev
+pnpm --dir app install
+pnpm --dir app dev
 ```
 
 Vite proxies `/api` and WebSocket requests to the local Octomate server automatically.
 
 ## 3. Documentation site (Astro Starlight)
 
-The bilingual docs site lives under `docs/` and shares Lonetrail design tokens and fonts directly from `trunkline/`:
+The bilingual docs site lives under `docs/` and shares Lonetrail design tokens and fonts directly from `app/`:
 
 ```sh
 pnpm --dir docs install

@@ -12,7 +12,7 @@ from octomate_cli.wizard.base import TentacleSetup
 def configure_channel(name: str, console: Console) -> str:
     if name == "trunkline":
         console.print(
-            "Trunkline's API is enabled. Docker builds a separate frontend container; native installations build the frontend separately."
+            "The Octomate API is enabled. Docker builds a separate frontend container; native installations build the frontend separately."
         )
     else:
         console.print(
@@ -23,7 +23,7 @@ def configure_channel(name: str, console: Console) -> str:
 
 CHANNELS: dict[str, TentacleSetup[str]] = {
     "trunkline": TentacleSetup(
-        label="Trunkline [Web]",
+        label="Octomate [Web]",
         capabilities=("Channel",),
         configure=partial(configure_channel, "trunkline"),
         checked=True,

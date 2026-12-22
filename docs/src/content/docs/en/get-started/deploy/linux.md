@@ -54,7 +54,7 @@ octomate service init --prepare --target systemd --root "$OCTOMATE_INSTALL_ROOT"
 Follow the shared steps in [Manual Setup](/en/get-started/deploy/manual/) in order:
 
 1. [Validate and initialize the database](/en/get-started/deploy/manual/#5-validate-and-initialize-the-database).
-2. [Build Trunkline](/en/get-started/deploy/manual/#6-build-trunkline) and add a `type: trunkline` block with `static_dir`.
+2. [Build Trunkline](/en/get-started/deploy/manual/#6-build-trunkline) and add a `type: web` block with `static_dir`.
 3. [Run and verify](/en/get-started/deploy/manual/#7-run-and-verify), then [register your first account](/en/get-started/operations/accounts/#register-the-first-account).
 4. Confirm a live reply from your selected agent in `Trunkline`.
 

@@ -51,7 +51,7 @@ Run `octomate service upgrade` from the **standalone** CLI (never `app/.venv`). 
 6. Rehearses pending migrations on a copy of the snapshot (`integrity_check` + `foreign_key_check`), then migrates the real database.
 7. Starts the service and verifies protected endpoints.
 
-After upgrading, rebuild `Trunkline` from `app/trunkline` if frontend files changed.
+For a locally hosted frontend, use `type: web` on the static host and keep the API channel ID unchanged. Rebuild the Octomate app from `$OCTOMATE_INSTALL_ROOT/app/app` and point `static_dir` at its `dist/` directory.
 
 ## Manual / Linux / Docker upgrades
 

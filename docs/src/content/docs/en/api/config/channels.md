@@ -413,7 +413,7 @@ A NapCat connection over WebSocket and HTTP, selected by `type: napcat`.
 
 ## `octomate.config.trunkline`
 
-Static frontend hosting configuration for the compiled Trunkline console.
+Static web frontend hosting configuration.
 
 ### `TrunklineConfig`
 
@@ -423,15 +423,15 @@ Static frontend hosting configuration for the compiled Trunkline console.
 class TrunklineConfig(BaseModel)
 ```
 
-Serve the compiled Trunkline web console at `/`.
+Serve a compiled web app at `/`.
 
 **Fields**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `type` | `Literal['trunkline']` | `'trunkline'` | — |
-| `enabled` | `bool` | `True` | Mount the static Trunkline frontend at `/`. |
-| `static_dir` | `ConfigPath` | — | Directory containing the compiled Trunkline UI, served at /. Expands ~; relative paths use the server's working directory. The directory must exist. |
+| `type` | `Literal['web']` | `'web'` | — |
+| `enabled` | `bool` | `True` | Mount the static web app at `/`. |
+| `static_dir` | `ConfigPath` | — | Directory containing the web app build, including index.html, served at /. Expands ~; relative paths use the server's working directory. The directory must exist. |
 
 ## `octomate.config.github`
 

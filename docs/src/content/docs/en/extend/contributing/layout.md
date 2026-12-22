@@ -28,7 +28,7 @@ octomate/
 │   └── migrations/          Alembic schema migrations
 ├── protocol/                octomate-protocol: wire contracts shared by server & CLI
 ├── cli/octomate_cli/        octomate-cli: operator CLI & local hook/stream clients
-├── trunkline/               React 19 + Vite workbench & Lonetrail design system
+├── app/                     React 19 + Vite workbench & Lonetrail design system
 ├── docs/                    Bilingual Astro Starlight docs site (EN + ZH)
 │   ├── astro.config.mjs     Starlight 5-tab sidebar, locales, Trunkline style bridge
 │   ├── scripts/             Static Griffe API reference generator (generate_api.py)

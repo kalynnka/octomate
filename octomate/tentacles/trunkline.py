@@ -1,4 +1,4 @@
-"""Static file serving for the compiled Trunkline web console."""
+"""Static file serving for a compiled web app."""
 
 from __future__ import annotations
 
@@ -17,10 +17,10 @@ from octomate.tentacles.base import Tentacle
 
 
 class ConsoleFiles(StaticFiles):
-    """The console's build, served at `/`.
+    """The web app's build, served at `/`.
 
     A browser asking for a path that names no file is asking for one of the
-    console's own pages — the thread or control page its address names — so it is
+    app's own pages — the thread or control page its address names — so it is
     answered with `index.html`, and a reload or a shared link opens where it
     points. Any other miss stays a 404, so an unknown API path is never answered
     with a page.
@@ -42,9 +42,9 @@ class ConsoleFiles(StaticFiles):
 
 @dataclass
 class TrunklineTentacle(Tentacle):
-    """Tentacle that serves the compiled Trunkline web console at `/`."""
+    """Tentacle that serves a compiled web app at `/`."""
 
-    type: ClassVar[str] = "trunkline"
+    type: ClassVar[str] = "web"
     brand_color: ClassVar[Style | None] = Style(color="#D4621A", bold=True)
 
     config: TrunklineConfig = field(kw_only=True)

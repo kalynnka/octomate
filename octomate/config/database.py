@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+
+from octomate_protocol.config import OCTOMATE_DATA_ROOT_ENV, data_root
+from pydantic import Field
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -14,6 +18,12 @@ from octomate.config.base import config_files
 DEFAULT_DB_URL = "sqlite+aiosqlite:///.octomate/octomate.db"
 
 
+def default_db_url() -> str:
+    if not os.environ.get(OCTOMATE_DATA_ROOT_ENV):
+        return DEFAULT_DB_URL
+    return f"sqlite+aiosqlite:///{data_root() / 'octomate.db'}"
+
+
 class DatabaseSettings(BaseSettings):
     """Where the database lives — one resolution shared by the app engine
     (octomate/database.py) and alembic (migrations/env.py). Sources, strongest
@@ -24,8 +34,8 @@ class DatabaseSettings(BaseSettings):
     app config (agents, channels, secrets), and migrations must not require a
     fully valid deployment just to find the database.
 
-    The default is relative to the working directory, so checkouts sharing one
-    config home still keep their histories apart.
+    The default lives under OCTOMATE_DATA_ROOT, or under the working directory's
+    .octomate folder when no root is configured.
     """
 
     model_config = SettingsConfigDict(
@@ -34,7 +44,7 @@ class DatabaseSettings(BaseSettings):
         extra="ignore",
     )
 
-    db_url: str = DEFAULT_DB_URL
+    db_url: str = Field(default_factory=default_db_url)
 
     @classmethod
     def settings_customise_sources(

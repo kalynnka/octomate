@@ -20,7 +20,8 @@ from websockets.exceptions import InvalidStatus
 
 from octomate.base import Octomate
 from octomate.config.base import OctomateConfig
-from octomate.server import Server, run
+from octomate.config.database import database_settings
+from octomate.server import ReplicaAlreadyRunning, Server, run, single_replica
 from octomate.tentacles.base import Tentacle
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
@@ -223,6 +224,35 @@ async def test_bind_failure_does_not_enter_tentacles(
     assert not server.lifespan.error_occurred
 
 
+def test_replica_lock_follows_the_sqlite_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    database = tmp_path / "shared data.db"
+    database.touch()
+    alias = tmp_path / "alias.db"
+    alias.symlink_to(database)
+    monkeypatch.setattr(
+        database_settings, "db_url", "sqlite+aiosqlite:///shared data.db"
+    )
+    config = uvicorn.Config("octomate.app:create_app", factory=True, port=9123)
+    with single_replica(), patch.object(Server, "run") as serve:
+        for url in (
+            f"sqlite+aiosqlite:///{alias}",
+            f"sqlite+aiosqlite:///{database.as_uri()}?uri=true",
+        ):
+            monkeypatch.setattr(database_settings, "db_url", url)
+            with pytest.raises(ReplicaAlreadyRunning, match="already using"):
+                run(config)
+        serve.assert_not_called()
+        monkeypatch.setattr(database_settings, "db_url", "sqlite+aiosqlite:///other.db")
+        Server(config).run_worker()
+        serve.assert_called_once()
+    monkeypatch.setattr(database_settings, "db_url", f"sqlite+aiosqlite:///{database}")
+    with single_replica():
+        assert database.stat().st_size == 0
+
+
 def test_multiple_workers_are_rejected_before_binding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -259,11 +289,11 @@ def test_reload_uses_the_octomate_server(workers: int, interrupted: bool) -> Non
 
     supervisor_type.assert_called_once_with(
         config,
-        target=server_type.return_value.run,
+        target=server_type.return_value.run_worker,
         sockets=[bind_socket.return_value.__enter__.return_value],
     )
     supervisor_type.return_value.run.assert_called_once_with()
-    server_type.return_value.run.assert_not_called()
+    server_type.return_value.run_worker.assert_not_called()
     bind_socket.return_value.__exit__.assert_called_once()
 
 

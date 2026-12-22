@@ -244,7 +244,7 @@ The channel tentacles the init wizard offers.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `CHANNELS` | `dict[str, TentacleSetup[str]]` | `{'trunkline': TentacleSetup(label='Trunkline [Web]', capabilities=('Channel',), configure=(pa...` | — |
+| `CHANNELS` | `dict[str, TentacleSetup[str]]` | `{'trunkline': TentacleSetup(label='Octomate [Web]', capabilities=('Channel',), configure=(par...` | — |
 
 ### `configure_channel`
 

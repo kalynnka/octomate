@@ -205,6 +205,16 @@ class OctomateConfig(BaseSettings):
         return tentacles
 
     @model_validator(mode="after")
+    def validate_local_auth_host(self) -> Self:
+        if (
+            self.auth is not None
+            and self.auth.local.enabled
+            and not self.host.is_loopback
+        ):
+            raise ValueError("auth.local.enabled requires a loopback host")
+        return self
+
+    @model_validator(mode="after")
     def validate_oauth_configuration(self) -> Self:
         """Every enabled linked-account MCP tentacle stores credentials, and so does
         a channel with an OAuth client: one of them needs the key."""

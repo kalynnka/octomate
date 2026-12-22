@@ -102,6 +102,12 @@ def validate_unique_agent_runtimes(
 
 CLI harness IDs match their types; other fixed-route runtimes are unique.
 
+#### `validate_local_auth_host`
+
+```python
+def validate_local_auth_host(self) -> Self
+```
+
 #### `validate_oauth_configuration`
 
 ```python

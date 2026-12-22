@@ -2,8 +2,8 @@
 __pycache__/
 *.py[cod]
 **/node_modules/
-trunkline/dist/
-trunkline/*.tsbuildinfo
+app/dist/
+app/*.tsbuildinfo
 .git/
 .github/
 .vscode/

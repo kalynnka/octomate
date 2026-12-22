@@ -19,7 +19,7 @@ tentacles:
     agents: [claude]
 ```
 
-Add a separate `type: trunkline` block with `static_dir` after building the web console to serve it from Octomate (omit it in Docker where the separate `trunkline` container serves static files). For `Codex`, use `type: codex` and `permission_mode: user_review`.
+Add a separate `type: web` block with `static_dir` after building the web console to serve it from Octomate (omit it in Docker where the separate `trunkline` container serves static files). For `Codex`, use `type: codex` and `permission_mode: user_review`.
 
 ## Supported tentacle types
 
@@ -28,7 +28,7 @@ Add a separate `type: trunkline` block with `static_dir` after building the web 
 | **Agents** | `claude`, `codex`, `deepseek`, `inkling`, `acp_agent` | [Usage → Agents](/en/usage/agents/) |
 | **ACP Server** | `acp` | [Usage → ACP](/en/usage/agents/acp/) |
 | **Channels** | `fastapi`, `slack`, `lark`, `discord`, `napcat` | [Usage → Channels](/en/usage/channels/) |
-| **Web UI** | `trunkline` | [Usage → Trunkline](/en/usage/channels/trunkline/) |
+| **Web UI** | `web` | [Usage → Trunkline](/en/usage/channels/trunkline/) |
 | **MCP Connectors** | `bare`, `oauth`, `oauth_discovery` | [Usage → MCP Connectors](/en/usage/mcp/) |
 
 ## Adding a channel or MCP connector

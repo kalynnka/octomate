@@ -16,6 +16,7 @@ class HabitatType(StrEnum):
 
 
 OCTOMATE_HOME_ENV = "OCTOMATE_HOME"
+OCTOMATE_DATA_ROOT_ENV = "OCTOMATE_DATA_ROOT"
 
 # One file per subsystem, in the order they are read. `octomate.yaml` carries the
 # host's own settings (host, port, db_url) and comes first so a later
@@ -30,6 +31,11 @@ CONFIG_FILES: tuple[str, ...] = (
 )
 
 
+def data_root() -> Path:
+    """Root of managed files, volumes and the default SQLite database."""
+    return Path(os.environ.get(OCTOMATE_DATA_ROOT_ENV) or ".octomate").expanduser()
+
+
 def config_home() -> Path:
     """The directory this process reads its deployment from.
 
@@ -39,6 +45,8 @@ def config_home() -> Path:
     from_env = os.environ.get(OCTOMATE_HOME_ENV)
     if from_env:
         return Path(from_env).expanduser()
+    if os.environ.get(OCTOMATE_DATA_ROOT_ENV):
+        return data_root() / "config"
     candidates = (
         Path.cwd() / ".octomate" / "config",
         Path.home() / ".octomate" / "config",

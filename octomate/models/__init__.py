@@ -88,7 +88,7 @@ from octomate.models.thread import (
     ThreadMessage,
 )
 from octomate.models.todos import Todo
-from octomate.models.user import User, UserProfile
+from octomate.models.user import LocalOwner, User, UserProfile
 from octomate.models.volumes import Volume
 
 __all__ = [
@@ -120,6 +120,7 @@ __all__ = [
     "Json",
     "Jsonl",
     "LinkProfileSession",
+    "LocalOwner",
     "Markdown",
     "Mcp",
     "McpAppArtifact",

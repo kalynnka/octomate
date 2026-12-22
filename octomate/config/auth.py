@@ -90,11 +90,24 @@ class OAuthClientConfig(BaseModel):
         return self
 
 
+class LocalAuthConfig(BaseModel, extra="forbid"):
+    """Deployment policy for passwordless local authentication."""
+
+    enabled: bool = Field(
+        default=False,
+        description="Opt in to local authentication. This setting alone grants no session.",
+    )
+
+
 class AuthConfig(BaseModel):
     """Deployment-owned credentials and token settings."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
+    local: LocalAuthConfig = Field(
+        default_factory=LocalAuthConfig,
+        description="Passwordless local authentication settings.",
+    )
     invitation_lifetime: timedelta = Field(
         default=timedelta(days=7),
         gt=timedelta(0),

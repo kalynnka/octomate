@@ -39,7 +39,7 @@ Three Python distributions release independently from one consolidated Release P
 | `octomate-cli` | `cli/` | `octomate-cli-vX.Y.Z` |
 | `octomate-protocol` | `protocol/` | `octomate-protocol-vX.Y.Z` |
 
-- Release Please assigns commits by changed path (excluding `tests/`, `docs/`, `trunkline/`, CI, and editor config from triggering server releases — see `release-please-config.json`).
+- Release Please assigns commits by changed path (excluding `tests/`, `docs/`, `app/`, CI, and editor config from triggering server releases — see `release-please-config.json`).
 - Before `1.0.0`, breaking changes bump the minor version; features and fixes bump the patch.
 - On release PR updates, the workflow runs `uv lock` and commits any lockfile change so full checks run cleanly.
 - After merging the release PR, Release Please tags each changed package, CI verifies Python 3.12 and 3.13 plus throwaway server/client wheel installs, and one trusted-publisher job per package publishes to PyPI.

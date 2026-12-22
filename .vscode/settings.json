@@ -8,7 +8,7 @@
     "python.analysis.exclude": [
         "**/.octomate/**",
         "**/.venv/**",
-        "**/trunkline/**",
+        "**/app/**",
         "**/docs/**"
     ],
     "python.terminal.activateEnvironment": true,
@@ -29,12 +29,12 @@
     "python.testing.unittestEnabled": false,
     "python.testing.pytestEnabled": true,
     "python.testing.autoTestDiscoverOnSaveEnabled": false,
-    "typescript.tsserver.maxTsServerMemory": 1024,
+    "ts.tsserver.maxTsServerMemory": 1024,
     "files.watcherExclude": {
         "**/.octomate/**": true,
         "**/.venv/**": true,
-        "**/trunkline/node_modules/**": true,
-        "**/trunkline/dist/**": true,
+        "**/app/node_modules/**": true,
+        "**/app/dist/**": true,
         "**/.ruff_cache/**": true,
         "**/.pytest_cache/**": true,
         "**/__pycache__/**": true
@@ -42,8 +42,8 @@
     "search.exclude": {
         "**/.octomate/**": true,
         "**/.venv/**": true,
-        "**/trunkline/node_modules/**": true,
-        "**/trunkline/dist/**": true,
+        "**/app/node_modules/**": true,
+        "**/app/dist/**": true,
         "**/.ruff_cache/**": true,
         "**/.pytest_cache/**": true
     }

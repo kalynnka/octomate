@@ -108,16 +108,16 @@ jobs:
     with:
       ref: ${{ needs.release.outputs.sha }}
 
-  trunkline:
+  app:
     needs: release
     if: needs.release.outputs.created == 'true'
-    uses: ./.github/workflows/trunkline.yml
+    uses: ./.github/workflows/app.yml
     with:
       ref: ${{ needs.release.outputs.sha }}
 
   publish:
     name: Publish ${{ matrix.package }}
-    needs: [release, checks, trunkline]
+    needs: [release, checks, app]
     if: needs.release.outputs.created == 'true'
     runs-on: ubuntu-latest
     strategy:

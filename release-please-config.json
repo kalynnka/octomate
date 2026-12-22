@@ -12,7 +12,7 @@
         "protocol",
         "tests",
         "docs",
-        "trunkline",
+        "app",
         ".github",
         ".vscode",
         "AGENTS.md",

@@ -13,6 +13,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from importlib.util import find_spec
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlencode
@@ -630,6 +631,16 @@ def serve(
         # wired with included — agrees with the bind.
         os.environ["OCTOMATE__PORT"] = str(port)
     config = OctomateConfig()
+    if host is not None and config.auth is not None and config.auth.local.enabled:
+        message = "auth.local.enabled requires a loopback address for --host"
+        try:
+            address = ip_address("127.0.0.1" if host == "localhost" else host)
+        except ValueError as error:
+            raise typer.BadParameter(message) from error
+        if not address.is_loopback:
+            raise typer.BadParameter(message)
+        host = str(address)
+        os.environ["OCTOMATE__HOST"] = host
     run(
         uvicorn.Config(
             "octomate.app:create_app",

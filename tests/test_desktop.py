@@ -1,0 +1,291 @@
+import asyncio
+import json
+import socket
+import subprocess
+from contextvars import Context
+from importlib.machinery import ModuleSpec
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx2
+import pytest
+from octomate_protocol.config import config_home
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from desktop.host import DesktopServer, agent_status, prepare_installation
+from octomate import Octomate
+from octomate.config import (
+    ClaudeCodeConfig,
+    CodexConfig,
+    DeepseekConfig,
+    OctomateConfig,
+)
+from octomate.config.channels import FastapiChannelConfig
+from octomate.config.database import DatabaseSettings, database_settings
+from octomate.config.habitat import NativeHabitatConfig
+from octomate.config.trunkline import TrunklineConfig
+from octomate.managers.files import FileManager
+from octomate.managers.storages import HostStorageManager
+from octomate.tentacles.fastapi import FastapiTentacle
+from tests.support.users import auth_config
+
+
+async def test_data_root_is_independent_of_launch_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "app data"
+    root.mkdir()
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(root))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    monkeypatch.delenv("OCTOMATE_DB_URL")
+    for cwd in (tmp_path, root):
+        monkeypatch.chdir(cwd)
+        assert config_home() == root / "config"
+        assert make_url(DatabaseSettings().db_url).database == str(root / "octomate.db")
+        storage = HostStorageManager()
+        assert storage.volumes_dir == root / "volumes"
+        assert storage.get(tmp_path / "external").path == tmp_path / "external"
+    await FileManager().storage.write("attachment", b"contents")
+    assert (root / "files" / "attachment").read_bytes() == b"contents"
+
+    monkeypatch.setenv("OCTOMATE_HOME", str(tmp_path / "custom"))
+    monkeypatch.setenv("OCTOMATE_DB_URL", "sqlite+aiosqlite:///:memory:")
+    assert config_home() == tmp_path / "custom"
+    assert DatabaseSettings().db_url == "sqlite+aiosqlite:///:memory:"
+
+
+@pytest.mark.parametrize(
+    "agents",
+    [(), ("codex",), ("claude",), ("deepseek",), ("codex", "claude", "deepseek")],
+)
+def test_prepare_fresh_installation_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agents: tuple[str, ...]
+) -> None:
+    root = tmp_path / "app data"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(root))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    monkeypatch.delenv("OCTOMATE_DB_URL")
+    monkeypatch.delenv("DSH_HOME", raising=False)
+    deepseek = DeepseekConfig()
+    if agents == ("deepseek",):
+        deepseek.native.dsh_home = tmp_path.resolve() / "custom-dsh"
+        monkeypatch.setenv("DSH_HOME", str(deepseek.native.dsh_home))
+    monkeypatch.setattr(
+        OctomateConfig,
+        "model_config",
+        {**OctomateConfig.model_config, "env_file": ".env"},
+    )
+    monkeypatch.setattr(database_settings, "db_url", DatabaseSettings().db_url)
+    database = root / "octomate.db"
+    assert make_url(database_settings.db_url).database == str(database)
+    static_dir = tmp_path / "web"
+    static_dir.mkdir()
+    (static_dir / "index.html").write_text("Octomate")
+
+    def status(name: str) -> str:
+        return "credentials detected" if name in agents else "signed out"
+
+    with patch("desktop.host.agent_status", side_effect=status) as probe:
+        prepare_installation(static_dir)
+        assert sorted(call.args[0] for call in probe.call_args_list) == [
+            "claude",
+            "codex",
+            "deepseek",
+        ]
+    config = OctomateConfig()
+    assert config.auth is not None
+    assert config.auth.local.enabled
+    assert isinstance(config.habitats["native"], NativeHabitatConfig)
+    assert config.tentacles == {
+        **({"codex": CodexConfig()} if "codex" in agents else {}),
+        **({"claude": ClaudeCodeConfig()} if "claude" in agents else {}),
+        **({"deepseek": deepseek} if "deepseek" in agents else {}),
+        "trunkline": FastapiChannelConfig(agents=[]),
+        "ui": TrunklineConfig(static_dir=static_dir),
+    }
+    assert database.stat().st_size > 0
+    assert (root / ".env").stat().st_mode & 0o077 == 0
+    original = (root / ".env").read_bytes()
+    (config_home() / "octomate.yaml").write_text("port: 9001\n")
+    tentacles = config_home() / "tentacles.yaml"
+    manual = (
+        "tentacles:\n"
+        "  codex: {type: codex, enabled: false}\n"
+        "  custom: {type: acp_agent, provider: {command: my-agent}}\n"
+        "  api: {type: fastapi, agents: [custom]}\n"
+    )
+    tentacles.write_text(manual)
+    with patch("desktop.host.agent_status") as probe:
+        prepare_installation(static_dir)
+        probe.assert_not_called()
+    assert tentacles.read_text() == manual
+    assert (root / ".env").read_bytes() == original
+    assert OctomateConfig().port == 9001
+
+
+def test_setup_does_not_adopt_an_existing_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    database = tmp_path / "octomate.db"
+    database.write_bytes(b"existing installation")
+    prepare_installation(tmp_path)
+    assert database.read_bytes() == b"existing installation"
+    assert not config_home().exists()
+    assert not (tmp_path / ".env").exists()
+
+
+def test_agent_status_uses_custom_homes_and_discards_cli_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "custom-codex"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom-claude"))
+    (tmp_path / "custom-codex").mkdir()
+    (tmp_path / "custom-claude").mkdir()
+    for name, command in (
+        ("bin/codex", "login status"),
+        ("_bundled/claude", "auth status"),
+    ):
+        binary = tmp_path / name
+        binary.parent.mkdir()
+        binary.write_text(
+            f'#!/bin/sh\n[ "$*" = "{command}" ] || exit 2\n'
+            "echo private-output >&2\necho private-output\n"
+            'test -f "$0.signed-in"\n'
+        )
+        binary.chmod(0o700)
+    package = ModuleSpec("fixture", None, origin=str(tmp_path / "__init__.py"))
+    with patch("desktop.host.find_spec", return_value=package):
+        (tmp_path / "bin/codex.signed-in").touch()
+        assert agent_status("codex") == "credentials detected"
+        assert agent_status("claude") == "signed out"
+        (tmp_path / "_bundled/claude.signed-in").touch()
+        assert agent_status("claude") == "credentials detected"
+    captured = capfd.readouterr()
+    assert "private-output" not in captured.out + captured.err
+
+
+def test_dsh_discovery_requires_a_runtime_and_provider_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    assert agent_status("deepseek") == "unavailable"
+    dsh = tmp_path / "dsh"
+    dsh.write_text('#!/bin/sh\necho private-output\n[ "$1" = "--version" ]\n')
+    dsh.chmod(0o700)
+    assert agent_status("deepseek") == "unconfigured"
+    store = tmp_path / ".credentials.yaml"
+    store.write_text("version: 1\nrefs: {MCP_TOKEN: other}\n")
+    assert agent_status("deepseek") == "unconfigured"
+    store.write_text("version: 1\nrefs: {DEEPSEEK_API_KEY: private-key}\n")
+    assert agent_status("deepseek") == "credentials detected"
+    store.write_text("refs: [")
+    assert agent_status("deepseek") == "check failed"
+    store.unlink()
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "private-key")
+    assert agent_status("deepseek") == "credentials detected"
+    captured = capfd.readouterr()
+    assert "private" not in captured.out + captured.err
+
+
+def test_discovery_skips_missing_and_broken_runtimes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
+    with patch("desktop.host.find_spec", return_value=None):
+        assert agent_status("codex") == "unavailable"
+    package = ModuleSpec("fixture", None, origin=str(tmp_path / "__init__.py"))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/codex").touch(mode=0o700)
+    with (
+        patch("desktop.host.find_spec", return_value=package),
+        patch("desktop.host.subprocess.run") as run,
+    ):
+        assert agent_status("codex") == "unconfigured"
+        run.assert_not_called()
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        run.side_effect = subprocess.TimeoutExpired("codex", 5)
+        assert agent_status("codex") == "check failed"
+
+
+def test_desktop_requires_local_auth() -> None:
+    app = Octomate(config=OctomateConfig(auth=auth_config()))
+    parent, child = socket.socketpair()
+    with parent, child, pytest.raises(ValueError, match=r"auth\.local\.enabled"):
+        DesktopServer(app, child, "alice")
+
+
+@pytest.mark.parametrize("setup", ["prompt", "cancel", "reopen", "explicit"])
+async def test_desktop_hands_session_only_to_parent(
+    in_memory_engine: AsyncEngine, setup: str
+) -> None:
+    auth = auth_config()
+    auth.local.enabled = True
+    parent, child = socket.socketpair()
+    with parent, child, parent.makefile("rb") as stream, socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        app = Octomate(config=OctomateConfig(auth=auth, port=port))
+        app.connect(
+            FastapiTentacle("trunkline", app, config=FastapiChannelConfig(agents=[]))
+        )
+        server = DesktopServer(app, child, "alice" if setup == "explicit" else None)
+        if setup == "reopen":
+            await server.auth.local_owner(create_as="alice")
+        # The real host starts outside the fixture's active SQLAlchemy materia.
+        serving = asyncio.create_task(
+            server.serve(sockets=[listener]), context=Context()
+        )
+        try:
+            parent.settimeout(10)
+            if setup in {"prompt", "cancel"}:
+                prompt = json.loads(await asyncio.to_thread(stream.readline))
+                assert prompt == {
+                    "chooseUsername": True,
+                    "url": f"http://127.0.0.1:{port}",
+                }
+                assert await server.auth.local_owner() is None
+            if setup == "cancel":
+                parent.shutdown(socket.SHUT_WR)
+                assert await asyncio.to_thread(stream.read) == b""
+                assert await server.auth.local_owner() is None
+                return
+            if setup == "prompt":
+                parent.sendall(b'"alice"\n')
+            handoff = json.loads(await asyncio.to_thread(stream.read))
+            assert handoff["url"] == f"http://127.0.0.1:{port}"
+            cookies = handoff["cookies"]
+            assert {(c["name"], c["path"]) for c in cookies} == {
+                ("octomate_access", "/api"),
+                ("octomate_access", "/oauth"),
+                ("octomate_refresh", "/api"),
+            }
+            jar = httpx2.Cookies()
+            for cookie in cookies:
+                assert cookie["url"] == handoff["url"]
+                assert cookie["httpOnly"]
+                assert cookie["sameSite"] == "strict"
+                jar.set(cookie["name"], cookie["value"], path=cookie["path"])
+            async with httpx2.AsyncClient(
+                base_url=handoff["url"], trust_env=False
+            ) as client:
+                assert (await client.get("/api/auth/me")).status_code == 401
+                client.cookies.update(jar)
+                assert (await client.get("/api/auth/me")).json()["username"] == "alice"
+                assert (await client.get("/api/trunkline/routes")).json() == []
+                sent = await client.post(
+                    "/api/trunkline/threads/test/messages",
+                    json={"text": "hello"},
+                    headers={"X-Octomate-Request": "1"},
+                )
+                assert sent.status_code == 422
+                assert "Configure an agent" in sent.json()["detail"]
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, timeout=10)

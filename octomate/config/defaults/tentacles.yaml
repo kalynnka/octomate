@@ -132,9 +132,9 @@
 #     type: fastapi
 #     agents:
 #       - inkling
-#   trunkline:                    # serves the compiled Trunkline web UI at /
-#     type: trunkline
-#     static_dir: /absolute/path/to/trunkline/dist
+#   ui:                           # serves a compiled web app at /
+#     type: web
+#     static_dir: /absolute/path/to/app/dist
 #   slack:
 #     type: slack
 #     agents:

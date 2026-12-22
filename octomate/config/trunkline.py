@@ -1,4 +1,4 @@
-"""Static frontend hosting configuration for the compiled Trunkline console."""
+"""Static web frontend hosting configuration."""
 
 from __future__ import annotations
 
@@ -10,16 +10,16 @@ from octomate.config.agents import ConfigPath
 
 
 class TrunklineConfig(BaseModel, extra="forbid"):
-    """Serve the compiled Trunkline web console at `/`."""
+    """Serve a compiled web app at `/`."""
 
-    type: Literal["trunkline"] = "trunkline"
+    type: Literal["web"] = "web"
     enabled: bool = Field(
         default=True,
-        description="Mount the static Trunkline frontend at `/`.",
+        description="Mount the static web app at `/`.",
     )
     static_dir: ConfigPath = Field(
         description=(
-            "Directory containing the compiled Trunkline UI, served at /. "
+            "Directory containing the web app build, including index.html, served at /. "
             "Expands ~; relative paths use the server's working directory. "
             "The directory must exist."
         ),

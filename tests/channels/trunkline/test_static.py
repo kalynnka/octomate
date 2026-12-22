@@ -46,6 +46,7 @@ async def test_frontend_uses_the_enabled_trunkline_static_directory(
                 {"static_dir": static_dir.format(root=tmp_path)}
             ),
         )
+        assert frontend.type == frontend.config.type == "web"
         assert not isinstance(frontend, ChannelTentacle)
         octomate.connect(frontend)
     app = octomate

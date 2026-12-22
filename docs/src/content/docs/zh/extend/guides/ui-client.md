@@ -71,4 +71,4 @@ description: 基于 Octomate HTTP 与 WebSocket 客户端接口构建 Web、桌�
 
 ## 6. 参考实现
 
-仓库中的 `trunkline/src/` 是完整的 React 19 参考客户端，涵盖 WebSocket 状态同步、命令面板、审批卡片、远程文件浏览器、Diff 视图与沙箱化产物宿主。
+仓库中的 `app/src/` 是完整的 React 19 参考客户端，涵盖 WebSocket 状态同步、命令面板、审批卡片、远程文件浏览器、Diff 视图与沙箱化产物宿主。

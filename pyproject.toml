@@ -87,12 +87,15 @@ Issues = "https://github.com/kalynnka/octomate/issues"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.targets.sdist]
+exclude = ["app/node_modules", "app/test-results", "app/playwright-report", "desktop/node_modules"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["octomate", "tentacles"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"trunkline/src/styles/lonetrail.css" = "octomate/static/authorization/src/styles/lonetrail.css"
-"trunkline/public/fonts" = "octomate/static/authorization/public/fonts"
+"app/src/styles/lonetrail.css" = "octomate/static/authorization/src/styles/lonetrail.css"
+"app/public/fonts" = "octomate/static/authorization/public/fonts"
 
 [tool.uv]
 default-groups = "all"

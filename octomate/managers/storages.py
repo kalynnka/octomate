@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import get_args
 
+from octomate_protocol.config import data_root
 from pydantic import UUID7
 
 from octomate.managers.base import Manager
@@ -16,7 +17,7 @@ from octomate.types.volumes import PROFILE_DIRECTORY, HabitatUsage, VolumeUsage
 class HostStorageManager(Manager):
     """Host storage layout and shared handles, resolved without creating contents."""
 
-    root: Path = Path(".octomate")  # Rows record paths beneath it, so it can move.
+    root: Path = field(default_factory=data_root)  # Rows record paths relative to it.
     directories: dict[Path, HostDirectory] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:

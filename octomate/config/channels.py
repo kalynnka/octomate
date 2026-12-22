@@ -352,6 +352,9 @@ class FastapiChannelConfig(ChannelConfig):
     available through the API."""
 
     type: Literal["fastapi"] = "fastapi"  # ty: ignore[incompatible-mutable-override]
+    agents: list[str] = Field(
+        description="Preferred entry agents in order. An empty list allows setup before any agent is registered."
+    )
     # Validate YAML overrides with the channel defaults, including mandatory streaming.
     stream: FastapiStreamConfig = Field(default_factory=FastapiStreamConfig)  # ty: ignore[incompatible-mutable-override]
 

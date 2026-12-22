@@ -85,7 +85,7 @@ async def test_create_consumes_the_code_and_can_sign_in_through_the_ui(
         args += ["--name", name]
     result = await asyncio.to_thread(runner.invoke, cli, args)
     assert result.exit_code == 0, result.output
-    assert "Sign in through Trunkline" in result.output
+    assert "Sign in through the Octomate app" in result.output
     assert PASSWORD not in result.output
     assert code not in result.output
     assert not user_config_path().exists()

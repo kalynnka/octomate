@@ -42,6 +42,22 @@ def validate_redirects(cls, value: list[str]) -> list[str]
 def trusted_callbacks(self) -> OAuthClientConfig
 ```
 
+### `LocalAuthConfig`
+
+`pydantic-model`
+
+```python
+class LocalAuthConfig(BaseModel)
+```
+
+Deployment policy for passwordless local authentication.
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | `bool` | `False` | Opt in to local authentication. This setting alone grants no session. |
+
 ### `AuthConfig`
 
 `pydantic-model`
@@ -56,6 +72,7 @@ Deployment-owned credentials and token settings.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `local` | `LocalAuthConfig` | — | Passwordless local authentication settings. |
 | `invitation_lifetime` | `timedelta` | `timedelta(days=7)` | Lifetime of an anonymous, single-use registration invitation. |
 | `access_token_salt` | `SecretStr` | — | Secret appended before hashing access tokens. |
 | `access_token_lifetime` | `timedelta` | `timedelta(minutes=15)` | Lifetime of an issued access token. |

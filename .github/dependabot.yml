@@ -15,7 +15,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "npm"
-    directory: "/trunkline"
+    directory: "/app"
     schedule:
       interval: "daily"
     open-pull-requests-limit: 0
@@ -23,7 +23,7 @@ updates:
       prefix: "chore"
       include: "scope"
     groups:
-      trunkline-security:
+      app-security:
         applies-to: "security-updates"
         patterns: ["*"]
 

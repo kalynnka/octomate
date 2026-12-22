@@ -230,7 +230,7 @@ async def login(
     manager: Annotated[AuthManager, Depends(auth_manager)],
 ) -> None:
     try:
-        tokens = await manager.login(**body)
+        tokens = await manager.login(body["username"], body["password"])
     except InvalidCredentials as error:
         raise HTTPException(status_code=401, detail=str(error)) from error
     session_cookies(response, tokens, manager)

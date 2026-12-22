@@ -4,7 +4,7 @@
     "jsx": "react-jsx",
     "jsxImportSource": "react",
     "paths": {
-      "@trunkline/*": ["../trunkline/src/*"]
+      "@trunkline/*": ["../app/src/*"]
     }
   },
   "include": [".astro/types.d.ts", "**/*"],

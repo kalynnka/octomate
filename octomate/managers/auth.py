@@ -34,7 +34,7 @@ from octomate.schemas.authorization import (
     OAuthPrincipal,
     OAuthToken,
 )
-from octomate.schemas.user import User
+from octomate.schemas.user import LocalOwner, User
 from octomate.types.auth import ApiKeyScope, NewPasswordAdapter, OAuthScope
 
 
@@ -103,13 +103,48 @@ class AuthManager(Manager, Locks[str]):
             await session.commit()
             return token
 
-    async def register(
-        self, username: str, password: SecretStr, invitation: SecretStr, *, name: str
-    ) -> User:
+    @staticmethod
+    def validate_username(username: str) -> None:
         if not username or username != username.strip() or len(username) > 100:
             raise ValueError(
                 "Username must contain 1-100 characters without surrounding spaces"
             )
+
+    async def local_owner(self, *, create_as: str | None = None) -> User | None:
+        """Look up the local owner by ID, optionally provisioning an empty installation.
+
+        Only trusted setup may supply a username. This operation issues no session.
+        """
+        if not self.config.local.enabled:
+            raise ValueError("Local authentication is disabled")
+        if create_as is not None:
+            self.validate_username(create_as)
+        async with self.lock("local-owner"), async_session() as session:
+            owner = await session.get(LocalOwner, 1)
+            if owner is not None:
+                user = await session.get(User, owner.user_id)
+                if user is None:
+                    raise ValueError("The local owner account is missing")
+                if create_as is not None and user.username != create_as:
+                    raise ValueError(
+                        "This installation already has a different local owner"
+                    )
+                return user
+            if await session.count(User):
+                raise ValueError("Cannot set up local ownership with existing users")
+            if create_as is None:
+                return None
+            user = User(username=create_as, name=create_as)
+            session.add(user)
+            await session.flush()
+            session.add(LocalOwner(user_id=user.id))
+            await session.commit()
+            return user
+
+    async def register(
+        self, username: str, password: SecretStr, invitation: SecretStr, *, name: str
+    ) -> User:
+        self.validate_username(username)
         password = NewPasswordAdapter.validate_python(password)
         if not 1 <= len(name) <= 100:
             raise ValueError("Display name must contain 1-100 characters")
@@ -151,29 +186,53 @@ class AuthManager(Manager, Locks[str]):
             await session.commit()
             return user
 
-    async def login(self, username: str, password: SecretStr) -> SessionTokens:
+    async def login(
+        self,
+        username: str | None = None,
+        password: SecretStr | None = None,
+        *,
+        local: bool = False,
+    ) -> SessionTokens:
+        """Authenticate with a password or issue a session for the local owner.
+
+        Only trusted callers may select local mode. Never forward this flag
+        from an HTTP request, even on loopback.
+        """
         async with async_session() as session:
-            user = await session.one_or_none(
-                User, expressions=[User["username"] == username]
-            )
-            password_hash = (
-                user.password_hash.get_secret_value()
-                if user is not None and user.password_hash is not None
-                else self.dummy_password_hash
-            )
-            try:
-                await to_thread.run_sync(
-                    self.password_hasher.verify,
-                    password_hash,
-                    password.get_secret_value(),
-                    limiter=self.password_limiter,
+            if local is True:
+                if username is not None or password is not None:
+                    raise InvalidCredentials
+                user = await self.local_owner()
+                if user is None:
+                    raise InvalidCredentials
+            else:
+                if (
+                    local is not False
+                    or not isinstance(username, str)
+                    or not isinstance(password, SecretStr)
+                ):
+                    raise InvalidCredentials
+                user = await session.one_or_none(
+                    User, expressions=[User["username"] == username]
                 )
-            except VerifyMismatchError as error:
-                raise InvalidCredentials from error
-            if user is None or user.password_hash is None:
-                raise InvalidCredentials
-            if self.password_hasher.check_needs_rehash(password_hash):
-                user.password_hash = await self.hash_password(password)
+                password_hash = (
+                    user.password_hash.get_secret_value()
+                    if user is not None and user.password_hash is not None
+                    else self.dummy_password_hash
+                )
+                try:
+                    await to_thread.run_sync(
+                        self.password_hasher.verify,
+                        password_hash,
+                        password.get_secret_value(),
+                        limiter=self.password_limiter,
+                    )
+                except VerifyMismatchError as error:
+                    raise InvalidCredentials from error
+                if user is None or user.password_hash is None:
+                    raise InvalidCredentials
+                if self.password_hasher.check_needs_rehash(password_hash):
+                    user.password_hash = await self.hash_password(password)
 
             now = datetime.now(UTC)
             tokens = SessionTokens(
