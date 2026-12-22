@@ -3,11 +3,13 @@ providers from `ProvidersConfig`, and the httpx log filter scoped to their hosts
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr
+from httpx2 import URL
+from pydantic import BaseModel, SecretStr, field_validator
 from pydantic_ai.models import Model, parse_model_id
 from pydantic_ai.providers import Provider
 from pydantic_ai.settings import merge_model_settings
@@ -24,8 +26,65 @@ from octomate.config import (
     ProvidersConfig,
     VertexProviderConfig,
 )
+from octomate.config.agents import AgentConfig
+from octomate.config.agents.common import AgentStatus
 from octomate.config.providers import ProviderConfig
 from octomate.utils import require_extra_deps
+
+if TYPE_CHECKING:
+    from octomate.base import Octomate
+
+
+class ProviderOption(BaseModel):
+    """Public provider settings without credentials or URL parameters."""
+
+    name: str
+    type: str
+    source: Literal["operator", "personal"]
+    description: str | None = None
+    auth_type: Literal["api_key", "chatgpt", "codex"] | None
+    base_url: str | None
+
+    @field_validator("base_url")
+    @classmethod
+    def public_base_url(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        return str(URL(value).copy_with(userinfo=b"", query=None, fragment=None))
+
+
+async def probe_host_agents(agents: dict[str, AgentConfig]) -> dict[str, AgentStatus]:
+    async with asyncio.TaskGroup() as group:
+        probes = {
+            name: group.create_task(asyncio.to_thread(config.probe_host_provider))
+            for name, config in agents.items()
+        }
+    return {name: probe.result() for name, probe in probes.items()}
+
+
+async def discover_host_providers(app: Octomate) -> list[ProviderOption]:
+    configured = {entry.name for entry in app.config.providers.root}
+    candidates: dict[str, AgentConfig] = {}
+    for tentacle_id, agent in app.agents.items():
+        name = f"octomate-{tentacle_id}"
+        if name in configured:
+            raise ValueError(f"Provider name {name!r} is reserved for the host")
+        if agent.config is not None and agent.config.host_provider:
+            candidates[name] = agent.config
+
+    statuses = await probe_host_agents(candidates)
+    return [
+        ProviderOption(
+            name=name,
+            type="host",
+            source="operator",
+            description="Detected on the server host.",
+            auth_type=None,
+            base_url=None,
+        )
+        for name, status in statuses.items()
+        if status == "credentials detected"
+    ]
 
 
 def provider_api_key(auth: ProviderAuth | None) -> SecretStr | None:

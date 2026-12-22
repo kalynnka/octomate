@@ -4,6 +4,7 @@ import type { ApiAgentInfo, ApiProviderInfo } from '@/lib/api/events'
 import { channelMeta } from '@/lib/api/live'
 
 const providerApis: Record<string, string> = {
+  host: 'CLI-managed',
   openai: 'OpenAI Responses',
   'openai-chat': 'OpenAI Chat Completions',
   deepseek: 'OpenAI Chat Completions',
@@ -21,20 +22,30 @@ const providerAuth = {
 
 const providerColumns: TableColumn<ApiProviderInfo>[] = [
   {
-    key: 'name', label: 'Provider', width: '17%', mono: true,
-    render: provider => <strong>{provider.name}</strong>,
+    key: 'name', label: 'Provider', width: '21%', mono: true,
+    render: provider => <>
+      <strong>{provider.name}</strong>
+      {provider.description && <span className="trk-provider-description" title={provider.description}>{provider.description}</span>}
+    </>,
   },
   {
-    key: 'type', label: 'API format', width: '25%', mono: true,
+    key: 'source', label: 'Source', width: '11%', mono: true,
+    render: provider => provider.source === 'personal' ? 'Personal' : 'Operator',
+  },
+  {
+    key: 'type', label: 'API format', width: '21%', mono: true,
     render: provider => <span title={provider.type}>{providerApis[provider.type] ?? provider.type}</span>,
   },
   {
-    key: 'auth_type', label: 'Authentication', width: '19%', mono: true,
-    render: provider => provider.auth_type ? providerAuth[provider.auth_type] : 'Provider-managed',
+    key: 'auth_type', label: 'Authentication', width: '16%', mono: true,
+    render: provider => {
+      if (provider.type === 'host') return 'Host credentials'
+      return provider.auth_type ? providerAuth[provider.auth_type] : 'Provider-managed'
+    },
   },
   {
     key: 'base_url', label: 'Base URL', mono: true,
-    render: provider => provider.base_url ?? 'SDK default',
+    render: provider => provider.type === 'host' ? '—' : provider.base_url ?? 'SDK default',
   },
 ]
 
@@ -94,7 +105,7 @@ export function AgentsPanel({ view, agents, providers, loading, error }: {
     return (
       <Table key="providers" className="trk-quiet-scroll trk-agent-table trk-provider-list" dense
         columns={providerColumns} rows={providers ?? []} rowKey={provider => provider.name}
-        loading={loading} empty={error ? 'Could not load providers.' : 'No shared providers configured.'} />
+        loading={loading} empty={error ? 'Could not load providers.' : 'No providers configured.'} />
     )
   }
 

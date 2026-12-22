@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal
 
+import yaml
 from octomate_protocol.config import HabitatType
 from pydantic import (
     AfterValidator,
@@ -15,7 +18,12 @@ from pydantic import (
     field_validator,
 )
 
-from octomate.config.agents.common import AgentConfig, ProtectedPaths
+from octomate.config.agents.common import (
+    AgentConfig,
+    AgentStatus,
+    ProtectedPaths,
+    probe_cli,
+)
 from octomate.types.permissions import DeepseekPermissionMode
 
 # A filesystem path from config, with `~` meaning what the person writing it meant:
@@ -66,6 +74,21 @@ class DeepseekNativeConfig(BaseModel):
             "DSH data under .dsh in the owner's home volume."
         ),
     )
+
+
+def dsh_configured(native: DeepseekNativeConfig) -> bool:
+    # DSH has no login status command. Its store also holds unrelated MCP keys.
+    if os.environ.get("DEEPSEEK_API_KEY", "").strip():
+        return True
+    home = Path(os.environ.get("DSH_HOME") or native.dsh_home).expanduser()
+    credentials = home / ".credentials.yaml"
+    if not credentials.is_file():
+        return False
+    match yaml.safe_load(credentials.read_text()):
+        case {"version": 1, "refs": {"DEEPSEEK_API_KEY": str(key)}}:
+            return bool(key.strip())
+        case _:
+            return False
 
 
 class DeepseekConfig(AgentConfig):
@@ -167,3 +190,14 @@ class DeepseekConfig(AgentConfig):
                 "browser_url must be an origin without credentials, path, query, or fragment"
             )
         return value
+
+    def probe_host_provider(self) -> AgentStatus:
+        executable = shutil.which(self.native.executable)
+        if not executable:
+            return "unavailable"
+        try:
+            if not dsh_configured(self.native):
+                return "unconfigured"
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return "check failed"
+        return probe_cli(Path(executable), "--version", login_status=False)

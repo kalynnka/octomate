@@ -13,7 +13,7 @@ from octomate_protocol.config import config_home
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from desktop.host import DesktopServer, agent_status, prepare_installation
+from desktop.host import DesktopServer, prepare_installation
 from octomate import Octomate
 from octomate.config import (
     ClaudeCodeConfig,
@@ -21,6 +21,7 @@ from octomate.config import (
     DeepseekConfig,
     OctomateConfig,
 )
+from octomate.config.agents import AgentConfig
 from octomate.config.channels import FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.habitat import NativeHabitatConfig
@@ -69,7 +70,7 @@ def test_prepare_fresh_installation_once(
     monkeypatch.delenv("OCTOMATE_HOME")
     monkeypatch.delenv("OCTOMATE_DB_URL")
     monkeypatch.delenv("DSH_HOME", raising=False)
-    deepseek = DeepseekConfig()
+    deepseek = DeepseekConfig(host_provider=True)
     if agents == ("deepseek",):
         deepseek.native.dsh_home = tmp_path.resolve() / "custom-dsh"
         monkeypatch.setenv("DSH_HOME", str(deepseek.native.dsh_home))
@@ -85,23 +86,25 @@ def test_prepare_fresh_installation_once(
     static_dir.mkdir()
     (static_dir / "index.html").write_text("Octomate")
 
-    def status(name: str) -> str:
-        return "credentials detected" if name in agents else "signed out"
-
-    with patch("desktop.host.agent_status", side_effect=status) as probe:
+    statuses = {
+        name: "credentials detected" if name in agents else "signed out"
+        for name in ("codex", "claude", "deepseek")
+    }
+    with patch("desktop.host.probe_host_agents", return_value=statuses) as probe:
         prepare_installation(static_dir)
-        assert sorted(call.args[0] for call in probe.call_args_list) == [
-            "claude",
-            "codex",
-            "deepseek",
-        ]
+        probe.assert_awaited_once()
+        assert set(probe.call_args.args[0]) == set(statuses)
     config = OctomateConfig()
     assert config.auth is not None
     assert config.auth.local.enabled
     assert isinstance(config.habitats["native"], NativeHabitatConfig)
     assert config.tentacles == {
-        **({"codex": CodexConfig()} if "codex" in agents else {}),
-        **({"claude": ClaudeCodeConfig()} if "claude" in agents else {}),
+        **({"codex": CodexConfig(host_provider=True)} if "codex" in agents else {}),
+        **(
+            {"claude": ClaudeCodeConfig(host_provider=True)}
+            if "claude" in agents
+            else {}
+        ),
         **({"deepseek": deepseek} if "deepseek" in agents else {}),
         "trunkline": FastapiChannelConfig(agents=[]),
         "ui": TrunklineConfig(static_dir=static_dir),
@@ -118,7 +121,7 @@ def test_prepare_fresh_installation_once(
         "  api: {type: fastapi, agents: [custom]}\n"
     )
     tentacles.write_text(manual)
-    with patch("desktop.host.agent_status") as probe:
+    with patch("desktop.host.probe_host_agents") as probe:
         prepare_installation(static_dir)
         probe.assert_not_called()
     assert tentacles.read_text() == manual
@@ -159,12 +162,19 @@ def test_agent_status_uses_custom_homes_and_discards_cli_output(
         )
         binary.chmod(0o700)
     package = ModuleSpec("fixture", None, origin=str(tmp_path / "__init__.py"))
-    with patch("desktop.host.find_spec", return_value=package):
+    with (
+        patch("octomate.config.agents.codex.find_spec", return_value=package),
+        patch("octomate.config.agents.claude.find_spec", return_value=package),
+    ):
         (tmp_path / "bin/codex.signed-in").touch()
-        assert agent_status("codex") == "credentials detected"
-        assert agent_status("claude") == "signed out"
+        assert CodexConfig().probe_host_provider() == "credentials detected"
+        assert ClaudeCodeConfig().probe_host_provider() == "signed out"
         (tmp_path / "_bundled/claude.signed-in").touch()
-        assert agent_status("claude") == "credentials detected"
+        assert ClaudeCodeConfig().probe_host_provider() == "credentials detected"
+        assert (
+            AgentConfig(type="custom", host_provider=True).probe_host_provider()
+            == "unavailable"
+        )
     captured = capfd.readouterr()
     assert "private-output" not in captured.out + captured.err
 
@@ -175,21 +185,22 @@ def test_dsh_discovery_requires_a_runtime_and_provider_credentials(
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("DSH_HOME", str(tmp_path))
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-    assert agent_status("deepseek") == "unavailable"
+    agent = DeepseekConfig()
+    assert agent.probe_host_provider() == "unavailable"
     dsh = tmp_path / "dsh"
     dsh.write_text('#!/bin/sh\necho private-output\n[ "$1" = "--version" ]\n')
     dsh.chmod(0o700)
-    assert agent_status("deepseek") == "unconfigured"
+    assert agent.probe_host_provider() == "unconfigured"
     store = tmp_path / ".credentials.yaml"
     store.write_text("version: 1\nrefs: {MCP_TOKEN: other}\n")
-    assert agent_status("deepseek") == "unconfigured"
+    assert agent.probe_host_provider() == "unconfigured"
     store.write_text("version: 1\nrefs: {DEEPSEEK_API_KEY: private-key}\n")
-    assert agent_status("deepseek") == "credentials detected"
+    assert agent.probe_host_provider() == "credentials detected"
     store.write_text("refs: [")
-    assert agent_status("deepseek") == "check failed"
+    assert agent.probe_host_provider() == "check failed"
     store.unlink()
     monkeypatch.setenv("DEEPSEEK_API_KEY", "private-key")
-    assert agent_status("deepseek") == "credentials detected"
+    assert agent.probe_host_provider() == "credentials detected"
     captured = capfd.readouterr()
     assert "private" not in captured.out + captured.err
 
@@ -198,20 +209,20 @@ def test_discovery_skips_missing_and_broken_runtimes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
-    with patch("desktop.host.find_spec", return_value=None):
-        assert agent_status("codex") == "unavailable"
+    with patch("octomate.config.agents.codex.find_spec", return_value=None):
+        assert CodexConfig().probe_host_provider() == "unavailable"
     package = ModuleSpec("fixture", None, origin=str(tmp_path / "__init__.py"))
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin/codex").touch(mode=0o700)
     with (
-        patch("desktop.host.find_spec", return_value=package),
-        patch("desktop.host.subprocess.run") as run,
+        patch("octomate.config.agents.codex.find_spec", return_value=package),
+        patch("octomate.config.agents.common.subprocess.run") as run,
     ):
-        assert agent_status("codex") == "unconfigured"
+        assert CodexConfig().probe_host_provider() == "unconfigured"
         run.assert_not_called()
         monkeypatch.setenv("CODEX_HOME", str(tmp_path))
         run.side_effect = subprocess.TimeoutExpired("codex", 5)
-        assert agent_status("codex") == "check failed"
+        assert CodexConfig().probe_host_provider() == "check failed"
 
 
 def test_desktop_requires_local_auth() -> None:

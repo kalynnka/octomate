@@ -364,8 +364,9 @@ test('Agents start collapsed and show permissions and defaults in the expanded d
   const providers = renderToStaticMarkup(createElement(AgentsPanel, {
     view: 'providers', loading: false, error: false,
     providers: [
-      { name: 'glm', type: 'openai-chat', auth_type: 'api_key', base_url: 'https://glm.example/v1' },
-      { name: 'subscription', type: 'openai', auth_type: 'codex', base_url: null },
+      { name: 'glm', type: 'openai-chat', source: 'operator', auth_type: 'api_key', base_url: 'https://glm.example/v1' },
+      { name: 'subscription', type: 'openai', source: 'personal', auth_type: 'codex', base_url: null },
+      { name: 'octomate-codex', type: 'host', source: 'operator', description: 'Detected on the server host.', auth_type: null, base_url: null },
     ],
   }))
   assert.match(providers, />API format</)
@@ -377,6 +378,13 @@ test('Agents start collapsed and show permissions and defaults in the expanded d
   assert.match(providers, />Base URL</)
   assert.ok(providers.includes('>https://glm.example/v1<'))
   assert.match(providers, />SDK default</)
+  assert.match(providers, />Source</)
+  assert.match(providers, />Operator</)
+  assert.match(providers, />Personal</)
+  assert.match(providers, />octomate-codex</)
+  assert.match(providers, />Detected on the server host\.</)
+  assert.match(providers, />CLI-managed</)
+  assert.match(providers, />Host credentials</)
 })
 
 test('permission selection and cycling share mode IDs and start from the configured default', async () => {

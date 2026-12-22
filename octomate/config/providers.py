@@ -82,6 +82,12 @@ type ProviderName = Annotated[str, Field(min_length=1, pattern=r"^[^:\s]+$")]
 class ProviderSettings(BaseModel, extra="ignore", hide_input_in_errors=True):
     """Group provider-level secret aliases with the selected authentication method."""
 
+    description: str | None = Field(
+        default=None,
+        repr=False,
+        description="Public description shown in the provider list.",
+    )
+
     @model_validator(mode="before")
     @classmethod
     def collect_auth_secrets[T](cls, value: T) -> T | dict[str, JsonValue]:

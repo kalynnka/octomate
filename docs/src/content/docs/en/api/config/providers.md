@@ -83,6 +83,12 @@ class ProviderSettings(BaseModel)
 
 Group provider-level secret aliases with the selected authentication method.
 
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `description` | `str \| None` | `None` | Public description shown in the provider list. |
+
 #### `collect_auth_secrets`
 
 ```python

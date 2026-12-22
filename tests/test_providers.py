@@ -47,10 +47,15 @@ from octomate.config import (
     ProvidersConfig,
     VertexProviderConfig,
 )
-from octomate.config.agents import InklingConfig
-from octomate.providers import ProviderHttpLogFilter, ProviderRegistry
+from octomate.config.agents import CodexConfig, InklingConfig
+from octomate.providers import (
+    ProviderHttpLogFilter,
+    ProviderRegistry,
+    discover_host_providers,
+)
 from octomate.schemas.model import ModelMeta
 from tentacles.inkling.build import build_inkling
+from tests.support.agents import FakeAgent
 
 
 def make_registry() -> ProviderRegistry:
@@ -283,6 +288,29 @@ def test_oauth_alias_requires_an_auth_type() -> None:
             [{"type": "openai", "oauth_access_token": "private-access"}]
         )
     assert "private-" not in str(error.value)
+
+
+async def test_host_provider_name_uses_the_connected_tentacle_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": [{"name": "octomate-codex", "type": "openai"}],
+            }
+        )
+    )
+    agent = app.connect(FakeAgent(id="local-cli", octomate=app))
+    agent.config = CodexConfig(host_provider=True)
+    monkeypatch.setattr(
+        CodexConfig, "probe_host_provider", lambda _: "credentials detected"
+    )
+    providers = await discover_host_providers(app)
+    assert [provider.name for provider in providers] == ["octomate-local-cli"]
+
+    app.connect(FakeAgent(id="codex", octomate=app))
+    with pytest.raises(ValueError, match=r"octomate-codex.*reserved for the host"):
+        await discover_host_providers(app)
 
 
 def test_duplicate_provider_names_are_rejected() -> None:

@@ -596,6 +596,8 @@ export interface ApiAgentRoute {
 export interface ApiProviderInfo {
   name: string
   type: string
+  source: 'operator' | 'personal'
+  description?: string | null
   auth_type: 'api_key' | 'chatgpt' | 'codex' | null
   base_url: string | null
 }

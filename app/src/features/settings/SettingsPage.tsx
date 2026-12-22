@@ -483,7 +483,7 @@ export function SettingsPage() {
             title={page.title}
             side={`Settings / ${page.title}`}
             menu={menu}
-            desc={showProviders ? 'These providers are shared by all users.' : page.desc}
+            desc={showProviders ? 'Providers marked Operator are shared by all users.' : page.desc}
             meta={showProviders ? 'providers' : settingsHints[mgmtSec]}
           />
         </header>

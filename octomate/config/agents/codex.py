@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import os
 from enum import StrEnum
+from importlib.util import find_spec
+from pathlib import Path
 from typing import ClassVar, Literal
 
 from octomate_protocol.config import HabitatType
 from pydantic import BaseModel, ConfigDict, Field
 
-from octomate.config.agents.common import AgentConfig, ProtectedPaths
+from octomate.config.agents.common import (
+    AgentConfig,
+    AgentStatus,
+    ProtectedPaths,
+    probe_cli,
+)
 from octomate.types.permissions import CodexPermissionMode
 
 type CodexPersonality = Literal["none", "friendly", "pragmatic"]
@@ -170,3 +178,14 @@ class CodexConfig(AgentConfig):
             "indefinitely."
         ),
     )
+
+    def probe_host_provider(self) -> AgentStatus:
+        if find_spec("openai_codex") is None:
+            return "unavailable"
+        package = find_spec("codex_cli_bin")
+        if package is None or not package.origin:
+            return "unavailable"
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        if not home.expanduser().is_dir():
+            return "unconfigured"
+        return probe_cli(Path(package.origin).parent / "bin/codex", "login", "status")

@@ -1,16 +1,16 @@
 """Registered agents, providers, routable models, and approval permission postures."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Security
-from httpx2 import URL
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 from octomate.auth import current_user
 from octomate.base import Octomate
 from octomate.config.agents import AgentRouteModelName
 from octomate.config.providers import AnthropicProviderConfig, OpenAIProviderConfig
 from octomate.dependencies import application
+from octomate.providers import ProviderOption
 from octomate.schemas.agent import AgentInfo
 from octomate.tentacles.fastapi.base import ROUTE_SEP, FastapiTentacle
 from octomate.types.permissions import AgentPermissionMode, PermissionMode
@@ -22,22 +22,6 @@ class RouteInfo(BaseModel):
     id: str = Field(description="The route id a directive's `model` field names.")
     agent: str
     model: AgentRouteModelName | None
-
-
-class ProviderOption(BaseModel):
-    """Public provider settings without credentials or URL parameters."""
-
-    name: str
-    type: str
-    auth_type: Literal["api_key", "chatgpt", "codex"] | None
-    base_url: str | None
-
-    @field_validator("base_url")
-    @classmethod
-    def public_base_url(cls, value: str | None) -> str | None:
-        if not value:
-            return None
-        return str(URL(value).copy_with(userinfo=b"", query=None, fragment=None))
 
 
 class AgentPostures(BaseModel):
@@ -100,13 +84,15 @@ def build_agents_router(channel: FastapiTentacle) -> APIRouter:
             ProviderOption(
                 name=provider.name,
                 type=provider.type,
+                source="operator",
+                description=provider.description,
                 auth_type=provider.auth.type if provider.auth else None,
                 base_url=provider.base_url
                 if isinstance(provider, OpenAIProviderConfig | AnthropicProviderConfig)
                 else None,
             )
             for provider in app.config.providers.root
-        ]
+        ] + app.host_providers
 
     @router.get("", dependencies=[Security(current_user, scopes=["api:read"])])
     async def list_agents(

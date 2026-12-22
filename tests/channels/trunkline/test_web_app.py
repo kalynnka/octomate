@@ -43,7 +43,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.auth import current_user
 from octomate.config import AttachmentConfig, OctomateConfig
-from octomate.config.agents import DeepseekConfig, InklingConfig
+from octomate.config.agents import AgentConfig, DeepseekConfig, InklingConfig
 from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import (
@@ -1958,6 +1958,8 @@ async def test_providers_list_only_public_fields_without_native_cli_agents(
                 {
                     "name": "glm",
                     "type": "openai-chat",
+                    "description": "Team gateway",
+                    "source": "personal",
                     "base_url": "https://user:secret@glm.example:8443/api/v1?key=private#token",
                     "auth": {"type": "api_key", "key": "private-test-key"},
                 },
@@ -1990,22 +1992,93 @@ async def test_providers_list_only_public_fields_without_native_cli_agents(
         {
             "name": "glm",
             "type": "openai-chat",
+            "description": "Team gateway",
+            "source": "operator",
             "auth_type": "api_key",
             "base_url": "https://glm.example:8443/api/v1",
         },
         {
             "name": "work",
             "type": "openai-chat",
+            "description": None,
+            "source": "operator",
             "auth_type": None,
             "base_url": None,
         },
         {
             "name": "subscription",
             "type": "openai",
+            "description": None,
+            "source": "operator",
             "auth_type": "codex",
             "base_url": None,
         },
     ]
+
+
+@pytest.mark.parametrize(
+    ("shared", "probed"),
+    [
+        ([], []),
+        (["codex"], ["codex"]),
+        (["claude", "deepseek"], ["claude"]),
+        (["codex", "claude", "deepseek"], ["claude", "codex"]),
+    ],
+)
+async def test_host_providers_are_discovered_once_at_startup(
+    monkeypatch: pytest.MonkeyPatch, shared: list[str], probed: list[str]
+) -> None:
+    for name in shared:
+        monkeypatch.setenv(
+            f"OCTOMATE__TENTACLES__{name.upper()}__HOST_PROVIDER", "true"
+        )
+    config = OctomateConfig.model_validate(
+        {
+            "providers": [{"name": "work", "type": "openai"}],
+            "tentacles": {
+                "codex": {"type": "codex"},
+                "claude": {"type": "claude"},
+                "deepseek": {"type": "deepseek", "enabled": False},
+            },
+        }
+    )
+    calls: list[str] = []
+
+    def probe(agent: AgentConfig) -> str:
+        calls.append(agent.type)
+        return "credentials detected" if agent.type == "codex" else "signed out"
+
+    app = Octomate(config=config)
+    for name, settings in config.tentacles.items():
+        if isinstance(settings, AgentConfig) and settings.enabled:
+            monkeypatch.setattr(type(settings), "probe_host_provider", probe)
+            app.connect(FakeAgent(id=name, octomate=app)).config = settings
+    agent, _ = build_scripted_agent(["done"])
+    await _register(app, agent)
+    async with (
+        app.lifespan(app),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+        ) as client,
+    ):
+        assert sorted(calls) == probed
+        first = await client.get("/api/agents/providers")
+        second = await client.get("/api/agents/providers")
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    assert len(calls) == len(probed)
+    assert [item.name for item in config.providers.root] == ["work"]
+    assert first.json()[0]["name"] == "work"
+    assert first.json()[0]["type"] == "openai"
+    host = {
+        "name": "octomate-codex",
+        "type": "host",
+        "description": "Detected on the server host.",
+        "source": "operator",
+        "auth_type": None,
+        "base_url": None,
+    }
+    assert first.json()[1:] == ([host] if "codex" in probed else [])
 
 
 async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(

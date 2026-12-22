@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import os
+from importlib.util import find_spec
+from pathlib import Path
 from typing import ClassVar, Literal
 
 from octomate_protocol.config import HabitatType
 from pydantic import ConfigDict, Field
 
-from octomate.config.agents.common import AgentConfig, ProtectedPaths
+from octomate.config.agents.common import (
+    AgentConfig,
+    AgentStatus,
+    ProtectedPaths,
+    probe_cli,
+)
 from octomate.types.permissions import ClaudePermissionMode
 
 CLAUDE_CREDENTIALS = ".claude/.credentials.json"
@@ -58,3 +66,14 @@ class ClaudeCodeConfig(AgentConfig):
             "None waits indefinitely."
         ),
     )
+
+    def probe_host_provider(self) -> AgentStatus:
+        package = find_spec("claude_agent_sdk")
+        if package is None or not package.origin:
+            return "unavailable"
+        home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        if not home.expanduser().is_dir():
+            return "unconfigured"
+        return probe_cli(
+            Path(package.origin).parent / "_bundled/claude", "auth", "status"
+        )

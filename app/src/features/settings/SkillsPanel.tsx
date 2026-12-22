@@ -113,7 +113,7 @@ export function SkillsPanel({ packs, loading, error, packId, onPackChange }: {
       const name = 'skills' in item ? item.name : item.manifest.frontmatter.name
       return <span className="trk-skill-name">
         <strong title={name}>{name}</strong>
-        {'skills' in item && <span>[ {item.skills.length} ]</span>}
+        {'skills' in item && <span className="trk-skill-pack-count">{item.skills.length} skills</span>}
       </span>
     } },
     { key: 'description', label: 'Description', render: item => 'skills' in item
