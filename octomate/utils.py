@@ -1,16 +1,100 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Generator
-from contextlib import contextmanager
+import sys
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import copy_context
+from pathlib import Path
 from unicodedata import name
 
 import anyio
+from anyio.abc import Process
 
 logger = logging.getLogger(__name__)
+
+
+def seatbelt_command(
+    read_only: list[Path], *, map_executable: bool = False, extra_rules: str = ""
+) -> list[str]:
+    """Build a deny-by-default macOS sandbox prefix for a subprocess."""
+    paths = [
+        *read_only,
+        Path("/System/Library"),
+        Path("/System/Volumes/Preboot/Cryptexes/OS"),
+    ]
+    reads = " ".join(f"(subpath {json.dumps(str(path))})" for path in paths)
+    access = "file-read* file-map-executable" if map_executable else "file-read*"
+    policy = (
+        "(version 1)(deny default)"
+        "(allow process-exec sysctl-read file-read-metadata)"
+        f"(allow {access} {reads}"
+        ' (literal "/") (literal "/dev/null") (literal "/dev/urandom"))'
+        f"{extra_rules}"
+    )
+    return ["/usr/bin/sandbox-exec", "-p", policy]
+
+
+def bubblewrap_args(
+    read_only: list[Path],
+    *,
+    writable: Path | None = None,
+    library_path: Path | None = None,
+) -> list[str]:
+    """Isolate Linux namespaces and expose only the requested mounts and devices."""
+    args = ["--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL"]
+    if library_path is not None:
+        args.extend(["--setenv", "LD_LIBRARY_PATH", str(library_path)])
+    for path in dict.fromkeys([*read_only, Path("/lib"), Path("/lib64")]):
+        if path.exists():
+            args.extend(["--ro-bind", str(path), str(path)])
+    args.extend(["--dev", "/dev"])
+    if writable is not None:
+        args.extend(["--bind", str(writable), str(writable)])
+    return [*args, "--remount-ro", "/"]
+
+
+@asynccontextmanager
+async def sandboxed_python(script: Path, *args: str) -> AsyncGenerator[Process]:
+    """Run a script with read-only runtime access and reap it on context exit."""
+    command = [sys.executable, "-I", "-B", str(script), *args]
+    runtime = [
+        Path(sys.base_prefix) / "lib",
+        Path(sys.base_prefix) / "bin",
+        Path(sys.prefix) / "lib",
+        Path(sys.prefix) / "bin",
+        Path(sys.prefix) / "pyvenv.cfg",
+        script,
+    ]
+    match sys.platform:
+        case "darwin":
+            sandbox = seatbelt_command(
+                [Path("/usr/lib"), *runtime],
+                map_executable=True,
+                extra_rules='(allow file-read* file-map-executable (literal "/dev/random"))',
+            )
+        case "linux":
+            sandbox = [
+                "/usr/bin/bwrap",
+                *bubblewrap_args(
+                    [Path("/usr/lib"), Path("/etc/ld.so.cache"), *runtime],
+                    library_path=Path(sys.base_prefix) / "lib",
+                ),
+            ]
+        case _:
+            raise OSError("Sandboxed Python requires Seatbelt or Bubblewrap")
+    async with await anyio.open_process(
+        [*sandbox, *command], cwd="/", env={}, stderr=asyncio.subprocess.DEVNULL
+    ) as process:
+        try:
+            yield process
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
 
 
 async def complete_on_cancel[ResultT](operation: Awaitable[ResultT]) -> ResultT:
