@@ -8,6 +8,7 @@ config level.
 
 from __future__ import annotations
 
+import json
 import logging
 from unittest.mock import AsyncMock
 
@@ -33,10 +34,14 @@ from pydantic_ai.settings import ModelSettings
 from octomate import Octomate
 from octomate.config import (
     AnthropicProviderConfig,
+    ApiKeyAuth,
     BedrockProviderConfig,
     DeepSeekProviderConfig,
     GeminiProviderConfig,
     ModelConfig,
+    OctomateConfig,
+    OpenAIChatGPTOAuthConfig,
+    OpenAICodexOAuthConfig,
     OpenAIProviderConfig,
     ProvidersConfig,
     VertexProviderConfig,
@@ -50,17 +55,280 @@ from tentacles.inkling.build import build_inkling
 def make_registry() -> ProviderRegistry:
     return ProviderRegistry(
         ProvidersConfig(
-            openai=OpenAIProviderConfig(api_key=SecretStr("sk-test")),
-            deepseek=DeepSeekProviderConfig(api_key=SecretStr("ds-test")),
-            gemini=GeminiProviderConfig(api_key=SecretStr("g-test")),
-            anthropic=AnthropicProviderConfig(api_key=SecretStr("sk-ant-test")),
-            bedrock=BedrockProviderConfig(
-                region_name="us-east-1",
-                aws_access_key_id=SecretStr("AKIA-test"),
-                aws_secret_access_key=SecretStr("secret-test"),
-            ),
+            [
+                OpenAIProviderConfig(auth=ApiKeyAuth(key=SecretStr("sk-test"))),
+                DeepSeekProviderConfig(auth=ApiKeyAuth(key=SecretStr("ds-test"))),
+                GeminiProviderConfig(auth=ApiKeyAuth(key=SecretStr("g-test"))),
+                AnthropicProviderConfig(auth=ApiKeyAuth(key=SecretStr("sk-ant-test"))),
+                BedrockProviderConfig(
+                    region_name="us-east-1",
+                    aws_access_key_id=SecretStr("AKIA-test"),
+                    aws_secret_access_key=SecretStr("secret-test"),
+                ),
+            ]
         )
     )
+
+
+def test_provider_log_output_hides_configuration(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    config = OctomateConfig.model_validate(
+        {
+            "providers": [
+                {
+                    "type": "openai",
+                    "base_url": "https://private-endpoint.example",
+                    "auth": {
+                        "type": "chatgpt",
+                        "client_id": "private-client",
+                        "access_token": "private-access",
+                        "refresh_token": "private-refresh",
+                    },
+                    "settings": {"extra_headers": {"Authorization": "private-header"}},
+                },
+                {"type": "vertex", "credentials_file": "/private-credentials.json"},
+                {
+                    "type": "bedrock",
+                    "aws_secret_access_key": "private-key",
+                    "profile_name": "private-profile",
+                },
+            ],
+        }
+    )
+    assert "providers=" not in repr(config)
+    logger = logging.getLogger(__name__)
+    logger.warning("%r", config.providers)
+    for provider in config.providers.root:
+        logger.warning("%s %r", provider, provider.auth)
+    assert "OpenAIProviderConfig" in caplog.text
+    assert "auth=" not in caplog.text
+    assert "aws_secret_access_key=" not in caplog.text
+    assert "private-" not in caplog.text
+    assert config.providers.model_dump()[0]["auth"]["client_id"] == "private-client"
+
+
+def test_registry_resolves_configured_names_without_adding_defaults() -> None:
+    first = OpenAIProviderConfig(name="companyxx")
+    second = OpenAIProviderConfig(name="other")
+    config = ProvidersConfig([first, second])
+    registry = ProviderRegistry(config)
+    assert registry.resolve("companyxx") is first
+    assert registry.resolve("other") is second
+    assert registry.resolve("openai").auth is None
+    assert config.root == [first, second]
+
+
+async def test_named_providers_can_share_an_api_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = OctomateConfig.model_validate(
+        {
+            "providers": [
+                {
+                    "name": "glm",
+                    "type": "openai-chat",
+                    "base_url": "https://glm.example/v1",
+                    "auth": {"type": "api_key", "key": "glm-key"},
+                    "settings": {"temperature": 0.3},
+                },
+                {
+                    "name": "work",
+                    "type": "openai-chat",
+                    "base_url": "https://gateway.example/v1",
+                    "auth": {"type": "api_key", "key": "work-key"},
+                },
+            ],
+            "tentacles": {
+                "inkling": {
+                    "type": "inkling",
+                    "models": [{"name": "glm:glm-5"}, {"name": "work:glm-5"}],
+                    "naming_model": {
+                        "name": "glm:small",
+                        "settings": {"temperature": 0.1},
+                    },
+                }
+            },
+        }
+    )
+    registry = ProviderRegistry(config.providers)
+    host = Octomate(config=config)
+    agent = config.tentacles["inkling"]
+    assert isinstance(agent, InklingConfig)
+    inkling = build_inkling(
+        "inkling",
+        agent,
+        host,
+        auth=host.auth,
+        habitats=host.habitats["native"],
+        registry=registry,
+    )
+    glm = inkling.models["glm:glm-5"]
+    work = inkling.models["work:glm-5"]
+    naming = inkling.naming_model
+    assert isinstance(glm, OpenAIChatModel)
+    assert isinstance(work, OpenAIChatModel)
+    assert isinstance(naming, OpenAIChatModel)
+    assert naming.client is glm.client
+    assert work.client is not glm.client
+    assert naming.model_name == "small"
+    assert dict(naming.settings or {})["temperature"] == 0.1
+    assert dict(glm.settings or {})["temperature"] == 0.3
+    assert "temperature" not in (work.settings or {})
+    assert registry.provider_hosts == {"glm.example", "gateway.example"}
+
+    def complete(
+        request: httpx2.Request, **kwargs: bool | httpx2.Auth
+    ) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            request=request,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "glm-5",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "ok"},
+                    }
+                ],
+            },
+        )
+
+    send = AsyncMock(side_effect=complete)
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
+    for model, host_name, key in (
+        (glm, "glm.example", "glm-key"),
+        (work, "gateway.example", "work-key"),
+    ):
+        with override_allow_model_requests(True):
+            result = await model.request(
+                [ModelRequest(parts=[UserPromptPart("hello")])],
+                None,
+                ModelRequestParameters(),
+            )
+        assert result.text == "ok"
+        request = send.call_args.args[0]
+        assert str(request.url) == f"https://{host_name}/v1/chat/completions"
+        assert request.headers["authorization"] == f"Bearer {key}"
+        assert json.loads(request.content)["model"] == "glm-5"
+
+
+def test_legacy_mapping_uses_the_default_provider_name() -> None:
+    providers = ProvidersConfig.model_validate({"openai": {"api_key": "test-key"}})
+    assert providers.root == [
+        OpenAIProviderConfig(auth=ApiKeyAuth(key=SecretStr("test-key")))
+    ]
+    model = ProviderRegistry(providers).build_model(ModelConfig(name="openai:gpt-4o"))
+    assert isinstance(model, OpenAIResponsesModel)
+    assert model.client.api_key == "test-key"
+
+
+def test_duplicate_provider_names_are_rejected() -> None:
+    with pytest.raises(ValidationError, match="Duplicate provider"):
+        ProvidersConfig.model_validate(
+            [
+                {"name": "work", "type": "openai"},
+                {"name": "work", "type": "anthropic"},
+            ]
+        )
+
+
+def test_chatgpt_override_from_deployment_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in {
+        "TYPE": "chatgpt",
+        "CLIENT_ID": "client",
+        "ACCESS_TOKEN": "private-access",
+        "REFRESH_TOKEN": "private-refresh",
+        "ID_TOKEN": "private-id",
+        "SCOPE": "openid offline_access",
+    }.items():
+        monkeypatch.setenv(f"OCTOMATE__PROVIDERS__OPENAI__AUTH__{name}", value)
+    (provider,) = OctomateConfig().providers.root
+    assert isinstance(provider, OpenAIProviderConfig)
+    assert isinstance(provider.auth, OpenAIChatGPTOAuthConfig)
+    assert provider.auth.client_id == "client"
+    assert provider.auth.access_token.get_secret_value() == "private-access"
+    assert provider.auth.refresh_token.get_secret_value() == "private-refresh"
+    assert provider.auth.id_token == SecretStr("private-id")
+    assert provider.auth.scope == "openid offline_access"
+    assert "private-" not in repr(provider) + provider.model_dump_json()
+
+
+def test_codex_override_preserves_model_defaults() -> None:
+    provider = OpenAIProviderConfig(
+        auth=OpenAICodexOAuthConfig(
+            account_id="account",
+            access_token=SecretStr("private-access"),
+            refresh_token=SecretStr("private-refresh"),
+        ),
+    )
+    assert provider.settings == OpenAIProviderConfig().settings
+    assert "private-" not in repr(provider) + provider.model_dump_json()
+    assert OpenAIProviderConfig.model_validate(provider.model_dump()) == provider
+    assert ProvidersConfig.model_validate([provider.model_dump()]).root == [provider]
+
+    registry = ProviderRegistry(ProvidersConfig([provider]))
+    with pytest.raises(ValueError, match="codex OAuth"):
+        registry.build_provider("openai")
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        {"type": "api_key", "key": ""},
+        {"type": "codex", "client_id": "client"},
+        {"type": "chatgpt", "account_id": "account"},
+        {"type": "unknown"},
+        {"key": "private-key"},
+    ],
+)
+def test_invalid_provider_auth_hides_secrets(auth: dict[str, str]) -> None:
+    with pytest.raises(ValidationError, match=r"openai\.auth") as error:
+        ProvidersConfig.model_validate([{"type": "openai", "auth": auth}])
+    assert "private-" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "provider", ["openai-chat", "anthropic", "deepseek", "gemini", "vertex", "bedrock"]
+)
+def test_unsupported_oauth_is_rejected(provider: str) -> None:
+    auth = {
+        "type": "chatgpt",
+        "client_id": "client",
+        "access_token": "private-access",
+        "refresh_token": "private-refresh",
+    }
+    with pytest.raises(ValidationError):
+        ProvidersConfig.model_validate([{"type": provider, "auth": auth}])
+
+
+def test_provider_and_auth_ignore_extra_fields() -> None:
+    providers = ProvidersConfig.model_validate(
+        {
+            "openai": {
+                "api_key": "legacy-key",
+                "extra_setting": True,
+                "auth": {
+                    "type": "api_key",
+                    "key": "selected-key",
+                    "access_token": "unused",
+                },
+            }
+        }
+    )
+    assert providers.model_dump(exclude_unset=True) == [
+        {
+            "name": "openai",
+            "type": "openai",
+            "auth": {"type": "api_key", "key": SecretStr("selected-key")},
+        }
+    ]
 
 
 def test_inkling_derives_metadata_without_configured_claims() -> None:
@@ -206,7 +474,20 @@ def test_inkling_build_keeps_configured_icon(icon_url: str | None) -> None:
 )
 def test_unsupported_provider_prefix_is_rejected(name: str) -> None:
     with pytest.raises(ValidationError, match="unsupported model provider prefix"):
-        ModelConfig(name=name)
+        OctomateConfig(
+            tentacles={"inkling": InklingConfig(models=[ModelConfig(name=name)])}
+        )
+    with pytest.raises(ValueError, match="unsupported model provider"):
+        make_registry().build_model(ModelConfig(name=name))
+
+
+def test_inkling_rejects_unknown_naming_provider() -> None:
+    agent = InklingConfig(
+        models=[ModelConfig(name="openai:gpt-4o")],
+        naming_model=ModelConfig(name="missing:small"),
+    )
+    with pytest.raises(ValidationError, match="missing:small"):
+        OctomateConfig(tentacles={"assistant": agent})
 
 
 @pytest.mark.parametrize("configured", [True, False])
@@ -217,9 +498,12 @@ def test_inkling_naming_model_uses_registry_settings_without_adding_a_route(
 ) -> None:
     registry = ProviderRegistry(
         ProvidersConfig(
-            openai=OpenAIProviderConfig(
-                api_key=SecretStr("sk-test"), base_url="https://naming.example/v1"
-            )
+            [
+                OpenAIProviderConfig(
+                    auth=ApiKeyAuth(key=SecretStr("sk-test")),
+                    base_url="https://naming.example/v1",
+                )
+            ]
         )
     )
     config = InklingConfig.model_validate(

@@ -47,7 +47,7 @@ from pydantic_settings import (
 )
 
 from octomate.config.acp import AcpAgentConfig, AcpChannelConfig
-from octomate.config.agents import AgentConfig
+from octomate.config.agents import AgentConfig, InklingConfig
 from octomate.config.artifacts import ArtifactConfig
 from octomate.config.auth import AuthConfig
 from octomate.config.channels import (
@@ -62,6 +62,7 @@ from octomate.config.mcp import (
     OAuthMcpConfig,
 )
 from octomate.config.mcp.base import AuthorizationCodeFlowConfig
+from octomate.config.models import supported_providers
 from octomate.config.oauth import OAuthConfig
 from octomate.config.observability import LogfireConfig, LoggingConfig
 from octomate.config.providers import ProvidersConfig
@@ -139,7 +140,7 @@ class OctomateConfig(BaseSettings):
     )
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     logfire: LogfireConfig = Field(default_factory=LogfireConfig)
-    providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
+    providers: ProvidersConfig = Field(default_factory=ProvidersConfig, repr=False)
     oauth: OAuthConfig = Field(default_factory=OAuthConfig)
     auth: AuthConfig | None = Field(
         default=None,
@@ -203,6 +204,23 @@ class OctomateConfig(BaseSettings):
                     raise ValueError(f"duplicate tentacle runtime {tentacle.type!r}")
                 runtimes.add(tentacle.type)
         return tentacles
+
+    @model_validator(mode="after")
+    def validate_model_providers(self) -> Self:
+        available = supported_providers | {entry.name for entry in self.providers.root}
+        for agent in self.tentacles.values():
+            if not isinstance(agent, InklingConfig):
+                continue
+            for model in [*agent.models, agent.naming_model]:
+                if (
+                    model
+                    and model.provider is not None
+                    and model.provider not in available
+                ):
+                    raise ValueError(
+                        f"unsupported model provider prefix in {model.name!r}"
+                    )
+        return self
 
     @model_validator(mode="after")
     def validate_local_auth_host(self) -> Self:

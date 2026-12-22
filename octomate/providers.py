@@ -10,19 +10,30 @@ from urllib.parse import urlsplit
 from pydantic import SecretStr
 from pydantic_ai.models import Model, parse_model_id
 from pydantic_ai.providers import Provider
-from pydantic_ai.settings import ModelSettings, merge_model_settings
+from pydantic_ai.settings import merge_model_settings
 
 from octomate.config import (
     AnthropicProviderConfig,
+    ApiKeyAuth,
     BedrockProviderConfig,
     DeepSeekProviderConfig,
     GeminiProviderConfig,
     ModelConfig,
     OpenAIProviderConfig,
+    ProviderAuth,
     ProvidersConfig,
     VertexProviderConfig,
 )
+from octomate.config.providers import ProviderConfig
 from octomate.utils import require_extra_deps
+
+
+def provider_api_key(auth: ProviderAuth | None) -> SecretStr | None:
+    if auth is None:
+        return None
+    if isinstance(auth, ApiKeyAuth):
+        return auth.key
+    raise ValueError(f"OpenAI {auth.type} OAuth execution is not supported yet")
 
 
 def present(**pairs: SecretStr | str | object | None) -> dict[str, Any]:
@@ -50,6 +61,33 @@ class ProviderRegistry:
         # the allowlist behind `ProviderHttpLogFilter` for httpx's LLM request logs.
         self.provider_hosts: set[str] = set()
 
+    def resolve(self, name: str) -> ProviderConfig:
+        """Look up a configured name before interpreting a built-in model prefix."""
+        for entry in self.config.root:
+            if entry.name == name:
+                return entry
+        match name:
+            case "openai" | "openai-chat":
+                default = OpenAIProviderConfig()
+            case "anthropic":
+                return AnthropicProviderConfig()
+            case "deepseek":
+                return DeepSeekProviderConfig()
+            case "bedrock":
+                return BedrockProviderConfig()
+            case "google":
+                default = GeminiProviderConfig()
+            case "google-cloud":
+                default = VertexProviderConfig()
+            case _:
+                raise ValueError(f"unsupported model provider {name!r}")
+
+        # Legacy model prefixes can share an endpoint with another provider name.
+        for entry in self.config.root:
+            if entry.name == default.name and isinstance(entry, type(default)):
+                return entry
+        return default
+
     def build_model(self, model: ModelConfig) -> Model:
         provider_name = model.provider
         if provider_name is None:
@@ -60,19 +98,26 @@ class ProviderRegistry:
             raise ValueError(
                 f"unsupported model without provider prefix {model.name!r}"
             )
+        cfg = self.resolve(provider_name)
         provider = self.providers.get(provider_name)
         if provider is None:
-            provider = self.build_provider(provider_name)
+            provider = self.build_provider(cfg)
             self.providers[provider_name] = provider
             if host := urlsplit(provider.base_url).hostname:
                 self.provider_hosts.add(host)
         _, model_name = parse_model_id(model.name)
         # Provider defaults are the base; the per-model `settings` overrides them.
-        merged = merge_model_settings(
-            self.provider_defaults(provider_name), model.settings
+        defaults = (
+            cfg.settings
+            if isinstance(
+                cfg,
+                OpenAIProviderConfig | AnthropicProviderConfig | BedrockProviderConfig,
+            )
+            else None
         )
+        merged = merge_model_settings(defaults, model.settings)
         with require_extra_deps("inkling", f"Model provider {provider_name!r}"):
-            match provider_name:
+            match cfg.type if cfg.name == provider_name else provider_name:
                 case "openai":
                     from pydantic_ai.models.openai import OpenAIResponsesModel
 
@@ -85,7 +130,7 @@ class ProviderRegistry:
                     return OpenAIChatModel(
                         model_name, provider=provider, settings=merged
                     )
-                case "google" | "google-cloud":
+                case "gemini" | "vertex" | "google" | "google-cloud":
                     from pydantic_ai.models.google import GoogleModel
 
                     return GoogleModel(model_name, provider=provider, settings=merged)
@@ -103,45 +148,31 @@ class ProviderRegistry:
                     )
         raise ValueError(f"unsupported model provider {provider_name!r}")
 
-    def provider_defaults(self, name: str) -> ModelSettings:
-        """The provider's default settings (e.g. prompt caching) taken from the
-        octomate config — defined as field defaults on the provider configs, so
-        an absent provider block still contributes them. Providers without
-        provider-specific settings contribute nothing."""
-        match name:
-            case "openai" | "openai-chat":
-                return (self.config.openai or OpenAIProviderConfig()).settings
-            case "anthropic":
-                return (self.config.anthropic or AnthropicProviderConfig()).settings
-            case "bedrock":
-                return (self.config.bedrock or BedrockProviderConfig()).settings
-            case _:
-                return {}
-
-    def build_provider(self, name: str) -> Provider[Any]:
-        with require_extra_deps("inkling", f"Model provider {name!r}"):
-            match name:
-                case "openai" | "openai-chat":
+    def build_provider(self, provider: str | ProviderConfig) -> Provider[Any]:
+        cfg = self.resolve(provider) if isinstance(provider, str) else provider
+        with require_extra_deps("inkling", f"Model provider {cfg.name!r}"):
+            match cfg:
+                case OpenAIProviderConfig():
                     from pydantic_ai.providers.openai import OpenAIProvider
 
-                    cfg = self.config.openai or OpenAIProviderConfig()
                     return OpenAIProvider(
-                        **present(api_key=cfg.api_key, base_url=cfg.base_url)
+                        **present(
+                            api_key=provider_api_key(cfg.auth), base_url=cfg.base_url
+                        )
                     )
-                case "deepseek":
+                case DeepSeekProviderConfig():
                     from pydantic_ai.providers.deepseek import DeepSeekProvider
 
-                    cfg = self.config.deepseek or DeepSeekProviderConfig()
-                    return DeepSeekProvider(**present(api_key=cfg.api_key))
-                case "google":
+                    return DeepSeekProvider(
+                        **present(api_key=provider_api_key(cfg.auth))
+                    )
+                case GeminiProviderConfig():
                     from pydantic_ai.providers.google import GoogleProvider
 
-                    cfg = self.config.gemini or GeminiProviderConfig()
-                    return GoogleProvider(**present(api_key=cfg.api_key))
-                case "google-cloud":
+                    return GoogleProvider(**present(api_key=provider_api_key(cfg.auth)))
+                case VertexProviderConfig():
                     from pydantic_ai.providers.google_cloud import GoogleCloudProvider
 
-                    cfg = self.config.vertex or VertexProviderConfig()
                     credentials = None
                     if cfg.credentials_file is not None:
                         # Imported here: only the service-account path needs it.
@@ -159,17 +190,17 @@ class ProviderRegistry:
                             credentials=credentials,
                         ),
                     )
-                case "anthropic":
+                case AnthropicProviderConfig():
                     from pydantic_ai.providers.anthropic import AnthropicProvider
 
-                    cfg = self.config.anthropic or AnthropicProviderConfig()
                     return AnthropicProvider(
-                        **present(api_key=cfg.api_key, base_url=cfg.base_url)
+                        **present(
+                            api_key=provider_api_key(cfg.auth), base_url=cfg.base_url
+                        )
                     )
-                case "bedrock":
+                case BedrockProviderConfig():
                     from pydantic_ai.providers.bedrock import BedrockProvider
 
-                    cfg = self.config.bedrock or BedrockProviderConfig()
                     return BedrockProvider(
                         **present(
                             region_name=cfg.region_name,
@@ -177,10 +208,10 @@ class ProviderRegistry:
                             aws_secret_access_key=cfg.aws_secret_access_key,
                             aws_session_token=cfg.aws_session_token,
                             profile_name=cfg.profile_name,
-                            api_key=cfg.api_key,
+                            api_key=provider_api_key(cfg.auth),
                         )
                     )
-        raise ValueError(f"unsupported model provider {name!r}")
+        raise ValueError(f"unsupported model provider {cfg.name!r}")
 
 
 class ProviderHttpLogFilter(logging.Filter):

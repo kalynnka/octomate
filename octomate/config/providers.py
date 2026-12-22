@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, SecretStr
+from typing import Annotated, Literal, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    RootModel,
+    SecretStr,
+    model_validator,
+)
 
 from octomate.config.models import (
     AnthropicModelSettings,
@@ -11,80 +21,178 @@ from octomate.config.models import (
 )
 
 
+class ApiKeyAuth(BaseModel, extra="ignore", hide_input_in_errors=True):
+    """An API key for the configured endpoint."""
+
+    type: Literal["api_key"] = "api_key"
+    key: SecretStr = Field(min_length=1, repr=False)
+
+
+class OpenAIChatGPTOAuthConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
+    """ChatGPT plan credentials tied to a registered OAuth client."""
+
+    type: Literal["chatgpt"] = "chatgpt"
+    client_id: str = Field(min_length=1, repr=False)
+    access_token: SecretStr = Field(min_length=1, repr=False)
+    refresh_token: SecretStr = Field(min_length=1, repr=False)
+    id_token: SecretStr | None = Field(default=None, min_length=1, repr=False)
+    scope: str = Field(default="", repr=False)
+
+
+class OpenAICodexOAuthConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
+    """Codex subscription credentials tied to a ChatGPT account."""
+
+    type: Literal["codex"] = "codex"
+    account_id: str = Field(min_length=1, repr=False)
+    access_token: SecretStr = Field(min_length=1, repr=False)
+    refresh_token: SecretStr = Field(min_length=1, repr=False)
+
+
+type ProviderAuth = Annotated[
+    ApiKeyAuth | OpenAIChatGPTOAuthConfig | OpenAICodexOAuthConfig,
+    Field(discriminator="type"),
+]
+type ProviderName = Annotated[str, Field(min_length=1, pattern=r"^[^:\s]+$")]
+
+
 class OpenAIProviderConfig(BaseModel):
     """OpenAI credentials, endpoint and default model settings."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, extra="ignore", hide_input_in_errors=True
+    )
 
-    api_key: SecretStr | None = None
-    base_url: str | None = None
-    settings: OpenAIModelSettings = OpenAIModelSettings(
+    name: ProviderName = "openai"
+    type: Literal["openai", "openai-chat"] = "openai"
+    auth: ProviderAuth | None = Field(default=None, repr=False)
+    base_url: str | None = Field(default=None, repr=False)
+    settings: Annotated[OpenAIModelSettings, Field(repr=False)] = OpenAIModelSettings(
         openai_prompt_cache_retention="24h",
     )
 
+    @model_validator(mode="after")
+    def validate_auth(self) -> Self:
+        if (
+            self.type == "openai-chat"
+            and self.auth is not None
+            and not isinstance(self.auth, ApiKeyAuth)
+        ):
+            raise ValueError("OpenAI OAuth requires the Responses API")
+        return self
 
-class DeepSeekProviderConfig(BaseModel):
+
+class DeepSeekProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
     """DeepSeek credentials."""
 
-    api_key: SecretStr | None = None
+    name: ProviderName = "deepseek"
+    type: Literal["deepseek"] = "deepseek"
+    auth: ApiKeyAuth | None = Field(default=None, repr=False)
 
 
-class GeminiProviderConfig(BaseModel):
+class GeminiProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
     """Gemini via the Google Developer API (AI Studio)."""
 
-    api_key: SecretStr | None = None
+    name: ProviderName = "gemini"
+    type: Literal["gemini"] = "gemini"
+    auth: ApiKeyAuth | None = Field(default=None, repr=False)
 
 
-class VertexProviderConfig(BaseModel):
+class VertexProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
     """Gemini via Vertex AI. `location` defaults to "global" (matching the prior
     GoogleProvider(location="global")); `credentials_file` is a service-account
     JSON path, and when omitted Application Default Credentials are used."""
 
-    project: str | None = None
-    location: str | None = "global"
-    credentials_file: str | None = None
+    name: ProviderName = "vertex"
+    type: Literal["vertex"] = "vertex"
+    auth: None = Field(
+        default=None,
+        exclude=True,
+        repr=False,
+        description="Vertex uses credentials_file or Application Default Credentials.",
+    )
+    project: str | None = Field(default=None, repr=False)
+    location: str | None = Field(default="global", repr=False)
+    credentials_file: str | None = Field(default=None, repr=False)
 
 
-class AnthropicProviderConfig(BaseModel):
+class AnthropicProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
     """Anthropic credentials, endpoint and default model settings."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    api_key: SecretStr | None = None
-    base_url: str | None = None
-    settings: AnthropicModelSettings = AnthropicModelSettings(
-        anthropic_cache_tool_definitions=True,
-        anthropic_cache_instructions=True,
-        anthropic_cache=True,
+    name: ProviderName = "anthropic"
+    type: Literal["anthropic"] = "anthropic"
+    auth: ApiKeyAuth | None = Field(default=None, repr=False)
+    base_url: str | None = Field(default=None, repr=False)
+    settings: Annotated[AnthropicModelSettings, Field(repr=False)] = (
+        AnthropicModelSettings(
+            anthropic_cache_tool_definitions=True,
+            anthropic_cache_instructions=True,
+            anthropic_cache=True,
+        )
     )
 
 
-class BedrockProviderConfig(BaseModel):
+class BedrockProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
     """AWS Bedrock credentials, region and default model settings."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    region_name: str | None = None
-    aws_access_key_id: SecretStr | None = None
-    aws_secret_access_key: SecretStr | None = None
-    aws_session_token: SecretStr | None = None
-    profile_name: str | None = None
-    api_key: SecretStr | None = None
-    settings: BedrockModelSettings = BedrockModelSettings(
+    name: ProviderName = "bedrock"
+    type: Literal["bedrock"] = "bedrock"
+    auth: ApiKeyAuth | None = Field(default=None, repr=False)
+    region_name: str | None = Field(default=None, repr=False)
+    aws_access_key_id: SecretStr | None = Field(default=None, repr=False)
+    aws_secret_access_key: SecretStr | None = Field(default=None, repr=False)
+    aws_session_token: SecretStr | None = Field(default=None, repr=False)
+    profile_name: str | None = Field(default=None, repr=False)
+    settings: Annotated[BedrockModelSettings, Field(repr=False)] = BedrockModelSettings(
         bedrock_cache_tool_definitions=True,
         bedrock_cache_instructions=True,
         bedrock_cache_messages=True,
     )
 
 
-class ProvidersConfig(BaseModel):
-    """Every provider's credentials, each absent unless configured."""
+type ProviderConfig = Annotated[
+    OpenAIProviderConfig
+    | AnthropicProviderConfig
+    | DeepSeekProviderConfig
+    | GeminiProviderConfig
+    | VertexProviderConfig
+    | BedrockProviderConfig,
+    Field(discriminator="type"),
+]
 
-    model_config = ConfigDict(extra="ignore")
 
-    openai: OpenAIProviderConfig | None = None
-    deepseek: DeepSeekProviderConfig | None = None
-    gemini: GeminiProviderConfig | None = None
-    vertex: VertexProviderConfig | None = None
-    anthropic: AnthropicProviderConfig | None = None
-    bedrock: BedrockProviderConfig | None = None
+class ProvidersConfig(RootModel[list[ProviderConfig]], hide_input_in_errors=True):
+    """Named provider overrides shared by all users of this deployment."""
+
+    root: list[ProviderConfig] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def from_mapping[T](cls, value: T) -> T | list[dict[str, JsonValue]]:
+        if not isinstance(value, dict):
+            return value
+        entries: list[dict[str, JsonValue]] = []
+        for name, settings in value.items():
+            if settings is None:
+                continue
+            if not isinstance(settings, dict):
+                raise ValueError(f"Invalid provider {name!r}")
+            entry = {"name": name, "type": name, **settings}
+            if "api_key" in entry and "auth" not in entry:
+                key = entry.pop("api_key")
+                if key is not None:
+                    entry["auth"] = {"type": "api_key", "key": key}
+            entries.append(entry)
+        return entries
+
+    @model_validator(mode="after")
+    def unique_names(self) -> Self:
+        names: set[str] = set()
+        for entry in self.root:
+            if entry.name in names:
+                raise ValueError(f"Duplicate provider name {entry.name!r}")
+            names.add(entry.name)
+        return self

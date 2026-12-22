@@ -140,7 +140,7 @@ def test_the_packaged_defaults_are_a_valid_deployment() -> None:
     # Nothing is turned on: no agent, no channel, no provider. Which LLM an
     # operator holds keys for is not guessable, so the defaults decline to guess.
     assert config.tentacles == {}
-    assert config.providers.deepseek is None
+    assert config.providers.root == []
     assert config.auth is None
 
 
