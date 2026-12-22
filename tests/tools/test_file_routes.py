@@ -134,7 +134,12 @@ async def test_upload_and_metadata_preserve_bytes_without_exposing_storage(
 
 
 @pytest.mark.parametrize(
-    "browser", [{"max_files_per_message": 1, "max_message_size": 1}], indirect=True
+    "browser",
+    [
+        {"max_files_per_message": 1, "max_message_size": 1},
+        {"generate_thumbnails": False},
+    ],
+    indirect=True,
 )
 @pytest.mark.parametrize("format", ["WEBP", "PNG"])
 async def test_upload_uses_supplied_preview_and_reuses_stored_webp(

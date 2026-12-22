@@ -24,7 +24,7 @@ from octomate.auth import current_user
 from octomate.database import async_session
 from octomate.dependencies import agent_habitat_managers, file_manager, thread_manager
 from octomate.habitat.base import HabitatError
-from octomate.managers.files import FileLimitExceeded, FileManager, thumbnail_media_type
+from octomate.managers.files import FileLimitExceeded, FileManager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.thread import ThreadManager
 from octomate.schemas.files import File, FileVariant, OutboundAttachment
@@ -219,11 +219,10 @@ async def upload_file(
     upload: Annotated[AttachmentUpload, Depends(attachment_upload, scope="function")],
 ) -> FileVariant:
     """Store an owned attachment with a supplied or generated WebP thumbnail."""
-    preview = None
-    if upload.thumbnail is not None and thumbnail_media_type(upload.file):
-        preview = await upload.thumbnail.read()
     return await manager.store_attachment(
-        upload.file, owner_id=user.id, preview=preview
+        upload.file,
+        owner_id=user.id,
+        preview=await upload.thumbnail.read() if upload.thumbnail is not None else None,
     )
 
 
