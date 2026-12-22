@@ -84,13 +84,15 @@ def pdf_first_page(data: bytes | BinaryIO) -> bytes | None:
 
 
 def render_thumbnail(
-    data: bytes | BinaryIO, media_type: str, preview: bytes | None
+    data: bytes | BinaryIO | None, media_type: str, preview: bytes | None
 ) -> bytes | None:
     """Prefer a supplied still and keep the original usable if decoding fails."""
     if preview:
         supplied = image_thumbnail(preview)
         if supplied is not None:
             return supplied
+    if data is None:
+        return None
     try:
         if media_type.startswith("image/"):
             return image_thumbnail(data)
@@ -104,7 +106,7 @@ def render_thumbnail(
 
 
 async def thumbnail(
-    data: bytes | BinaryIO, media_type: str, *, preview: bytes | None = None
+    data: bytes | BinaryIO | None, media_type: str, *, preview: bytes | None = None
 ) -> bytes | None:
     """Run preview validation and generation in a single bounded worker slot."""
     return await to_thread.run_sync(

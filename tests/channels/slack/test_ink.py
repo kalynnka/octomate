@@ -322,8 +322,10 @@ async def test_download_file_retains_platform_metadata(
         "interrupted",
     ],
 )
+@pytest.mark.parametrize("generate_thumbnails", [True, False])
 async def test_slack_attachment_prefers_private_preview_and_falls_back_to_original(
     preview: str,
+    generate_thumbnails: bool,
     tmp_path: Path,
     in_memory_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
@@ -342,6 +344,7 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
     if preview == "external":
         thumb = "https://files.slack.com.example.org/photo.jpg"
     files.attachments.max_file_size = ByteSize(max(original.tell(), supplied.tell()))
+    files.attachments.generate_thumbnails = generate_thumbnails
 
     async def chunks() -> AsyncGenerator[bytes]:
         if preview == "interrupted":
@@ -395,11 +398,14 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
     assert isinstance(segment.data, StoredFileData)
     stored = await files.get(segment.data.file_id, owner_id=user.id)
     assert await files.read(stored.id, owner_id=user.id) == original.getvalue()
+    assert requests == ([url] if preview == "external" else [url, thumb])
+    if preview != "external":
+        assert thumbnail.is_closed
+    if not generate_thumbnails and preview != "valid":
+        assert stored.thumbnail_id is None
+        return
     assert stored.thumbnail_id is not None
     data = await files.read(stored.thumbnail_id, owner_id=user.id)
     with Image.open(BytesIO(data)) as image:
         assert image.format == "WEBP"
         assert image.size == ((80, 40) if preview == "valid" else (160, 80))
-    assert requests == ([url] if preview == "external" else [url, thumb])
-    if preview != "external":
-        assert thumbnail.is_closed

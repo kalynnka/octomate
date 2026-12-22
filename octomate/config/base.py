@@ -107,6 +107,10 @@ class AttachmentConfig(BaseModel):
         default=16,
         description="Maximum number of distinct attachments referenced by one message.",
     )
+    generate_thumbnails: bool = Field(
+        default=True,
+        description="Generate thumbnails from original images, videos and PDFs. Chat channels still use platform-provided thumbnails when disabled.",
+    )
 
 
 class OctomateConfig(BaseSettings):

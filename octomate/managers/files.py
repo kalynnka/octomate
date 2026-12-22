@@ -240,26 +240,32 @@ class FileManager(Manager, Locks[uuid.UUID]):
 
     async def store_attachment(
         self,
-        file: UploadFile,
+        attachment: UploadFile,
         *,
         owner_id: uuid.UUID | None,
         preview: bytes | None = None,
     ) -> FileVariant:
         """Store an attachment with a thumbnail derived from the preview or original."""
-        media_type = thumbnail_media_type(file)
-        if not file.filename or media_type is None:
-            return await self.write(file, owner_id=owner_id)
-        await file.seek(0)
-        image = await thumbnail(file.file, media_type, preview=preview)
+        media_type = thumbnail_media_type(attachment)
+        original = attachment.file if self.attachments.generate_thumbnails else None
+        if (
+            not attachment.filename
+            or media_type is None
+            or (original is None and not preview)
+        ):
+            return await self.write(attachment, owner_id=owner_id)
+        if original is not None:
+            await attachment.seek(0)
+        image = await thumbnail(original, media_type, preview=preview)
         if image is None:
-            return await self.write(file, owner_id=owner_id)
+            return await self.write(attachment, owner_id=owner_id)
         with BytesIO(image) as source:
             prepared = UploadFile(
                 source,
-                filename=f"{PurePosixPath(file.filename).stem}.webp",
+                filename=f"{PurePosixPath(attachment.filename).stem}.webp",
                 headers=Headers({"content-type": "image/webp"}),
             )
-            return await self.write(file, owner_id=owner_id, thumbnail=prepared)
+            return await self.write(attachment, owner_id=owner_id, thumbnail=prepared)
 
     async def write(
         self,

@@ -71,6 +71,26 @@ async def test_native_attachment_limit_precedes_storage_without_a_tailer(
         assert await session.count(File) == 0
 
 
+async def test_native_attachment_skips_rendering_when_previews_are_disabled(
+    in_memory_engine: AsyncEngine,
+    storage: opendal.AsyncOperator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = FileManager(
+        storage=storage, attachments=AttachmentConfig(generate_thumbnails=False)
+    )
+    owner = await a_user()
+    render = AsyncMock()
+    monkeypatch.setattr("octomate.managers.files.thumbnail", render)
+    source = InlineAttachment(
+        name="slide.pdf", media_type="application/pdf", data=b"original"
+    )
+    [stored] = await files.store_native_attachments([source], owner_id=owner.id)
+    render.assert_not_awaited()
+    assert stored.thumbnail_id is None
+    assert await files.read(stored.id, owner_id=owner.id) == source.data
+
+
 @pytest.mark.parametrize("data", [b"", bytes(range(256)), "你好".encode()])
 async def test_round_trip_and_metadata(
     in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator, data: bytes
