@@ -1,7 +1,7 @@
 /**
  * Console state — a faithful port of the design comp's logic class. One store
  * drives selection, panel layout, the live ledger, feelers, the review
- * dossier, and the turn flows. Trunkline threads run live over /api/trunkline
+ * dossier, and the turn flows. Trunkline threads run live over /api
  * (`runLive` + `lib/api/fold.ts`); threads on channels without an API yet
  * keep the comp's review-dossier demo turn (`sendReview`).
  */

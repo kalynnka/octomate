@@ -131,7 +131,7 @@ cd "$OCTOMATE_INSTALL_ROOT"
 在第二个终端验证所有已启用的受保护路由都会拒绝匿名请求（返回 `401`；如使用 `Codex` 或 `DeepSeek` 请替换对应 Hook 路径）：
 
 ```sh
-curl -i http://127.0.0.1:8000/api/trunkline/health
+curl -i http://127.0.0.1:8000/api/system/health
 curl -i -X POST http://127.0.0.1:8000/mcp \
   -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 curl -i -X POST http://127.0.0.1:8000/hooks/claude \

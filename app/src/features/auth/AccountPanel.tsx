@@ -366,6 +366,7 @@ function KeyAction({ item }: { item: ApiApiKey }) {
         type="button"
         disabled={busy}
         onClick={() => void confirm()}
+        onBlur={() => setArmed(null)}
         onMouseLeave={() => {
           if (!busy) setArmed(null)
         }}
@@ -376,11 +377,13 @@ function KeyAction({ item }: { item: ApiApiKey }) {
           background: arming ? 'var(--color-red)' : 'color-mix(in srgb, var(--color-red) 10%, transparent)',
           border: '1px solid var(--color-red)',
           cursor: busy ? 'default' : 'pointer',
+          minWidth: 70,
+          whiteSpace: 'nowrap',
           flexShrink: 0,
           transition: 'background var(--motion-fast) linear, color var(--motion-fast) linear',
         }}
       >
-        {busy ? (action === 'delete' ? 'deleting…' : 'revoking…') : arming ? `${action} — sure?` : action}
+        {busy ? (action === 'delete' ? 'deleting…' : 'revoking…') : arming ? 'confirm?' : action}
       </button>
       {error && <Refusal>{error}</Refusal>}
     </div>

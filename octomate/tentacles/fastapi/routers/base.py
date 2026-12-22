@@ -22,7 +22,7 @@ def build_fastapi_router(
             f"FastAPI router requires a registered FastapiTentacle at {channel_id!r}"
         )
 
-    router = APIRouter(prefix="/api/trunkline", tags=[registered.type])
+    router = APIRouter(prefix="/api", tags=[registered.type])
     router.include_router(system_router)
     router.include_router(build_agents_router(registered))
     router.include_router(build_threads_router(registered))

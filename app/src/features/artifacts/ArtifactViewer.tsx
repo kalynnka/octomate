@@ -42,7 +42,7 @@ export function ArtifactViewer({ artifactId, threadId, messageId }: {
   messageId?: string
 }) {
   const url = threadId && messageId
-    ? `/api/trunkline/threads/${encodeURIComponent(threadId)}/artifacts/${encodeURIComponent(messageId)}`
+    ? `/api/threads/${encodeURIComponent(threadId)}/artifacts/${encodeURIComponent(messageId)}`
     : `/api/artifacts/${encodeURIComponent(artifactId)}`
   const [revision, setRevision] = useState(0)
   const [collapsed, setCollapsed] = useState(false)

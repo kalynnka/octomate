@@ -113,7 +113,7 @@ for (const action of ['teleport', 'summon'] as const) {
     await castGateway('source/id', payload)
     assert.equal(fetch.mock.callCount(), 1)
     const [url, init] = fetch.mock.calls[0].arguments
-    assert.equal(url, `/api/trunkline/threads/source%2Fid/${action}`)
+    assert.equal(url, `/api/threads/source%2Fid/${action}`)
     assert.equal(init?.method, 'POST')
     assert.equal(new Headers(init?.headers).get('X-Octomate-Request'), '1')
     assert.equal(new Request('https://example.test', init).credentials, 'same-origin')
@@ -124,17 +124,17 @@ for (const action of ['teleport', 'summon'] as const) {
 test('eligibility preserves the backend reasons and routes', async () => {
   const fetch = mock.method(globalThis, 'fetch', async () => Response.json(options))
   assert.deepEqual(await fetchThreadOperations('source/id'), options)
-  assert.equal(fetch.mock.calls[0].arguments[0], '/api/trunkline/threads/source%2Fid/operations')
+  assert.equal(fetch.mock.calls[0].arguments[0], '/api/threads/source%2Fid/operations')
 })
 
 test('a destination level is listed on its own, and a refusal keeps its reason', async () => {
   const server = { ...room, chat_id: '', metadata: { name: 'Community', inside: '201' } }
   const fetch = mock.method(globalThis, 'fetch', async () => Response.json([server]))
   assert.deepEqual(await fetchAddresses('source/id', 'discord'), [server])
-  assert.equal(fetch.mock.calls[0].arguments[0], '/api/trunkline/threads/source%2Fid/channels/discord/addresses')
+  assert.equal(fetch.mock.calls[0].arguments[0], '/api/threads/source%2Fid/channels/discord/addresses')
   fetch.mock.mockImplementation(async () => Response.json([room]))
   assert.deepEqual(await fetchAddresses('source/id', 'discord', '201'), [room])
-  assert.equal(fetch.mock.calls[1].arguments[0], '/api/trunkline/threads/source%2Fid/channels/discord/addresses?inside=201')
+  assert.equal(fetch.mock.calls[1].arguments[0], '/api/threads/source%2Fid/channels/discord/addresses?inside=201')
   fetch.mock.mockImplementation(async () => Response.json({ detail: 'This channel cannot be browsed for a destination.' }, { status: 409 }))
   await assert.rejects(fetchAddresses('source', 'lark'), (error: Error & { status?: number }) =>
     error.status === 409 && /cannot be browsed/.test(error.message))
@@ -214,7 +214,7 @@ test('a failed or unconfirmed operation reports its reason and arrives nowhere',
   assert.ok(!useConsole.getState().notices.some((one) => one.text.includes('Landing failed')))
   assert.equal(select.mock.callCount(), 0)
   // Each operation's socket closed with its run; only the open thread is watched.
-  assert.deepEqual(LiveSocket.opened.filter((socket) => !socket.closed).map((socket) => socket.url), ['ws://console.test/api/trunkline/live?replay=batch&thread_id=source'])
+  assert.deepEqual(LiveSocket.opened.filter((socket) => !socket.closed).map((socket) => socket.url), ['ws://console.test/api/live?replay=batch&thread_id=source'])
 })
 
 test('a move the agent makes after the operation is where it ends', async () => {
@@ -271,7 +271,7 @@ test('successful arrival selects the thread matching the complete channel addres
   mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => {
     if (String(url).endsWith('/teleport')) return live(gateway, result)
     const { pathname, searchParams } = new URL(String(url), 'http://console.test')
-    assert.equal(pathname, '/api/trunkline/threads')
+    assert.equal(pathname, '/api/threads')
     assert.equal(searchParams.get('limit'), '1')
     for (const field of ['channel_tentacle_id', 'chat_type', 'chat_id', 'channel_thread_id'] as const) {
       assert.deepEqual(JSON.parse(searchParams.get(field)!), { eq: destination[field] })
@@ -307,7 +307,7 @@ test('a result keeps the thread busy until the run settles, then refreshes opera
   useConsole.getState().actions.sendDirective('radio check')
   await tick()
   const socket = LiveSocket.last()
-  assert.equal(socket.url, 'ws://console.test/api/trunkline/live?thread_key=source-key')
+  assert.equal(socket.url, 'ws://console.test/api/live?thread_key=source-key')
   socket.deliver({ event_kind: 'reflex_awake' }, result, { event_kind: 'result_text_delta', delta: 'Closing feedback' })
   await tick()
   assert.equal(useConsole.getState().running, true)
@@ -769,7 +769,7 @@ test('a synced native session can still use an eligible gateway operation', asyn
   const select = mock.method(useConsole.getState().actions, 'selectThread', async () => {})
   await useConsole.getState().actions.gateway('source', request)
   assert.deepEqual(select.mock.calls[0].arguments, ['lark', 'destination-id'])
-  assert.equal(LiveSocket.last().url, 'ws://console.test/api/trunkline/live?replay=batch&thread_id=source')
+  assert.equal(LiveSocket.last().url, 'ws://console.test/api/live?replay=batch&thread_id=source')
 })
 
 test('an agent\'s own command carries its feedback into the ledger and ends on its outcome', async () => {
@@ -799,7 +799,7 @@ test('an effort set from the composer lands on the conversation and says so', as
   useConsole.setState({ detail: { key: 'source', live: true, sendKey: 'source-key', msgCount: 0, sessions: [session], ledger: [], ctxK: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheRate: null } } })
   await useConsole.getState().actions.setEffort('high')
   const [url, init] = fetch.mock.calls[0].arguments
-  assert.equal(url, '/api/trunkline/conversations/conversation-id/effort')
+  assert.equal(url, '/api/threads/conversations/conversation-id/effort')
   assert.equal(init?.method, 'PATCH')
   assert.deepEqual(JSON.parse(String(init?.body)), { effort: 'high' })
   assert.equal(useConsole.getState().detail?.sessions[0].effort, 'high')
@@ -839,7 +839,7 @@ test('a direct command in the new composer keeps the thread unopened', async () 
   const body = JSON.parse(String(init?.body))
   assert.deepEqual({ ...body, delivery_id: undefined }, { ...context, command_id: status.id, arguments: '  --raw=value  ', delivery_id: undefined })
   // A composer with no thread yet watches the key of the thread it would start: none.
-  assert.equal(LiveSocket.last().url, 'ws://console.test/api/trunkline/live?thread_key=')
+  assert.equal(LiveSocket.last().url, 'ws://console.test/api/live?thread_key=')
   const state = useConsole.getState()
   assert.equal(state.ntStarted, false)
   assert.equal(state.ntOn, true)

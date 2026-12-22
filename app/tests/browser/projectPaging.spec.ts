@@ -13,7 +13,7 @@ for (const width of [1280, 390]) {
     page.on('pageerror', error => errors.push(error.message))
     page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()) })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const url = new URL(route.request().url())
       const path = url.pathname
@@ -35,8 +35,8 @@ for (const width of [1280, 390]) {
       }
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
       if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
-      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents'].includes(path)) {
+      if (path === '/api/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+      if (['/api/system/channels', '/api/agents/routes', '/api/agents'].includes(path)) {
         return route.fulfill({ json: [] })
       }
       return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })

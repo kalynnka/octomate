@@ -20,7 +20,7 @@ Octomate indexes visible message text in SQLite FTS5 (`thread_messages_fts`), co
 
 ## Searching inside a long `Thread` (`Trunkline`)
 
-When reading a long conversation yourself in `Trunkline`, use the in-thread timeline search bar (`POST /api/trunkline/threads/{thread_id}/messages/search`) to jump directly to matching prompts or replies — even when older turns have not yet been paginated into the viewport.
+When reading a long conversation yourself in `Trunkline`, use the in-thread timeline search bar (`POST /api/threads/{thread_id}/messages/search`) to jump directly to matching prompts or replies — even when older turns have not yet been paginated into the viewport.
 
 ## Cross-channel visibility & boundaries
 

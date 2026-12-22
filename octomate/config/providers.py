@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Annotated, Literal, Self
 
 from pydantic import (
+    AliasChoices,
+    AliasGenerator,
     BaseModel,
     ConfigDict,
     Field,
@@ -20,16 +22,36 @@ from octomate.config.models import (
     OpenAIModelSettings,
 )
 
+SECRET_ALIASES = {
+    "key": "api_key",
+    "access_token": "oauth_access_token",
+    "refresh_token": "oauth_refresh_token",
+    "id_token": "oauth_id_token",
+}
+AUTH_CONFIG = ConfigDict(
+    extra="ignore",
+    hide_input_in_errors=True,
+    alias_generator=AliasGenerator(
+        validation_alias=lambda name: (
+            AliasChoices(name, SECRET_ALIASES[name]) if name in SECRET_ALIASES else name
+        )
+    ),
+)
 
-class ApiKeyAuth(BaseModel, extra="ignore", hide_input_in_errors=True):
+
+class ApiKeyAuth(BaseModel):
     """An API key for the configured endpoint."""
+
+    model_config = AUTH_CONFIG
 
     type: Literal["api_key"] = "api_key"
     key: SecretStr = Field(min_length=1, repr=False)
 
 
-class OpenAIChatGPTOAuthConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
+class OpenAIChatGPTOAuthConfig(BaseModel):
     """ChatGPT plan credentials tied to a registered OAuth client."""
+
+    model_config = AUTH_CONFIG
 
     type: Literal["chatgpt"] = "chatgpt"
     client_id: str = Field(min_length=1, repr=False)
@@ -39,8 +61,10 @@ class OpenAIChatGPTOAuthConfig(BaseModel, extra="ignore", hide_input_in_errors=T
     scope: str = Field(default="", repr=False)
 
 
-class OpenAICodexOAuthConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
+class OpenAICodexOAuthConfig(BaseModel):
     """Codex subscription credentials tied to a ChatGPT account."""
+
+    model_config = AUTH_CONFIG
 
     type: Literal["codex"] = "codex"
     account_id: str = Field(min_length=1, repr=False)
@@ -55,12 +79,35 @@ type ProviderAuth = Annotated[
 type ProviderName = Annotated[str, Field(min_length=1, pattern=r"^[^:\s]+$")]
 
 
-class OpenAIProviderConfig(BaseModel):
+class ProviderSettings(BaseModel, extra="ignore", hide_input_in_errors=True):
+    """Group provider-level secret aliases with the selected authentication method."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def collect_auth_secrets[T](cls, value: T) -> T | dict[str, JsonValue]:
+        if not isinstance(value, dict):
+            return value
+        secrets = {key: value[key] for key in SECRET_ALIASES.values() if key in value}
+        if not secrets:
+            return value
+        auth = value.get("auth")
+        if "auth" not in value:
+            if secrets.keys() - {"api_key"}:
+                raise ValueError("OAuth tokens require auth.type")
+            if secrets["api_key"] is None:
+                return value
+            auth = {"type": "api_key"}
+        if not isinstance(auth, dict):
+            return value
+        entry: dict[str, JsonValue] = dict(value)
+        entry["auth"] = {**secrets, **auth}
+        return entry
+
+
+class OpenAIProviderConfig(ProviderSettings):
     """OpenAI credentials, endpoint and default model settings."""
 
-    model_config = ConfigDict(
-        arbitrary_types_allowed=True, extra="ignore", hide_input_in_errors=True
-    )
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: ProviderName = "openai"
     type: Literal["openai", "openai-chat"] = "openai"
@@ -81,7 +128,7 @@ class OpenAIProviderConfig(BaseModel):
         return self
 
 
-class DeepSeekProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
+class DeepSeekProviderConfig(ProviderSettings):
     """DeepSeek credentials."""
 
     name: ProviderName = "deepseek"
@@ -89,7 +136,7 @@ class DeepSeekProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=Tru
     auth: ApiKeyAuth | None = Field(default=None, repr=False)
 
 
-class GeminiProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
+class GeminiProviderConfig(ProviderSettings):
     """Gemini via the Google Developer API (AI Studio)."""
 
     name: ProviderName = "gemini"
@@ -97,7 +144,7 @@ class GeminiProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True)
     auth: ApiKeyAuth | None = Field(default=None, repr=False)
 
 
-class VertexProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
+class VertexProviderConfig(ProviderSettings):
     """Gemini via Vertex AI. `location` defaults to "global" (matching the prior
     GoogleProvider(location="global")); `credentials_file` is a service-account
     JSON path, and when omitted Application Default Credentials are used."""
@@ -115,7 +162,7 @@ class VertexProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True)
     credentials_file: str | None = Field(default=None, repr=False)
 
 
-class AnthropicProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
+class AnthropicProviderConfig(ProviderSettings):
     """Anthropic credentials, endpoint and default model settings."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -133,7 +180,7 @@ class AnthropicProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=Tr
     )
 
 
-class BedrockProviderConfig(BaseModel, extra="ignore", hide_input_in_errors=True):
+class BedrockProviderConfig(ProviderSettings):
     """AWS Bedrock credentials, region and default model settings."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -180,12 +227,7 @@ class ProvidersConfig(RootModel[list[ProviderConfig]], hide_input_in_errors=True
                 continue
             if not isinstance(settings, dict):
                 raise ValueError(f"Invalid provider {name!r}")
-            entry = {"name": name, "type": name, **settings}
-            if "api_key" in entry and "auth" not in entry:
-                key = entry.pop("api_key")
-                if key is not None:
-                    entry["auth"] = {"type": "api_key", "key": key}
-            entries.append(entry)
+            entries.append({"name": name, "type": name, **settings})
         return entries
 
     @model_validator(mode="after")

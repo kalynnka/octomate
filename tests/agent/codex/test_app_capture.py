@@ -284,7 +284,7 @@ async def test_driven_app_survives_its_session_and_reuses_the_owned_viewer(
     ) as client:
         for url in (
             f"/api/artifacts/{artifact.id}",
-            f"/api/trunkline/threads/{thread.id}/artifacts/{event.message_id}",
+            f"/api/threads/{thread.id}/artifacts/{event.message_id}",
         ):
             response = await client.get(url)
             assert response.status_code == 200, (url, response.text)

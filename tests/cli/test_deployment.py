@@ -640,8 +640,8 @@ async def test_verification_checks_protected_mcp_and_console_routes(
         return Response("console", status_code=401 if auth_configured else 503)
 
     if console_registered:
-        api.routes.append(Route("/api/trunkline/health", console))
-        api.routes.append(Route("/api/trunkline/threads", console))
+        api.routes.append(Route("/api/system/health", console))
+        api.routes.append(Route("/api/threads", console))
     monkeypatch.setattr(
         httpx2,
         "AsyncClient",

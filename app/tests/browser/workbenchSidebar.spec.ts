@@ -15,7 +15,7 @@ for (const width of [1440, 390]) {
     const second = { ...first, id: '01a18bed-47d7-75d0-b346-54d52be38615', channel_thread_id: 'second-key', title: 'CI triage', project_id: null }
     const temporaryRoots = [{ scheme: 'vscode-remote', authority: 'octomate', path: `/${second.id}`, name: 'Workspace' }]
     const folders: string[] = []
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
       socket.onMessage(message => {
         if (typeof message === 'string') throw new Error('Expected binary workspace frame')
@@ -35,7 +35,7 @@ for (const width of [1440, 390]) {
       const path = new URL(route.request().url()).pathname
       const user = { id: 'owner', username: 'owner', name: 'Owner' }
       if (path.endsWith('/auth/me')) return route.fulfill({ json: user })
-      if (path.endsWith('/trunkline/profile')) return route.fulfill({ json: { user, profiles: [], mcps: [] } })
+      if (path === '/api/system/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
       if (path.endsWith('/threads')) return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
       if (path.endsWith(first.id)) return route.fulfill({ json: first })

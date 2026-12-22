@@ -34,7 +34,7 @@ export function BracketTabs<Id extends string>({
                 ...(compact ? { padding: 0, minHeight: 30, ...label(9, '.03em') } : { paddingBottom: 10, ...label(10, '.16em') }),
                 border: 0,
                 background: 'transparent',
-                color: on ? 'var(--color-accent)' : 'var(--fg-3)',
+                color: on ? 'var(--trk-settings-accent)' : 'var(--fg-3)',
               }}
             >
               <span style={{ opacity: on ? 1 : 0 }}>[</span>

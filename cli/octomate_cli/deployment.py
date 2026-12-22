@@ -574,7 +574,7 @@ async def verify(config: OctomateConfig) -> None:
             raise ValueError(
                 f"The MCP endpoint returned {status}; expected 401 without credentials."
             )
-        for path in ("/api/trunkline/health", "/api/trunkline/threads"):
+        for path in ("/api/system/health", "/api/threads"):
             status = (await client.get(path)).status_code
             if status != console_status:
                 raise ValueError(

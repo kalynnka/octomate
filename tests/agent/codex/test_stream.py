@@ -671,7 +671,7 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
         assert artifact.mode == "wide"
         for url in (
             f"/api/artifacts/{artifact.id}",
-            f"/api/trunkline/threads/{entry.thread_id}/artifacts/{entry.id}",
+            f"/api/threads/{entry.thread_id}/artifacts/{entry.id}",
         ):
             response = client.get(url)
             assert response.status_code == 200, response.text

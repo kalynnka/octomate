@@ -278,9 +278,9 @@ async def test_desktop_hands_session_only_to_parent(
                 assert (await client.get("/api/auth/me")).status_code == 401
                 client.cookies.update(jar)
                 assert (await client.get("/api/auth/me")).json()["username"] == "alice"
-                assert (await client.get("/api/trunkline/routes")).json() == []
+                assert (await client.get("/api/agents/routes")).json() == []
                 sent = await client.post(
-                    "/api/trunkline/threads/test/messages",
+                    "/api/threads/test/messages",
                     json={"text": "hello"},
                     headers={"X-Octomate-Request": "1"},
                 )

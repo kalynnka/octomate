@@ -32,11 +32,11 @@ for (const width of [1440, 390]) {
     let statusUnavailable = false
     let release: () => void = () => {}
     const pending = new Promise<void>(resolve => { release = resolve })
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: user })
-      if (path === '/api/trunkline/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
+      if (path === '/api/system/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/mcp') return route.fulfill({ json: [mcp] })
       if (path === `/api/mcp/${mcp.id}/namespace`) {

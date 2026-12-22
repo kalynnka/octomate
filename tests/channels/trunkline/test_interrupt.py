@@ -119,7 +119,7 @@ async def test_interrupt_settles_the_receiving_agent_after_handoff(
         delivered = Mock(wraps=app.nerves.signals.deliver)
         monkeypatch.setattr(app.nerves.signals, "dispatch", dispatched)
         monkeypatch.setattr(app.nerves.signals, "deliver", delivered)
-        response = await client.post(f"/api/trunkline/threads/{thread.id}/interrupt")
+        response = await client.post(f"/api/threads/{thread.id}/interrupt")
         assert response.status_code == 202, response.text
         assert dispatched.call_args_list == [
             call(AgentTopic(agent.id), AsleepSignal(thread=thread.key))
@@ -183,6 +183,6 @@ async def test_interrupt_preserves_thread_authorization_and_read_only_boundaries
         base_url="http://test",
         headers={"X-Octomate-Request": "1"},
     ) as client:
-        response = await client.post(f"/api/trunkline/threads/{identifier}/interrupt")
+        response = await client.post(f"/api/threads/{identifier}/interrupt")
     assert response.status_code == status, response.text
     dispatched.assert_not_called()

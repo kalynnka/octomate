@@ -109,10 +109,13 @@ export function SkillsPanel({ packs, loading, error, packId, onPackChange }: {
     onPackChange(null)
   }
   const columns: TableColumn<ApiSkill | ApiSkillPack>[] = [
-    { key: 'name', label: 'Name', mono: true, width: '22%', render: item => <>
-      <strong style={{ color: 'var(--fg-1)' }}>{'skills' in item ? item.name : item.manifest.frontmatter.name}</strong>
-      {'skills' in item && <span className="trk-skill-pack-count">{item.skills.length} skills</span>}
-    </> },
+    { key: 'name', label: 'Name', mono: true, width: 260, render: item => {
+      const name = 'skills' in item ? item.name : item.manifest.frontmatter.name
+      return <span className="trk-skill-name">
+        <strong title={name}>{name}</strong>
+        {'skills' in item && <span>[ {item.skills.length} ]</span>}
+      </span>
+    } },
     { key: 'description', label: 'Description', render: item => 'skills' in item
       ? <span className="trk-skill-description" title={item.description ?? undefined}>{item.description || '—'}</span>
       : <span className="trk-skill-description" title={item.manifest.frontmatter.description}>{item.manifest.frontmatter.description}</span> },

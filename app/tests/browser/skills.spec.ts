@@ -31,13 +31,14 @@ for (const theme of ['dark', 'light'] as const) {
       'references/nested/check.md': '# Nested checklist\nCheck nested paths.',
       'assets/data.bin': Buffer.from([0, 255]),
     }
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const request = route.request()
       const path = new URL(request.url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: user })
-      if (path === '/api/trunkline/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
+      if (path === '/api/system/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
+      if (path === '/api/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/skills/packs') return route.fulfill({ json: packs })
       if (path === '/api/skills' && request.method() === 'GET') return route.fulfill({ json: skills })
       if (path === '/api/skills' || path === '/api/skills/upload') {
@@ -352,7 +353,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.getByRole('status').filter({ hasText: 'Installed Review pack.' })).toBeVisible()
     await expect(page.locator('.trk-settings-header')).toContainText('2 Installed')
     await expect(page.locator('.trk-skill-table tbody tr')).toHaveCount(1)
-    await expect(page.getByRole('row', { name: /Review pack/ })).toContainText('2 skills')
+    await expect(page.getByRole('row', { name: /Review pack/ })).toContainText('[ 2 ]')
     await expect(page.getByRole('row', { name: /Review pack/ })).toContainText('Skills for reviewing and shipping code.')
     await expect(page.locator('.trk-settings-footer')).toContainText('1 records')
     await page.getByRole('row', { name: /Review pack/ }).press('Enter')
@@ -368,6 +369,8 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.locator('.trk-skill-table tbody tr')).toHaveCount(2)
     await expect(page.locator('.trk-settings-header')).toContainText('3 Installed')
     await expect(page.locator('.trk-settings-footer')).toContainText('2 records')
+    const heights = await page.locator('.trk-skill-table tbody tr').evaluateAll(rows => rows.map(row => row.clientHeight))
+    expect(heights[0]).toBe(heights[1])
     await page.setViewportSize({ width: 1440, height: 900 })
     const deleteButton = page.getByRole('button', { name: 'Delete Review pack', exact: true })
     expect(await deleteButton.evaluate(element => {

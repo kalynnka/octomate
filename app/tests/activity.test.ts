@@ -331,7 +331,7 @@ test('twenty watched threads share one session check and refresh before reconnec
       refreshed = true
       return new Response(null, { status: 204 })
     }
-    if (String(input) === '/api/trunkline/routes') {
+    if (String(input) === '/api/agents/routes') {
       return refreshed ? Response.json([]) : new Response(null, { status: 401 })
     }
     assert.equal(String(input), '/api/auth/me')
@@ -344,7 +344,7 @@ test('twenty watched threads share one session check and refresh before reconnec
   await tick()
   assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0]), ['/api/auth/me', '/api/auth/refresh'])
   assert.equal(LiveSocket.opened.length, 1)
-  const foreground = apiFetch('/api/trunkline/routes')
+  const foreground = apiFetch('/api/agents/routes')
   await tick()
   release()
   assert.equal((await foreground).status, 200)
@@ -352,7 +352,7 @@ test('twenty watched threads share one session check and refresh before reconnec
   const paths = fetch.mock.calls.map(call => call.arguments[0])
   assert.equal(paths.filter(path => path === '/api/auth/refresh').length, 1)
   assert.equal(paths.filter(path => path === '/api/auth/me').length, 2)
-  assert.equal(paths.filter(path => path === '/api/trunkline/routes').length, 2)
+  assert.equal(paths.filter(path => path === '/api/agents/routes').length, 2)
   mock.timers.tick(2_000)
   await tick()
   assert.equal(LiveSocket.opened.length, 2)

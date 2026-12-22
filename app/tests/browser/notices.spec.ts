@@ -19,7 +19,7 @@ for (const width of [1280, 390]) {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     let socket: WebSocketRoute
-    await page.routeWebSocket(/\/api\/trunkline\/live/, route => {
+    await page.routeWebSocket(/\/api\/live/, route => {
       if (new URL(route.url()).searchParams.has('thread_id')) socket = route
     })
     await page.addInitScript(() => {
@@ -31,7 +31,7 @@ for (const width of [1280, 390]) {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+      if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path.endsWith('/threads/thread-a')) return route.fulfill({ json: thread })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path.endsWith('/projects')) return route.fulfill({ json: [] })

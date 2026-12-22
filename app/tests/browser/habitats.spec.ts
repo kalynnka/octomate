@@ -22,7 +22,7 @@ for (const width of [1280, 390]) {
       if (message.text().includes('has been classified as a bounce tracker')) return
       if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text())
     })
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     await page.routeWebSocket(/\/api\/habitats\/live/, socket => {
       sockets.push(socket)
     })
@@ -42,7 +42,7 @@ for (const width of [1280, 390]) {
         return route.fulfill({ json: inventory })
       }
       if (path === '/api/auth/me') return route.fulfill({ json: user })
-      if (path === '/api/trunkline/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
+      if (path === '/api/system/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })

@@ -9,14 +9,14 @@ test('profile page places the dossier stack on the left and channel profiles on 
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()) })
   await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
-  await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+  await page.routeWebSocket(/\/api\/live/, () => {})
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/auth/me') {
       return route.fulfill({ json: { id: '01a0c7f3-29bd-7850-8cd9-f34654d743d2', username: 'test', name: 'test', nickname: null } })
     }
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-    if (path === '/api/trunkline/profile') {
+    if (path === '/api/system/profile') {
       return route.fulfill({
         json: {
           user: { id: '01a0c7f3-29bd-7850-8cd9-f34654d743d2', username: 'test', name: 'test', nickname: null },
@@ -35,8 +35,8 @@ test('profile page places the dossier stack on the left and channel profiles on 
     }
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
-    if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
-    if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
+    if (path === '/api/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+    if (['/api/system/channels', '/api/agents/routes', '/api/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
       return route.fulfill({ json: [] })
     }
     return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
@@ -77,12 +77,12 @@ test('connecting a channel refreshes the profile promptly once the server comple
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()) })
   await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
-  await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+  await page.routeWebSocket(/\/api\/live/, () => {})
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'test', name: 'test', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-    if (path === '/api/trunkline/profile') {
+    if (path === '/api/system/profile') {
       return route.fulfill({ json: { user: { id: 'owner', username: 'test', name: 'test', nickname: null }, profiles, mcps: [] } })
     }
     if (path === '/api/auth/profile-authorizations') {
@@ -91,13 +91,13 @@ test('connecting a channel refreshes the profile promptly once the server comple
     if (path === '/api/auth/profile-authorizations/discord' && route.request().method() === 'POST') {
       return route.fulfill({ json: { authorization_uri: 'https://discord.example/oauth', expires_at: '2099-01-01T00:00:00Z' } })
     }
-    if (path === '/api/trunkline/threads') {
+    if (path === '/api/threads') {
       threadFetches += 1
       return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
     }
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
-    if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
+    if (['/api/system/channels', '/api/agents/routes', '/api/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
       return route.fulfill({ json: [] })
     }
     return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })

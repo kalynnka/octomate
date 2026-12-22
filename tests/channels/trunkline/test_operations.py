@@ -153,7 +153,7 @@ async def test_participant_can_read_but_cannot_control_the_task(
     dispatch = Mock()
     monkeypatch.setattr(case.app.nerves.signals, "dispatch", dispatch)
     case.app.dependency_overrides[current_user] = lambda: bob
-    path = f"/api/trunkline/threads/{case.thread.id}"
+    path = f"/api/threads/{case.thread.id}"
     assert (await client.get(f"{path}/messages")).status_code == 200
     refused = [
         await client.get(f"{path}/operations"),
@@ -179,15 +179,15 @@ async def test_participant_can_read_but_cannot_control_the_task(
             },
         ),
         await client.patch(
-            f"/api/trunkline/conversations/{conversation.id}/permission-mode",
+            f"/api/threads/conversations/{conversation.id}/permission-mode",
             json={"permission_mode": "default"},
         ),
         await client.patch(
-            f"/api/trunkline/conversations/{conversation.id}/effort",
+            f"/api/threads/conversations/{conversation.id}/effort",
             json={"effort": "high"},
         ),
         await client.post(
-            f"/api/trunkline/batches/{batch.id}/resolve",
+            f"/api/threads/batches/{batch.id}/resolve",
             json={"approvals": {str(batch.approvals[0].id): True}},
         ),
     ]
@@ -201,7 +201,7 @@ async def test_participant_can_read_but_cannot_control_the_task(
 
 
 async def test_options_and_summon_here(case: Case, client: httpx2.AsyncClient) -> None:
-    path = f"/api/trunkline/threads/{case.thread.id}"
+    path = f"/api/threads/{case.thread.id}"
     options = await client.get(f"{path}/operations")
     assert options.status_code == 200, options.text
     data = options.json()
@@ -291,12 +291,11 @@ async def test_inherited_chat_does_not_grant_access_to_a_private_fork(
             )
         ]
     )
-    path = f"/api/trunkline/threads/{destination.id}"
+    path = f"/api/threads/{destination.id}"
     for suffix in ("", "/messages", "/conversations", "/operations"):
         assert (await client.get(f"{path}{suffix}")).status_code == 200
     assert str(destination.id) in {
-        thread["id"]
-        for thread in (await client.get("/api/trunkline/threads")).json()["items"]
+        thread["id"] for thread in (await client.get("/api/threads")).json()["items"]
     }
     messages = (await client.get(f"{path}/messages")).json()["items"]
     assert inherited.message_text in {message["message_text"] for message in messages}
@@ -311,14 +310,11 @@ async def test_inherited_chat_does_not_grant_access_to_a_private_fork(
     ] == [private.id]
 
     case.app.dependency_overrides[current_user] = lambda: visitor
-    assert (
-        await client.get(f"/api/trunkline/threads/{case.thread.id}")
-    ).status_code == 200
+    assert (await client.get(f"/api/threads/{case.thread.id}")).status_code == 200
     for suffix in ("", "/messages", "/conversations", "/operations"):
         assert (await client.get(f"{path}{suffix}")).status_code == 404
     assert str(destination.id) not in {
-        thread["id"]
-        for thread in (await client.get("/api/trunkline/threads")).json()["items"]
+        thread["id"] for thread in (await client.get("/api/threads")).json()["items"]
     }
     linked = await case.app.users.profile("lark", "ou_bob")
     assert linked is not None
@@ -381,7 +377,7 @@ async def test_teleport_creates_independent_owned_destination(
     await case.app.conversations.set_permission_mode(source, "default")
     async with case.app.nerves.events.subscribe(ThreadTopic(case.thread.key)) as live:
         response = await client.post(
-            f"/api/trunkline/threads/{case.thread.id}/teleport",
+            f"/api/threads/{case.thread.id}/teleport",
             json={"destination": destination, "hint": "Work here"},
         )
         assert response.status_code == 202
@@ -404,9 +400,7 @@ async def test_teleport_creates_independent_owned_destination(
     original = await case.app.threads.get(case.thread.id)
     assert original is not None
     assert original.title == "Radio check"
-    source_messages = await client.get(
-        f"/api/trunkline/threads/{case.thread.id}/messages"
-    )
+    source_messages = await client.get(f"/api/threads/{case.thread.id}/messages")
     assert source_messages.status_code == 200
     assert [
         message["message_text"] for message in reversed(source_messages.json()["items"])
@@ -416,9 +410,7 @@ async def test_teleport_creates_independent_owned_destination(
         # The move's own line, left in the thread it left.
         "Work here",
     ]
-    destination_messages = await client.get(
-        f"/api/trunkline/threads/{landed.id}/messages"
-    )
+    destination_messages = await client.get(f"/api/threads/{landed.id}/messages")
     assert destination_messages.status_code == 200
     question = next(
         message
@@ -473,7 +465,7 @@ async def test_a_turn_the_agent_moved_ends_where_it_landed(
 
     async with case.app.nerves.events.subscribe(ThreadTopic(case.thread.key)) as live:
         response = await client.post(
-            f"/api/trunkline/threads/{case.thread.channel_thread_id}/messages",
+            f"/api/threads/{case.thread.channel_thread_id}/messages",
             json={"text": "take this elsewhere"},
         )
         assert response.status_code == 202, response.text
@@ -496,7 +488,7 @@ async def test_a_teleport_with_a_prompt_sends_it_where_it_lands(
 ) -> None:
     """The console's shortcut for a teleport and the message after it: the prompt
     is the user's next message in the thread the move landed in."""
-    path = f"/api/trunkline/threads/{case.thread.id}"
+    path = f"/api/threads/{case.thread.id}"
     options = (await client.get(f"{path}/operations")).json()
     [address] = [
         one
@@ -565,7 +557,7 @@ async def test_a_prompt_follows_a_teleport_only_into_trunkline(
     case: Case, client: httpx2.AsyncClient
 ) -> None:
     response = await client.post(
-        f"/api/trunkline/threads/{case.thread.id}/teleport",
+        f"/api/threads/{case.thread.id}/teleport",
         json={
             "destination": asdict(ChannelAddress("far", "dm", "", "alice")),
             "hint": "Work here",
@@ -584,7 +576,7 @@ async def test_actions_require_thread_ownership(
 ) -> None:
     other = await a_user("other")
     case.app.dependency_overrides[current_user] = lambda: other
-    path = f"/api/trunkline/threads/{case.thread.id}"
+    path = f"/api/threads/{case.thread.id}"
     assert (await client.get(f"{path}/operations")).status_code == 404
     body = (
         {"agent_id": "second", "model": "test", "brief": "Take over", "hint": "go"}
@@ -606,7 +598,7 @@ async def test_actions_require_thread_ownership(
 async def test_validation_precedes_side_effects(
     case: Case, client: httpx2.AsyncClient
 ) -> None:
-    path = f"/api/trunkline/threads/{case.thread.id}"
+    path = f"/api/threads/{case.thread.id}"
     invalid = await client.post(
         f"{path}/summon",
         json={
@@ -648,7 +640,7 @@ async def test_busy_thread_is_refused(case: Case, client: httpx2.AsyncClient) ->
     )
     async with case.app.gateway.driving(session):
         response = await client.post(
-            f"/api/trunkline/threads/{case.thread.id}/teleport",
+            f"/api/threads/{case.thread.id}/teleport",
             json={
                 "destination": {
                     "channel_tentacle_id": "far",
@@ -669,7 +661,7 @@ async def test_failed_open_reports_stream_error(
     monkeypatch.setattr(case.far.ink, "open_dm", AsyncMock(return_value=None))
     async with case.app.nerves.events.subscribe(ThreadTopic(case.thread.key)) as live:
         response = await client.post(
-            f"/api/trunkline/threads/{case.thread.id}/teleport",
+            f"/api/threads/{case.thread.id}/teleport",
             json={
                 "destination": {
                     "channel_tentacle_id": "far",
@@ -715,7 +707,7 @@ async def test_unsupported_fork_harness_is_not_offered(
     case: Case, client: httpx2.AsyncClient
 ) -> None:
     case.agent.ink = AcpInk()
-    path = f"/api/trunkline/threads/{case.thread.id}"
+    path = f"/api/threads/{case.thread.id}"
     options = (await client.get(f"{path}/operations")).json()
     assert options["teleport"]["destinations"] == []
     assert "forking" in options["teleport"]["reason"]
@@ -756,7 +748,7 @@ async def test_external_thread_unknown_privacy_does_not_export_history(
         sender=profile,
         segments=[TextSegment(data={"text": "shared"})],
     )
-    path = f"/api/trunkline/threads/{thread.id}"
+    path = f"/api/threads/{thread.id}"
     options = (await client.get(f"{path}/operations")).json()
     assert options["source"]["user_id"] == profile.channel_user_id
     assert options["source"]["shared"] is True
@@ -801,7 +793,7 @@ async def test_external_thread_its_channel_calls_private_exports_history(
         sender=profile,
         segments=[TextSegment(data={"text": "private"})],
     )
-    path = f"/api/trunkline/threads/{thread.id}"
+    path = f"/api/threads/{thread.id}"
     options = (await client.get(f"{path}/operations")).json()
     assert options["source"]["shared"] is False
     assert options["teleport"]["reason"] is None
@@ -889,7 +881,7 @@ async def test_native_teleport_requires_a_transcript_fork_agent(
         ),
         segments=[TextSegment(data={"text": "native"})],
     )
-    path = f"/api/trunkline/threads/{thread.id}"
+    path = f"/api/threads/{thread.id}"
     options = (await client.get(f"{path}/operations")).json()
     assert options["teleport"]["destinations"] == []
     assert "import this native history" in options["teleport"]["reason"]
@@ -1037,7 +1029,7 @@ async def test_new_trunkline_destination_is_owned_and_independent(
     }
     async with case.app.nerves.events.subscribe(ThreadTopic(case.thread.key)) as live:
         response = await client.post(
-            f"/api/trunkline/threads/{case.thread.id}/teleport", json=body
+            f"/api/threads/{case.thread.id}/teleport", json=body
         )
         assert response.status_code == 202
         kinds = [event["event_kind"] for event in await settled(live)]
@@ -1070,7 +1062,7 @@ async def test_address_listing_opens_one_level_and_authorizes_nothing(
     )
     listing = AsyncMock(side_effect=[[server], [room]])
     monkeypatch.setattr(case.far.ink, "list_addresses", listing)
-    path = f"/api/trunkline/threads/{case.thread.id}"
+    path = f"/api/threads/{case.thread.id}"
 
     top = await client.get(f"{path}/channels/far/addresses")
     opened = await client.get(
@@ -1121,7 +1113,7 @@ async def test_address_listing_says_why_it_cannot_list(
             )
         )
         await channel.probe()
-    path = f"/api/trunkline/threads/{case.thread.id}/channels"
+    path = f"/api/threads/{case.thread.id}/channels"
     refusals = {
         "far": "cannot be browsed",
         "missing": "No connected channel",
@@ -1211,7 +1203,7 @@ async def test_execution_details_require_the_owner(
                 stored.owner_id = None
                 await session.commit()
     case.app.dependency_overrides[current_user] = lambda: user
-    path = f"/api/trunkline/threads/{case.thread.id}"
+    path = f"/api/threads/{case.thread.id}"
     for suffix, canary in (
         ("conversations/messages", "private-transcript-canary"),
         (f"conversations/{conversation.id}/messages", "private-transcript-canary"),

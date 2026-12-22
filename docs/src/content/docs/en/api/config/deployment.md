@@ -72,7 +72,7 @@ environment validate into.
 | `tentacles` | `dict[str, TentacleConfigVariant]` | `Field(default_factory=dict, description='Tentacles keyed by deployment ID, with type selectin...` | — |
 | `logging` | `LoggingConfig` | `Field(default_factory=LoggingConfig)` | — |
 | `logfire` | `LogfireConfig` | `Field(default_factory=LogfireConfig)` | — |
-| `providers` | `ProvidersConfig` | `Field(default_factory=ProvidersConfig)` | — |
+| `providers` | `ProvidersConfig` | `Field(default_factory=ProvidersConfig, repr=False)` | — |
 | `oauth` | `OAuthConfig` | `Field(default_factory=OAuthConfig)` | — |
 | `auth` | `AuthConfig \| None` | `Field(default=None, description='Local account credentials; required to sign in to Trunkline.')` | — |
 | `habitats` | `dict[HabitatName, HabitatConfig]` | `Field(default_factory=(lambda: dict[HabitatName, HabitatConfig](native=(NativeHabitatConfig()...` | — |
@@ -101,6 +101,12 @@ def validate_unique_agent_runtimes(
 ```
 
 CLI harness IDs match their types; other fixed-route runtimes are unique.
+
+#### `validate_model_providers`
+
+```python
+def validate_model_providers(self) -> Self
+```
 
 #### `validate_local_auth_host`
 
@@ -177,14 +183,14 @@ Deliberately not `OctomateConfig`: instantiating that validates the whole
 app config (agents, channels, secrets), and migrations must not require a
 fully valid deployment just to find the database.
 
-The default is relative to the working directory, so checkouts sharing one
-config home still keep their histories apart.
+The default lives under OCTOMATE_DATA_ROOT, or under the working directory's
+.octomate folder when no root is configured.
 
 **Attributes**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `db_url` | `str` | `DEFAULT_DB_URL` | — |
+| `db_url` | `str` | `Field(default_factory=default_db_url)` | — |
 
 #### `settings_customise_sources`
 
@@ -198,6 +204,12 @@ def settings_customise_sources(
     dotenv_settings: PydanticBaseSettingsSource,
     file_secret_settings: PydanticBaseSettingsSource,
 ) -> tuple[PydanticBaseSettingsSource, ...]
+```
+
+### `default_db_url`
+
+```python
+def default_db_url() -> str
 ```
 
 ## `octomate.config.tentacles`

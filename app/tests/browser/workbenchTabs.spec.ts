@@ -22,7 +22,7 @@ for (const width of [1440, 390]) {
     })
     let activitySocket: WebSocketRoute
     let watched: string[] = []
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+    await page.routeWebSocket(/\/api\/live/, socket => {
       if (!new URL(socket.url()).pathname.endsWith('/activity')) return
       activitySocket = socket
       socket.onMessage(message => {

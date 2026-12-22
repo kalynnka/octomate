@@ -28,7 +28,7 @@ async function scenario(page: Page, options: {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
-  await page.routeWebSocket(url => url.pathname.startsWith('/api/trunkline/live') && !url.searchParams.has('thread_key'), () => {})
+  await page.routeWebSocket(url => url.pathname.startsWith('/api/live') && !url.searchParams.has('thread_key'), () => {})
   await page.context().route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -73,8 +73,8 @@ async function scenario(page: Page, options: {
     }
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: options.viewerPath ?? '/artifacts', sandbox_origin: options.sandboxOrigin === undefined ? 'http://127.0.0.1:8765' : options.sandboxOrigin } })
-    if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
-    if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
+    if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+    if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
     if (path.endsWith('/thread-a/messages')) return route.fulfill({ json: { items: messages, total: messages.length, has_more: false, next_cursor: null } })
     if (path.endsWith('/conversations/messages') || path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
     if (path.endsWith('/permissions') || path.endsWith('/usage')) return route.fulfill({ json: {} })

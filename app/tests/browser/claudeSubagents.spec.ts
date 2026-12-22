@@ -35,7 +35,7 @@ for (const theme of ['light', 'dark']) for (const kind of ['external', 'octomate
     ]
     let saved = false
     const sockets = new Set<WebSocketRoute>()
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+    await page.routeWebSocket(/\/api\/live/, socket => {
       if (new URL(socket.url()).searchParams.get('thread_id') !== thread.id) return
       sockets.add(socket)
       socket.onClose(() => sockets.delete(socket))
@@ -198,14 +198,14 @@ for (const legacy of [false, true]) test(`sidebar titles load from ${legacy ? 'l
     name: legacy ? null : 'Background sleep test', runs: [run] }
   const sibling = { ...child, id: 'sibling', subagent_id: 'child-def456', name: legacy ? null : 'review_task',
     runs: [{ ...run, id: 'sibling-turn', conversation_id: 'sibling', parent_tool_call_id: 'spawn-review' }] }
-  const modelPath = '/api/trunkline/threads/unopened/conversations/messages'
+  const modelPath = '/api/threads/unopened/conversations/messages'
   const metadataReads: string[] = []
   let showChildren!: () => void
   const opening = new Promise<void>(resolve => { showChildren = resolve })
   const parentReads: string[] = []
   const usageReads: string[] = []
   const historyReads: string[] = []
-  await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+  await page.routeWebSocket(/\/api\/live/, () => {})
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/conversations')) metadataReads.push(path)
@@ -241,13 +241,13 @@ for (const legacy of [false, true]) test(`sidebar titles load from ${legacy ? 'l
   const expand = parentRow.getByRole('button', { name: '2 nested sessions', exact: true })
   await expect(expand).toBeVisible()
   await expect(page.locator('#trk-chathead')).toContainText('Active review')
-  expect(metadataReads).toEqual(['/api/trunkline/threads/active/conversations'])
+  expect(metadataReads).toEqual(['/api/threads/active/conversations'])
   expect(parentReads).toEqual([])
   metadataReads.length = usageReads.length = historyReads.length = 0
   await page.reload()
   await expect(expand).toBeVisible()
   await expect(page.locator('#trk-chathead')).toContainText('Active review')
-  expect(metadataReads).toEqual(['/api/trunkline/threads/active/conversations'])
+  expect(metadataReads).toEqual(['/api/threads/active/conversations'])
   expect(parentReads).toEqual([])
   await expand.click()
   const placeholders = page.locator('#trk-nest-unopened .trk-thread-placeholder')
@@ -262,19 +262,19 @@ for (const legacy of [false, true]) test(`sidebar titles load from ${legacy ? 'l
   await expand.click()
   await expect(page).toHaveURL(/\/threads\/active$/)
   const legacyReads = legacy ? [modelPath, modelPath] : []
-  expect(parentReads).toEqual(['/api/trunkline/threads/unopened/conversations', ...legacyReads])
-  expect([...new Set(usageReads)]).toEqual(['/api/trunkline/threads/active/usage'])
+  expect(parentReads).toEqual(['/api/threads/unopened/conversations', ...legacyReads])
+  expect([...new Set(usageReads)]).toEqual(['/api/threads/active/usage'])
   expect([...new Set(historyReads)].sort()).toEqual([...new Set([
-    '/api/trunkline/threads/active/conversations/messages', '/api/trunkline/threads/active/messages', ...legacyReads,
+    '/api/threads/active/conversations/messages', '/api/threads/active/messages', ...legacyReads,
   ])].sort())
 
   await page.locator('[data-thread-id="unopened"]').click()
   await expect(page).toHaveURL(/\/threads\/unopened$/)
   await expect(page.locator('#trk-chathead')).toContainText('Unopened review')
-  expect(metadataReads).toEqual(['/api/trunkline/threads/active/conversations', '/api/trunkline/threads/unopened/conversations'])
-  expect([...new Set(usageReads)]).toEqual(['/api/trunkline/threads/active/usage', '/api/trunkline/threads/unopened/usage'])
+  expect(metadataReads).toEqual(['/api/threads/active/conversations', '/api/threads/unopened/conversations'])
+  expect([...new Set(usageReads)]).toEqual(['/api/threads/active/usage', '/api/threads/unopened/usage'])
   expect([...new Set(historyReads)].sort()).toEqual([...new Set([
-    '/api/trunkline/threads/active/conversations/messages', '/api/trunkline/threads/active/messages',
-    ...legacyReads, modelPath, '/api/trunkline/threads/unopened/messages',
+    '/api/threads/active/conversations/messages', '/api/threads/active/messages',
+    ...legacyReads, modelPath, '/api/threads/unopened/messages',
   ])].sort())
 })

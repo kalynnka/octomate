@@ -47,7 +47,7 @@ between agents and surfaces. Desktop-first, long-lived tab, both color schemes
 
 ## Capabilities and Constraints
 
-- Threads, ledgers, routes, and runs are live against `/api/trunkline`; only
+- Threads, ledgers, routes, and runs are live against `/api`; only
   the shell surfaces with no endpoint yet (channels, projects, control, status)
   are served by mock adapters behind the same typed API layer, so real
   endpoints replace them without UI changes. [constraint from brief]

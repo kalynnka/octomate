@@ -41,7 +41,7 @@ function syncActivity() {
     }
     if (!socket && !retry) {
       const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-      const current = new WebSocket(`${scheme}://${location.host}/api/trunkline/live/activity`)
+      const current = new WebSocket(`${scheme}://${location.host}/api/live/activity`)
       socket = current
       let connected = false
       current.onopen = () => {

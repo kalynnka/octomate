@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx2
@@ -225,6 +226,63 @@ def test_legacy_mapping_uses_the_default_provider_name() -> None:
     model = ProviderRegistry(providers).build_model(ModelConfig(name="openai:gpt-4o"))
     assert isinstance(model, OpenAIResponsesModel)
     assert model.client.api_key == "test-key"
+
+
+def test_provider_api_key_alias_in_list_and_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OCTOMATE__PROVIDERS__ANTHROPIC__API_KEY", "private-key")
+    providers = ProvidersConfig.model_validate(
+        [{"type": "anthropic", "api_key": "private-key"}]
+    )
+    assert providers == OctomateConfig().providers
+    assert providers.root[0].auth == ApiKeyAuth(key=SecretStr("private-key"))
+    assert "private-" not in repr(providers) + providers.model_dump_json()
+
+
+def test_provider_oauth_aliases_fill_yaml_auth(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OCTOMATE_HOME", str(tmp_path))
+    (tmp_path / "providers.yaml").write_text(
+        """providers:
+  personal:
+    type: openai
+    auth: {type: chatgpt, client_id: client}
+  work:
+    type: openai
+    auth: {type: codex, account_id: account}
+"""
+    )
+    for name in ("PERSONAL", "WORK"):
+        prefix = f"OCTOMATE__PROVIDERS__{name}__OAUTH_"
+        monkeypatch.setenv(f"{prefix}ACCESS_TOKEN", f"private-access-{name}")
+        monkeypatch.setenv(f"{prefix}REFRESH_TOKEN", f"private-refresh-{name}")
+    monkeypatch.setenv("OCTOMATE__PROVIDERS__PERSONAL__OAUTH_ID_TOKEN", "private-id")
+    providers = OctomateConfig().providers
+    auth = {provider.name: provider.auth for provider in providers.root}
+    assert auth["personal"] == OpenAIChatGPTOAuthConfig(
+        client_id="client",
+        access_token=SecretStr("private-access-PERSONAL"),
+        refresh_token=SecretStr("private-refresh-PERSONAL"),
+        id_token=SecretStr("private-id"),
+    )
+    assert auth["work"] == OpenAICodexOAuthConfig(
+        account_id="account",
+        access_token=SecretStr("private-access-WORK"),
+        refresh_token=SecretStr("private-refresh-WORK"),
+    )
+    assert "private-" not in repr(providers) + providers.model_dump_json()
+
+
+def test_oauth_alias_requires_an_auth_type() -> None:
+    with pytest.raises(
+        ValidationError, match=r"OAuth tokens require auth\.type"
+    ) as error:
+        ProvidersConfig.model_validate(
+            [{"type": "openai", "oauth_access_token": "private-access"}]
+        )
+    assert "private-" not in str(error.value)
 
 
 def test_duplicate_provider_names_are_rejected() -> None:

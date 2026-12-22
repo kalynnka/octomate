@@ -593,7 +593,14 @@ export interface ApiAgentRoute {
   }
 }
 
-/** One registered agent, as the Agents page reads it. `/routes` answers the
+export interface ApiProviderInfo {
+  name: string
+  type: string
+  auth_type: 'api_key' | 'chatgpt' | 'codex' | null
+  base_url: string | null
+}
+
+/** One registered agent, as the Agents page reads it. `/agents/routes` answers the
  *  composer's narrower question and keeps only the entry agent's default; this
  *  keeps every model, and adds what no route id carries. */
 export interface ApiAgentInfo {
@@ -698,7 +705,7 @@ export interface ApiMcpServerSummary {
   } | null
 }
 
-/** `GET /api/trunkline/profile` — who the console is signed in as, where else
+/** `GET /api/system/profile` — who the console is signed in as, where else
  *  they are, and what they have connected. */
 export interface ApiProfileInfo {
   user: ApiUser
@@ -885,7 +892,7 @@ export interface ApiDeferredBatch {
 }
 
 /**
- * GET /permissions — each registered agent's approval vocabulary, in the
+ * GET /agents/permissions — each registered agent's approval vocabulary, in the
  * order a picker steps through it, keyed by agent tentacle id. The vocabularies
  * do not overlap: a posture only means something under the agent that reads it,
  * and an agent absent here is one the console cannot switch — either it answers
@@ -919,7 +926,7 @@ export interface DirectiveBody {
   projects?: string[]
   /** On creation, prepare persistent Git worktree checkouts for the selected projects. */
   worktree?: boolean
-  /** a posture from /permissions, in the picked agent's own vocabulary —
+  /** a posture from /agents/permissions, in the picked agent's own vocabulary —
    *  how a thread with no row yet gets one; an owned thread's is PATCHed */
   permission_mode?: string
 }

@@ -325,7 +325,7 @@ async def test_local_session_authenticates_user_socket_until_logout(
     owner = await auth.local_owner(create_as="alice")
     assert owner is not None
     tokens = await auth.login(local=True)
-    path = "/api/trunkline/live/user"
+    path = "/api/live/user"
     headers = [
         (
             b"cookie",
@@ -647,7 +647,7 @@ async def test_browser_writes_require_csrf_header_and_validation_hides_secrets(
     )
     assert accepted.status_code == 200
     assert (
-        await client.post("/api/trunkline/threads/a/messages", json={"text": "hello"})
+        await client.post("/api/threads/a/messages", json={"text": "hello"})
     ).status_code == 403
 
 
@@ -667,7 +667,7 @@ async def test_expired_access_can_refresh_but_revoked_session_cannot(
 async def test_private_threads_and_mutations_are_isolated(
     app: Octomate, auth: AuthManager, client: httpx2.AsyncClient
 ) -> None:
-    assert (await client.get("/api/trunkline/threads")).status_code == 401
+    assert (await client.get("/api/threads")).status_code == 401
     alice = (await enroll(client, auth)).json()
     async with app.nerves.events.subscribe(
         ThreadTopic(
@@ -680,16 +680,16 @@ async def test_private_threads_and_mutations_are_isolated(
         )
     ) as live:
         posted = await client.post(
-            "/api/trunkline/threads/shared-key/messages",
+            "/api/threads/shared-key/messages",
             json={"text": "Alice's private message", "model": "inkling:test"},
         )
         assert posted.status_code == 202
         kinds = [event["event_kind"] for event in await settled(live)]
     assert "run_error" not in kinds
-    [thread] = (await client.get("/api/trunkline/threads")).json()["items"]
+    [thread] = (await client.get("/api/threads")).json()["items"]
     assert thread["chat_id"] == alice["id"]
     assert "parent" not in thread
-    path = f"/api/trunkline/threads/{thread['id']}"
+    path = f"/api/threads/{thread['id']}"
     [conversation] = (await client.get(f"{path}/conversations")).json()
     stored_conversation = await app.conversations.get(uuid.UUID(conversation["id"]))
     address = ChannelAddress(
@@ -715,19 +715,19 @@ async def test_private_threads_and_mutations_are_isolated(
         ),
     )
     bob = (await enroll(client, auth, "bob")).json()
-    assert (await client.get("/api/trunkline/threads")).json()["items"] == []
+    assert (await client.get("/api/threads")).json()["items"] == []
     for suffix in ("", "/messages", "/conversations", "/projects", "/batches"):
         response = await client.get(path + suffix)
         assert response.status_code == 404, (suffix, response.text)
     assert (
         await client.patch(
-            f"/api/trunkline/conversations/{conversation['id']}/permission-mode",
+            f"/api/threads/conversations/{conversation['id']}/permission-mode",
             json={"permission_mode": "dontAsk"},
         )
     ).status_code == 404
     assert (
         await client.post(
-            f"/api/trunkline/batches/{batch.id}/resolve",
+            f"/api/threads/batches/{batch.id}/resolve",
             json={"approvals": {str(next(iter(batch.approvals)).id): True}},
         )
     ).status_code == 404
@@ -743,7 +743,7 @@ async def test_private_threads_and_mutations_are_isolated(
         )
     ) as live:
         second = await client.post(
-            "/api/trunkline/threads/shared-key/messages",
+            "/api/threads/shared-key/messages",
             json={
                 "text": "Bob's private message",
                 "model": "inkling:test",
@@ -752,12 +752,12 @@ async def test_private_threads_and_mutations_are_isolated(
         )
         assert second.status_code == 202
         await settled(live)
-    [bob_thread] = (await client.get("/api/trunkline/threads")).json()["items"]
+    [bob_thread] = (await client.get("/api/threads")).json()["items"]
     assert bob_thread["id"] != thread["id"]
     assert bob_thread["chat_id"] != thread["chat_id"]
-    messages = (
-        await client.get(f"/api/trunkline/threads/{bob_thread['id']}/messages")
-    ).json()["items"]
+    messages = (await client.get(f"/api/threads/{bob_thread['id']}/messages")).json()[
+        "items"
+    ]
     assert messages[-1]["sender"]["user_id"] == bob_thread["chat_id"]
     assert "Alice's private message" not in str(messages)
 

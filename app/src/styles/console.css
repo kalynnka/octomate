@@ -127,6 +127,7 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
   overflow: hidden;
 }
 .trk-settings-card {
+  --trk-settings-accent: color-mix(in srgb, var(--color-accent) 65%, var(--fg-1));
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -162,7 +163,7 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
   top: -1px;
   left: 0;
   height: 2px;
-  background: var(--color-accent);
+  background: var(--trk-settings-accent);
 }
 .trk-table-row[data-clickable] { cursor: pointer; }
 .trk-table-row[data-clickable]:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
@@ -193,19 +194,43 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
   color: var(--fg-2);
 }
 .trk-agent-table table { table-layout: fixed; }
-.trk-agent-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.trk-provider-list table { min-width: 780px; }
+.trk-agent-table td { overflow-wrap: anywhere; line-height: 18px; }
+.trk-agent-table strong { color: var(--fg-1); }
+.trk-agent-name { display: flex; align-items: center; gap: 7px; }
 .trk-agent-name i { width: 5px; height: 5px; flex-shrink: 0; }
-.trk-effort { display: flex; align-items: center; gap: 3px; height: 20px; }
-.trk-effort > span {
-  width: 10px;
-  height: 10px;
-  box-sizing: border-box;
-  flex-shrink: 0;
-  border: 1px solid var(--color-border);
+.trk-agent-list .trk-table-row:is(:hover, :focus-visible, [aria-expanded=true]) .trk-agent-name {
+  color: var(--trk-settings-accent);
 }
-.trk-effort > [data-supported='true'] {
-  border-color: var(--color-accent);
-  background: var(--color-accent);
+.trk-agent-list .trk-table-row[aria-expanded=true] td { background: var(--card-bg-hover); }
+.trk-agent-detail { border-bottom: 1px solid var(--line-divider); padding: 12px 24px 16px; color: var(--fg-2); font: 500 12px/1.6 var(--font-sans); }
+.trk-agent-detail dl { margin: 0 0 12px; }
+.trk-agent-detail dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line-divider);
+  font: 500 12px/1.5 var(--font-mono);
+}
+.trk-agent-detail dt { padding-inline-start: 2ch; color: var(--fg-1); font-weight: 600; }
+.trk-agent-detail dd { margin: 0; font-size: 11px; }
+.trk-agent-detail mark {
+  background: none;
+  color: var(--trk-settings-accent);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.trk-agent-detail mark::before { content: "[ "; }
+.trk-agent-detail mark::after { content: " ]"; }
+.trk-agent-detail dt mark::before { position: absolute; margin-inline-start: -2ch; }
+.trk-agent-detail ul { display: flex; flex-wrap: wrap; gap: 4px 18px; list-style: none; padding: 0; margin: 6px 0 0; }
+@container (max-width: 480px) {
+  .trk-agent-list table { table-layout: auto; }
+  .trk-agent-name { flex-wrap: wrap; }
+  .trk-agent-detail { padding-inline: 12px; }
 }
 .trk-dashboard-stats {
   display: grid;
@@ -533,11 +558,15 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
   .trk-summon-enter { animation: trkSummonEnter 300ms var(--ease-out); }
   .trk-tab-indicator { transition: transform var(--motion-base) var(--ease-out); }
   .trk-bracket-tabs button span { transition: opacity var(--motion-fast) linear; }
-  .trk-mcp-tab {
+  .trk-mcp-tab, .trk-agent-table {
     --trk-tab-entry-x: -8px;
     animation: trkTabEnter var(--motion-base) var(--ease-out);
   }
-  .trk-mcp-tab-installed { --trk-tab-entry-x: 8px; }
+  .trk-mcp-tab-installed, .trk-agent-list { --trk-tab-entry-x: 8px; }
+  .trk-agent-name { transition: color var(--motion-fast), translate var(--motion-fast) var(--ease-out); }
+  .trk-agent-list .trk-table-row:is(:hover, :focus-visible, [aria-expanded=true]) .trk-agent-name { translate: 3px 0; }
+  .trk-agent-list .lt-fold { transition: grid-template-rows var(--motion-base) var(--ease-out), opacity var(--motion-fast); }
+  .trk-agent-list .lt-fold[data-folded] { opacity: 0; }
   .trk-dialog[open]::backdrop {
     animation: lt-fade-in var(--motion-fast) var(--ease-out);
   }
@@ -2160,13 +2189,14 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   .trk-skill-level[data-direction] { animation: none; }
 }
-.trk-skill-table table { min-width: 720px; table-layout: fixed; }
+.trk-skill-table table { min-width: 800px; table-layout: fixed; }
 .trk-skill-table td { overflow-wrap: anywhere; }
 .trk-skill-table time, .trk-skill-table button { white-space: nowrap; }
 .trk-skill-table .trk-skill-actions button { min-width: 54px; justify-content: center; }
 .trk-skill-table .trk-skill-removal > div:first-child { justify-content: flex-end; padding-right: 8px; }
-.trk-skill-description { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.trk-skill-pack-count { display: block; margin-top: 3px; color: var(--fg-2); font: 400 11px/1.5 var(--font-mono); }
+.trk-skill-name { display: flex; align-items: baseline; gap: 1ch; white-space: nowrap; }
+.trk-skill-name strong { color: var(--fg-1); }
+.trk-skill-name strong, .trk-skill-description { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (min-width: 701px) {
   .trk-skill-install .trk-dialog-layout { min-height: min(380px, calc(85dvh / var(--trk-zoom))); }
   .trk-skill-install .trk-dialog-panel { gap: 24px; padding-block: 30px; }
@@ -2414,6 +2444,7 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
 .trk-project-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .trk-project-row-actions-end { justify-content: flex-end; }
 .trk-project-availability { display: flex; flex-direction: column; align-items: flex-end; }
+.trk-project-availability button { width: 10em; justify-content: center; white-space: nowrap; }
 
 /* Radio-channel wave turn dial — shares TimelinePanel's runs along the left margin. */
 .trk-turn-dial {

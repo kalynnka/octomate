@@ -53,9 +53,7 @@ class SavedApp:
 
     @property
     def thread_url(self) -> str:
-        return (
-            f"/api/trunkline/threads/{self.entry.thread_id}/artifacts/{self.entry.id}"
-        )
+        return f"/api/threads/{self.entry.thread_id}/artifacts/{self.entry.id}"
 
 
 @pytest.fixture
@@ -354,9 +352,7 @@ async def test_thread_access_membership_and_fork_cutoff(saved_app: SavedApp) -> 
             base_url="https://console.example",
         ) as client,
     ):
-        response = await client.get(
-            f"/api/trunkline/threads/{fork}/artifacts/{case.entry.id}"
-        )
+        response = await client.get(f"/api/threads/{fork}/artifacts/{case.entry.id}")
         assert response.status_code == 200
         for thread_id, message_id in (
             (fork, later.id),
@@ -366,7 +362,7 @@ async def test_thread_access_membership_and_fork_cutoff(saved_app: SavedApp) -> 
             (uuid7(), case.entry.id),
         ):
             response = await client.get(
-                f"/api/trunkline/threads/{thread_id}/artifacts/{message_id}"
+                f"/api/threads/{thread_id}/artifacts/{message_id}"
             )
             assert response.status_code == 404
             assert response.headers["cache-control"] == "no-store"

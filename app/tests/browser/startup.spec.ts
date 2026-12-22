@@ -116,7 +116,7 @@ for (const [url, signedIn] of [['/', true], ['/threads/new', true], ['/threads/n
       await expect(history).toHaveCount(0)
       expect(await mounted.evaluate(node => node.isConnected)).toBe(true)
       // The opening read, socket catch-up and two independent project pages.
-      expect(requests.filter(path => path === '/api/trunkline/threads')).toHaveLength(4)
+      expect(requests.filter(path => path === '/api/threads')).toHaveLength(4)
       expect(requests).not.toContain('/api/artifacts/config')
     } else {
       await expect(page.getByRole('heading', { name: 'Sign in.' })).toBeVisible()

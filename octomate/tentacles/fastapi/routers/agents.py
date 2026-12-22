@@ -1,13 +1,15 @@
-"""Registered agents, routable models, and approval permission postures."""
+"""Registered agents, providers, routable models, and approval permission postures."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Security
-from pydantic import BaseModel, Field
+from httpx2 import URL
+from pydantic import BaseModel, Field, field_validator
 
 from octomate.auth import current_user
 from octomate.base import Octomate
 from octomate.config.agents import AgentRouteModelName
+from octomate.config.providers import AnthropicProviderConfig, OpenAIProviderConfig
 from octomate.dependencies import application
 from octomate.schemas.agent import AgentInfo
 from octomate.tentacles.fastapi.base import ROUTE_SEP, FastapiTentacle
@@ -15,15 +17,31 @@ from octomate.types.permissions import AgentPermissionMode, PermissionMode
 
 
 class RouteInfo(BaseModel):
-    """One route a directive may name, as `GET /routes` lists it."""
+    """One route a directive may name, as `GET /agents/routes` lists it."""
 
     id: str = Field(description="The route id a directive's `model` field names.")
     agent: str
     model: AgentRouteModelName | None
 
 
+class ProviderOption(BaseModel):
+    """Public provider settings without credentials or URL parameters."""
+
+    name: str
+    type: str
+    auth_type: Literal["api_key", "chatgpt", "codex"] | None
+    base_url: str | None
+
+    @field_validator("base_url")
+    @classmethod
+    def public_base_url(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        return str(URL(value).copy_with(userinfo=b"", query=None, fragment=None))
+
+
 class AgentPostures(BaseModel):
-    """An agent's approval modes and default, as `GET /permissions` lists them."""
+    """An agent's approval modes and default, as `GET /agents/permissions` lists them."""
 
     modes: tuple[PermissionMode, ...] = Field(
         description="Approval modes in the order defined by this agent."
@@ -36,8 +54,8 @@ class AgentPostures(BaseModel):
 
 
 def build_agents_router(channel: FastapiTentacle) -> APIRouter:
-    """Build agent catalog, route picker, and permission posture routes."""
-    router = APIRouter()
+    """Build agent, provider, route picker, and permission posture routes."""
+    router = APIRouter(prefix="/agents")
 
     @router.get("/routes", dependencies=[Security(current_user, scopes=["api:read"])])
     async def routes() -> list[RouteInfo]:
@@ -72,14 +90,32 @@ def build_agents_router(channel: FastapiTentacle) -> APIRouter:
             )
         return postures
 
-    @router.get("/agents", dependencies=[Security(current_user, scopes=["api:read"])])
+    @router.get(
+        "/providers", dependencies=[Security(current_user, scopes=["api:read"])]
+    )
+    async def list_providers(
+        app: Annotated[Octomate, Depends(application)],
+    ) -> list[ProviderOption]:
+        return [
+            ProviderOption(
+                name=provider.name,
+                type=provider.type,
+                auth_type=provider.auth.type if provider.auth else None,
+                base_url=provider.base_url
+                if isinstance(provider, OpenAIProviderConfig | AnthropicProviderConfig)
+                else None,
+            )
+            for provider in app.config.providers.root
+        ]
+
+    @router.get("", dependencies=[Security(current_user, scopes=["api:read"])])
     async def list_agents(
         app: Annotated[Octomate, Depends(application)],
     ) -> list[AgentInfo]:
         """List registered agents, their full model catalogs and live session counts.
 
         Each catalog includes model descriptions and supported effort levels.
-        `GET /routes` lists only the route IDs a directive may name.
+        `GET /agents/routes` lists only the route IDs a directive may name.
         """
         return [agent.info for agent in app.agents.values()]
 

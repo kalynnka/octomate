@@ -251,9 +251,9 @@ test('a new thread adopts its saved identity without a transition or replacing i
   assert.equal(String(sent[0].arguments[0]), String(sent[1].arguments[0]))
   // Both turns were watched on the key the thread was composed under, before and after it had a row;
   // once it had one, the open thread was watched by it between turns and after them.
-  const byKey = `ws://console.test/api/trunkline/live?thread_key=${sendKey}`
+  const byKey = `ws://console.test/api/live?thread_key=${sendKey}`
   // The watch asks for what an awake kick has not saved yet; a run's own socket reads from then on.
-  const byId = 'ws://console.test/api/trunkline/live?replay=batch&thread_id=saved-thread'
+  const byId = 'ws://console.test/api/live?replay=batch&thread_id=saved-thread'
   assert.deepEqual(LiveSocket.opened.map((socket) => socket.url), [byKey, byId, byKey, byId])
   assert.equal(transition.mock.callCount(), 0)
   assert.deepEqual(useConsole.getState().live.filter((item) => item.kind === 'user').map((item) => item.text), ['hello', 'continue'])
@@ -477,7 +477,7 @@ test('a gap larger than one page restarts at the newest scoped page without walk
   mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://console.test')
     if (!url.pathname.endsWith('/messages')) return Response.json(url.pathname.endsWith('/thread-a') ? thread : [])
-    assert.equal(url.pathname, '/api/trunkline/threads/thread-a/conversations/child/messages')
+    assert.equal(url.pathname, '/api/threads/thread-a/conversations/child/messages')
     queries.push(url.searchParams)
     const filtered = url.searchParams.has('id')
     const items = [{ ...previous.modelMessages[0], id: filtered ? 'm2' : 'm9' }]
@@ -975,7 +975,7 @@ test('interrupt requests are deduplicated and an idle reconnect clears their pen
   lost.deliver({ event_kind: 'run_ready' })
   await Promise.all([actions.interruptRun(), actions.interruptRun()])
   assert.equal(request.mock.callCount(), 1)
-  assert.equal(String(request.mock.calls[0].arguments[0]), `/api/trunkline/threads/${id}/interrupt`)
+  assert.equal(String(request.mock.calls[0].arguments[0]), `/api/threads/${id}/interrupt`)
   assert.equal(useConsole.getState().running, true)
   assert.deepEqual(useConsole.getState().interruptingThreads, [id])
   lost.close()

@@ -32,7 +32,7 @@ for (const width of [1280, 390]) {
     let releaseSnapshot!: () => void
     let navigations = 0
     page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++ })
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+    await page.routeWebSocket(/\/api\/live/, socket => {
       const url = new URL(socket.url())
       const key = url.searchParams.has('thread_id') ? 'thread' : url.pathname.split('/').at(-1)!
       sockets.set(key, [...(sockets.get(key) ?? []), socket])
@@ -44,11 +44,11 @@ for (const width of [1280, 390]) {
       if (path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') {
+      if (path === '/api/threads') {
         await snapshot
         return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       }
-      if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
+      if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/messages')) {
         const params = new URL(route.request().url()).searchParams
         chatReads.push(params)
@@ -60,15 +60,15 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/thread-a/conversations/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/thread-a/usage')) return route.fulfill({ json: {} })
-      if (path === '/api/trunkline/health') return route.fulfill({ status: health, json: { ok: health === 200 } })
-      if (path === '/api/trunkline/permissions') return route.fulfill({ json: {} })
+      if (path === '/api/system/health') return route.fulfill({ status: health, json: { ok: health === 200 } })
+      if (path === '/api/agents/permissions') return route.fulfill({ json: {} })
       if (path.endsWith('/thread-a/operations')) return route.fulfill({ json: {
         source: null, barred: {},
         teleport: { destinations: [], here: null, routes: {}, reason: 'No destinations' },
         summon: { destinations: [], here: null, routes: {}, reason: 'No agents' },
       } satisfies ThreadOperations })
-      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents',
-        '/api/trunkline/threads/thread-a/conversations', '/api/trunkline/threads/thread-a/batches'].includes(path)) {
+      if (['/api/system/channels', '/api/agents/routes', '/api/agents',
+        '/api/threads/thread-a/conversations', '/api/threads/thread-a/batches'].includes(path)) {
         return route.fulfill({ json: [] })
       }
       return route.fulfill({ status: 404, json: { detail: 'Unmocked test API' } })
@@ -116,7 +116,7 @@ for (const width of [1280, 390]) {
     const scrollTop = await log.evaluate(el => el.scrollTop)
     await expect.poll(() => [...sockets.keys()].sort()).toEqual(['activity', 'thread', 'user'])
     const connected = Object.fromEntries([...sockets].map(([key, values]) => [key, values.length]))
-    const historyReads = requests.filter(path => path.startsWith('/api/trunkline/threads/thread-a')).length
+    const historyReads = requests.filter(path => path.startsWith('/api/threads/thread-a')).length
 
     // An ordinary activation leaves healthy sockets alone.
     await page.evaluate(() => {
@@ -167,7 +167,7 @@ for (const width of [1280, 390]) {
       .toEqual([{ unbound: 'true', cursor: 'previous', limit: '80' }])
     expect(chatReads.filter(params => !params.has('cursor')).map(params => Object.fromEntries(params)))
       .toEqual([{ unbound: 'true', limit: '40' }, after, after])
-    expect(requests.filter(path => path.startsWith('/api/trunkline/threads/thread-a')).length).toBe(historyReads + 6)
+    expect(requests.filter(path => path.startsWith('/api/threads/thread-a')).length).toBe(historyReads + 6)
     expect(navigations).toBe(1)
     await expect(notice.locator('strong [data-text-current]')).toHaveCSS('opacity', '1')
     await page.screenshot({ path: `/private/tmp/trunkline-connected-${width}.png` })

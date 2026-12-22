@@ -52,16 +52,16 @@ for (const width of [1280, 390]) {
       { id: '310', run_id: 'run', kind: 'response', timestamp, thread_messages: [], parts: [{ part_kind: 'text', content: 'No files were changed.' }] },
     ]
     const sockets = new Set<WebSocketRoute>()
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => { sockets.add(socket); socket.onClose(() => sockets.delete(socket)) })
+    await page.routeWebSocket(/\/api\/live/, socket => { sockets.add(socket); socket.onClose(() => sockets.delete(socket)) })
     const send = (...events: WireEvent[]) => { for (const socket of sockets) for (const event of events) socket.send(JSON.stringify(event)) }
     // Every request is isolated from the developer's backend and database.
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
-      if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
-      if (path === '/api/trunkline/agents') return route.fulfill({ json: ['codex', 'reviewer', 'deepseek', 'custom', 'broken'].map(id => ({
+      if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+      if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
+      if (path === '/api/agents') return route.fulfill({ json: ['codex', 'reviewer', 'deepseek', 'custom', 'broken'].map(id => ({
         id,
         icon_url: id === 'custom' ? null : id === 'broken' ? '/broken-agent.svg' : `/agent-icons/${id === 'codex' ? 'openai' : id === 'reviewer' ? 'claude' : id}.svg`,
         description: '', gateway: true, default_model: null, permission_modes: [], default_permission_mode: null, routes: [], driven_sessions: 0, native_sessions: 1,

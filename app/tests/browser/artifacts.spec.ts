@@ -67,7 +67,7 @@ async function mockViews(page: Page, options: { html?: string; htmlArtifact?: bo
       json: { jsonrpc: '2.0', id, result: results[method] },
     })
   })
-  await page.route(/\/api\/(artifacts\/[^/]+|trunkline\/threads\/thread\/artifacts\/row-[ab])$/, async (route) => {
+  await page.route(/\/api\/(artifacts\/[^/]+|threads\/thread\/artifacts\/row-[ab])$/, async (route) => {
     reads.push(route.request().url())
     await options.beforeRead?.()
     if (options.fail) return route.fulfill({ status: 404, json: { detail: 'Artifact installation unavailable' } })
@@ -281,7 +281,7 @@ test('page refresh keeps an early-saved artifact after its originating tool card
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
   await mockViews(page, { htmlArtifact: true, html: '<p id="result">Saved chart</p>' })
-  await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+  await page.routeWebSocket(/\/api\/live/, () => {})
   const at = '2026-11-04T02:00:00Z'
   const thread: ApiThread = {
     id: 'thread', kind: 'thread', chat_type: 'thread', chat_id: 'owner',
@@ -302,11 +302,11 @@ test('page refresh keeps an early-saved artifact after its originating tool card
     ] },
     { id: 'zzz2', run_id: 'run', kind: 'response', timestamp: at, thread_messages: [], parts: [{ part_kind: 'text', content: 'The chart is ready.' }] },
   ]
-  await page.route('**/api/trunkline/**', async route => {
+  await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     if (path.includes('/artifacts/')) return route.fallback()
-    if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
-    if (path === '/api/trunkline/threads/thread') return route.fulfill({ json: thread })
+    if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+    if (path === '/api/threads/thread') return route.fulfill({ json: thread })
     const items = path.endsWith('/conversations/messages') ? [...messages].reverse() : [artifact]
     if (path.endsWith('/messages')) return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: null } })
     if (path.endsWith('/projects')) return route.fulfill({ json: [] })

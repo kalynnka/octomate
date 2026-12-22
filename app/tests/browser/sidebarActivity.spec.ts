@@ -42,7 +42,7 @@ for (const width of [1280, 390]) {
     const watched = new Set<string>()
     const active = new Set<string>()
     let activitySocket: WebSocketRoute
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+    await page.routeWebSocket(/\/api\/live/, socket => {
       if (new URL(socket.url()).pathname.endsWith('/activity')) {
         activitySocket = socket
         sockets.set('activity', new Set([socket]))
@@ -78,7 +78,7 @@ for (const width of [1280, 390]) {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') {
+      if (path === '/api/threads') {
         const params = new URL(route.request().url()).searchParams
         const cursor = params.get('cursor')
         if (cursor?.startsWith('core:')) {
@@ -123,9 +123,9 @@ for (const width of [1280, 390]) {
           next_cursor: project ? `${project}:${limit}` : 'next+threads/=',
         } })
       }
-      if (path === '/api/trunkline/agents') return route.fulfill({ json: [{ id: 'inkling' }, { id: 'codex_acp' }] })
-      if (path === '/api/trunkline/channels') return route.fulfill({ json: [{ id: 'discord' }, { id: 'qq', kind: 'NapcatTentacle' }] })
-      const thread = threads.find(thread => path === `/api/trunkline/threads/${thread.id}`)
+      if (path === '/api/agents') return route.fulfill({ json: [{ id: 'inkling' }, { id: 'codex_acp' }] })
+      if (path === '/api/system/channels') return route.fulfill({ json: [{ id: 'discord' }, { id: 'qq', kind: 'NapcatTentacle' }] })
+      const thread = threads.find(thread => path === `/api/threads/${thread.id}`)
       if (thread) return route.fulfill({ json: thread })
       if (path.endsWith('/native-10/messages')) return route.fulfill({ json: { items: [{
         kind: 'message', id: 'prompt', thread_id: 'native-10', happened_at: timestamp, created_at: timestamp,
@@ -133,7 +133,7 @@ for (const width of [1280, 390]) {
       }], total: 1, has_more: false, next_cursor: null } })
       if (path.endsWith('/conversations/messages') || path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path === '/api/projects') return route.fulfill({ json: { items: projects, has_more: false } })
-      if (path === '/api/trunkline/threads/older-result/status') {
+      if (path === '/api/threads/older-result/status') {
         expect(route.request().method()).toBe('PATCH')
         const { status } = route.request().postDataJSON()
         writes.push(status)

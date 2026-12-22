@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useConsole } from '@/state/console'
 import { useAgents, useManagedProjects, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
 import { refusalText } from '@/lib/api/auth'
-import { enableMcp, uninstallMcp } from '@/lib/api/client'
+import { enableMcp, fetchProviders, uninstallMcp } from '@/lib/api/client'
 import { fetchSkillPacks } from '@/lib/api/skills'
 import { queryClient } from '@/lib/queryClient'
 import type { SettingsSection } from '@/state/console'
@@ -24,12 +24,11 @@ import {
 import { AccountPanel, ApiKeysPanel } from '@/features/auth/AccountPanel'
 import { Refusal } from '@/features/auth/parts'
 import type {
-  ApiAgentInfo,
   ApiMcpServerSummary,
   ApiMcp,
   ApiMcpTentacle,
 } from '@/lib/api/events'
-import type { EffortStep } from '@/lib/api/types'
+import { AgentsPanel } from './AgentsPanel'
 import { AppearancePanel } from './AppearancePanel'
 import { SkillsPanel } from './SkillsPanel'
 import { McpInstallDialog } from './McpInstallDialog'
@@ -47,7 +46,7 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   },
   agents: {
     title: 'Agents',
-    desc: 'Routed agents, the models each answers on, and the effort each route takes.',
+    desc: 'Expand an agent to see its models, effort levels and permissions.',
   },
   mcp: {
     title: 'MCP Servers',
@@ -65,25 +64,6 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   composer: { title: 'Composer', desc: 'How Octomate sends follow-up messages.' },
 }
 
-function Effort({ efforts }: { efforts: EffortStep[] }) {
-  const description = efforts.length
-    ? `Supported effort: ${efforts.join(', ')}`
-    : 'No configurable effort'
-  return (
-    <span
-      className="trk-effort"
-      role="img"
-      tabIndex={0}
-      title={description}
-      aria-label={description}
-    >
-      {efforts.map((step) => (
-        <span key={step} title={step} data-supported={true} />
-      ))}
-    </span>
-  )
-}
-
 function DotCell({ color, children }: { color: string; children: ReactNode }) {
   return (
     <span style={{
@@ -95,109 +75,6 @@ function DotCell({ color, children }: { color: string; children: ReactNode }) {
     </span>
   )
 }
-
-/** Stacked cell — one line per model, so the models and effort columns line up
- *  row for row against the agent beside them. */
-function Stacked({ children }: { children: ReactNode }) {
-  return <span style={{ display: 'flex', flexDirection: 'column', gap: 4, lineHeight: '20px' }}>{children}</span>
-}
-
-function agentState(agent: ApiAgentInfo): { text: string; color: string } {
-  if (agent.driven_sessions > 0) {
-    return { text: `driving ${agent.driven_sessions}`, color: 'var(--color-accent)' }
-  }
-  if (agent.native_sessions > 0) {
-    return { text: `reading ${agent.native_sessions}`, color: 'var(--color-teal)' }
-  }
-  return { text: 'idle', color: 'var(--fg-3)' }
-}
-
-const agentColumns: TableColumn<ApiAgentInfo>[] = [
-  {
-    key: 'id',
-    label: 'Agent',
-    mono: true,
-    width: '25%',
-    render: (a) => {
-      const name = a.id.charAt(0).toUpperCase() + a.id.slice(1)
-      const { text, color } = agentState(a)
-      const detail = `${a.description}\nGateway: ${a.gateway ? 'on' : 'off'}\nActivity: ${text}`
-      return (
-        <span title={detail} tabIndex={0} aria-label={`${name}. ${detail}`} className="trk-agent-name">
-          <i style={{ background: color }} />
-          <span style={{ ...ellipsis, color: 'var(--fg-1)', fontWeight: 700 }}>{name}</span>
-        </span>
-      )
-    },
-  },
-  {
-    key: 'models',
-    label: 'Models',
-    mono: true,
-    render: (a) => (
-      <Stacked>
-        {a.routes.map((m) => (
-          <span
-            key={m.model}
-            style={{
-              display: 'flex', alignItems: 'center', gap: 4, minWidth: 0,
-              color: m.model === a.default_model ? 'var(--fg-1)' : 'var(--fg-2)',
-              fontWeight: m.model === a.default_model ? 700 : 500,
-            }}
-          >
-            <span style={ellipsis}>{m.model}</span>
-            {m.model === a.default_model && (
-              <span
-                style={{ color: 'var(--color-accent)', flexShrink: 0 }}
-                role="img"
-                aria-label="Default model"
-              >
-                ★
-              </span>
-            )}
-          </span>
-        ))}
-      </Stacked>
-    ),
-  },
-  {
-    key: 'effort',
-    label: 'Effort',
-    width: 86,
-    render: (a) => (
-      <Stacked>
-        {a.routes.map((m) => (
-          <Effort key={m.model} efforts={m.meta.efforts} />
-        ))}
-      </Stacked>
-    ),
-  },
-  {
-    key: 'permissions',
-    label: 'Permissions',
-    width: '25%',
-    render: (a) => (
-      <Stacked>
-        {a.permission_modes.length === 0 ? '—' : a.permission_modes.map((mode) => (
-          <span
-            key={mode.value}
-            title={[mode.value, mode.description].filter(Boolean).join('\n')}
-            style={{
-              display: 'flex', alignItems: 'center', gap: 4, minWidth: 0,
-              color: mode.value === a.default_permission_mode ? 'var(--fg-1)' : 'var(--fg-2)',
-              fontWeight: mode.value === a.default_permission_mode ? 700 : 500,
-            }}
-          >
-            <span style={ellipsis}>{mode.name}</span>
-            {mode.value === a.default_permission_mode && (
-              <span style={{ color: 'var(--color-accent)', flexShrink: 0 }} role="img" aria-label="Default permission mode">★</span>
-            )}
-          </span>
-        ))}
-      </Stacked>
-    ),
-  },
-]
 
 const serverColumns: TableColumn<ApiMcp>[] = [
   {
@@ -410,7 +287,7 @@ function Masthead({
               >
                 {num}
               </span>
-              <span style={{ ...display(38), lineHeight: 0.86, color: 'var(--color-accent)' }}>
+              <span style={{ ...display(38), lineHeight: 0.86, color: 'var(--trk-settings-accent)' }}>
                 .
               </span>
             </div>
@@ -437,7 +314,7 @@ function Masthead({
               display: 'block',
               height: 2,
               width: 'calc(100% + 34px)',
-              background: 'color-mix(in srgb, var(--color-accent) 70%, white)',
+              background: 'var(--trk-settings-accent)',
             }}
           />
         </div>
@@ -490,6 +367,7 @@ type McpView = 'installed' | 'tentacles'
 export function SettingsPage() {
   const mgmtSec = useConsole((s) => s.mgmtSec)
   const { goChat } = useConsole((s) => s.actions)
+  const [agentView, setAgentView] = useState<'agents' | 'providers'>('agents')
   const [mcpView, setMcpView] = useState<McpView>('installed')
   const [installSource, setInstallSource] = useState<ApiMcpTentacle | 'custom' | null>(null)
   const [authorization, setAuthorization] = useState<ApiMcp | null>(null)
@@ -497,6 +375,8 @@ export function SettingsPage() {
   const [skillPackId, setSkillPackId] = useState<string | null>(null)
 
   const agentsQuery = useAgents()
+  const showProviders = mgmtSec === 'agents' && agentView === 'providers'
+  const providersQuery = useQuery({ queryKey: ['providers'], queryFn: fetchProviders, enabled: showProviders })
   const serversQuery = useMcpServers()
   const tentaclesQuery = useMcpTentacles()
   const profileQuery = useProfile()
@@ -579,12 +459,12 @@ export function SettingsPage() {
   ]
   const activeProjectsTotal = activeProjectsQuery.data?.pages[0]?.total
   const count =
-    mgmtSec === 'agents' ? agents?.length
+    mgmtSec === 'agents' ? (showProviders ? providersQuery.data?.length : agents?.length)
       : mgmtSec === 'projects' ? activeProjectsTotal
         : mgmtSec === 'mcp' ? (mcpView === 'installed' ? servers && servers.length + builtinMcps.length : tentacles?.length)
           : mgmtSec === 'skills' ? (skillsQuery.data?.find(pack => pack.id === skillPackId)?.skills.length ?? skillsQuery.data?.length) : undefined
   const menu =
-    mgmtSec === 'agents' ? `${routeCount ?? '—'} Routes`
+    mgmtSec === 'agents' ? (showProviders ? `${count ?? '—'} Providers` : `${routeCount ?? '—'} Routes`)
       : mgmtSec === 'projects' ? `${activeProjectsTotal ?? '—'} Active`
         : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
           : mgmtSec === 'skills' ? `${skillsQuery.data?.reduce((total, pack) => total + pack.skills.length, 0) ?? '—'} Installed`
@@ -603,25 +483,29 @@ export function SettingsPage() {
             title={page.title}
             side={`Settings / ${page.title}`}
             menu={menu}
-            desc={page.desc}
-            meta={settingsHints[mgmtSec]}
+            desc={showProviders ? 'These providers are shared by all users.' : page.desc}
+            meta={showProviders ? 'providers' : settingsHints[mgmtSec]}
           />
         </header>
 
         <div className="trk-settings-content" key={mgmtSec}>
-          {mgmtSec === 'agents' && (agents || !agentsQuery.isError ? (
-            <Table
-              className="trk-quiet-scroll trk-agent-table"
-              columns={agentColumns}
-              rows={agents ?? []}
-              loading={agentsQuery.isFetching}
-              rowKey={(a) => a.id}
-              dense
-              empty="No agents are registered."
-            />
-          ) : (
-            <Awaiting note="Could not load agents." />
-          ))}
+          {mgmtSec === 'agents' && (
+            <>
+              <div style={{ maxWidth: 360, flexShrink: 0, marginBottom: 16 }}>
+                <BracketTabs
+                  tabs={[
+                    { id: 'agents', label: 'Agents' },
+                    { id: 'providers', label: 'Providers' },
+                  ]}
+                  current={agentView}
+                  onPick={setAgentView}
+                />
+              </div>
+              <AgentsPanel view={agentView} agents={agents} providers={providersQuery.data}
+                loading={showProviders ? providersQuery.isFetching : agentsQuery.isFetching}
+                error={showProviders ? providersQuery.isError : agentsQuery.isError} />
+            </>
+          )}
 
           {mgmtSec === 'mcp' && (
             <>

@@ -71,7 +71,7 @@ function changedThread(thread: ApiThread, event: Exclude<ThreadEvent, { event_ki
  *  during a read are applied afterwards; an unseen row is read only by its id. */
 export function watchThreads(onError: (message: string) => void, onReady?: () => void): () => void {
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-  const socket = new WebSocket(`${scheme}://${location.host}/api/trunkline/live/user`)
+  const socket = new WebSocket(`${scheme}://${location.host}/api/live/user`)
   let stopped = false
   let updates = Promise.resolve()
 

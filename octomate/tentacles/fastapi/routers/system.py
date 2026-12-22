@@ -13,13 +13,13 @@ from octomate.schemas.user import ProfileInfo, User
 
 
 class ChannelInfo(BaseModel):
-    """One connected channel tentacle, as `GET /channels` lists it."""
+    """One connected channel tentacle, as `GET /system/channels` lists it."""
 
     id: str = Field(description="The connected channel tentacle's id.")
     kind: str = Field(description="The tentacle class name — SlackTentacle, …")
 
 
-system_router = APIRouter()
+system_router = APIRouter(prefix="/system")
 
 
 @system_router.get(

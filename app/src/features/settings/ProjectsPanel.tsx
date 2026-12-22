@@ -87,7 +87,7 @@ function ProjectAvailability({
             }}
             onClick={() => void toggle()}
           >
-            {busy === 'archive' ? 'Archiving…' : arming === 'archive' ? 'Confirm archive' : 'Archive'}
+            {busy === 'archive' ? 'Archiving…' : arming === 'archive' ? 'Confirm' : 'Archive'}
           </Button>
         ) : (
           <>
@@ -113,7 +113,7 @@ function ProjectAvailability({
               }}
               onClick={() => void remove()}
             >
-              {busy === 'delete' ? 'Deleting…' : arming === 'delete' ? 'Confirm delete' : 'Delete'}
+              {busy === 'delete' ? 'Deleting…' : arming === 'delete' ? 'Confirm' : 'Delete'}
             </Button>
           </>
         )}

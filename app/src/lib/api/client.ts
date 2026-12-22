@@ -1,5 +1,5 @@
 /**
- * Real octomate endpoints under /api/trunkline. The dev server proxies /api
+ * Real octomate endpoints under /api. The dev server proxies /api
  * and /oauth to the FastAPI instance at 127.0.0.1:8000 (see vite.config.ts) so
  * requests stay same-origin — the backend ships no CORS middleware. In
  * production the console is mounted on that same app, so the paths hold as-is.
@@ -27,6 +27,7 @@ import type {
   ApiPage,
   ApiPermissionModes,
   ApiProfileInfo,
+  ApiProviderInfo,
   ApiProject,
   ApiProjectInfo,
   ApiRoute,
@@ -58,7 +59,7 @@ export interface HealthState {
 
 export async function fetchHealth(): Promise<HealthState> {
   try {
-    const res = await apiFetch('/api/trunkline/health')
+    const res = await apiFetch('/api/system/health')
     // The dev proxy answers 5xx itself when the gateway is down.
     if (res.status >= 500) return { ok: false, reachable: false }
     if (!res.ok) return { ok: false, reachable: true }
@@ -113,11 +114,11 @@ export async function uploadFile(file: File, signal: AbortSignal, thumbnail: Blo
 }
 
 export function fetchChannels(): Promise<ApiChannelInfo[]> {
-  return getJson<ApiChannelInfo[]>('/api/trunkline/channels')
+  return getJson<ApiChannelInfo[]>('/api/system/channels')
 }
 
 export function fetchRoutes(): Promise<ApiRoute[]> {
-  return getJson<ApiRoute[]>('/api/trunkline/routes')
+  return getJson<ApiRoute[]>('/api/agents/routes')
 }
 
 /** The projects a new thread can be filed under — enabled ones only. */
@@ -161,7 +162,7 @@ export async function archiveProjectThreads(id: string): Promise<void> {
 }
 
 export async function updateThreadStatus({ threadId, status }: { threadId: string; status: ApiThread['status'] }): Promise<void> {
-  const res = await apiFetch(`/api/trunkline/threads/${encodeURIComponent(threadId)}/status`, { method: 'PATCH', json: { status } })
+  const res = await apiFetch(`/api/threads/${encodeURIComponent(threadId)}/status`, { method: 'PATCH', json: { status } })
   if (!res.ok) return refuse(res)
 }
 
@@ -173,17 +174,21 @@ export async function deleteProject(id: string): Promise<void> {
 
 /** Each registered agent's approval vocabulary, in cycling order. */
 export function fetchPermissionModes(): Promise<ApiPermissionModes> {
-  return getJson<ApiPermissionModes>('/api/trunkline/permissions')
+  return getJson<ApiPermissionModes>('/api/agents/permissions')
 }
 
 /** Every registered agent with its whole catalog — the Agents page's read. */
 export function fetchAgents(): Promise<ApiAgentInfo[]> {
-  return getJson<ApiAgentInfo[]>('/api/trunkline/agents')
+  return getJson<ApiAgentInfo[]>('/api/agents')
+}
+
+export function fetchProviders() {
+  return getJson<ApiProviderInfo[]>('/api/agents/providers')
 }
 
 /** This account's identity, channel profiles and OAuth MCP authorizations. */
 export function fetchProfile(): Promise<ApiProfileInfo> {
-  return getJson<ApiProfileInfo>('/api/trunkline/profile')
+  return getJson<ApiProfileInfo>('/api/system/profile')
 }
 
 /** The MCP servers this account installed, enabled and disabled alike. */
@@ -259,7 +264,7 @@ export async function patchPermissionMode(
   conversationId: string,
   mode: string | null,
 ): Promise<ApiConversation> {
-  const path = `/api/trunkline/conversations/${encodeURIComponent(conversationId)}/permission-mode`
+  const path = `/api/threads/conversations/${encodeURIComponent(conversationId)}/permission-mode`
   const res = await apiFetch(path, { method: 'PATCH', json: { permission_mode: mode } })
   if (!res.ok) throw new Error(`PATCH ${path} → ${res.status}`)
   return (await res.json()) as ApiConversation
@@ -331,7 +336,7 @@ export function fetchThreadPage(
       params.set('channel_tentacle_id', JSON.stringify({ in: filters.channels }))
     }
   }
-  return getJson(`/api/trunkline/threads?${params}`, signal)
+  return getJson(`/api/threads?${params}`, signal)
 }
 
 export const fetchRecentThreads = () => fetchThreadPage({ query: '', archived: false, agents: [], channels: [], projectIds: [] })
@@ -353,7 +358,7 @@ export function fetchOpeningThreads() {
  * comes back as null once, here, rather than four times at the call sites.
  */
 async function threadRead<T>(id: string, suffix: string, request: ApiRequest = {}): Promise<T | null> {
-  const path = `/api/trunkline/threads/${encodeURIComponent(id)}${suffix}`
+  const path = `/api/threads/${encodeURIComponent(id)}${suffix}`
   const res = await apiFetch(path, request)
   if (res.status === 404) return null
   if (!res.ok) throw new Error(`${request.method ?? 'GET'} ${path} → ${res.status}`)
@@ -504,7 +509,7 @@ function openThreadSocket(
   replay?: (events: WireEvent[]) => void,
 ): Promise<{ close: () => void; closed: Promise<void> }> {
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-  const socket = new WebSocket(`${scheme}://${location.host}/api/trunkline/live?${query}`)
+  const socket = new WebSocket(`${scheme}://${location.host}/api/live?${query}`)
   return new Promise((resolve, reject) => {
     const close = () => {
       socket.onmessage = null
@@ -536,13 +541,13 @@ function openThreadSocket(
 
 /** Send a directive; the relay answers at once, and the run shows on the socket. */
 export async function sendDirective(threadKey: string, body: DirectiveBody): Promise<void> {
-  const res = await apiFetch(`/api/trunkline/threads/${encodeURIComponent(threadKey)}/messages`, { method: 'POST', json: body })
+  const res = await apiFetch(`/api/threads/${encodeURIComponent(threadKey)}/messages`, { method: 'POST', json: body })
   if (!res.ok) return refuse(res)
 }
 
 /** Answer a feeler; the resumed run shows on the socket. */
 export async function resolveBatch(batchId: string, body: BatchResponseBody): Promise<void> {
-  const res = await apiFetch(`/api/trunkline/batches/${batchId}/resolve`, { method: 'POST', json: body })
+  const res = await apiFetch(`/api/threads/batches/${batchId}/resolve`, { method: 'POST', json: body })
   if (!res.ok) return refuse(res)
 }
 
@@ -562,7 +567,7 @@ export async function executeCommand(body: CommandExecuteBody): Promise<CommandO
 }
 
 export async function patchEffort(conversationId: string, effort: EffortStep | null): Promise<ApiConversation> {
-  const res = await apiFetch(`/api/trunkline/conversations/${encodeURIComponent(conversationId)}/effort`, {
+  const res = await apiFetch(`/api/threads/conversations/${encodeURIComponent(conversationId)}/effort`, {
     method: 'PATCH',
     json: { effort },
   })
@@ -571,7 +576,7 @@ export async function patchEffort(conversationId: string, effort: EffortStep | n
 }
 
 export async function fetchThreadOperations(threadId: string): Promise<ThreadOperations> {
-  const res = await apiFetch(`/api/trunkline/threads/${encodeURIComponent(threadId)}/operations`)
+  const res = await apiFetch(`/api/threads/${encodeURIComponent(threadId)}/operations`)
   if (!res.ok) return refuse(res)
   return res.json() as Promise<ThreadOperations>
 }
@@ -580,7 +585,7 @@ export async function fetchThreadOperations(threadId: string): Promise<ThreadOpe
 export async function fetchAddresses(threadId: string, channelId: string, inside?: string): Promise<ChannelAddress[]> {
   const query = inside === undefined ? '' : `?inside=${encodeURIComponent(inside)}`
   const res = await apiFetch(
-    `/api/trunkline/threads/${encodeURIComponent(threadId)}/channels/${encodeURIComponent(channelId)}/addresses${query}`,
+    `/api/threads/${encodeURIComponent(threadId)}/channels/${encodeURIComponent(channelId)}/addresses${query}`,
   )
   if (!res.ok) return refuse(res)
   return res.json() as Promise<ChannelAddress[]>
@@ -590,13 +595,13 @@ export async function fetchAddresses(threadId: string, channelId: string, inside
  *  on the socket. */
 export async function castGateway(threadId: string, request: GatewayRequest): Promise<void> {
   const res = await apiFetch(
-    `/api/trunkline/threads/${encodeURIComponent(threadId)}/${request.action}`,
+    `/api/threads/${encodeURIComponent(threadId)}/${request.action}`,
     { method: 'POST', json: request.body },
   )
   if (!res.ok) return refuse(res)
 }
 
 export async function interruptThread(threadId: string): Promise<void> {
-  const res = await apiFetch(`/api/trunkline/threads/${encodeURIComponent(threadId)}/interrupt`, { method: 'POST' })
+  const res = await apiFetch(`/api/threads/${encodeURIComponent(threadId)}/interrupt`, { method: 'POST' })
   if (!res.ok) return refuse(res)
 }

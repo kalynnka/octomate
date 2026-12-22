@@ -30,7 +30,7 @@ import type {
 
 /**
  * Presentation metadata per known channel id — labels, taglines, brand inks
- * from the comp. The list itself is live (/api/trunkline/channels); an
+ * from the comp. The list itself is live (/api/system/channels); an
  * unknown id falls back to its own name in neutral ink.
  */
 const CHANNEL_DISPLAY: Record<string, Omit<ChannelMeta, 'id'>> = {

@@ -30,10 +30,10 @@ for (const width of [1280, 390]) {
       let accept!: () => void
       const accepted = new Promise<void>(resolve => { accept = resolve })
       const send = (event: WireEvent) => stream!.send(JSON.stringify(event))
-      await page.routeWebSocket(/\/api\/trunkline\/live/, socket => { stream = socket })
+      await page.routeWebSocket(/\/api\/live/, socket => { stream = socket })
       await page.route(url => url.pathname.startsWith('/api/'), async route => {
         const path = new URL(route.request().url()).pathname
-        if (path === '/api/trunkline/threads/thread-a/interrupt') {
+        if (path === '/api/threads/thread-a/interrupt') {
           expect(route.request().method()).toBe('POST')
           expect(route.request().headers()['x-octomate-request']).toBe('1')
           interrupts++
@@ -52,19 +52,19 @@ for (const width of [1280, 390]) {
         }
         if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
         if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-        if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
-        if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
-        if (path === '/api/trunkline/threads/thread-a/conversations') return route.fulfill({ json: [conversation] })
+        if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+        if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
+        if (path === '/api/threads/thread-a/conversations') return route.fulfill({ json: [conversation] })
         if (path.endsWith('/messages') || path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
         if (path.endsWith('/projects')) return route.fulfill({ json: [] })
-        if (path.endsWith('/usage') || path === '/api/trunkline/permissions') return route.fulfill({ json: {} })
+        if (path.endsWith('/usage') || path === '/api/agents/permissions') return route.fulfill({ json: {} })
         if (path.endsWith('/operations')) return route.fulfill({ json: {
           source: null, barred: {}, teleport: { destinations: [], routes: {}, here: null, reason: 'No destinations' },
           summon: { destinations: [], routes: {}, here: null, reason: 'No agents' },
         } })
-        if (path === '/api/trunkline/health') return route.fulfill({ json: { ok: true } })
-        if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents',
-          '/api/trunkline/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
+        if (path === '/api/system/health') return route.fulfill({ json: { ok: true } })
+        if (['/api/system/channels', '/api/agents/routes', '/api/agents',
+          '/api/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
         return route.fulfill({ status: 404, json: { detail: 'Unmocked test API' } })
       })
       await page.goto('/threads/thread-a')

@@ -49,7 +49,7 @@ const test = base.extend<{ workspace: Fixture }>({
       },
     }
     await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
-    await context.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await context.routeWebSocket(/\/api\/live/, () => {})
     await context.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
       if (fixture.startupFailure) return socket.close(fixture.startupFailure)
       const connection: Connection = { socket, closed: false, watches: new Map() }
@@ -216,7 +216,7 @@ const test = base.extend<{ workspace: Fixture }>({
     await context.route(url => url.pathname.startsWith('/api/'), route => {
       const path = new URL(route.request().url()).pathname
       if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
-      if (path.endsWith('/trunkline/profile')) return route.fulfill({ json: { mcps: [], profiles: [] } })
+      if (path === '/api/system/profile') return route.fulfill({ json: { mcps: [], profiles: [] } })
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts', sandbox_origin: 'http://127.0.0.1:8765' } })
       if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread, { ...thread, id: second, channel_thread_id: 'second-key' }], total: 2, has_more: false, next_cursor: '' } })
       if (path.endsWith(first) || path.endsWith(second)) return route.fulfill({ json: { ...thread, id: path.endsWith(second) ? second : first } })

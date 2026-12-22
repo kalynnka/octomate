@@ -20,15 +20,15 @@ for (const width of [1280, 390]) {
     const pending = new Promise<void>(resolve => { release = resolve })
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     // Every API request stays in the fixture, away from the developer's backend.
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
-      if (path === `/api/trunkline/threads/${first.id}`) return route.fulfill({ json: first })
-      if (path === `/api/trunkline/threads/${second.id}`) {
+      if (path === '/api/threads') return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
+      if (path === `/api/threads/${first.id}`) return route.fulfill({ json: first })
+      if (path === `/api/threads/${second.id}`) {
         await pending
         return route.fulfill({ json: second })
       }
@@ -68,7 +68,7 @@ for (const width of [1280, 390]) {
     if (width === 390) await page.keyboard.press('Escape')
     await expect(key).toHaveText('trunkline-first')
     await expect(loading).toHaveCount(0)
-    const late = page.waitForResponse(response => new URL(response.url()).pathname === `/api/trunkline/threads/${second.id}`)
+    const late = page.waitForResponse(response => new URL(response.url()).pathname === `/api/threads/${second.id}`)
     release()
     await late
     await expect(key).toHaveText('trunkline-first')
