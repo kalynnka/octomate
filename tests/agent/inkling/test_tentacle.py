@@ -91,6 +91,7 @@ from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,
     a_workspace_manager,
+    host_with_conversations,
 )
 from tests.support.mcp import core_tool_capabilities, served_inkling_mcp
 from tests.support.nerve import interrupt_and_wait
@@ -178,7 +179,7 @@ def _tentacle(
     agent: Agent[None, ScriptedOutput],
     conversations: FakeConversationManager,
 ) -> InklingTentacle:
-    host = Octomate(conversations=conversations)
+    host = host_with_conversations(conversations=conversations)
     return InklingTentacle(
         "inkling",
         host,
@@ -527,7 +528,7 @@ async def test_a_teleport_follows_the_approval_posture(
         permission_mode=mode,
     )
     await a_user("alice", profiles={"im": "alice"})
-    host = Octomate(
+    host = host_with_conversations(
         config=OctomateConfig(auth=auth_config()), conversations=conversations
     )
     tentacle = InklingTentacle(
@@ -1044,7 +1045,7 @@ async def test_subagent_run_mounts_the_tentacle_capabilities_too() -> None:
         system_prompt=SYSTEM_PROMPT,
     )
     conversations = FakeConversationManager()
-    host = Octomate(conversations=conversations)
+    host = host_with_conversations(conversations=conversations)
     tentacle = InklingTentacle(
         "inkling",
         host,
@@ -1161,7 +1162,7 @@ async def test_inkling_default_output_is_segments() -> None:
 
     agent = _inkling_agent()
     conversations = FakeConversationManager()
-    host = Octomate(conversations=conversations)
+    host = host_with_conversations(conversations=conversations)
     tentacle = InklingTentacle(
         "inkling",
         host,
@@ -1196,7 +1197,7 @@ async def test_inkling_applies_its_configured_request_limit() -> None:
     agent = _inkling_agent()
     conversations = FakeConversationManager()
     probe = UsageLimitProbe()
-    host = Octomate(conversations=conversations)
+    host = host_with_conversations(conversations=conversations)
     tentacle = InklingTentacle(
         "inkling",
         host,

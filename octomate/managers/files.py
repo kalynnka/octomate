@@ -8,25 +8,32 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from functools import cache
 from io import BytesIO
 from pathlib import PurePosixPath
 from typing import BinaryIO
 
 import opendal
 from anyio import CancelScope, to_thread
-from arcanus.materia.sqlalchemy import joinedload
+from arcanus.materia.sqlalchemy import AsyncSession, joinedload
 from fastapi import UploadFile
 from octomate_protocol.config import data_root
 from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
+from sqlalchemy import ColumnElement, and_, func, or_, select, true, union, union_all
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
 from octomate.config.base import AttachmentConfig
+from octomate.config.file import FileConfig
 from octomate.database import async_session
 from octomate.habitat import Habitat, ManagedHabitat
 from octomate.managers.base import Locks, Manager
 from octomate.managers.habitat import Interruption, Invocation
+from octomate.schemas.artifacts import FileArtifact, HtmlArtifact, McpAppArtifact
+from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import (
+    MAX_FILENAME_BYTES,
     File,
     FileVariant,
     FileVariantAdapter,
@@ -34,7 +41,9 @@ from octomate.schemas.files import (
     MaterializedFile,
     OutboundAttachment,
     Webp,
+    validate_writable_filename,
 )
+from octomate.schemas.messages import ModelMessage
 from octomate.schemas.segments import (
     FileSegment,
     HabitatFileData,
@@ -42,12 +51,59 @@ from octomate.schemas.segments import (
     StoredFileData,
     replace_attachments_with_limit_notice,
 )
+from octomate.schemas.skills import Skill
+from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.workspaces import Workspace
 from octomate.thumbnails import thumbnail
-from octomate.types.files import AsyncFileStream, FileProviderName
+from octomate.types.files import (
+    MEDIA_HEADER_SIZE,
+    AsyncFileStream,
+    FileProviderName,
+    detect_media_type,
+)
 from octomate.utils import complete_on_cancel
 
 CHUNK_SIZE = 512 * 1024
+
+
+@cache
+def unreferenced_file() -> ColumnElement[bool]:
+    """Match uploads whose contents and thumbnail are free of retained references."""
+    message_segments = func.json_each(ThreadMessage["segments"]).table_valued("value")
+    message_attachments = func.json_each(
+        ModelMessage["metadata"], "$.attachment_ids"
+    ).table_valued("value")
+    json_file_ids = union_all(
+        select(func.json_extract(McpAppArtifact["source"], "$.file_id").label("id")),
+        select(func.json_extract(message_segments.c.value, "$.data.file_id"))
+        .select_from(ThreadMessage)
+        .join(message_segments, true()),
+        select(message_attachments.c.value)
+        .select_from(ModelMessage)
+        .join(message_attachments, true()),
+    ).subquery()
+    skill_links, skill_files = Skill["files"].attr
+    thumbnail_ids = select(File["thumbnail_id"]).where(
+        File["thumbnail_id"].is_not(None)
+    )
+    retained = union(
+        select(Conversation["transcript_file_id"].label("id")),
+        select(FileArtifact["file_id"]),
+        select(HtmlArtifact["file_id"]),
+        select(File["id"]).select_from(Skill).join(skill_links).join(skill_files),
+        # SQLite stores UUID columns as hex, while JSON includes hyphens.
+        select(func.lower(func.replace(json_file_ids.c.id, "-", ""))),
+        thumbnail_ids.group_by(File["thumbnail_id"]).having(func.count() > 1),
+    ).cte("retained")
+    retained_file_ids = select(retained.c.id).where(retained.c.id.is_not(None))
+    return and_(
+        File["id"].not_in(thumbnail_ids),
+        File["id"].not_in(retained_file_ids),
+        or_(
+            File["thumbnail_id"].is_(None),
+            File["thumbnail_id"].not_in(retained_file_ids),
+        ),
+    )
 
 
 def upload_media_type(file: UploadFile) -> str:
@@ -143,6 +199,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         )
     )
     attachments: AttachmentConfig = field(default_factory=AttachmentConfig)
+    config: FileConfig = field(default_factory=FileConfig)
 
     def __post_init__(self) -> None:
         if not self.storage.capability().write_with_if_not_exists:
@@ -240,26 +297,44 @@ class FileManager(Manager, Locks[uuid.UUID]):
 
     async def store_attachment(
         self,
-        file: UploadFile,
+        attachment: UploadFile,
         *,
         owner_id: uuid.UUID | None,
         preview: bytes | None = None,
     ) -> FileVariant:
         """Store an attachment with a thumbnail derived from the preview or original."""
-        media_type = thumbnail_media_type(file)
-        if not file.filename or media_type is None:
-            return await self.write(file, owner_id=owner_id)
-        await file.seek(0)
-        image = await thumbnail(file.file, media_type, preview=preview)
+        filename = attachment.filename
+        claimed = thumbnail_media_type(attachment)
+        if not filename or not claimed:
+            return await self.write(attachment, owner_id=owner_id)
+        await attachment.seek(0)
+        detected = detect_media_type(await attachment.read(MEDIA_HEADER_SIZE))
+        media_type = detected or "application/octet-stream"
+        if media_type != claimed:
+            attachment = UploadFile(
+                attachment.file,
+                filename=filename,
+                size=attachment.size,
+                headers=Headers({"content-type": media_type}),
+            )
+        original = None
+        if detected and self.attachments.generate_thumbnails:
+            await attachment.seek(0)
+            original = attachment.file
+        if original is None and not preview:
+            return await self.write(attachment, owner_id=owner_id)
+        image = await thumbnail(original, media_type, preview=preview)
         if image is None:
-            return await self.write(file, owner_id=owner_id)
+            return await self.write(attachment, owner_id=owner_id)
+        stem = PurePosixPath(filename).stem.encode()
+        stem = stem[: MAX_FILENAME_BYTES - len(".webp")]
         with BytesIO(image) as source:
             prepared = UploadFile(
                 source,
-                filename=f"{PurePosixPath(file.filename).stem}.webp",
+                filename=f"{stem.decode(errors='ignore')}.webp",
                 headers=Headers({"content-type": "image/webp"}),
             )
-            return await self.write(file, owner_id=owner_id, thumbnail=prepared)
+            return await self.write(attachment, owner_id=owner_id, thumbnail=prepared)
 
     async def write(
         self,
@@ -282,6 +357,8 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 session.add(preview)
                 await session.flush()
                 stored.thumbnail_id = preview.id
+            if owner_id is not None:
+                stored.expires_at = stored.created_at + self.config.retention
             session.add(stored)
             await session.commit()
         return stored
@@ -318,6 +395,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 ),
             }
         )
+        validate_writable_filename(stored.name)
         await file.seek(0)
         writer = None
         try:
@@ -639,6 +717,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 chunks,
             ):
                 invocation.interruption.check()
+                validate_writable_filename(stored.name)
                 if not (await filesystem.stat(str(thread_directory.parent))).is_dir:
                     raise NotADirectoryError(str(thread_directory.parent))
                 if await filesystem.realpath(str(thread_directory)) != str(
@@ -765,6 +844,30 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 size=size,
                 chunks=chunks,
             )
+
+    async def schedule_expiry(self, session: AsyncSession, file_id: uuid.UUID) -> None:
+        """Start retention in the transaction that releases a file reference."""
+        stored = await session.get(File, file_id)
+        if stored is None:
+            raise FileNotFoundError(str(file_id))
+        stored.expires_at = datetime.now(UTC) + self.config.retention
+
+    async def cleanup_candidates(self) -> AsyncGenerator[Sequence[File]]:
+        """Stream batches of expired, unreferenced uploads with their thumbnails."""
+        async with async_session() as session:
+            async for uploads in session.partitions(
+                File,
+                expressions=[
+                    File["provider"] == self.provider,
+                    File["expires_at"] <= datetime.now(UTC),
+                    File["owner_id"].is_not(None),
+                    unreferenced_file(),
+                ],
+                options=[joinedload(File["thumbnail"])],
+                size=100,
+                limit=None,
+            ):
+                yield uploads
 
     async def delete(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None

@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import (
@@ -27,7 +26,7 @@ from octomate.schemas.triage import SummonDecision
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.types.deferred import DeferredResponseMode
-from tests.support.managers import THREAD_OWNER_ID, a_thread
+from tests.support.managers import THREAD_OWNER_ID, a_conversation_manager, a_thread
 
 
 def _key() -> ChannelAddress:
@@ -65,7 +64,7 @@ async def _create_batch(
     requests: DeferredToolRequests | None = None,
 ) -> DeferredActionBatch:
     address = _key()
-    conversation = await ConversationManager().ensure(
+    conversation = await a_conversation_manager().ensure(
         await a_thread(), agent_tentacle_id="inkling"
     )
     return await DeferredActionManager().create_batch(
@@ -463,7 +462,7 @@ async def test_mark_action_presented_noops_for_unknown_action(
 async def test_an_approvals_card_description_comes_from_its_metadata(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    conversation = await ConversationManager().ensure(
+    conversation = await a_conversation_manager().ensure(
         await a_thread(), agent_tentacle_id="inkling"
     )
 

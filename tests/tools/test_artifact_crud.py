@@ -313,6 +313,7 @@ async def test_metadata_search_paginates_with_owner_scope(
     [
         {"filename": "data.bin", "content": "not base64!", "encoding": "base64"},
         {"filename": "../secret.txt", "content": "text"},
+        {"filename": "report\nfinal.txt", "content": "text"},
         {"filename": "file.txt", "content": "text", "encoding": "hex"},
         {"filename": "empty.html", "content": ""},
         {"filename": "invalid.html", "content": "/w==", "encoding": "base64"},

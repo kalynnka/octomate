@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
-from octomate.managers import ConversationManager, UserManager
+from octomate.managers import UserManager
 from octomate.managers.files import FileManager
 from octomate.nerve import Nerve
 from octomate.schemas.commands import CommandError, CommandIntent, CommandResult
@@ -15,7 +15,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileData, FileSegment, TextSegment
 from octomate.schemas.thread import ThreadCommand, ThreadCursor, ThreadMessage
 from octomate.schemas.user import UserProfile
-from tests.support.managers import a_thread_manager
+from tests.support.managers import a_conversation_manager, a_thread_manager
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ async def receipt(in_memory_engine: AsyncEngine) -> ThreadCommand:
             )
         ]
     )
-    conversation = await ConversationManager().ensure(
+    conversation = await a_conversation_manager().ensure(
         opening.thread_id, agent_tentacle_id="codex"
     )
     return ThreadCommand(

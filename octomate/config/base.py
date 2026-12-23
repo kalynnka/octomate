@@ -56,6 +56,7 @@ from octomate.config.channels import (
     LarkChannelConfig,
     SlackChannelConfig,
 )
+from octomate.config.file import FileConfig
 from octomate.config.habitat import HabitatConfig, HabitatName, NativeHabitatConfig
 from octomate.config.mcp import (
     DiscoveredOAuthMcpConfig,
@@ -108,6 +109,10 @@ class AttachmentConfig(BaseModel):
         default=16,
         description="Maximum number of distinct attachments referenced by one message.",
     )
+    generate_thumbnails: bool = Field(
+        default=True,
+        description="Generate thumbnails from original images, videos and PDFs. Chat channels still use platform-provided thumbnails when disabled.",
+    )
 
 
 class OctomateConfig(BaseSettings):
@@ -126,6 +131,7 @@ class OctomateConfig(BaseSettings):
     host: IPvAnyAddress = IPv4Address("127.0.0.1")
     port: Annotated[int, Field(ge=1, le=65535)] = 8000
 
+    files: FileConfig = Field(default_factory=FileConfig)
     attachments: AttachmentConfig = Field(default_factory=AttachmentConfig)
     artifacts: ArtifactConfig = Field(
         default_factory=ArtifactConfig,

@@ -30,7 +30,6 @@ from octomate import Octomate
 from octomate.config import ClaudeCodeConfig, OctomateConfig
 from octomate.config.agents import CodexConfig, DeepseekConfig
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.managers.files import FileManager
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import FileVariant
 from octomate.schemas.habitat import InvocationScope
@@ -284,7 +283,6 @@ async def test_overlapping_uploads_keep_each_byte_once(
             start: int,
             *,
             conversation: Conversation,
-            files: FileManager,
             owner_id: UUID7,
         ) -> FileVariant:
             await barrier.wait()
@@ -292,7 +290,6 @@ async def test_overlapping_uploads_keep_each_byte_once(
                 uploaded,
                 start,
                 conversation=conversation,
-                files=files,
                 owner_id=owner_id,
             )
 

@@ -24,7 +24,6 @@ from octomate.events import (
     RunEndedEvent,
     RunStartedEvent,
 )
-from octomate.managers.conversation import ConversationManager
 from octomate.nerve import ChannelTopic, Impulse
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import DeferredActionBatch
@@ -46,7 +45,7 @@ from tentacles.slack.ink import SlackInk
 from tentacles.slack.schema import SlackBlock
 from tests.support.channels import FakeChannelTentacle
 from tests.support.deferred import CardUpdateScenario, replay_card_updates
-from tests.support.managers import THREAD_OWNER_ID, a_thread
+from tests.support.managers import THREAD_OWNER_ID, a_conversation_manager, a_thread
 from tests.support.nerve import drawing
 
 Mode = Literal["outside", "streaming", "quiet"]
@@ -95,7 +94,7 @@ async def batch(
 ) -> DeferredActionBatch:
     channel, _ = surface
     address = ChannelAddress(channel.id, "thread", "400", "100", "500")
-    conversation = await ConversationManager().ensure(
+    conversation = await a_conversation_manager().ensure(
         await a_thread(), agent_tentacle_id="inkling"
     )
     async with async_session() as session:
@@ -523,7 +522,7 @@ async def test_unpresented_actions_do_not_edit_a_message(
     channel, edits = surface
     manager = channel.octomate.deferred_actions
     unseen = await manager.create_batch(
-        conversation=await ConversationManager().get(batch.conversation_id),
+        conversation=await a_conversation_manager().get(batch.conversation_id),
         agent_tentacle_id="inkling",
         run_name="react",
         source_address=batch.source_address,

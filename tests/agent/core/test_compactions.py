@@ -20,7 +20,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers import ConversationManager
 from octomate.schemas.compactions import (
     Compaction,
     CompactionAdapter,
@@ -28,13 +27,13 @@ from octomate.schemas.compactions import (
 )
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
 from octomate.types.compactions import CompactionTrigger
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 
 async def test_native_and_driven_observations_share_a_lock_across_conversations(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     native = await manager.ensure(await a_thread("native"), agent_tentacle_id="codex")
     driven = await manager.ensure(await a_thread("driven"), agent_tentacle_id="codex")
     await manager.set_external_id(driven, "session")
@@ -73,7 +72,7 @@ async def test_native_and_driven_observations_share_a_lock_across_conversations(
 async def test_same_session_and_item_stay_distinct_for_different_agents(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     owners = set()
     for agent_id in ("codex", "another-codex"):
         driven = await manager.ensure(
@@ -111,7 +110,7 @@ async def test_same_session_and_item_stay_distinct_for_different_agents(
 async def test_distinct_compaction_ids_without_byte_offsets_keep_separate_records(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="deepseek")
     for native_compaction_id in ("first", "second", "first", "second"):
         await manager.record_external_compaction(
@@ -133,7 +132,7 @@ async def test_distinct_compaction_ids_without_byte_offsets_keep_separate_record
 async def test_driven_compaction_accepts_later_content_without_replacing_identity(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="agent")
     original = await manager.record_driven_compaction(
         conversation,
@@ -171,7 +170,7 @@ async def test_driven_compaction_accepts_later_content_without_replacing_identit
 async def test_compaction_metadata_enrichment_is_persisted_in_one_batch(
     in_memory_engine: AsyncEngine, external: bool, count: int
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="agent")
     originals: list[ModelRequest | ModelResponse] = [
         ModelRequest(
@@ -257,7 +256,7 @@ async def test_compaction_metadata_enrichment_is_persisted_in_one_batch(
 async def test_driven_compactions_are_deduplicated_by_native_session_and_item(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="codex")
     results = await asyncio.gather(
         *(
@@ -290,7 +289,7 @@ async def test_driven_compactions_are_deduplicated_by_native_session_and_item(
 async def test_compaction_variants_persist_without_model_runs(
     in_memory_engine: AsyncEngine, trigger: CompactionTrigger
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="agent")
     instant = datetime(2026, 11, 4, 10, tzinfo=timezone(timedelta(hours=8)))
     owned = Compaction(conversation_id=conversation.id, trigger=trigger)
@@ -335,7 +334,7 @@ async def test_compaction_variants_persist_without_model_runs(
 async def test_unreported_external_provenance_stays_unknown(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    conversation = await ConversationManager().ensure(
+    conversation = await a_conversation_manager().ensure(
         await a_thread(), agent_tentacle_id="agent"
     )
     observation = ExternalCompaction(conversation_id=conversation.id)
@@ -360,7 +359,7 @@ async def test_unreported_external_provenance_stays_unknown(
 async def test_compaction_content_is_loaded_only_when_requested(
     in_memory_engine: AsyncEngine, compaction_type: type[Compaction]
 ) -> None:
-    conversation = await ConversationManager().ensure(
+    conversation = await a_conversation_manager().ensure(
         await a_thread(), agent_tentacle_id="codex"
     )
     summary = ModelRequest(parts=[SystemPromptPart("summary")])
@@ -409,7 +408,7 @@ async def test_compaction_messages_preserve_content_and_the_run_archive(
     compaction_type: type[Compaction],
     opaque: bool,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="codex")
     run = await manager.record_agent_run(
         conversation,
@@ -475,7 +474,7 @@ async def test_compaction_messages_preserve_content_and_the_run_archive(
     reloaded = await manager.get(conversation.id)
     assert [item.id for item in reloaded.runs] == [run.id]
     assert [
-        message.id for message in (await ConversationManager().history(reloaded.id))
+        message.id for message in (await a_conversation_manager().history(reloaded.id))
     ] == archive
     async with async_session() as session:
         await session.delete(stored)
@@ -489,7 +488,7 @@ async def test_compaction_messages_preserve_content_and_the_run_archive(
 async def test_persisted_messages_require_exactly_one_owner(
     in_memory_engine: AsyncEngine, owner: str
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="codex")
     run = await manager.record_agent_run(
         conversation,

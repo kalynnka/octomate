@@ -7,7 +7,6 @@ from pydantic_ai.messages import TextPart, UserPromptPart
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
-from octomate.managers.conversation import ConversationManager
 from octomate.schemas.compactions import (
     Compaction,
     CompactionMembership,
@@ -17,7 +16,7 @@ from octomate.schemas.conversation import ConversationCompaction
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.types.compactions import CompactionStage
 from tentacles.deepseek.compactions import SurfaceCompaction, SurfaceMessage
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 
 def test_compaction_order_uses_recorded_time_then_uuid_across_variants() -> None:
@@ -75,7 +74,7 @@ def test_membership_order_uses_position_not_message_uuid(
 async def test_mixed_persisted_messages_sort_by_uuid_not_optional_timestamps(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="agent")
     now = datetime(2026, 11, 13, tzinfo=UTC)
     first = ModelRequest(parts=[UserPromptPart("First")], timestamp=now)

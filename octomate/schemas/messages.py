@@ -96,6 +96,8 @@ class ModelMessage(BaseTransmuter, ABC):
     timestamp: AwareDatetime | None = None
     role: Literal["user", "assistant"] = "assistant"
     message_text: str | None = None
+    metadata: Annotated[JsonObject | None, Field(alias="meta")] = None
+
     thread_messages: RelationCollection[
         ThreadMessage | ThreadCommand | ThreadArtifact
     ] = Relationships()

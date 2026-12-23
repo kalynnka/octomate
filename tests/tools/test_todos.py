@@ -5,15 +5,14 @@ from pydantic_ai.messages import ToolReturn
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.events import TodoSnapshotEvent
-from octomate.managers.conversation import ConversationManager
 from octomate.schemas.todos import TodoItem
 from tentacles.inkling.capabilities.todos import TodoCapability
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 
 @pytest.fixture
 async def todos(in_memory_engine: AsyncEngine) -> TodoCapability:
-    conversation = await ConversationManager().ensure(
+    conversation = await a_conversation_manager().ensure(
         await a_thread(), agent_tentacle_id="inkling"
     )
     return TodoCapability(conversation_id=conversation.id)
@@ -29,7 +28,7 @@ async def test_todos_survive_a_new_capability_in_the_same_conversation(
     assert item.ref is not None
     resumed = TodoCapability(conversation_id=todos.conversation_id)
     assert f"[{item.ref}] Run tests" in await resumed.read_todos()
-    other = await ConversationManager().ensure(
+    other = await a_conversation_manager().ensure(
         await a_thread("bob"), agent_tentacle_id="inkling"
     )
     separate = TodoCapability(conversation_id=other.id)

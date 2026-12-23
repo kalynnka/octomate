@@ -18,7 +18,6 @@ from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai_harness.step_persistence.conversations import conversation_text
 
 from octomate import Octomate
-from octomate.managers.conversation import ConversationManager
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling import base as inkling_base
@@ -26,6 +25,7 @@ from tentacles.inkling.capabilities.ask import AskCapability
 from tentacles.inkling.naming import SessionName
 from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
+from tests.support.managers import a_conversation_manager
 from tests.support.users import a_user
 
 pytestmark = pytest.mark.usefixtures("in_memory_engine")
@@ -171,7 +171,7 @@ async def test_new_prompts_name_and_revise_the_session_and_thread(
     assert "assistant: Expose MCP tools." not in naming_requests[0]
     assert len(conversation.runs) == 1
     assert conversation_text(
-        await ConversationManager().history(conversation.id)
+        await a_conversation_manager().history(conversation.id)
     ) == conversation_text(first.all_messages())
 
     async with invocation_for(

@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers import ConversationManager
 from octomate.models import Base
 from octomate.models.messages import ModelMessage as ModelMessageModel
 from octomate.models.thread import MessageBinding as MessageBindingModel
@@ -34,6 +33,7 @@ from octomate.schemas.thread import (
 )
 from octomate.schemas.user import UserProfile
 from octomate.signals import AsleepSignal
+from tests.support.managers import a_conversation_manager
 from tests.support.users import a_user
 
 
@@ -392,7 +392,7 @@ async def test_message_binding_round_trips_as_orm() -> None:
         session.add(thread_message)
         await session.commit()
 
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(
         thread.id,
         agent_tentacle_id="inkling",

@@ -10,7 +10,6 @@ from pydantic_ai.messages import ModelRequest, TextContent, UserPromptPart
 
 from octomate import Octomate
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager
 from octomate.nerve import Impulse
 from octomate.schemas.files import File
 from octomate.schemas.runs import ExternalAgentRun
@@ -43,7 +42,7 @@ from tests.agent.codex.test_native_ingest import (
 from tests.agent.codex.test_native_ingest import db as db
 from tests.agent.codex.test_native_ingest import event as event
 from tests.agent.codex.test_native_ingest import impulses as impulses
-from tests.support.managers import a_loaded_thread
+from tests.support.managers import a_conversation_manager, a_loaded_thread
 from tests.support.users import a_user, an_owned_profile
 
 
@@ -641,7 +640,7 @@ async def test_context_and_other_turns_are_not_human_prompts(
     conversation = await octomate.conversations.get(state.conversation.id)
     assert [
         message.message_text
-        for message in (await ConversationManager().history(conversation.id))
+        for message in (await a_conversation_manager().history(conversation.id))
     ] == [
         "actual prompt",
         "done",

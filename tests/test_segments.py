@@ -4,9 +4,11 @@ or a channel with no native form for it."""
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 
 import pytest
+from PIL import Image
 from pydantic import TypeAdapter, ValidationError
 from pydantic.json_schema import JsonSchemaMode
 from pydantic_ai import BinaryContent
@@ -180,14 +182,20 @@ SEGMENT_ADAPTER = TypeAdapter(MessageSegment)
 @pytest.mark.parametrize("name", [None, "opaque-image-key"])
 def test_file_segments_preserve_image_content(name: str | None, tmp_path: Path) -> None:
     path = tmp_path / "picture.png"
-    path.write_bytes(b"image")
+    source = BytesIO()
+    Image.new("RGB", (20, 10)).save(source, "JPEG")
+    path.write_bytes(source.getvalue())
     segment = SEGMENT_ADAPTER.validate_python(
         {"type": "file", "data": {"file": str(path), "name": name, "url": None}}
     )
     assert isinstance(segment, FileSegment)
     assert isinstance(segment.data, FileData)
     assert segment.data.path == path
-    assert segment.content == BinaryContent(data=b"image", media_type="image/png")
+    assert segment.content == BinaryContent(
+        data=source.getvalue(), media_type="image/jpeg"
+    )
+    path.write_bytes(b"not an image")
+    assert segment.content == str(segment)
     assert json.loads(SEGMENT_ADAPTER.dump_json(segment))["type"] == "file"
 
 

@@ -20,7 +20,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
@@ -38,7 +37,7 @@ from octomate.schemas.thread import (
     ThreadMessage,
 )
 from octomate.schemas.user import UserProfile
-from tests.support.managers import a_thread, a_thread_manager
+from tests.support.managers import a_conversation_manager, a_thread, a_thread_manager
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +51,7 @@ async def test_fork_shares_the_source_history_and_grows_apart(
     subthread: bool,
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     surface_id = await a_thread("source")
     threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
     surface = await threads.get(surface_id)
@@ -257,8 +256,10 @@ async def test_fork_shares_the_source_history_and_grows_apart(
     )
     assert [run.id for run in forked.runs] == [first.id, second.id]
     assert [
-        message.id for message in (await ConversationManager().history(forked.id))
-    ] == [message.id for message in (await ConversationManager().history(original.id))]
+        message.id for message in (await a_conversation_manager().history(forked.id))
+    ] == [
+        message.id for message in (await a_conversation_manager().history(original.id))
+    ]
     contexts = await manager.for_thread(forked.thread_id)
     assert [context.id for context in contexts] == [forked.id]
     async with async_session() as session:
@@ -316,7 +317,7 @@ async def test_fork_shares_the_source_history_and_grows_apart(
 
 @pytest.mark.parametrize("bound", [True, False])
 async def test_native_fork_leaves_unfinished_turns_behind(bound: bool) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("native"), agent_tentacle_id="claude")
     target = await manager.ensure(await a_thread("driven"), agent_tentacle_id="claude")
     sender = UserProfile(
@@ -384,7 +385,7 @@ async def test_native_fork_leaves_unfinished_turns_behind(bound: bool) -> None:
 
 
 async def test_request_metadata_follows_the_forks_own_history() -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id="claude")
     target = await manager.ensure(await a_thread("target"), agent_tentacle_id="claude")
     await manager.record_agent_run(
@@ -407,7 +408,7 @@ async def test_request_metadata_follows_the_forks_own_history() -> None:
 
 
 async def test_abandoning_a_shared_tool_call_leaves_the_fork_resuming_it() -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id="inkling")
     pending = await manager.record_agent_run(
         source,
@@ -430,21 +431,22 @@ async def test_abandoning_a_shared_tool_call_leaves_the_fork_resuming_it() -> No
     )
     source = await manager.get(source.id)
     assert [
-        message.id for message in (await ConversationManager().history(source.id))[:-1]
+        message.id
+        for message in (await a_conversation_manager().history(source.id))[:-1]
     ] == [message.id for message in pending.messages]
-    assert (await ConversationManager().history(source.id))[-1].parts == [
+    assert (await a_conversation_manager().history(source.id))[-1].parts == [
         denial,
         prompt,
     ]
     forked = await manager.get(target.id)
     assert [
-        message.id for message in (await ConversationManager().history(forked.id))
+        message.id for message in (await a_conversation_manager().history(forked.id))
     ] == [message.id for message in pending.messages]
 
 
 @pytest.mark.parametrize("removal", ["conversation", "thread", "run"])
 async def test_a_run_a_fork_includes_cannot_be_deleted(removal: str) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id="codex")
     run = await manager.record_agent_run(
         source, str(uuid7()), [ModelRequest(parts=[UserPromptPart("keep this")])]
@@ -465,12 +467,13 @@ async def test_a_run_a_fork_includes_cannot_be_deleted(removal: str) -> None:
     for conversation in (source, target):
         history = await manager.get(conversation.id)
         assert [
-            message.id for message in (await ConversationManager().history(history.id))
+            message.id
+            for message in (await a_conversation_manager().history(history.id))
         ] == [run.messages[0].id]
 
 
 async def test_a_source_deletes_with_its_runs_once_no_fork_includes_them() -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id="codex")
     run = await manager.record_agent_run(
         source, str(uuid7()), [ModelRequest(parts=[UserPromptPart("keep this")])]
@@ -486,7 +489,7 @@ async def test_a_source_deletes_with_its_runs_once_no_fork_includes_them() -> No
         await session.commit()
     history = await manager.get(source.id)
     assert [
-        message.id for message in (await ConversationManager().history(history.id))
+        message.id for message in (await a_conversation_manager().history(history.id))
     ] == [run.messages[0].id]
 
     async with async_session() as session:

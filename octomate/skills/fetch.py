@@ -18,6 +18,7 @@ from httpcore2 import AsyncNetworkStream, NetworkError
 from pydantic import AliasPath, BaseModel, Field, ValidationError
 
 from octomate.network import PublicNetwork
+from octomate.utils import bubblewrap_args, seatbelt_command
 
 
 class GitHubRepository(BaseModel):
@@ -67,55 +68,37 @@ class GitFetchState:
 class GitSkillFetcher:
     def sandbox(self, state: GitFetchState) -> list[str]:
         """Expose OS tools and one scratch directory, with no direct networking."""
-        if platform.system() == "Darwin":
-            paths = [
-                "/usr",
-                "/bin",
-                "/System/Library",
-                "/System/Volumes/Preboot/Cryptexes/OS",
-                "/Library/Developer/CommandLineTools",
-            ]
-            reads = " ".join(f"(subpath {json.dumps(path)})" for path in paths)
-            root = json.dumps(str(state.root))
-            socket = json.dumps(str(state.root / "proxy.sock"))
-            policy = (
-                "(version 1)(deny default)"
-                "(allow process-exec process-fork sysctl-read)"
-                "(allow signal (target same-sandbox))"
-                "(allow file-read-metadata)"
-                f"(allow file-read* {reads} (subpath {root})"
-                ' (literal "/") (literal "/dev/null") (literal "/dev/urandom")'
-                ' (literal "/private/etc/ssl/cert.pem")'
-                ' (literal "/private/etc/ssl/openssl.cnf"))'
-                f'(allow file-write* (subpath {root}) (literal "/dev/null"))'
-                f"(allow network-outbound (remote unix-socket (path-literal {socket})))"
-            )
-            return ["/usr/bin/sandbox-exec", "-p", policy]
-        if platform.system() != "Linux":
-            raise ValueError(
-                "Skill fetching requires macOS Seatbelt or Linux Bubblewrap"
-            )
-        args = [
-            "bwrap",
-            "--unshare-all",
-            "--die-with-parent",
-            "--new-session",
-            "--cap-drop",
-            "ALL",
-        ]
-        for path in ("/usr", "/bin", "/lib", "/lib64", "/etc/ssl/certs"):
-            if Path(path).exists():
-                args.extend(["--ro-bind", path, path])
-        return [
-            *args,
-            "--dev",
-            "/dev",
-            "--bind",
-            str(state.root),
-            str(state.root),
-            "--remount-ro",
-            "/",
-        ]
+        match platform.system():
+            case "Darwin":
+                root = json.dumps(str(state.root))
+                socket = json.dumps(str(state.root / "proxy.sock"))
+                return seatbelt_command(
+                    [
+                        Path("/usr"),
+                        Path("/bin"),
+                        Path("/Library/Developer/CommandLineTools"),
+                        state.root,
+                    ],
+                    extra_rules=(
+                        "(allow process-fork)(allow signal (target same-sandbox))"
+                        '(allow file-read* (literal "/private/etc/ssl/cert.pem")'
+                        ' (literal "/private/etc/ssl/openssl.cnf"))'
+                        f'(allow file-write* (subpath {root}) (literal "/dev/null"))'
+                        f"(allow network-outbound (remote unix-socket (path-literal {socket})))"
+                    ),
+                )
+            case "Linux":
+                return [
+                    "bwrap",
+                    *bubblewrap_args(
+                        [Path("/usr"), Path("/bin"), Path("/etc/ssl/certs")],
+                        writable=state.root,
+                    ),
+                ]
+            case _:
+                raise ValueError(
+                    "Skill fetching requires macOS Seatbelt or Linux Bubblewrap"
+                )
 
     async def run(
         self,

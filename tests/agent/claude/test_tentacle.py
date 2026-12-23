@@ -42,7 +42,6 @@ from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
-from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig
 from octomate.events import RunReadyEvent, SubagentSettledEvent, SubagentStartedEvent
 from octomate.managers.gateway import OctomateSession
@@ -64,6 +63,7 @@ from tests.support.managers import (
     FakeConversationManager,
     RecordingSuspender,
     a_thread,
+    host_with_conversations,
 )
 from tests.support.users import a_user, an_owned_profile
 
@@ -150,7 +150,7 @@ def _tentacle(
     *,
     config: ClaudeCodeConfig | None = None,
 ) -> ClaudeTentacle:
-    host = Octomate(conversations=conversations)
+    host = host_with_conversations(conversations=conversations)
     return ClaudeTentacle(
         host,
         auth=host.auth,

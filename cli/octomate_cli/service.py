@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import aclosing
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from ipaddress import ip_address
@@ -509,6 +510,86 @@ def logs(
     except (OSError, subprocess.CalledProcessError) as error:
         console.print(str(error), style="red")
         raise typer.Exit(1) from error
+
+
+@service_typer.command()
+def cleanup(
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Delete eligible files as each batch is scanned."),
+    ] = False,
+) -> None:
+    """Preview abandoned uploads and superseded transcripts with the service stopped.
+
+    Run in the service environment. Only the current database is checked for
+    references. Deletion affects local managed files only.
+    Client copies, workspace files and provider uploads remain untouched.
+    """
+    if find_spec("octomate") is None:
+        raise typer.BadParameter("Cleanup requires the Octomate server package")
+
+    # Server imports stay here so the standalone client CLI remains usable.
+    from octomate_protocol.config import data_root
+    from sqlalchemy.engine import make_url
+
+    from octomate.config.database import database_settings
+    from octomate.managers.files import FileManager
+    from octomate.schemas.base import sqlalchemy_materia
+    from octomate.schemas.files import File
+    from octomate.server import single_replica
+
+    url = make_url(database_settings.db_url)
+    if (
+        url.drivername != "sqlite+aiosqlite"
+        or url.query
+        or not url.database
+        or not Path(url.database).is_file()
+    ):
+        raise typer.BadParameter(
+            "Cleanup requires an existing file-backed SQLite database."
+        )
+    if not (data_root() / "files").is_dir():
+        raise typer.BadParameter("The service file store is unavailable.")
+
+    async def cleanup_files() -> None:
+        files = FileManager()
+
+        async def delete(file: File) -> bool:
+            try:
+                await files.delete(file.id, owner_id=file.owner_id)
+            except Exception as error:
+                typer.echo(f"Failed to delete {file.id}: {error}", err=True)
+                return False
+            return True
+
+        count = total = deleted = 0
+        async with aclosing(files.cleanup_candidates()) as candidates:
+            async for batch in candidates:
+                count += len(batch)
+                for file in batch:
+                    preview = file.thumbnail.value
+                    size = file.size + (preview.size if preview else 0)
+                    typer.echo(f"{file.id}  {size} bytes")
+                    total += size
+                if not apply:
+                    continue
+                async with asyncio.TaskGroup() as group:
+                    tasks = [group.create_task(delete(file)) for file in batch]
+                deleted += sum(task.result() for task in tasks)
+        typer.echo(
+            f"{count} candidates, {total} bytes including thumbnails (estimated from metadata)."
+        )
+        if apply:
+            noun = "file" if deleted == 1 else "files"
+            typer.echo(f"Deleted {deleted} {noun} and associated thumbnails.")
+            if deleted < count:
+                typer.echo(f"Left {count - deleted} for the next cleanup.", err=True)
+        else:
+            typer.echo("Preview only. Use --apply to delete these files.")
+
+    # Exclude the service and other cleanup commands from selection through commit.
+    with single_replica(), sqlalchemy_materia():
+        asyncio.run(cleanup_files())
 
 
 @service_typer.command()

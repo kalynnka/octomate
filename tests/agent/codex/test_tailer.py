@@ -41,7 +41,6 @@ from octomate.events import (
     TodoSnapshotEvent,
     to_wire,
 )
-from octomate.managers.conversation import ConversationManager
 from octomate.nerve import Impulse, ThreadTopic
 from octomate.schemas.compactions import ExternalCompaction
 from octomate.schemas.runs import ExternalAgentRun
@@ -64,7 +63,7 @@ from tests.agent.codex.test_native_ingest import (
     write_rollout,
 )
 from tests.agent.codex.test_native_ingest import event as rollout_event
-from tests.support.managers import a_loaded_thread
+from tests.support.managers import a_conversation_manager, a_loaded_thread
 from tests.support.nerve import held
 
 NOW = datetime(2026, 7, 16, 10, 0, 0, tzinfo=UTC)
@@ -613,7 +612,7 @@ async def test_completed_command_activity_is_published_and_saved() -> None:
             assert call.part.args_as_dict()["commandActions"] == [{"type": "read"}]
             assert state.conversation is not None
             stored = await octomate.conversations.get(state.conversation.id)
-            saved = (await ConversationManager().history(stored.id))[0].parts[0]
+            saved = (await a_conversation_manager().history(stored.id))[0].parts[0]
             assert isinstance(saved, NativeToolCallPart)
             assert saved.args == call.part.args
             tailer.detach_remote(state)
@@ -664,14 +663,14 @@ async def test_encrypted_reasoning_placeholder_is_published_and_saved() -> None:
             )
             assert state.conversation is not None
             stored = await octomate.conversations.get(state.conversation.id)
-            assert len(await ConversationManager().history(stored.id)) == 1
-            part = (await ConversationManager().history(stored.id))[0].parts[0]
+            assert len(await a_conversation_manager().history(stored.id)) == 1
+            part = (await a_conversation_manager().history(stored.id))[0].parts[0]
             assert isinstance(part, ThinkingPart)
             assert part.content == ""
             assert part.id == "reasoning-1"
             assert part.provider_name == "openai_codex"
             assert "opaque-ciphertext" not in str(
-                await ConversationManager().history(stored.id)
+                await a_conversation_manager().history(stored.id)
             )
             tailer.detach_remote(state)
         events = [impulse.event for impulse in held(live)]
@@ -866,7 +865,7 @@ async def test_compaction_only_tasks_never_write_a_run(
             assert state.conversation is not None
             stored = await octomate.conversations.get(state.conversation.id)
             assert not stored.runs
-            assert not (await ConversationManager().history(stored.id))
+            assert not (await a_conversation_manager().history(stored.id))
             state, _ = await tailer.attach_remote(
                 SESSION_ID, ROLLOUT_LABEL, SENDER, SESSION_ADDRESS, publisher
             )
@@ -924,7 +923,7 @@ async def test_compaction_does_not_discard_interrupted_model_activity(
     assert state.conversation is not None
     stored = await octomate.conversations.get(state.conversation.id)
     assert [run.id for run in stored.runs] == [TURN_ID]
-    assert not (await ConversationManager().history(stored.id))
+    assert not (await a_conversation_manager().history(stored.id))
 
 
 @pytest.mark.usefixtures("db")
@@ -970,7 +969,7 @@ async def test_empty_reserved_turn_commits_its_checkpoint_and_settles(
             )
             stored = await octomate.conversations.get(state.conversation.id)
             assert stored.native_run_ids == {TURN_ID}
-            assert not (await ConversationManager().history(stored.id))
+            assert not (await a_conversation_manager().history(stored.id))
             tailer.detach_remote(state)
         assert [impulse.event.event_kind for impulse in held(live)] == [
             "run_started",

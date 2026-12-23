@@ -4,15 +4,14 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from octomate.managers.conversation import ConversationManager
 from octomate.managers.todos import TodoManager
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.todos import TodoWrite
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 
 async def _conversation(chat_id: str = "alice") -> Conversation:
-    return await ConversationManager().ensure(
+    return await a_conversation_manager().ensure(
         await a_thread(chat_id),
         agent_tentacle_id="agent",
     )
@@ -38,7 +37,9 @@ async def test_update_mutates_in_place(in_memory_engine: AsyncEngine) -> None:
     updated = await manager.update_todo(conv.id, todo.ref, status="completed")
     assert updated is not None
     assert updated.status == "completed"
-    assert (await manager.get_todo(conv.id, todo.ref)).status == "completed"  # type: ignore[union-attr]
+    saved = await manager.get_todo(conv.id, todo.ref)
+    assert saved is not None
+    assert saved.status == "completed"
 
     assert await manager.update_todo(conv.id, "missing", status="completed") is None
 

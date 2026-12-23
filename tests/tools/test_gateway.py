@@ -15,7 +15,6 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config import ChannelConfig
 from octomate.config.agents import AgentRouteModelName
-from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import (
     GatewayManager,
@@ -46,6 +45,7 @@ from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,
+    a_conversation_manager,
     a_thread_manager,
     a_workspace_manager,
     fixed_session,
@@ -1269,7 +1269,7 @@ async def test_a_native_call_binds_only_an_owned_session_its_caller_wrote(
         native=True,
         owner_id=owner.id,
     )
-    await ConversationManager().ensure(written.id, agent_tentacle_id="coding")
+    await a_conversation_manager().ensure(written.id, agent_tentacle_id="coding")
     await threads.ensure(
         ThreadKey(channel_tentacle_id="claude", chat_type="thread", chat_id="sess-2"),
         native=True,

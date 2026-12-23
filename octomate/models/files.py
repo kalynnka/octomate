@@ -83,6 +83,10 @@ class File(Base, TransmuterProxiedMixin):
         default=lambda: datetime.now(UTC),
         comment="When this file was created, in UTC.",
     )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime,
+        comment="When an unreferenced file becomes eligible for cleanup, in UTC. NULL keeps the file indefinitely.",
+    )
 
     owner: Mapped[User | None] = relationship("User", lazy="raise")
     thumbnail: Mapped[Webp | None] = relationship(

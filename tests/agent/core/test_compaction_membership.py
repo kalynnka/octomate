@@ -9,20 +9,19 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers import ConversationManager
 from octomate.schemas.compactions import Compaction, CompactionMembership
 from octomate.schemas.conversation import Conversation, ConversationCompaction
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
 from octomate.schemas.runs import AgentRun
 from octomate.types.compactions import CompactionStage
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 type History = tuple[Conversation, AgentRun, Compaction]
 
 
 @pytest.fixture
 async def history(in_memory_engine: AsyncEngine) -> History:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="agent")
     run = await manager.record_agent_run(
         conversation,
@@ -98,9 +97,9 @@ async def test_ordered_membership_reuses_retained_messages_without_changing_owne
         assert retained is not None
         assert retained.run_id == run.id
         assert retained.compaction_id is None
-    archive = await ConversationManager().get(conversation.id)
+    archive = await a_conversation_manager().get(conversation.id)
     assert [
-        message.id for message in (await ConversationManager().history(archive.id))
+        message.id for message in (await a_conversation_manager().history(archive.id))
     ] == before
 
 
@@ -196,7 +195,7 @@ async def test_shared_compaction_history_freezes_links_and_protects_the_source(
     history: History,
 ) -> None:
     source, _, compaction = history
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     target = await manager.ensure(await a_thread("fork"), agent_tentacle_id="agent")
     later = Compaction(conversation_id=source.id)
     async with async_session() as session:

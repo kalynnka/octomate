@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal, cast
 
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7, ConfigDict, JsonValue, TypeAdapter
 from pydantic_ai.messages import ModelRequestPart, ModelResponsePart
 from sqlalchemy import JSON, CheckConstraint, Dialect, ForeignKey, String, Uuid
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 from uuid_utils.compat import uuid7
 
@@ -24,8 +24,8 @@ if TYPE_CHECKING:
 class MessageParts(TypeDecorator[list[ModelRequestPart | ModelResponsePart]]):
     """Honor upstream's field serializers before parts reach generic JSON encoding."""
 
-    impl: type[JSON] = JSON
-    cache_ok: bool = True
+    impl = JSON
+    cache_ok = True
     adapter: ClassVar[TypeAdapter[list[ModelRequestPart | ModelResponsePart]]] = (
         TypeAdapter(
             list[ModelRequestPart | ModelResponsePart],
@@ -38,7 +38,9 @@ class MessageParts(TypeDecorator[list[ModelRequestPart | ModelResponsePart]]):
         value: list[ModelRequestPart | ModelResponsePart] | None,
         dialect: Dialect,
     ) -> JsonValue:
-        return None if value is None else self.adapter.dump_python(value, mode="json")
+        if value is None:
+            return None
+        return cast(JsonValue, self.adapter.dump_python(value, mode="json"))
 
     def process_result_value(
         self, value: JsonValue, dialect: Dialect
@@ -58,10 +60,10 @@ class ModelMessage(Base, TransmuterProxiedMixin):
             name="ck_model_messages_single_owner",
         ),
     )
-    __mapper_args__: ClassVar[MapperArgs] = {
-        "polymorphic_on": "kind",
-        "polymorphic_abstract": True,
-    }
+
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_on": "kind", "polymorphic_abstract": True}
 
     id: Mapped[UUID7] = mapped_column(Uuid, primary_key=True, default=uuid7)
     run_id: Mapped[str | None] = mapped_column(
@@ -167,10 +169,14 @@ class ModelMessage(Base, TransmuterProxiedMixin):
 class ModelRequest(ModelMessage):
     """A request row."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "request"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "request"}
 
 
 class ModelResponse(ModelMessage):
     """A response row."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "response"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "response"}

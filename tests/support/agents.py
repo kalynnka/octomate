@@ -90,7 +90,7 @@ from octomate.types.json import JsonObject
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.capabilities.ask import AskCapability
 from tentacles.inkling.prompts import SYSTEM_PROMPT
-from tests.support.managers import FakeVolumeManager
+from tests.support.managers import FakeVolumeManager, a_conversation_manager
 
 FakeRunOutput = ChannelOutput
 FAKE_CONTEXT = cast(RunContext[None], None)
@@ -221,7 +221,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     description: str = "fake agent"
     octomate: Octomate = field(default_factory=Octomate)
     nerves: Nerves = field(default_factory=Nerves)
-    conversations: ConversationManager = field(default_factory=ConversationManager)
+    conversations: ConversationManager = field(default_factory=a_conversation_manager)
     projects: ProjectManager = field(
         default_factory=lambda: ProjectManager(volumes=FakeVolumeManager())
     )

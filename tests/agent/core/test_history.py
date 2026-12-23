@@ -34,6 +34,7 @@ from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from tests.support.managers import (
+    a_conversation_manager,
     a_thread,
     a_thread_manager,
     a_workspace_manager,
@@ -221,7 +222,7 @@ async def _seed(manager: ConversationManager) -> Conversation:
 
 
 async def test_record_run_persists_role_and_text(in_memory_engine: AsyncEngine) -> None:
-    await _seed(ConversationManager())
+    await _seed(a_conversation_manager())
     # Read raw columns straight from the table to prove they are stored, not
     # recomputed on the way out.
     async with in_memory_engine.connect() as conn:
@@ -241,7 +242,7 @@ async def test_record_run_persists_role_and_text(in_memory_engine: AsyncEngine) 
 
 
 async def test_search_messages_text_only_and_role_filter() -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await _seed(manager)
 
     hits = await manager.search_messages(conversation.id, "bug")
@@ -262,7 +263,7 @@ async def test_search_messages_text_only_and_role_filter() -> None:
 
 
 async def test_pagination_includes_non_text_neighbours() -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await _seed(manager)
     anchor = (await manager.search_messages(conversation.id, "login"))[0]
 

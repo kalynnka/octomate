@@ -9,11 +9,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager
 from octomate.schemas.compactions import Compaction, ExternalCompaction
 from octomate.schemas.conversation import Conversation, ConversationCompaction
 from octomate.schemas.messages import ModelMessage, ModelRequest
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +26,7 @@ async def test_native_forks_share_compactions_without_reviving_unknown_context(
     agent: str,
     carry_session: bool,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id=agent)
     target = await manager.ensure(await a_thread("fork"), agent_tentacle_id=agent)
     await manager.set_external_id(source, "source-session")
@@ -95,7 +94,7 @@ async def test_native_forks_share_compactions_without_reviving_unknown_context(
 async def test_transcript_fork_keeps_only_compactions_within_its_session_cut(
     cut: int,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id="codex")
     ancestor = await manager.ensure(
         await a_thread("ancestor"), agent_tentacle_id="codex"
@@ -153,7 +152,7 @@ async def test_transcript_fork_refuses_an_unknown_compaction_boundary(
     native_session_id: str | None,
     source_session_id: str | None,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id="claude")
     target = await manager.ensure(await a_thread("fork"), agent_tentacle_id="claude")
     if source_session_id is not None:
@@ -178,7 +177,7 @@ async def test_transcript_fork_refuses_an_unknown_compaction_boundary(
 async def test_fork_refuses_a_target_with_only_compaction_history(
     inherited: bool,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id="codex")
     target = await manager.ensure(await a_thread("fork"), agent_tentacle_id="codex")
     existing = Compaction(conversation_id=source.id if inherited else target.id)
@@ -197,7 +196,7 @@ async def test_fork_refuses_a_target_with_only_compaction_history(
 
 
 async def test_late_native_correlation_preserves_fork_references() -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id="codex")
     target = await manager.ensure(await a_thread("fork"), agent_tentacle_id="codex")
     timestamp = datetime(2026, 11, 13, tzinfo=UTC)
