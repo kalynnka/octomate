@@ -57,6 +57,8 @@ async def invocation_for(
     conversation: Conversation | None = None,
     owner_id: UUID7 | None = None,
 ) -> AsyncGenerator[Invocation]:
+    if agent.id not in agent.octomate.tentacles:
+        agent.octomate.connect(agent)
     if conversation is None:
         conversation = await agent.resolve_conversation(
             thread_id,
@@ -81,6 +83,7 @@ async def invocation_for(
                 database.add(thread)
                 await database.commit()
     async with agent.inhabit(
+        preferences=await agent.octomate.invocations.resolve(agent, owner_id),
         thread=thread,
         conversation=conversation,
         owner_id=owner_id,

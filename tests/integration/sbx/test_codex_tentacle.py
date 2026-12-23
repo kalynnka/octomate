@@ -471,8 +471,13 @@ async def exercise_uploaded_history(
     target = await tentacle.conversations.ensure(
         target_thread.id, agent_tentacle_id=tentacle.id
     )
+    assert invocation.preferences is not None
     imported = await tentacle.fork_transcript(
-        native, target, owner_id=owner_id, cwd=invocation.workspace.path
+        native,
+        target,
+        owner_id=owner_id,
+        cwd=invocation.workspace.path,
+        preferences=invocation.preferences,
     )
     assert imported.external_id not in {None, native_id, source.id}
     assert imported.external_id is not None

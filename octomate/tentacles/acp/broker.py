@@ -27,7 +27,6 @@ from pydantic import UUID7, JsonValue, TypeAdapter
 from uuid_utils.compat import uuid7
 
 from octomate.events import ActionBatchEvent, ReflexAsleepEvent, RunErrorEvent
-from octomate.managers.habitat import HabitatManager
 from octomate.nerve import AgentTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest, ModelResponse
@@ -325,9 +324,10 @@ class AcpBroker:
             raise ValueError("Workspace directories must be absolute")
         if len(set(paths)) != len(paths):
             raise ValueError("Workspace directories contain duplicates")
-        manager, _ = HabitatManager.resolve(
-            app.habitats, app.agents[selection.agent_id]
+        habitats = await app.invocations.resolve_habitats(
+            owner_id, app.agents[selection.agent_id]
         )
+        manager = habitats[selection.agent_id]
         available: dict[Path | PurePosixPath, Project] = {}
         cursor: str | None = None
         while True:
@@ -364,11 +364,12 @@ class AcpBroker:
                 else []
             )
             if previous is not None and projects:
-                current, _ = HabitatManager.resolve(app.habitats, app.agents[previous])
-                selected, _ = HabitatManager.resolve(app.habitats, agent)
+                habitats = await app.invocations.resolve_habitats(
+                    session.thread.owner_id, app.agents[previous], agent
+                )
                 if any(
-                    current.path(project.volume.value)
-                    != selected.path(project.volume.value)
+                    habitats[previous].path(project.volume.value)
+                    != habitats[agent.id].path(project.volume.value)
                     for project in projects
                 ):
                     raise ValueError(
@@ -535,8 +536,8 @@ class AcpBroker:
         project = await app.projects.get(thread.owner_id, thread=thread)
         if project is None:
             return None
-        manager, _ = HabitatManager.resolve(app.habitats, agent)
-        return manager.path(project.volume.value)
+        habitats = await app.invocations.resolve_habitats(thread.owner_id, agent)
+        return habitats[agent.id].path(project.volume.value)
 
     async def list_sessions(
         self, request: schema.ListSessionsRequest

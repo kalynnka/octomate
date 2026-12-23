@@ -1166,6 +1166,8 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
         conversation_manager=octomate.conversations,
         thread_manager=octomate.threads,
         action_manager=octomate.deferred_actions,
+        users=octomate.users,
+        invocations=octomate.invocations,
         gateway=octomate.gateway,
         impulses=unwired(),
         workspaces=octomate.workspaces,
@@ -1183,6 +1185,7 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
         source = await octomate.conversations.ensure(
             thread.id, agent_tentacle_id="codex"
         )
+        state.resolved_preferences = dict(octomate.users.defaults["agents"])
         node = Teleport(
             request=TeleportRequest(
                 hint="continue",

@@ -60,7 +60,7 @@ async def preferences(
     users: Annotated[UserManager, Depends(user_manager)],
 ) -> UserPreferences:
     """Read the signed-in user's client preferences."""
-    return await users.preferences(user.id)
+    return await users.saved_preferences(user.id)
 
 
 @system_router.put("/profile/preferences", status_code=204, response_model=None)

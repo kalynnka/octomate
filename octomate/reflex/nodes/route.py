@@ -105,6 +105,10 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         )
         if not starts_task:
             return React()
+        agent = ctx.deps.agent(resolved.agent)
+        preferences = state.resolved_preferences[agent.id]
+        if isinstance(preferences, str):
+            raise ValueError(preferences)
         opened = self.destination
         if opened is None:
             state.thread = previous or await ctx.deps.thread_manager.open_sub_thread(
@@ -122,7 +126,6 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             entry_message_id=message.id,
         )
         if previous is not None:
-            agent = ctx.deps.agent(resolved.agent)
             source = await ctx.deps.conversation_manager.ensure(
                 previous.id, agent_tentacle_id=agent.id, with_runs=False
             )
@@ -131,6 +134,7 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     source,
                     opened.key,
                     sender=state.user_profile,
+                    preferences=preferences,
                     model=resolved.model,
                 )
         state.target = replace(source_target, address=opened, mode="sub")

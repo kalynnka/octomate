@@ -229,6 +229,7 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
         if signal.context.conversation is not None
         else None,
     )
+    state.resolved_preferences = dict(app.users.defaults["agents"])
     async with (
         drawing(channel),
         app.nerves.events.publish(signal.context.address) as impulses,
@@ -242,6 +243,8 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
                 conversation_manager=app.conversations,
                 thread_manager=app.threads,
                 action_manager=app.deferred_actions,
+                users=app.users,
+                invocations=app.invocations,
                 gateway=app.gateway,
                 impulses=impulses,
             ),

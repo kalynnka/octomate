@@ -17,7 +17,8 @@ from pydantic_ai.tools import DeferredToolResults
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import ChannelConfig, ChannelStreamConfig
+from octomate.config import ChannelConfig, ChannelStreamConfig, OctomateConfig
+from octomate.config.habitat import NativeHabitatConfig
 from octomate.database import async_session
 from octomate.events import (
     ReflexAsleepEvent,
@@ -41,7 +42,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileSegment, StoredFileData, TextSegment
 from octomate.schemas.thread import Kick, Thread, ThreadCursor, ThreadKey, ThreadMessage
 from octomate.schemas.triage import SummonDecision
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import HabitatPreferences, UserProfile
 from octomate.signals import (
     AsleepSignal,
     AwakeSignal,
@@ -133,7 +134,11 @@ class WaitingAgent(FakeAgent):
 
 @pytest.fixture
 async def host(in_memory_engine) -> Octomate:
-    app = Octomate()
+    app = Octomate(
+        config=OctomateConfig(
+            habitats={"native": NativeHabitatConfig(), "other": NativeHabitatConfig()}
+        )
+    )
     await a_user("alice", profiles={"im": "alice"})
     app.connect(
         FakeAgent(
@@ -719,6 +724,65 @@ async def test_message_after_final_read_wakes_after_sleep(
     assert next_run.prompt == "Alice (alice, user:alice):\nLater"
 
 
+async def test_handoff_uses_the_linked_senders_preferences_for_the_receiver(
+    host: Octomate, signal: DrivenAwakeSignal
+) -> None:
+    owner_id = signal.messages[0].sender.user_id
+    assert owner_id is not None
+    selected = HabitatPreferences(name="other", mode="native")
+    await host.users.update_preferences(
+        owner_id, {"agents": {"second": {"habitat": selected}}}
+    )
+    async with running_turn(host, signal) as receiver:
+        assert receiver.turns[0].invocation.preferences == {"habitat": selected}
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+async def test_only_the_agent_with_stale_preferences_is_rejected(
+    host: Octomate, signal: DrivenAwakeSignal, handoff: bool
+) -> None:
+    first, second = host.agents["first"], host.agents["second"]
+    assert isinstance(first, FakeAgent)
+    assert isinstance(second, WaitingAgent)
+    if not handoff:
+        first.reception_summon = None
+    second.release.set()
+    owner_id = signal.messages[0].sender.user_id
+    assert owner_id is not None
+    removed = HabitatPreferences(name="gone", mode="hosted")
+    await host.users.update_preferences(
+        owner_id, {"agents": {"second": {"habitat": removed}}}
+    )
+    signal.agent_preferences["second"] = {
+        "habitat": HabitatPreferences(name="native", mode="native")
+    }
+    errors = []
+    async with (
+        listening(host),
+        host.nerves.events.subscribe(
+            ThreadTopic(ThreadKey.model_validate(ADDRESS))
+        ) as events,
+        asyncio.timeout(5),
+    ):
+        await publish_signal(host, signal)
+        async for impulse in events:
+            if isinstance(impulse.event, RunErrorEvent):
+                errors.append(impulse.event.message)
+            if isinstance(impulse.event, ReflexAsleepEvent):
+                assert impulse.event.outcome == ("failed" if handoff else "completed")
+                break
+    assert len(first.turns) == 1
+    assert not second.turns
+    if handoff:
+        [message] = errors
+        assert "unknown habitat 'gone'" in message
+    else:
+        assert not errors
+    assert await host.users.saved_preferences(owner_id) == {
+        "agents": {"second": {"habitat": removed}}
+    }
+
+
 @pytest.mark.parametrize("ending", ["completed", "failed", "cancelled"])
 @pytest.mark.parametrize("target", ["thread", "invocation"])
 async def test_receiver_owns_execution_and_handoff(
@@ -728,6 +792,11 @@ async def test_receiver_owns_execution_and_handoff(
     ending: Literal["completed", "failed", "cancelled"],
     target: str,
 ) -> None:
+    selected = HabitatPreferences(name="other", mode="native")
+    signal.agent_preferences["first"] = {
+        "habitat": HabitatPreferences(name="native", mode="native")
+    }
+    signal.agent_preferences["second"] = {"habitat": selected}
     receiver = host.agents["second"]
     assert isinstance(receiver, WaitingAgent)
     receiver.fail = ending == "failed"
@@ -752,6 +821,7 @@ async def test_receiver_owns_execution_and_handoff(
         assert not hasattr(host, "awakes")
         assert not hasattr(host, "kick")
         await receiver.entered.wait()
+        assert receiver.turns[0].invocation.preferences == {"habitat": selected}
         assert receiver.reflexes
         assert not host.agents["first"].reflexes
         if ending != "completed":

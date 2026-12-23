@@ -35,9 +35,12 @@ from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
+from octomate.schemas.user import HabitatPreferences
 from octomate.tentacles.agent import AgentTentacle
 from tests.habitat.test_contracts import IMAGE
+from tests.support.agents import FakeAgent
 from tests.support.managers import a_workspace_manager
+from tests.support.users import a_user
 
 
 @pytest.mark.parametrize(
@@ -87,7 +90,7 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
     ):
         app = application.create_app()
     assert {
-        name: HabitatManager.resolve(app.habitats, agent)[1]
+        name: HabitatManager.resolve(app.habitats, agent, agent.config.habitat)[1]
         for name, agent in app.agents.items()
     } == {
         "codex": codex,
@@ -108,7 +111,10 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
     assert OctomateConfig.model_validate_json(config.model_dump_json()) == config
     assert app.habitats["native"].config == config.habitats["native"]
     for agent in app.agents.values():
-        assert HabitatManager.resolve(app.habitats, agent)[0] is app.habitats["native"]
+        assert (
+            HabitatManager.resolve(app.habitats, agent, agent.config.habitat)[0]
+            is app.habitats["native"]
+        )
     assert app.habitats["native"].residences == {}
     cli.assert_not_called()
 
@@ -135,6 +141,53 @@ def test_native_only_agent_cannot_inherit_managed_execution(
 
 def test_native_is_the_default_provider() -> None:
     assert OctomateConfig().habitats["native"] == NativeHabitatConfig()
+
+
+async def test_agent_defaults_follow_the_deployment_without_changing_saved_preferences(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    owner = await a_user()
+    first = Octomate()
+    first.connect(FakeAgent(id="assistant"))
+    native = HabitatPreferences(name="native", mode="native")
+    assert first.users.preference(await first.users.saved_preferences(owner.id))[
+        "agents"
+    ]["assistant"] == {"habitat": native}
+    assert await first.users.saved_preferences(owner.id) == {}
+    await first.users.update_preferences(
+        owner.id, {"agents": {"assistant": {"provider": "saved"}}}
+    )
+
+    second = Octomate(config=OctomateConfig(habitats={"tools": SrtHabitatConfig()}))
+    second.connect(
+        FakeAgent(
+            id="assistant",
+            config=AgentConfig.model_validate(
+                {"type": "fake", "habitat": {"name": "tools"}}
+            ),
+        )
+    )
+    tools = HabitatPreferences(name="tools", mode="workspace")
+    assert second.users.preference()["agents"]["assistant"] == {"habitat": tools}
+    assert second.users.preference(await second.users.saved_preferences(owner.id))[
+        "agents"
+    ]["assistant"] == {
+        "habitat": tools,
+        "provider": "saved",
+    }
+    assert await second.users.saved_preferences(owner.id) == {
+        "agents": {"assistant": {"provider": "saved"}}
+    }
+    await second.users.update_preferences(
+        owner.id, {"agents": {"assistant": {"habitat": native, "provider": "saved"}}}
+    )
+    assert second.users.preference(await second.users.saved_preferences(owner.id))[
+        "agents"
+    ]["assistant"] == {
+        "habitat": native,
+        "provider": "saved",
+    }
+    assert second.users.preference()["agents"]["assistant"] == {"habitat": tools}
 
 
 def test_habitat_allows_explicit_mode_on_a_named_backend() -> None:
@@ -293,6 +346,39 @@ def test_unknown_agent_habitat_is_rejected() -> None:
         OctomateConfig.model_validate(
             {"tentacles": {"codex": {"type": "codex", "habitat": {"name": "missing"}}}}
         )
+
+
+@pytest.mark.parametrize(("field", "value"), [("name", "other"), ("mode", "hosted")])
+def test_habitat_preferences_must_be_replaced_as_a_pair(field: str, value: str) -> None:
+    preference = HabitatPreferences(name="tools", mode="workspace")
+    with pytest.raises(ValidationError, match="frozen"):
+        setattr(preference, field, value)
+
+
+def test_habitat_override_must_be_enabled_and_supported_by_the_agent() -> None:
+    application = importlib.import_module("octomate.app")
+    config = OctomateConfig.model_validate(
+        {
+            "habitats": {"native": {"type": "native"}, "tools": {"type": "srt"}},
+            "tentacles": {"claude": {"type": "claude"}},
+        }
+    )
+    app = Octomate(config=config)
+    agent = application.build_tentacle("claude", config.tentacles["claude"], app)
+    assert isinstance(agent, AgentTentacle)
+    with pytest.raises(ValueError, match="unknown habitat 'missing'"):
+        HabitatManager.resolve(
+            app.habitats, agent, HabitatPreferences(name="missing", mode="hosted")
+        )
+    with pytest.raises(ValueError, match=r"enables.*native.*requested.*hosted"):
+        HabitatManager.resolve(
+            app.habitats, agent, HabitatPreferences(name="native", mode="hosted")
+        )
+    with pytest.raises(ValueError, match=r"supports.*requested.*workspace"):
+        HabitatManager.resolve(
+            app.habitats, agent, HabitatPreferences(name="tools", mode="workspace")
+        )
+    assert all(not manager.residences for manager in app.habitats.values())
 
 
 def test_agent_requires_a_structured_habitat_selection() -> None:
@@ -523,7 +609,7 @@ def test_first_configured_mode_selects_agent_mode(
     agent = application.build_tentacle("external", config.tentacles["external"], app)
     assert isinstance(agent, AgentTentacle)
     assert app.habitats["execution"].create_habitat(uuid7()).mode == expected
-    assert HabitatManager.resolve(app.habitats, agent) == (
+    assert HabitatManager.resolve(app.habitats, agent, agent.config.habitat) == (
         app.habitats["execution"],
         expected,
     )

@@ -2,7 +2,7 @@
 
 import uuid
 from copy import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -19,6 +19,7 @@ from octomate.schemas.segments import (
     FileSegment,
     MessageSegment,
 )
+from octomate.schemas.user import AgentPreferences
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,10 @@ class CommandContext:
         str | None, Field(description="The effective runtime approval posture.")
     ] = None
 
+    preferences: Annotated[AgentPreferences | None, Field(exclude=True)] = field(
+        default=None, repr=False, compare=False
+    )  # Filled by core after authorizing the command.
+
     def matches(self, other: "CommandContext") -> bool:
         """Whether a resolved context can reuse this context's catalog."""
         conversation = self.conversation
@@ -103,6 +108,11 @@ class CommandDescriptor(BaseModel, frozen=True):
     description: str = Field(description="Upstream description, preserved verbatim.")
     argument_hint: str | None = Field(
         default=None, description="Upstream free-form input hint, when provided."
+    )
+    requires_preferences: bool = Field(
+        default=False,
+        exclude=True,
+        description="This control needs the agent selection without opening a source invocation.",
     )
     requires_conversation: bool = Field(
         default=True,

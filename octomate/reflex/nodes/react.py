@@ -120,6 +120,9 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state.selection = decision.key
         state.conversation_id = None
         agent = deps.agent(resolved.agent)
+        preferences = state.resolved_preferences[agent.id]
+        if isinstance(preferences, str):
+            raise ValueError(preferences)
         if state.handoff is not None:
             await state.handoff.land(deps, thread, decision)
             state.handoff = None
@@ -156,6 +159,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             async with (
                 agent.inhabit(
                     thread=thread,
+                    preferences=preferences,
                     interruption=state.interruption,
                     conversation=conversation,
                     owner_id=state.user_profile.user_id,

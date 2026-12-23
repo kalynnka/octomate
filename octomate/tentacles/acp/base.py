@@ -52,7 +52,7 @@ from octomate.events import (
     ActionBatchEvent,
     RunReadyEvent,
 )
-from octomate.managers.habitat import HabitatManager, Invocation, RunInterrupted
+from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import (
@@ -134,15 +134,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     async def __aenter__(self) -> Self:
         """Discover a harness catalog without prompting or creating Octomate history."""
-        _, mode = HabitatManager.resolve(self.octomate.habitats, self)
-        if mode == "workspace":
-            logger.warning(
-                "ACP agent %s uses a workspace habitat: only filesystem and terminal "
-                "operations delegated to the client are confined. The provider and "
-                "its direct tools remain on the host. ACP cannot verify delegation; "
-                "confirm provider support or choose a native or hosted habitat.",
-                self.id,
-            )
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool
@@ -391,6 +382,15 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             )
             return json_value_adapter.validate_python(
                 response.model_dump(mode="json", by_alias=True, exclude_none=True)
+            )
+
+        if invocation.habitat.mode == "workspace":
+            logger.warning(
+                "ACP agent %s uses a workspace habitat: only filesystem and terminal "
+                "operations delegated to the client are confined. The provider and "
+                "its direct tools remain on the host. ACP cannot verify delegation; "
+                "confirm provider support or choose a native or hosted habitat.",
+                self.id,
             )
 
         async with (

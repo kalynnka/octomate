@@ -174,7 +174,7 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         auth=host.auth,
         config=DeepseekConfig.model_validate(
             {
-                "habitat": {"name": "managed"},
+                "habitat": {"name": "local"},
                 "native": {
                     "executable": "/native/bin/dsh",
                     "port": 4090,
@@ -186,8 +186,6 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
     async with agent.ink as ink:
         with pytest.raises(AgentRunError, match="no active habitat connection"):
             await ink.acquire(session_id="unknown")
-        agent.config.habitat.name = "local"
-        assert await ink.acquire(session_id="unknown") is await ink.acquire()
         connections = await asyncio.gather(
             *(
                 ink.acquire(

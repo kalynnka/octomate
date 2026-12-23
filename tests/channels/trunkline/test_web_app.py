@@ -43,7 +43,12 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.auth import current_user
 from octomate.config import AttachmentConfig, OctomateConfig
-from octomate.config.agents import AgentConfig, DeepseekConfig, InklingConfig
+from octomate.config.agents import (
+    AgentConfig,
+    CodexConfig,
+    DeepseekConfig,
+    InklingConfig,
+)
 from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import (
@@ -52,6 +57,7 @@ from octomate.events import (
     ThreadTitleChangedEvent,
 )
 from octomate.habitat import NativeHabitat
+from octomate.habitat.srt import SrtHabitat
 from octomate.managers.oauth import OAuthConnector
 from octomate.nerve import Impulse, ThreadTopic, UserTopic
 from octomate.schemas.conversation import ChannelAddress
@@ -71,7 +77,12 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.schemas.thread import ThreadKey
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import (
+    AgentPreferences,
+    HabitatPreferences,
+    User,
+    UserProfile,
+)
 from octomate.tentacles.channel import ChannelTentacle
 from octomate.tentacles.fastapi import (
     FastapiTentacle,
@@ -102,6 +113,7 @@ from tests.support.agents import (
     build_scripted_agent,
     inkling_config,
 )
+from tests.support.invocations import prepare_mounts
 from tests.support.managers import (
     a_loaded_thread,
     a_project,
@@ -810,8 +822,111 @@ async def test_late_and_reconnected_sockets_only_receive_new_activity() -> None:
     assert octomate.nerves.events.subscribers == {}
 
 
-async def test_a_followup_steers_the_running_trunkline_turn() -> None:
-    octomate = Octomate()
+@pytest.mark.parametrize(
+    "preferences",
+    [
+        {"provider": "bad name"},
+        {"habitat": {}},
+        {"habitat": {"name": "native"}},
+        {"habitat": {"mode": "native"}},
+        {"habitat": {"name": "native", "mode": "invalid"}},
+    ],
+)
+async def test_invalid_agent_preferences_are_refused_before_dispatch(
+    octomate: Octomate, preferences: JsonObject
+) -> None:
+    await _register(octomate, build_non_stream_agent())
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        response = await client.post(
+            "/api/threads/thread-1/messages",
+            json={"text": "Start", "agents": {"inkling": preferences}},
+        )
+    assert response.status_code == 422
+    assert (await octomate.threads.list_thread(user_id=CONSOLE_USER_ID)).total == 0
+
+
+@pytest.mark.parametrize(
+    ("saved", "reason"),
+    [
+        ({"provider": "openai"}, "Unknown provider 'openai'"),
+        ({"provider": "other"}, "cannot use provider 'other'"),
+        (
+            {"habitat": HabitatPreferences(name="gone", mode="hosted")},
+            "unknown habitat 'gone'",
+        ),
+        (
+            {"habitat": HabitatPreferences(name="native", mode="workspace")},
+            "requested 'workspace'",
+        ),
+    ],
+)
+async def test_stale_preferences_block_every_turn_until_the_owner_clears_them(
+    saved: AgentPreferences, reason: str
+) -> None:
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": [
+                    {"name": name, "type": "openai", "api_key": "test"}
+                    for name in ("work", "other")
+                ]
+            }
+        )
+    )
+    agent = app.connect(FakeAgent(id="codex", config=CodexConfig(provider="work")))
+    channel = app.connect(
+        FastapiTentacle(
+            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+        )
+    )
+    await channel.probe()
+    await app.users.update_preferences(CONSOLE_USER_ID, {"agents": {agent.id: saved}})
+    key = ThreadKey.model_validate(_console_address())
+    async with (
+        listening(app),
+        app.nerves.events.subscribe(ThreadTopic(key)) as live,
+        asyncio.timeout(5),
+    ):
+        for attempt in range(2):
+            directive = FastapiDirective(
+                user=console_user(), thread_id="thread-1", text=f"Attempt {attempt}"
+            )
+            if attempt:
+                directive.agents[agent.id] = {
+                    "provider": "work",
+                    "habitat": HabitatPreferences(name="native", mode="native"),
+                }
+            await channel.handle_directive(directive)
+            events = await settled(live)
+            [error] = [event for event in events if event["event_kind"] == "run_error"]
+            assert reason in str(error["message"])
+            assert "Update or clear" in str(error["message"])
+            assert not agent.turns
+            assert not app.habitats["native"].residences
+            assert await app.users.saved_preferences(CONSOLE_USER_ID) == {
+                "agents": {agent.id: saved}
+            }
+        await app.users.update_preferences(CONSOLE_USER_ID, {})
+        await channel.handle_directive(
+            FastapiDirective(user=console_user(), thread_id="thread-1", text="Retry")
+        )
+        await settled(live)
+        assert len(agent.turns) == 1
+
+
+async def test_a_followup_steers_the_running_trunkline_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(SrtHabitat, "prepare", prepare_mounts)
+    octomate = Octomate(
+        config=OctomateConfig.model_validate(
+            {"habitats": {"native": {"type": "native"}, "local-srt": {"type": "srt"}}}
+        )
+    )
     octomate.dependency_overrides[current_user] = console_user
     agent = octomate.connect(WaitingAgent())
     channel = octomate.connect(
@@ -822,6 +937,7 @@ async def test_a_followup_steers_the_running_trunkline_turn() -> None:
     await channel.probe()
     key = ThreadKey.model_validate(_console_address())
     url = "/api/threads/thread-1/messages"
+    preferences = {"habitat": {"name": "local-srt", "mode": "hosted"}}
     async with (
         listening(octomate),
         octomate.nerves.events.subscribe(ThreadTopic(key)) as live,
@@ -832,13 +948,26 @@ async def test_a_followup_steers_the_running_trunkline_turn() -> None:
         ) as client,
         asyncio.timeout(5),
     ):
-        opening = await client.post(url, json={"text": "Start"})
+        opening = await client.post(
+            url, json={"text": "Start", "agents": {agent.id: preferences}}
+        )
         assert opening.status_code == 202, opening.text
         await agent.entered.wait()
-        followup = await client.post(url, json={"text": "Adjust", "message_id": "m2"})
+        followup = await client.post(
+            url,
+            json={
+                "text": "Adjust",
+                "message_id": "m2",
+                "agents": {agent.id: {"habitat": {"name": "native", "mode": "native"}}},
+            },
+        )
         assert followup.status_code == 202, followup.text
         invocation, prompt = await agent.received.get()
         assert invocation is agent.turns[0].invocation
+        assert invocation.preferences is not None
+        assert invocation.preferences["habitat"].model_dump() == preferences["habitat"]
+        assert isinstance(invocation.habitat, SrtHabitat)
+        assert invocation.habitat.mode == "hosted"
         assert isinstance(prompt, str)
         assert prompt.endswith("#msg:m2:\nAdjust")
         thread = await a_loaded_thread(octomate.threads, key)
@@ -847,7 +976,16 @@ async def test_a_followup_steers_the_running_trunkline_turn() -> None:
         ] == ["Start", "Adjust"]
         agent.release.set()
         await settled(live)
-    assert len(agent.turns) == 1
+        assert len(agent.turns) == 1
+
+        next_turn = await client.post(url, json={"text": "Next"})
+        assert next_turn.status_code == 202, next_turn.text
+        await settled(live)
+    assert len(agent.turns) == 2
+    assert agent.turns[1].invocation.preferences == {
+        "habitat": HabitatPreferences(name="native", mode="native")
+    }
+    assert isinstance(agent.turns[1].invocation.habitat, NativeHabitat)
 
 
 @pytest.mark.parametrize(

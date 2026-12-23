@@ -33,7 +33,9 @@ from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.habitat import Interruption, RunInterrupted
+from octomate.managers.invocation import InvocationManager
 from octomate.managers.thread import ThreadManager
+from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import AgentTopic, Impulse, InvocationTopic
 from octomate.reflex.suspender import ReflexSuspender
@@ -49,7 +51,7 @@ from octomate.schemas.triage import (
     SchemeDecision,
     SummonDecision,
 )
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import AgentPreferenceMap, AgentPreferences, UserProfile
 from octomate.signals import ContinueSignal, NativeGatewaySignal
 from octomate.telemetry import reflex_logfire
 from octomate.tentacles.acp.channel import AcpChannelTentacle
@@ -219,6 +221,12 @@ class ReflexState:
     run_name: RunName = "react"
     decision: SummonDecision | None = None
     selection: AgentRouteKey | None = None  # Selected agent and model.
+    agent_preferences: AgentPreferenceMap = field(
+        default_factory=dict, repr=False, kw_only=True
+    )
+    resolved_preferences: dict[str, AgentPreferences | str] = field(
+        default_factory=dict, init=False, repr=False
+    )
     conversation_id: uuid.UUID | None = None  # Current invocation's conversation.
     targets: dict[str, ResponseTarget] = field(default_factory=dict)
     summon_routes: list[AgentRoute] = field(default_factory=list)
@@ -276,6 +284,8 @@ class ReflexDeps:
     workspaces: WorkspaceManager
     conversation_manager: ConversationManager
     action_manager: DeferredActionManager
+    users: UserManager
+    invocations: InvocationManager
     gateway: GatewayManager
     # The graph's end of the nerve: what the kick does, sent as impulses.
     impulses: ObjectSendStream[Impulse]
@@ -372,9 +382,12 @@ class ReflexDeps:
         # Graph construction imports these dependencies.
         from octomate.reflex.graph import Awake, driven_reflex_graph
 
-        entry = Awake(signal)
         state = ReflexState(user_profile=signal.user_profile)
+        entry = Awake(signal)
         state.thread = await entry.admit(self, state)
+        state.resolved_preferences = await self.invocations.prepare(
+            signal.user_profile.user_id, self.agents, state.agent_preferences
+        )
         await driven_reflex_graph.run(inputs=entry, state=state, deps=self)
 
     def needs_handoff(self, decision: SummonDecision | None) -> bool:
@@ -416,6 +429,7 @@ class ReflexDeps:
             destination=destination,
             agent_id=claim.source_agent_tentacle_id or self.executor,
             user_profile=state.user_profile,
+            agent_preferences=state.agent_preferences,
             source_conversation_id=claim.source_conversation_id,
             source_run_id=claim.source_run_id,
             source_model_message_id=claim.source_model_message_id,
@@ -471,7 +485,8 @@ class ReflexDeps:
             channel_routes=self.available_routes,
             current_agent_id=agent.id,
             channels=self.channels,
-            users=self.thread_manager.users,
+            users=self.users,
+            invocations=self.invocations,
             user_profile=user_profile,
             agents=self.agents,
             thread_id=thread_id,

@@ -150,7 +150,7 @@ from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import TeleportDecision
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import AgentPreferences, UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.streaming.files import FileTransferError, FileTransferSlot
 from octomate.telemetry import (
@@ -771,6 +771,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         *,
         owner_id: UUID7,
         cwd: Path,
+        preferences: AgentPreferences,
     ) -> Conversation:
         """Import an owner's completed native history and fork it into an empty target."""
         conversations = self.conversations
@@ -799,7 +800,10 @@ class CodexTentacle(AgentTentacle[str, None]):
                 raise FileNotFoundError("No destination thread")
             async with (
                 self.inhabit(
-                    thread=thread, conversation=target, owner_id=owner_id
+                    thread=thread,
+                    conversation=target,
+                    owner_id=owner_id,
+                    preferences=preferences,
                 ) as invocation,
                 self.files.partial_copy(
                     source.transcript_file_id,
@@ -1036,6 +1040,8 @@ class CodexTentacle(AgentTentacle[str, None]):
         if conversation is None:
             raise ValueError("this command requires a conversation")
         if intent.command_id == "builtin:fork":
+            if context.preferences is None:
+                raise ValueError("Fork requires prepared agent preferences")
             if argument:
                 return CommandError(
                     status="unsupported", message="/fork takes no arguments."
@@ -1069,6 +1075,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     conversation,
                     ThreadKey.model_validate(destination),
                     sender=profile,
+                    preferences=context.preferences,
                     model=context.model,
                 )
             return CommandResult(

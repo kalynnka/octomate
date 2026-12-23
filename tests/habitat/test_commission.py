@@ -58,6 +58,7 @@ async def test_failed_child_keeps_its_parent_and_tool_call_links(
         models={"scripted": FunctionModel(stream_function=respond)},
         gateway=False,
     )
+    host.connect(child)
     gate.agents = {child.id: child}
     assert gate.thread_id is not None
     conversation = await host.conversations.ensure(

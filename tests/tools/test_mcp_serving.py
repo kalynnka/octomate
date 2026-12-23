@@ -620,7 +620,13 @@ async def test_native_client_resolves_the_named_agent_and_profile(
     for agent_id in ("claude", "codex", "deepseek"):
         host.connect(FakeAgent(id=agent_id))
     session = await native_session(
-        host.tentacles, host.threads, host.workspaces, agent_tentacle_id, "owner"
+        host.tentacles,
+        host.invocations,
+        host.users,
+        host.threads,
+        host.workspaces,
+        agent_tentacle_id,
+        "owner",
     )
     assert session.current_agent_id == agent_tentacle_id
     assert session.user_profile is not None
@@ -634,7 +640,13 @@ async def test_native_session_discovers_routes_once_on_first_use(
     routes = Mock(wraps=GatewayManager.available_routes)
     monkeypatch.setattr(GatewayManager, "available_routes", routes)
     session = await native_session(
-        host.tentacles, host.threads, host.workspaces, "claude", "luhui"
+        host.tentacles,
+        host.invocations,
+        host.users,
+        host.threads,
+        host.workspaces,
+        "claude",
+        "luhui",
     )
     routes.assert_not_called()
     offered = await session.inspect("routes", channel="im")
@@ -648,7 +660,13 @@ async def test_native_client_requires_a_configured_owner() -> None:
     host = Octomate()
     with pytest.raises(ToolError, match="names no configured agent"):
         await native_session(
-            host.tentacles, host.threads, host.workspaces, "claude", "owner"
+            host.tentacles,
+            host.invocations,
+            host.users,
+            host.threads,
+            host.workspaces,
+            "claude",
+            "owner",
         )
 
 
@@ -658,7 +676,14 @@ async def test_native_session_requires_the_same_runtime_thread_and_bearer() -> N
     host.connect(FakeAgent(id="codex"))
     host.connect(FakeAgent(id="other"))
     address = ChannelAddress("codex", "thread", "native-1", "lu")
-    native = partial(native_session, host.tentacles, host.threads, host.workspaces)
+    native = partial(
+        native_session,
+        host.tentacles,
+        host.invocations,
+        host.users,
+        host.threads,
+        host.workspaces,
+    )
     session = await native("codex", "lu")
     session.conversation_address = address
     session.conversation_id = uuid7()

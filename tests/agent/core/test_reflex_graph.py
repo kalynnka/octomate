@@ -111,6 +111,7 @@ from tests.support.managers import (
     a_project,
     a_registry,
     a_workspace_manager,
+    an_invocation_manager,
 )
 from tests.support.nerve import drawing, unwired
 from tests.support.scenarios import text_part_events
@@ -147,7 +148,9 @@ async def _run(
         if isinstance(agent, FakeAgent):
             agent.octomate = host
             agent.adopt(host.workspaces)
+            deps.invocations.register(agent)
             agent.conversations = deps.conversation_manager
+    state.resolved_preferences = dict(deps.users.defaults["agents"])
     for channel in deps.channels.values():
         channel.octomate = host
     origin = state.source_target.address if state.source_target else None
@@ -232,6 +235,7 @@ def _deps(
     threads: FakeThreadManager | None = None,
 ) -> ReflexDeps:
     workspaces = workspaces if workspaces is not None else RecordingWorkspaceManager()
+    users = FakeUserManager()
     return ReflexDeps(
         workspaces=workspaces,
         tentacles={
@@ -242,10 +246,12 @@ def _deps(
         },
         impulses=unwired(),
         conversation_manager=conversations,
-        thread_manager=threads or FakeThreadManager(),
+        thread_manager=threads or FakeThreadManager(users=users),
         action_manager=cast(
             DeferredActionManager, action_manager or FakeActionManager()
         ),
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=gateway or GatewayManager(),
     )
 
@@ -297,6 +303,8 @@ def _summon_deps(
     workspaces = RecordingWorkspaceManager()
     return ReflexDeps(
         workspaces=workspaces,
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=GatewayManager(),
         impulses=unwired(),
         tentacles={
@@ -344,8 +352,11 @@ def test_available_routes_skip_disconnected_reception_agents() -> None:
         model_meta={"test": ModelMeta(description="fake agent")},
     )
     workspaces = RecordingWorkspaceManager()
+    users = FakeUserManager()
     deps = ReflexDeps(
         workspaces=workspaces,
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=GatewayManager(),
         impulses=unwired(),
         tentacles={"chan1": channel, "other": other},
@@ -439,8 +450,11 @@ def test_available_routes_are_the_exposed_agents_own_routes() -> None:
     )
     third = FakeAgent(id="third", models={"test": "fake-model"}, model_meta={})
     workspaces = RecordingWorkspaceManager()
+    users = FakeUserManager()
     deps = ReflexDeps(
         workspaces=workspaces,
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=GatewayManager(),
         impulses=unwired(),
         tentacles={"chan1": channel, "other": other, "second": second, "third": third},
@@ -473,8 +487,11 @@ def test_resolve_agent_honors_a_served_model_off_the_channel_list() -> None:
     )
     other = FakeAgent(id="other")
     workspaces = RecordingWorkspaceManager()
+    users = FakeUserManager()
     deps = ReflexDeps(
         workspaces=workspaces,
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=GatewayManager(),
         impulses=unwired(),
         tentacles={"chan1": channel, "other": other},
@@ -1210,6 +1227,7 @@ async def test_a_handoff_row_names_the_turn_it_came_from() -> None:
     target = _source_target(address)
 
     workspaces = RecordingWorkspaceManager()
+    users = FakeUserManager()
     await _run(
         React(),
         state=ReflexState(
@@ -1223,6 +1241,8 @@ async def test_a_handoff_row_names_the_turn_it_came_from() -> None:
         ),
         deps=ReflexDeps(
             workspaces=workspaces,
+            users=users,
+            invocations=an_invocation_manager(users, workspaces),
             gateway=GatewayManager(),
             impulses=unwired(),
             tentacles={"im": im, "other": entry, "second": second},
@@ -1457,6 +1477,8 @@ async def test_scheme_across_channels_hands_to_an_agent_that_runs_there(
     )
     deps = _summon_deps(im, entry, second, far)
     deps.thread_manager = FakeThreadManager(users=users)
+    deps.users = users
+    deps.invocations = an_invocation_manager(users, deps.workspaces)
     target = _source_target(address)
 
     result = await _run(
@@ -1549,6 +1571,8 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
         conversation_manager=FakeConversationManager(),
         thread_manager=FakeThreadManager(users=users),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=GatewayManager(),
         impulses=unwired(),
     )
@@ -2763,13 +2787,14 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
     )
     project = await workspaces.projects.get(owner.id, name="inky")
     assert project is not None
+    users = UserManager()
     threads = ThreadManager(
         files=FileManager(),
         projects=workspaces.projects,
         nerve=Nerve(),
-        users=UserManager(),
+        users=users,
     )
-    profile = await threads.users.profile("im", "alice")
+    profile = await users.profile("im", "alice")
     assert profile is not None
     address = ChannelAddress(
         channel_tentacle_id="im",
@@ -2797,6 +2822,8 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
         workspaces=workspaces,
     )
     deps.thread_manager = threads
+    deps.users = users
+    deps.invocations = an_invocation_manager(users, deps.workspaces)
     # The landing is recorded as a handoff, which names real conversation rows.
     deps.conversation_manager = ConversationManager()
     target = _source_target(address)

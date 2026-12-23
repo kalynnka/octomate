@@ -51,6 +51,7 @@ from octomate.signals import (
     AwakeSignal,
     CommandSignal,
     ContinueSignal,
+    DrivenAwakeSignal,
     NativeAwakeSignal,
 )
 from octomate.types.threads import KickOutcome
@@ -149,6 +150,11 @@ async def run_reflex(
                 entry = Awake(signal)
                 if state.thread is None:
                     state.thread = await entry.admit(deps, state)
+                if isinstance(signal, DrivenAwakeSignal | ContinueSignal):
+                    state.agent_preferences = signal.agent_preferences
+                state.resolved_preferences = await deps.invocations.prepare(
+                    state.user_profile.user_id, deps.agents, state.agent_preferences
+                )
                 result = await driven_reflex_graph.run(
                     inputs=entry, state=state, deps=deps
                 )

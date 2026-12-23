@@ -16,6 +16,7 @@ from octomate.managers.base import Manager
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.habitat import Interruption
+from octomate.managers.invocation import InvocationManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -30,7 +31,7 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread, ThreadCommand, ThreadKey
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import AgentPreferences, UserProfile
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
@@ -54,6 +55,7 @@ class ValidatedCommand(NamedTuple):
     surface: Thread | None
     profile: UserProfile
     descriptor: CommandDescriptor
+    preferences: AgentPreferences | None
 
 
 class CommandManager(Manager):
@@ -72,6 +74,7 @@ class CommandManager(Manager):
     probes: dict[CommandCatalogKey, asyncio.Task[CommandCatalog]]
     tentacles: dict[str, Tentacle]
     users: UserManager
+    invocations: InvocationManager
     conversations: ConversationManager
     threads: ThreadManager
     workspaces: WorkspaceManager
@@ -82,6 +85,7 @@ class CommandManager(Manager):
         *,
         tentacles: dict[str, Tentacle],
         users: UserManager,
+        invocations: InvocationManager,
         conversations: ConversationManager,
         threads: ThreadManager,
         workspaces: WorkspaceManager,
@@ -89,6 +93,7 @@ class CommandManager(Manager):
     ) -> None:
         self.tentacles = tentacles
         self.users = users
+        self.invocations = invocations
         self.conversations = conversations
         self.threads = threads
         self.workspaces = workspaces
@@ -200,6 +205,7 @@ class CommandManager(Manager):
         *,
         delivery_id: str,
         session: OctomateSession | None = None,
+        preferences: AgentPreferences | str | None = None,
     ) -> AsyncGenerator[ValidatedCommand | CommandOutcome]:
         """Hold the turn guard while validating a delivery and its execution.
 
@@ -381,8 +387,24 @@ class CommandManager(Manager):
                     )
                 case _ if self.threads.files.too_many_attachments(intent.attachments):
                     yield CommandError(status="failed", message="Too many attachments")
+                case descriptor if not (
+                    descriptor.requires_preferences
+                    or agent.needs_invocation(descriptor)
+                ):
+                    yield ValidatedCommand(surface, profile, descriptor, None)
+                case _ if isinstance(preferences, str):
+                    yield CommandError(status="failed", message=preferences)
+                case descriptor if preferences is not None:
+                    yield ValidatedCommand(surface, profile, descriptor, preferences)
                 case descriptor:
-                    yield ValidatedCommand(surface, profile, descriptor)
+                    try:
+                        preferences = await self.invocations.resolve(
+                            agent, context.user_id
+                        )
+                    except ValueError as error:
+                        yield CommandError(status="failed", message=str(error))
+                        return
+                    yield ValidatedCommand(surface, profile, descriptor, preferences)
 
     @asynccontextmanager
     async def execute[OutputT, DepsT](
@@ -497,20 +519,26 @@ class CommandManager(Manager):
 
         try:
             async with AsyncExitStack() as resources:
-                invocation = await resources.enter_async_context(
-                    agent.inhabit_command(
-                        context,
-                        validated.descriptor,
-                        thread=validated.surface,
-                        interruption=interruption,
+                invocation = None
+                if validated.preferences is not None and agent.needs_invocation(
+                    validated.descriptor
+                ):
+                    if validated.surface is None or context.conversation is None:
+                        raise ValueError("A runtime command requires a conversation")
+                    invocation = await resources.enter_async_context(
+                        agent.inhabit(
+                            thread=validated.surface,
+                            conversation=context.conversation,
+                            owner_id=context.user_id,
+                            preferences=validated.preferences,
+                            interruption=interruption,
+                        )
                     )
-                )
-                if invocation is not None:
                     await resources.enter_async_context(
                         self.gateway.bind_invocation(invocation)
                     )
                 stream = agent.execute_command(
-                    context,
+                    replace(context, preferences=validated.preferences),
                     intent,
                     invocation=invocation,
                     deferred_suspender=deferred_suspender,

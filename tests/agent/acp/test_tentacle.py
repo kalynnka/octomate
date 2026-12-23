@@ -104,8 +104,9 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
             provider=provider, habitat=AgentHabitatConfig(name="selected")
         ),
     )
+    host.connect(agent)
     async with agent:
-        assert ("ACP cannot verify delegation" in caplog.text) == (habitat == "srt")
+        assert "ACP cannot verify delegation" not in caplog.text
         assert set(agent.models) == {"fast", "careful"}
         messages = [
             json.loads(line)["message"]

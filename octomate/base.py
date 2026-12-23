@@ -35,6 +35,7 @@ from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager
 from octomate.managers.habitat import HabitatManager
+from octomate.managers.invocation import InvocationManager
 from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import OAuthManager
 from octomate.managers.project import ProjectManager
@@ -137,6 +138,7 @@ class Octomate(FastAPI):
     mcp: McpManager = field(init=False)
     artifacts: ArtifactManager = field(init=False)
     users: UserManager = field(init=False)
+    invocations: InvocationManager = field(init=False)
     files: FileManager = field(init=False)
     skills: SkillManager = field(init=False)
 
@@ -246,8 +248,12 @@ class Octomate(FastAPI):
             )
             for name, config in self.config.habitats.items()
         }
+        self.invocations = InvocationManager(
+            users=self.users, habitats=self.habitats, providers=self.providers
+        )
         self.deferred_actions = DeferredActionManager(nerve=self.nerves.events)
         self.commands = CommandManager(
+            invocations=self.invocations,
             tentacles=self.tentacles,
             users=self.users,
             conversations=self.conversations,
@@ -327,7 +333,7 @@ class Octomate(FastAPI):
         if tentacle.id in self.tentacles:
             raise ValueError(f"tentacle {tentacle.id!r} already connected")
         if isinstance(tentacle, AgentTentacle):
-            HabitatManager.resolve(self.habitats, tentacle)
+            self.invocations.register(tentacle)
         tentacle.octomate = self
         if isinstance(tentacle, AgentTentacle | ChannelTentacle):
             tentacle.nerves = self.nerves
@@ -431,6 +437,8 @@ class Octomate(FastAPI):
             partial(
                 resolve_session,
                 self.gateway,
+                self.invocations,
+                self.users,
                 self.tentacles,
                 self.threads,
                 self.workspaces,

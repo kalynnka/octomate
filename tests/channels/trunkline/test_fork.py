@@ -47,7 +47,6 @@ async def client(case: ForkCase) -> AsyncGenerator[httpx2.AsyncClient]:
         owner = await session.get(User, case.owner_id)
     assert owner is not None
     app.dependency_overrides[current_user] = lambda: owner
-    app.connect(case.tentacle)
     channel = app.connect(
         FastapiTentacle(
             "trunkline", app, config=FastapiChannelConfig(agents=[case.tentacle.id])
@@ -500,7 +499,13 @@ async def test_observed_teleport_resumes_at_destination_while_source_stays_live(
         assert session is not None
         active = app.active_reflexes[key]
         caller = await native_session(
-            app.tentacles, app.threads, app.workspaces, agent.id, user.username
+            app.tentacles,
+            app.invocations,
+            app.users,
+            app.threads,
+            app.workspaces,
+            agent.id,
+            user.username,
         )
         server = gateway_mcp(
             fixed_session(caller),

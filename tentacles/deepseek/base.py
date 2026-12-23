@@ -254,9 +254,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.users = octomate.users
         self.bearers = octomate.bearers
         self.description = description or self.description
-        self.ink = DeepseekInk(
-            tentacle=self, habitats=octomate.habitats, commands=self.commands
-        )
+        self.ink = DeepseekInk(tentacle=self, commands=self.commands)
         self.bridge_contexts = {}
         self.pendings = {}
         self.gateway = config.gateway

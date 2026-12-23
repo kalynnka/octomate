@@ -62,6 +62,7 @@ from tests.support.managers import (
     RecordingWorkspaceManager,
     a_thread_manager,
     a_workspace_manager,
+    an_invocation_manager,
     fixed_session,
 )
 from tests.support.mcp import core_tool_server
@@ -214,10 +215,13 @@ async def test_accomplices_run_and_resume_without_harness_specific_metadata(
         conversations=conversations,
     )
     agent.adopt(RecordingWorkspaceManager())
+    invocations = an_invocation_manager(session.users, agent.workspaces)
+    invocations.register(agent)
     agent.reception_output = "Three findings"
     session = replace(
         session,
         agents={agent.id: agent},
+        invocations=invocations,
         channel_routes={
             "im": [
                 AgentRoute(

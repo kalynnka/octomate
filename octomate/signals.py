@@ -29,7 +29,7 @@ from octomate.schemas.triage import (
     SummonDecision,
     TeleportDecision,
 )
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import AgentPreferenceMap, UserProfile
 
 
 class BaseSignal:
@@ -59,6 +59,9 @@ class DrivenAwakeSignal(AwakeSignal):
     trigger_message: ThreadMessage | None = None  # Persisted incoming message.
     agent_id: str | None = None  # Caller-selected executor; otherwise Route selects it.
     destination: ChannelAddress | None = None  # Platform thread opened for this task.
+    agent_preferences: AgentPreferenceMap = field(
+        default_factory=dict, repr=False, kw_only=True
+    )
     event_kind: Literal["driven_awake_signal"] = "driven_awake_signal"
 
     def __bool__(self) -> bool:
@@ -158,6 +161,9 @@ class ContinueSignal(AwakeSignal):
     thread_id: UUID7  # Existing execution thread on the continuing reflex.
     origin: ChannelAddress  # Surface that owns the continuing reflex.
     source_address: ChannelAddress  # Original source of the continuing reflex.
+    agent_preferences: AgentPreferenceMap = field(
+        default_factory=dict, repr=False, kw_only=True
+    )
 
     target_mode: ResponseTargetMode = "sub"
     # Absent when the destination wakes independently.

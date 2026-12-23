@@ -32,7 +32,6 @@ from starlette.websockets import WebSocketDisconnect
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.config.agents import ClaudeCodeConfig
-from octomate.config.agents.common import AgentHabitatConfig
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.database import async_session
 from octomate.events import (
@@ -47,7 +46,7 @@ from octomate.schemas.messages import ModelResponse as StoredModelResponse
 from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
-from octomate.schemas.user import User
+from octomate.schemas.user import HabitatPreferences, User
 from octomate.schemas.volumes import Volume
 from octomate.signals import AsleepSignal
 from octomate.tentacles.acp.channel import AcpChannelTentacle
@@ -1425,8 +1424,6 @@ async def test_session_paths_use_the_selected_habitat(
 ) -> None:
     app = client.app
     assert isinstance(app, Octomate)
-    agent = app.agents["first"]
-    agent.config.habitat = AgentHabitatConfig(name="selected")
     app.habitats["selected"] = replace(
         app.habitats["native"],
         name="selected",
@@ -1435,6 +1432,12 @@ async def test_session_paths_use_the_selected_habitat(
             if provider == "srt"
             else SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
         ),
+    )
+    async with async_session() as session:
+        owner = await session.one(User, expressions=[User["username"] == "alice"])
+    selected = HabitatPreferences(name="selected", mode="workspace")
+    await app.users.update_preferences(
+        owner.id, {"agents": {"first": {"habitat": selected}}}
     )
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)

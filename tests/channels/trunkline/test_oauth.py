@@ -228,9 +228,9 @@ async def test_preferences_are_a_private_replaceable_backup(
 
     backup = {
         "agents": {
-            "codex": {"provider": "shared", "habitat": {"name": "tools"}},
+            "codex": {"provider": "shared"},
             "claude": {
-                "habitat": {"mode": "hosted", "future_option": 5},
+                "habitat": {"name": "tools", "mode": "hosted", "future_option": 5},
                 "future_setting": True,
             },
         },
@@ -243,7 +243,7 @@ async def test_preferences_are_a_private_replaceable_backup(
     restored = await connected.client.get(path, params={"user_id": str(other.id)})
     assert restored.json() == backup
     assert restored.headers["cache-control"] == "no-store"
-    assert await users.preferences(other.id) == {"agents": {"other": {}}}
+    assert await users.saved_preferences(other.id) == {"agents": {"other": {}}}
     assert "preferences" not in (await browser.get("/api/auth/me")).json()
     assert (
         "preferences" not in (await browser.get("/api/system/profile")).json()["user"]
@@ -252,8 +252,10 @@ async def test_preferences_are_a_private_replaceable_backup(
     for payload in (
         ["invalid"],
         {"agents": {"codex": {"provider": 1}}},
-        {"agents": {"codex": {"habitat": {"mode": "unknown"}}}},
-        {"agents": {"codex": {"habitat": {"name": "../invalid"}}}},
+        {"agents": {"codex": {"habitat": {"name": "tools"}}}},
+        {"agents": {"codex": {"habitat": {"mode": "hosted"}}}},
+        {"agents": {"codex": {"habitat": {"name": "tools", "mode": "unknown"}}}},
+        {"agents": {"codex": {"habitat": {"name": "../invalid", "mode": "hosted"}}}},
     ):
         invalid = await browser.put(path, json=payload, headers=BROWSER_HEADERS)
         assert invalid.status_code == 422

@@ -83,8 +83,8 @@ def agent_habitat_managers(
 ) -> dict[str, HabitatManager]:
     """Habitat managers keyed by the registered agent that uses them."""
     return {
-        agent_id: HabitatManager.resolve(app.habitats, agent)[0]
-        for agent_id, agent in app.agents.items()
+        agent_id: app.habitats[app.users.defaults["agents"][agent_id]["habitat"].name]
+        for agent_id in app.agents
     }
 
 

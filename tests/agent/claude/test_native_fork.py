@@ -25,6 +25,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import ClaudeCodeConfig, OctomateConfig
+from octomate.config.habitat import HabitatConfig
 from octomate.nerve import Impulse
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import ThreadKey
@@ -57,8 +58,14 @@ async def db(in_memory_engine: AsyncEngine) -> None:
     return
 
 
-async def a_native_session() -> tuple[Octomate, ClaudeTentacle, UserProfile]:
-    octomate = Octomate(config=OctomateConfig(auth=auth_config()))
+async def a_native_session(
+    *,
+    habitat: HabitatConfig | None = None,
+) -> tuple[Octomate, ClaudeTentacle, UserProfile]:
+    config = OctomateConfig(auth=auth_config())
+    if habitat is not None:
+        config.habitats["native"] = habitat
+    octomate = Octomate(config=config)
     tentacle = octomate.connect(
         ClaudeTentacle(
             octomate,
@@ -265,6 +272,7 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
             channel_thread_id="landing",
         ),
         sender=sender,
+        preferences=await octomate.invocations.resolve(tentacle, sender.user_id),
     )
 
     volume = await octomate.volumes.find(sender.user_id, landed.id, None)
@@ -350,7 +358,10 @@ async def test_native_compaction_reads_the_mounted_owner_home(
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     session_id, summary_id = str(uuid7()), str(uuid7())
     async with agent.inhabit(
-        thread=thread, conversation=conversation, owner_id=sender.user_id
+        preferences=await app.invocations.resolve(agent, sender.user_id),
+        thread=thread,
+        conversation=conversation,
+        owner_id=sender.user_id,
     ) as invocation:
         assert invocation.home is not None
         project = (

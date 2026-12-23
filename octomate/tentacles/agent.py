@@ -9,11 +9,9 @@ from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import (
-    AbstractAsyncContextManager,
     AsyncExitStack,
     aclosing,
     asynccontextmanager,
-    nullcontext,
     suppress,
 )
 from functools import cached_property
@@ -60,12 +58,7 @@ from octomate.fibers import MemoryFiber
 from octomate.habitat import Habitat, HabitatError
 from octomate.managers.conversation import ConversationNotFound
 from octomate.managers.files import FileOffsetConflict
-from octomate.managers.habitat import (
-    HabitatManager,
-    Interruption,
-    Invocation,
-    RunInterrupted,
-)
+from octomate.managers.habitat import Interruption, Invocation, RunInterrupted
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.agent import AgentInfo
 from octomate.schemas.auth import ApiKey, RuntimeApiKey
@@ -85,7 +78,7 @@ from octomate.schemas.project import Project
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import AgentRoute
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import AgentPreferences, UserProfile
 from octomate.signals import (
     AsleepSignal,
     AwakeSignal,
@@ -791,14 +784,17 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         thread: Thread,
         conversation: Conversation,
         owner_id: UUID7 | None,
+        preferences: AgentPreferences,
         interruption: Interruption | None = None,
     ) -> AsyncGenerator[Invocation]:
         """Own invocation resources and expose its harness stop control while active."""
         control = interruption or Interruption()
         control.check()
-        manager, mode = HabitatManager.resolve(self.octomate.habitats, self)
+        selection = preferences["habitat"]
+        manager = self.octomate.habitats[selection.name]
         async with manager.invoke(
-            mode=mode,
+            mode=selection.mode,
+            preferences=preferences,
             thread=thread,
             conversation=conversation,
             owner_id=owner_id,
@@ -961,6 +957,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 conversation_manager=host.conversations,
                 thread_manager=host.threads,
                 action_manager=host.deferred_actions,
+                users=host.users,
+                invocations=host.invocations,
                 gateway=host.gateway,
                 impulses=impulses,
                 executor=self.id,
@@ -994,31 +992,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         The default unsupported adapter needs none.
         """
         return False
-
-    def inhabit_command(
-        self,
-        context: CommandContext,
-        descriptor: CommandDescriptor,
-        *,
-        thread: Thread | None,
-        interruption: Interruption | None = None,
-    ) -> AbstractAsyncContextManager[Invocation | None]:
-        """Select the resource context the reflex enters for this command.
-
-        Creating the context does not acquire resources. Core enters it with the
-        validated thread and turn owner, then closes it after command consumption.
-        A command that needs none yields None without preparation.
-        """
-        if not self.needs_invocation(descriptor):
-            return nullcontext(None)
-        if thread is None or context.conversation is None:
-            raise ValueError("A runtime command requires a conversation")
-        return self.inhabit(
-            thread=thread,
-            conversation=context.conversation,
-            owner_id=context.user_id,
-            interruption=interruption,
-        )
 
     async def execute_command(
         self,
@@ -1099,6 +1072,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         destination: ThreadKey,
         *,
         sender: UserProfile,
+        preferences: AgentPreferences,
         model: AgentRouteModelName | None = None,
     ) -> Thread:
         """Fork owned native or driven history onto an independent surface.
@@ -1156,7 +1130,10 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         target = await self.conversations.ensure(thread.id, agent_tentacle_id=self.id)
         if driven:
             async with self.inhabit(
-                thread=thread, conversation=target, owner_id=owner_id
+                thread=thread,
+                conversation=target,
+                owner_id=owner_id,
+                preferences=preferences,
             ) as invocation:
                 external_id = await self.ink.fork_session(
                     source.external_id,
@@ -1182,7 +1159,11 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 thread.id, project, owner_id, additional_projects=selected[1:]
             )
             await self.fork_transcript(
-                source, target, owner_id=owner_id, cwd=workspace.path
+                source,
+                target,
+                owner_id=owner_id,
+                cwd=workspace.path,
+                preferences=preferences,
             )
         return await threads.record_fork(
             source,
@@ -1220,6 +1201,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         owner_id: UUID7,
         cwd: Path,
+        preferences: AgentPreferences,
     ) -> Conversation:
         """Import an owner's native history into the empty `target`, as a session
         this runtime resumes in `cwd`."""

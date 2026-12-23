@@ -173,6 +173,7 @@ async def scenario(
     monkeypatch.setattr(FakeDeepseekApi, "remote", execute)
     try:
         async with agent:
+            agent.ink.sessions["sess-1"] = await agent.ink.acquire()
             yield app, agent, channel, signal
             assert not (await agent.ink.acquire()).subscribers
             assert not agent.bridge_contexts

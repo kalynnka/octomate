@@ -11,11 +11,6 @@ from uuid_utils.compat import uuid7
 
 from octomate.base import Octomate
 from octomate.managers.commands import CommandCatalogKey, CommandManager
-from octomate.managers.conversation import ConversationManager
-from octomate.managers.files import FileManager
-from octomate.managers.gateway import GatewayManager
-from octomate.managers.user import UserManager
-from octomate.nerve import Nerve
 from octomate.schemas.commands import (
     CommandCatalog,
     CommandContext,
@@ -23,7 +18,6 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from tests.support.agents import FakeAgent
-from tests.support.managers import a_thread_manager, a_workspace_manager
 
 
 class SkillDescriptor(CommandDescriptor, frozen=True):
@@ -67,15 +61,7 @@ class DiscoveringAgent(FakeAgent):
 
 @pytest.fixture
 def manager() -> CommandManager:
-    users = UserManager()
-    return CommandManager(
-        tentacles={},
-        users=users,
-        conversations=ConversationManager(),
-        threads=a_thread_manager(files=FileManager(), nerve=Nerve(), users=users),
-        workspaces=a_workspace_manager(),
-        gateway=GatewayManager(),
-    )
+    return Octomate().commands
 
 
 @pytest.fixture
@@ -110,6 +96,7 @@ def test_command_manager_uses_the_hosts_registry_and_managers() -> None:
     app = Octomate()
     assert app.commands.tentacles is app.tentacles
     assert app.commands.users is app.users
+    assert app.commands.invocations is app.invocations
     assert app.commands.conversations is app.conversations
     assert app.commands.threads is app.threads
     assert app.commands.workspaces is app.workspaces

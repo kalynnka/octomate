@@ -237,6 +237,8 @@ async def react_context(
         conversation_manager=tailer.conversation_manager,
         action_manager=app.deferred_actions,
         workspaces=app.workspaces,
+        users=app.users,
+        invocations=app.invocations,
         gateway=app.gateway,
         impulses=state.impulses,
     )

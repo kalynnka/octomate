@@ -15,6 +15,7 @@ from octomate.schemas.commands import (
     CommandResult,
 )
 from octomate.schemas.segments import TextSegment
+from octomate.schemas.user import HabitatPreferences
 from octomate.types.json import JsonObject
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude.transport import HabitatTransport
@@ -65,6 +66,10 @@ async def test_fixed_command_reaches_the_configured_habitat(
 ) -> None:
     agent, context, client, host_options = execution
     agent.octomate.habitats["native"].config = SbxHabitatConfig(image=IMAGE)
+    selected = HabitatPreferences(name="native", mode="hosted")
+    await agent.octomate.users.update_preferences(
+        context.user_id, {"agents": {agent.id: {"habitat": selected}}}
+    )
     monkeypatch.setattr(agent, "retain_transcripts", AsyncMock())
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())

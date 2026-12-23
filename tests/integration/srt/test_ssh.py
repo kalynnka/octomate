@@ -41,7 +41,7 @@ async def test_workspace_ssh(
     for config in (ClaudeCodeConfig(), DeepseekConfig()):
         connected = FakeAgent(id=config.type, octomate=c.app)
         connected.config = config
-        c.app.tentacles[config.type] = connected
+        c.app.connect(connected)
     for variable in (
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
@@ -127,6 +127,7 @@ async def test_workspace_ssh(
             ) as connection:
                 result = await connection.run("pwd", check=True)
                 assert result.stdout == f"{c.root}\n"
+                assert habitat.protected_paths is not None
                 assert {profile / p for p in habitat.protected_paths} == set(hidden)
                 await connection.run(
                     'test -z "$OPENAI_API_KEY$ANTHROPIC_API_KEY$DEEPSEEK_API_KEY$OCTOMATE_CLI_TOKEN"'

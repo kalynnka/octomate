@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 from arcanus import Relation
@@ -53,6 +54,8 @@ class ProfileNotLinked(ValueError):
 class UserManager(Manager, Locks[tuple[str, str] | UUID7]):
     """The persisted cross-channel user registry and verified profile links."""
 
+    defaults: UserPreferences
+
     def __init__(
         self,
         *,
@@ -61,17 +64,35 @@ class UserManager(Manager, Locks[tuple[str, str] | UUID7]):
     ) -> None:
         self.authorization_base_uri = authorization_base_uri
         self.authorization_lifetime = authorization_lifetime
+        self.defaults = UserPreferences(agents={})
 
     async def get(self, user_id: UUID7) -> User | None:
         async with async_session() as session:
             return await session.get(User, user_id)
 
-    async def preferences(self, user_id: UUID7) -> UserPreferences:
+    async def saved_preferences(self, user_id: UUID7 | None) -> UserPreferences:
+        if user_id is None:
+            return {}
         async with async_session() as session:
             user = await session.one(
                 User, id=user_id, options=[noload("*"), undefer(User["preferences"])]
             )
             return user.preferences
+
+    def preference(self, *layers: UserPreferences) -> UserPreferences:
+        """Overlay saved settings and request overrides on a private copy of the defaults."""
+
+        def overlay[T](current: T, incoming: T) -> T:
+            if not isinstance(current, dict) or not isinstance(incoming, dict):
+                return deepcopy(incoming)
+            for key, value in incoming.items():
+                current[key] = overlay(current.get(key), value)
+            return current
+
+        effective = deepcopy(self.defaults)
+        for layer in layers:
+            overlay(effective, layer)
+        return effective
 
     async def update_preferences(
         self, user_id: UUID7, preferences: UserPreferences

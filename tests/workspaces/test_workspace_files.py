@@ -124,11 +124,11 @@ async def workspace_client(
         )
         await session.commit()
     agent = FakeAgent(octomate=app)
-    app.tentacles[agent.id] = agent
-    conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     manager = app.habitats["native"]
     if remote:
         manager.config = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
+    app.connect(agent)
+    conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     residence = manager.residence(
         InvocationScope(
             user_id=user.id, conversation_id=conversation.id, thread_id=thread.id

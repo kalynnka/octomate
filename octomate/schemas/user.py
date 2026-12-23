@@ -83,10 +83,9 @@ class UserProfile(BaseTransmuter):
     )
 
 
-@with_config(ConfigDict(extra="allow"))
-class HabitatPreferences(TypedDict, total=False):
-    name: HabitatName
-    mode: HabitatMode
+class HabitatPreferences(BaseModel, extra="allow", validate_assignment=True):
+    name: HabitatName = Field(frozen=True)
+    mode: HabitatMode = Field(frozen=True)
 
 
 @with_config(ConfigDict(extra="allow"))
@@ -95,9 +94,12 @@ class AgentPreferences(TypedDict, total=False):
     habitat: HabitatPreferences
 
 
+type AgentPreferenceMap = dict[str, AgentPreferences]
+
+
 @with_config(ConfigDict(extra="allow"))
 class UserPreferences(TypedDict, total=False):
-    agents: dict[str, AgentPreferences]
+    agents: AgentPreferenceMap
 
 
 @sqlalchemy_materia.bless(UserModel)

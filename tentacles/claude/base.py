@@ -124,7 +124,7 @@ from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import TeleportDecision
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import AgentPreferences, UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import (
     agent_input_message_attributes,
@@ -766,6 +766,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         *,
         owner_id: UUID7,
         cwd: Path,
+        preferences: AgentPreferences,
     ) -> Conversation:
         """Fork retained history into the target runtime and persist its lineage."""
         conversations = self.conversations
@@ -780,7 +781,10 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             if thread is None:
                 raise FileNotFoundError("No destination thread")
             async with self.inhabit(
-                thread=thread, conversation=target, owner_id=owner_id
+                thread=thread,
+                conversation=target,
+                owner_id=owner_id,
+                preferences=preferences,
             ) as invocation:
                 external_id = await self.ink.fork_session(
                     source.external_id,

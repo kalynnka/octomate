@@ -48,6 +48,10 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         origin = self.origin
         if origin.address is None or state.thread is None:
             raise ValueError("Teleport requires a resolved origin and thread")
+        agent = ctx.deps.agent(self.agent_id)
+        preferences = state.resolved_preferences[agent.id]
+        if isinstance(preferences, str):
+            raise ValueError(preferences)
         origin_address = origin.address
         await ctx.deps.impulses.send(
             Impulse(
@@ -98,11 +102,11 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     state.thread.id,
                     agent_tentacle_id=source_agent_id,
                 )
-                agent = ctx.deps.agent(self.agent_id)
                 landed = await agent.fork(
                     source,
                     ThreadKey.model_validate(new_address),
                     sender=state.user_profile,
+                    preferences=preferences,
                 )
                 copied = await ctx.deps.conversation_manager.ensure(
                     landed.id, agent_tentacle_id=agent.id
@@ -168,7 +172,6 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         # The agent resumes in another directory either way — a new thread's own
         # workspace, or the project's — and a runtime session may be filed under
         # the one it ran in. Ink owns the move; the graph chooses when.
-        agent = ctx.deps.agent(self.agent_id)
         if not agent.supports_session_fork:
             raise NotImplementedError(
                 f"Agent {agent.id!r} does not support session forking"
@@ -176,6 +179,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         source_session_id = (source_conversation or conversation).external_id
         async with agent.inhabit(
             thread=state.thread,
+            preferences=preferences,
             conversation=conversation,
             owner_id=state.owner_id,
             interruption=state.interruption,

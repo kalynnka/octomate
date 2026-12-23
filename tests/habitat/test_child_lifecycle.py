@@ -156,6 +156,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         permission_mode="bypassPermissions",
         gateway=False,
     )
+    host.connect(child)
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
     peer_id = uuid7()
     async with (
@@ -188,6 +189,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             threads=host.threads,
             workspaces=host.workspaces,
             users=host.users,
+            invocations=host.invocations,
         )
         peer = (
             child_manager.residence(scope).habitat

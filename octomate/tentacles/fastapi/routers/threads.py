@@ -39,7 +39,7 @@ from octomate.schemas.thread import (
     ThreadMessage,
     ThreadQuery,
 )
-from octomate.schemas.user import User
+from octomate.schemas.user import AgentPreferenceMap, User
 from octomate.signals import DeferredActionBatchResponse, QuestionAnswer, StillAwake
 from octomate.tentacles.fastapi.base import (
     FastapiDirective,
@@ -98,6 +98,11 @@ class DirectiveBody(BaseModel):
         description="A route id from GET /agents/routes ('agent:model'). Honored only "
         "on a thread's first directive; a differing pick on an owned thread is "
         "refused with 409 (re-routing needs a manual handoff).",
+    )
+    agents: AgentPreferenceMap = Field(
+        default_factory=dict,
+        repr=False,
+        description="Preferences for this turn, keyed by agent tentacle ID.",
     )
     projects: list[UUID7] = Field(
         default_factory=list,
@@ -260,6 +265,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
             message_id=body.message_id,
             reply=body.reply,
             model=body.model,
+            agents=body.agents,
             projects=body.projects,
             worktree=body.worktree,
             permission_mode=body.permission_mode,

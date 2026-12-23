@@ -138,11 +138,10 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    core, agent, sender = await a_native_session()
-    assert sender.user_id is not None
-    core.habitats["native"].config = SbxHabitatConfig(
-        image=IMAGE, executable=str(executable)
+    core, agent, sender = await a_native_session(
+        habitat=SbxHabitatConfig(image=IMAGE, executable=str(executable))
     )
+    assert sender.user_id is not None
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     guest = tmp_path / "guest"
     (guest / "tree").mkdir(parents=True)
@@ -215,6 +214,7 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
                 channel_thread_id="landing",
             ),
             sender=sender,
+            preferences=await core.invocations.resolve(agent, sender.user_id),
         )
     finally:
         await core.habitats["native"].close()
@@ -249,7 +249,9 @@ async def test_driven_teleport_forks_the_guest_session(
     monkeypatch: pytest.MonkeyPatch,
     new_thread: bool,
 ) -> None:
-    core, agent, sender = await a_native_session()
+    core, agent, sender = await a_native_session(
+        habitat=SbxHabitatConfig(image=IMAGE, executable=str(executable))
+    )
     assert sender.user_id is not None
     channel = core.connect(FakeChannelTentacle(octomate=core))
     sender.channel_tentacle_id = channel.id
@@ -260,9 +262,6 @@ async def test_driven_teleport_forks_the_guest_session(
     session_id = str(uuid7())
     await core.conversations.set_external_id(source, session_id)
     source = await core.conversations.get(source.id)
-    core.habitats["native"].config = SbxHabitatConfig(
-        image=IMAGE, executable=str(executable)
-    )
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-core"))
@@ -300,6 +299,7 @@ async def test_driven_teleport_forks_the_guest_session(
         thread=thread, source_target=origin, target=origin, user_profile=sender
     )
     state.owner_id = sender.user_id
+    state.resolved_preferences = dict(core.users.defaults["agents"])
     node = Teleport(
         TeleportRequest(
             hint="move",
@@ -318,6 +318,8 @@ async def test_driven_teleport_forks_the_guest_session(
                 thread_manager=core.threads,
                 conversation_manager=core.conversations,
                 action_manager=core.deferred_actions,
+                users=core.users,
+                invocations=core.invocations,
                 gateway=core.gateway,
                 workspaces=core.workspaces,
                 impulses=impulses,

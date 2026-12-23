@@ -33,6 +33,7 @@ async def test_fork_refuses_another_owners_destination(
         config=inkling_config("test"),
         models={"test": TestModel()},
     )
+    app.connect(agent)
     owner = await a_user("alice", profiles={"trunkline": "alice"})
     other = await a_user("bob")
     sender = UserProfile(channel_user_id="alice", user_id=owner.id)
@@ -61,7 +62,12 @@ async def test_fork_refuses_another_owners_destination(
         owner_id=other.id,
     )
     with pytest.raises(PermissionError, match="Only the thread owner"):
-        await agent.fork(source, destination.key, sender=sender)
+        await agent.fork(
+            source,
+            destination.key,
+            sender=sender,
+            preferences=await app.invocations.resolve(agent, owner.id),
+        )
     assert await app.conversations.for_thread(destination.id) == []
     stored = await app.threads.get(source_thread.id)
     assert stored is not None
@@ -84,6 +90,7 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         config=inkling_config("test"),
         models={"test": TestModel()},
     )
+    app.connect(agent)
     owner = await a_user(profiles={"trunkline": "owner"})
     sender = UserProfile(channel_user_id="owner", user_id=owner.id)
     key = ThreadKey(
@@ -152,6 +159,7 @@ async def test_shared_fork_can_share_history_without_an_external_session(
                     channel_thread_id="destination",
                 ),
                 sender=sender,
+                preferences=await app.invocations.resolve(agent, owner.id),
                 model="test",
             )
         return
@@ -165,6 +173,7 @@ async def test_shared_fork_can_share_history_without_an_external_session(
             channel_thread_id="destination",
         ),
         sender=sender,
+        preferences=await app.invocations.resolve(agent, owner.id),
         model="test",
     )
 

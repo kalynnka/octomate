@@ -356,6 +356,7 @@ def test_codex_uses_named_provider_for_native_app_server(
         host = application.create_app()
     agent = host.agents["codex"]
     assert isinstance(agent, CodexTentacle)
+    assert host.users.defaults["agents"]["codex"]["provider"] == "work"
     runtime = agent.ink.pool.core_client.transport.config
     assert "private-test-key" not in repr(runtime.env)
     assert "private-test-key" not in repr(config)

@@ -57,6 +57,7 @@ async def context(
             agent_id="inkling", model="test", reason="Work", hint="", brief=""
         ),
     )
+    state.resolved_preferences = dict(app.users.defaults["agents"])
     async with app.nerves.events.publish(address) as impulses:
         yield GraphRunContext(
             state=state,
@@ -65,6 +66,8 @@ async def context(
                 thread_manager=app.threads,
                 conversation_manager=app.conversations,
                 action_manager=app.deferred_actions,
+                users=app.users,
+                invocations=app.invocations,
                 gateway=app.gateway,
                 workspaces=app.workspaces,
                 impulses=impulses,

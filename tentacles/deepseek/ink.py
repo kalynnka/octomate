@@ -28,7 +28,6 @@ from octomate.events import (
 from octomate.habitat import ManagedHabitat
 from octomate.habitat.base import Habitat
 from octomate.managers.commands import CommandManager
-from octomate.managers.habitat import HabitatManager
 from octomate.tentacles.agent import AgentInk
 from octomate.types.json import JsonObject
 from tentacles.deepseek.catalog import (
@@ -320,7 +319,6 @@ class DeepseekInk(AgentInk):
     """Pool of owned DSH Web connections, one per habitat plus core discovery."""
 
     tentacle: DeepseekTentacle = field(repr=False)
-    habitats: dict[str, HabitatManager] = field(repr=False)
     commands: CommandManager = field(repr=False)
     connections: dict[str, DeepseekConnection] = field(default_factory=dict, init=False)
     processes: dict[str, DeepseekProcess] = field(default_factory=dict, init=False)
@@ -413,10 +411,6 @@ class DeepseekInk(AgentInk):
             )
         if habitat is None and session_id is not None:
             connection = self.sessions.get(session_id)
-            if connection is None:
-                _, mode = HabitatManager.resolve(self.habitats, self.tentacle)
-                if mode == "native":
-                    connection = self.connections.get("core")
             if connection is None or not connection.running:
                 raise AgentRunError("DSH session has no active habitat connection")
             return connection

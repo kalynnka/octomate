@@ -17,6 +17,7 @@ from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
 
 if TYPE_CHECKING:
+    from octomate.managers.invocation import InvocationManager
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
     from octomate.managers.workspaces import WorkspaceManager
@@ -35,6 +36,8 @@ class MissingIdentity(ToolError):
 
 async def resolve_session(
     gateway: GatewayManager,
+    invocations: InvocationManager,
+    users: UserManager,
     tentacles: dict[str, Tentacle],
     threads: ThreadManager,
     workspaces: WorkspaceManager,
@@ -45,9 +48,7 @@ async def resolve_session(
     principal = access.subject if access is not None else None
     conversation_header = headers.get(CONVERSATION_HEADER.lower())
     if conversation_header is not None:
-        return await driven_session(
-            gateway, threads.users, conversation_header, principal
-        )
+        return await driven_session(gateway, users, conversation_header, principal)
 
     client = headers.get(CLIENT_HEADER.lower())
     if client is None:
@@ -64,7 +65,9 @@ async def resolve_session(
             "their API token on their machine, then re-run the harness's "
             "`mcp install` command."
         )
-    return await native_session(tentacles, threads, workspaces, client, principal)
+    return await native_session(
+        tentacles, invocations, users, threads, workspaces, client, principal
+    )
 
 
 async def driven_session(
@@ -98,6 +101,8 @@ async def driven_session(
 
 async def native_session(
     tentacles: dict[str, Tentacle],
+    invocations: InvocationManager,
+    users: UserManager,
     threads: ThreadManager,
     workspaces: WorkspaceManager,
     agent_tentacle_id: str,
@@ -108,7 +113,7 @@ async def native_session(
         raise ToolError(
             f"{CLIENT_HEADER} names no configured agent: {agent_tentacle_id!r}."
         )
-    profile = await threads.users.native_profile(agent.id, username)
+    profile = await users.native_profile(agent.id, username)
     if profile is None:
         raise RuntimeError(
             f"the bearer verified as {username!r} but the registry holds no such user"
@@ -121,7 +126,8 @@ async def native_session(
             for id, tentacle in tentacles.items()
             if isinstance(tentacle, ChannelTentacle)
         },
-        users=threads.users,
+        users=users,
+        invocations=invocations,
         user_profile=profile,
         agents={
             id: tentacle

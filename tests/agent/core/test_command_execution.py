@@ -17,7 +17,8 @@ from pydantic_ai import AgentCapability
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
-from octomate.config.habitat import SbxHabitatConfig
+from octomate.config import OctomateConfig
+from octomate.config.habitat import NativeHabitatConfig, SbxHabitatConfig
 from octomate.database import async_session
 from octomate.events import MessageSentEvent
 from octomate.managers.commands import CommandManager, ValidatedCommand
@@ -36,7 +37,7 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileData, FileSegment, TextSegment
 from octomate.schemas.thread import Thread, ThreadCommand, ThreadMessage
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import HabitatPreferences, User, UserProfile
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.signals import CommandSignal
 from octomate.tentacles.channel import ChannelOutput
@@ -139,7 +140,11 @@ class ExecutingAgent(DiscoveringAgent):
 
 @pytest.fixture
 def app() -> Octomate:
-    app = Octomate()
+    app = Octomate(
+        config=OctomateConfig(
+            habitats={"native": NativeHabitatConfig(), "other": NativeHabitatConfig()}
+        )
+    )
     app.connect(FakeChannelTentacle(octomate=app))
     return app
 
@@ -276,7 +281,7 @@ async def test_direct_execution_preserves_input_and_invalidates_catalogs(
 async def test_execution_uses_injected_managers_with_a_separate_agent_host(
     app: Octomate, agent: ExecutingAgent, context: CommandContext, runtime: bool
 ) -> None:
-    agent.octomate = Octomate()
+    Octomate().connect(agent)
     agent.requires_runtime = runtime
     intent = CommandIntent(command_id="skill")
     async with AsyncExitStack() as stack:
@@ -810,6 +815,7 @@ async def test_delivery_replay_uses_the_ledger_after_manager_recreation(
     manager = CommandManager(
         tentacles=app.tentacles,
         users=app.users,
+        invocations=app.invocations,
         conversations=app.conversations,
         threads=app.threads,
         workspaces=app.workspaces,
@@ -1059,6 +1065,10 @@ async def test_core_keeps_command_workspace_until_adapter_cleanup(
 ) -> None:
     agent.requires_runtime = True
     agent.behavior = behavior
+    selected = HabitatPreferences(name="other", mode="native")
+    await app.users.update_preferences(
+        context.user_id, {"agents": {agent.id: {"habitat": selected}}}
+    )
     command = CommandIntent(command_id="skill")
     async with app.commands.validate(
         agent, context, command, delivery_id="runtime-command"
@@ -1070,6 +1080,7 @@ async def test_core_keeps_command_workspace_until_adapter_cleanup(
             prepared = agent.prepared_invocation
             assert prepared is not None
             assert prepared.owner_id == context.user_id
+            assert prepared.preferences == {"habitat": selected}
             assert context.conversation is not None
             assert prepared.thread_id == context.conversation.thread_id
             assert prepared.conversation.id == context.conversation.id
@@ -1097,12 +1108,24 @@ async def test_only_runtime_commands_require_a_supported_habitat(
     async with app.commands.validate(
         agent, context, command, delivery_id="habitat-policy"
     ) as validated:
+        if runtime:
+            assert isinstance(validated, CommandError)
+            assert "requested 'native'" in validated.message
+            assert context.conversation is not None
+            assert (
+                await app.threads.find_message(
+                    context.conversation.thread_id, "habitat-policy", "inbound"
+                )
+                is None
+            )
+            assert not agent.intents
+            return
         assert isinstance(validated, ValidatedCommand)
         async with app.commands.execute(
             agent, context, command, validated, delivery_id="habitat-policy"
         ) as result:
-            assert isinstance(result, CommandError if runtime else CommandResult)
-    assert len(agent.intents) == (0 if runtime else 1)
+            assert isinstance(result, CommandResult)
+    assert len(agent.intents) == 1
     assert agent.prepared_invocation is None
 
 

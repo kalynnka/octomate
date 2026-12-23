@@ -28,6 +28,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import File
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
+from octomate.schemas.user import AgentPreferences
 from octomate.types.json import JsonObject
 from tentacles.codex import CodexTentacle
 from tentacles.codex.transcript import TurnPermissions
@@ -45,6 +46,7 @@ class ForkCase:
     pending: bytes
     home: Path
     fork: AsyncMock
+    preferences: AgentPreferences
 
 
 @pytest.fixture
@@ -72,6 +74,7 @@ async def case(
         auth=octomate.auth,
         gateway_manager=octomate.gateway,
     )
+    octomate.connect(tentacle)
     client = await tentacle.ink.pool.acquire()
     client.transport.config = runtime
     # The model the native session ran, which its fork resumes on.
@@ -178,6 +181,7 @@ async def case(
         pending,
         home.path / ".codex",
         fork,
+        await octomate.invocations.resolve(tentacle, owner.id),
     )
 
 
@@ -207,6 +211,7 @@ async def test_fork_copies_only_completed_uploaded_history(
     result = await tentacle.fork_transcript(
         case.source,
         case.target,
+        preferences=case.preferences,
         owner_id=case.owner_id,
         cwd=tmp_path,
     )
@@ -269,6 +274,7 @@ async def test_two_destinations_have_distinct_imports(
     first = await case.tentacle.fork_transcript(
         case.source,
         case.target,
+        preferences=case.preferences,
         owner_id=case.owner_id,
         cwd=tmp_path,
     )
@@ -279,6 +285,7 @@ async def test_two_destinations_have_distinct_imports(
     second = await case.tentacle.fork_transcript(
         case.source,
         target,
+        preferences=case.preferences,
         owner_id=case.owner_id,
         cwd=tmp_path,
     )
@@ -296,6 +303,7 @@ async def test_another_owner_cannot_import_the_transcript(
         await case.tentacle.fork_transcript(
             case.source,
             case.target,
+            preferences=case.preferences,
             owner_id=other.id,
             cwd=tmp_path,
         )
@@ -322,6 +330,7 @@ async def test_fork_failure_publishes_no_target_or_file(
         await case.tentacle.fork_transcript(
             case.source,
             case.target,
+            preferences=case.preferences,
             owner_id=case.owner_id,
             cwd=tmp_path,
         )
@@ -351,7 +360,11 @@ async def test_no_completed_uploaded_turn_cannot_fork(
         await session.commit()
     with pytest.raises(ValueError, match="No completed Codex turn"):
         await case.tentacle.fork_transcript(
-            case.source, case.target, owner_id=case.owner_id, cwd=tmp_path
+            case.source,
+            case.target,
+            preferences=case.preferences,
+            owner_id=case.owner_id,
+            cwd=tmp_path,
         )
     case.fork.assert_not_awaited()
     assert not case.home.exists()
@@ -445,7 +458,11 @@ async def test_missing_native_permissions_does_not_use_server_defaults(
         await session.commit()
     with pytest.raises(ValueError, match="no supported permission preset"):
         await case.tentacle.fork_transcript(
-            case.source, case.target, owner_id=case.owner_id, cwd=tmp_path
+            case.source,
+            case.target,
+            preferences=case.preferences,
+            owner_id=case.owner_id,
+            cwd=tmp_path,
         )
     case.fork.assert_not_awaited()
     assert not case.home.exists()
@@ -508,13 +525,21 @@ async def test_fork_requires_a_matching_terminal_event(
     if not terminal and not previous_completed:
         with pytest.raises(ValueError, match="No completed Codex turn"):
             await case.tentacle.fork_transcript(
-                case.source, case.target, owner_id=case.owner_id, cwd=tmp_path
+                case.source,
+                case.target,
+                preferences=case.preferences,
+                owner_id=case.owner_id,
+                cwd=tmp_path,
             )
         case.fork.assert_not_awaited()
         assert not case.home.exists()
         return
     result = await case.tentacle.fork_transcript(
-        case.source, case.target, owner_id=case.owner_id, cwd=tmp_path
+        case.source,
+        case.target,
+        preferences=case.preferences,
+        owner_id=case.owner_id,
+        cwd=tmp_path,
     )
     assert result.transcript_file_id is not None
     assert await files.read(result.transcript_file_id, owner_id=case.owner_id) == (
@@ -575,7 +600,11 @@ async def test_fork_rejects_an_offset_inside_a_line(
         await session.commit()
     with pytest.raises(ValueError, match="line boundary"):
         await case.tentacle.fork_transcript(
-            case.source, case.target, owner_id=case.owner_id, cwd=tmp_path
+            case.source,
+            case.target,
+            preferences=case.preferences,
+            owner_id=case.owner_id,
+            cwd=tmp_path,
         )
     case.fork.assert_not_awaited()
     assert not case.home.exists()

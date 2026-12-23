@@ -3,12 +3,15 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
 from octomate.managers.user import ProfileAlreadyLinked, UserManager
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import HabitatPreferences, User, UserPreferences, UserProfile
 from tests.support.users import a_user
+
+preferences_adapter = TypeAdapter(UserPreferences)
 
 
 @pytest.fixture(autouse=True)
@@ -25,6 +28,48 @@ async def find_profile(channel: str, channel_user_id: str) -> UserProfile | None
                 UserProfile["channel_user_id"] == channel_user_id,
             ],
         )
+
+
+async def test_preference_merges_the_full_document_without_mutating_inputs() -> None:
+    manager = UserManager()
+    owner = await a_user()
+    defaults = {
+        "agents": {
+            "codex": {
+                "provider": "work",
+                "habitat": {"name": "tools", "mode": "workspace", "extra": 1},
+            },
+            "claude": {"provider": "team"},
+        },
+        "display": {"theme": "dark", "size": 12},
+    }
+    saved = {"agents": {"codex": {"provider": "personal"}}, "display": {"size": 14}}
+    overrides = {
+        "agents": {"codex": {"habitat": {"name": "native", "mode": "native"}}},
+        "display": {"theme": "light"},
+    }
+    manager.defaults = preferences_adapter.validate_python(defaults)
+    await manager.update_preferences(
+        owner.id, preferences_adapter.validate_python(saved)
+    )
+    stored = await manager.saved_preferences(owner.id)
+    requested = preferences_adapter.validate_python(overrides)
+    effective = manager.preference(stored, requested)
+    assert effective == {
+        "agents": {
+            "codex": {
+                "provider": "personal",
+                "habitat": HabitatPreferences(name="native", mode="native"),
+            },
+            "claude": {"provider": "team"},
+        },
+        "display": {"theme": "light", "size": 14},
+    }
+    effective["agents"]["claude"]["provider"] = "edited"
+    assert preferences_adapter.dump_python(manager.defaults) == defaults
+    assert preferences_adapter.dump_python(stored) == saved
+    assert preferences_adapter.dump_python(requested) == overrides
+    assert await manager.saved_preferences(owner.id) == stored
 
 
 async def test_first_sighting_creates_an_ownerless_visitor() -> None:

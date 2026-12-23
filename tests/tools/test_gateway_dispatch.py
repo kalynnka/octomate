@@ -89,6 +89,7 @@ async def summon_session(
         current_agent_id="inkling",
         channels=host.channels,
         users=host.users,
+        invocations=host.invocations,
         user_profile=profile,
         agents=host.agents,
         thread_id=thread.id,
@@ -370,7 +371,13 @@ async def test_native_summon_starts_work_without_a_source_thread(
     _session, channel, _caller, receiver = summon_session
     host = channel.octomate
     session = await native_session(
-        host.tentacles, host.threads, host.workspaces, "coding", "someone"
+        host.tentacles,
+        host.invocations,
+        host.users,
+        host.threads,
+        host.workspaces,
+        "coding",
+        "someone",
     )
     server = octomate_mcp(
         fixed_session(session),
@@ -430,7 +437,13 @@ async def test_native_summon_validates_linked_identity_before_opening(
     await a_user("unlinked")
     username = "unlinked" if user_id == "alice" else "someone"
     session = await native_session(
-        host.tentacles, host.threads, host.workspaces, "coding", username
+        host.tentacles,
+        host.invocations,
+        host.users,
+        host.threads,
+        host.workspaces,
+        "coding",
+        username,
     )
     with pytest.raises(GatewayRefusal, match=r"Link your profile|does not belong"):
         await session.summon(
@@ -449,7 +462,13 @@ async def test_native_summon_attributes_a_console_thread_to_its_owner(
     )
     console.self_profile = await console.ink.inspect()
     session = await native_session(
-        host.tentacles, host.threads, host.workspaces, "coding", "someone"
+        host.tentacles,
+        host.invocations,
+        host.users,
+        host.threads,
+        host.workspaces,
+        "coding",
+        "someone",
     )
     assert session.user_profile is not None
     user_id = session.user_profile.user_id

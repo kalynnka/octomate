@@ -1,0 +1,118 @@
+"""Resolve agent execution preferences against the current deployment."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from pydantic import UUID7
+
+from octomate.config.agents.codex import CodexConfig
+from octomate.managers.base import Manager
+from octomate.managers.habitat import HabitatManager
+from octomate.managers.user import UserManager
+from octomate.providers import ProviderRegistry
+from octomate.schemas.user import (
+    AgentPreferenceMap,
+    AgentPreferences,
+    HabitatPreferences,
+)
+
+if TYPE_CHECKING:
+    from octomate.tentacles.agent import AgentTentacle
+
+
+@dataclass(kw_only=True)
+class InvocationManager(Manager):
+    """Prepare execution choices before dispatch and reject stale selections per agent."""
+
+    users: UserManager
+    habitats: dict[str, HabitatManager]
+    providers: ProviderRegistry
+
+    def register(self, agent: AgentTentacle[Any, Any]) -> None:
+        """Derive in-memory defaults when the agent connects."""
+        manager, mode = HabitatManager.resolve(
+            self.habitats, agent, agent.config.habitat
+        )
+        defaults = AgentPreferences(
+            habitat=HabitatPreferences(name=manager.name, mode=mode)
+        )
+        if isinstance(agent.config, CodexConfig) and agent.config.provider:
+            defaults["provider"] = agent.config.provider
+        self.users.defaults["agents"][agent.id] = defaults
+
+    async def resolve(
+        self, agent: AgentTentacle[Any, Any], owner_id: UUID7 | None
+    ) -> AgentPreferences:
+        saved = await self.users.saved_preferences(owner_id)
+        preferences = self.users.preference(saved)["agents"][agent.id]
+        self.validate(agent, preferences)
+        return preferences
+
+    async def prepare(
+        self,
+        owner_id: UUID7 | None,
+        agents: dict[str, AgentTentacle[Any, Any]],
+        overrides: AgentPreferenceMap,
+    ) -> dict[str, AgentPreferences | str]:
+        """Prepare each possible route, retaining a rejection only for the agent it affects."""
+        saved = await self.users.saved_preferences(owner_id)
+        baseline = self.users.preference(saved)["agents"]
+        if owner_id is None:
+            overrides = {}
+        effective = (
+            self.users.preference(saved, {"agents": overrides})["agents"]
+            if overrides
+            else baseline
+        )
+        results: dict[str, AgentPreferences | str] = {}
+        for agent in agents.values():
+            try:
+                self.validate(agent, baseline[agent.id])
+                if agent.id in overrides:
+                    self.validate(agent, effective[agent.id], saved=False)
+            except ValueError as error:
+                results[agent.id] = str(error)
+            else:
+                results[agent.id] = effective[agent.id]
+        return results
+
+    async def resolve_habitats(
+        self, owner_id: UUID7 | None, *agents: AgentTentacle[Any, Any]
+    ) -> dict[str, HabitatManager]:
+        preferences = self.users.preference(
+            await self.users.saved_preferences(owner_id)
+        )
+        return {
+            agent.id: self.validate(agent, preferences["agents"][agent.id])
+            for agent in agents
+        }
+
+    def validate(
+        self,
+        agent: AgentTentacle[Any, Any],
+        preferences: AgentPreferences,
+        *,
+        saved: bool = True,
+    ) -> HabitatManager:
+        try:
+            manager, mode = HabitatManager.resolve(
+                self.habitats, agent, preferences["habitat"]
+            )
+            provider = preferences.get("provider")
+            if provider is not None:
+                self.providers.resolve(provider, configured_only=True)
+                # The running client still uses the provider bound at startup.
+                assigned = self.users.defaults["agents"][agent.id].get("provider")
+                if provider != assigned or mode == "hosted":
+                    raise ValueError(
+                        f"Agent {agent.id!r} cannot use provider {provider!r} in {mode} mode."
+                    )
+        except ValueError as error:
+            if not saved:
+                raise
+            raise ValueError(
+                f"{error} Update or clear your saved preferences for {agent.id!r}."
+            ) from error
+        return manager

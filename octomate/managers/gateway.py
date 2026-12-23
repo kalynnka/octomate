@@ -64,6 +64,7 @@ from octomate.utils import complete_on_cancel
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
     from octomate.managers.habitat import Invocation
+    from octomate.managers.invocation import InvocationManager
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
     from octomate.managers.workspaces import WorkspaceManager
@@ -150,6 +151,7 @@ class OctomateSession:
     # Which agents are live, narrowing destinations to channels somebody
     # actually serves; also what the accomplice spells run with.
     agents: dict[str, AgentTentacle[Any, Any]] | None = None
+    invocations: InvocationManager | None = field(default=None, kw_only=True)
     thread_id: UUID7 | None = None
     # Where this run lives; also what `allow_here` and `private_blocked_by` read.
     conversation_address: ChannelAddress | None = None
@@ -198,24 +200,6 @@ class OctomateSession:
             if route.agent_id != self.current_agent_id
         ]
 
-    def commission_deps(
-        self,
-    ) -> tuple[dict[str, AgentTentacle[Any, Any]], UUID7, ChannelAddress]:
-        """Require the core dependencies for running an accomplice."""
-        if (
-            self.agents is None
-            or self.thread_id is None
-            or self.conversation_address is None
-        ):
-            raise RuntimeError(
-                "the accomplice spells need agents, conversations, a thread and an address"
-            )
-        return (
-            self.agents,
-            self.thread_id,
-            self.conversation_address,
-        )
-
     async def owner(self) -> User:
         """Load the authenticated account when an operation needs its details."""
         user = await self.users.get(self.owner_id)
@@ -236,14 +220,18 @@ class OctomateSession:
         model: Model | str | None,
         effort: str | None,
     ) -> str:
-        agents, thread_id, conversation_address = self.commission_deps()
-        agent = agents[child.agent_tentacle_id]
-        thread = await self.threads.get(thread_id, with_messages=False)
+        if self.agents is None or self.invocations is None:
+            raise RuntimeError("Accomplice runs need agents and an invocation manager")
+        if self.thread_id is None or self.conversation_address is None:
+            raise RuntimeError("Accomplice runs need a thread and an address")
+        agent = self.agents[child.agent_tentacle_id]
+        thread = await self.threads.get(self.thread_id, with_messages=False)
         if thread is None:
-            raise ValueError(f"unknown thread {thread_id}")
+            raise ValueError(f"unknown thread {self.thread_id}")
+        preferences = await self.invocations.resolve(agent, self.owner_id)
         conversation = await agent.resolve_conversation(
-            thread_id,
-            conversation_address=conversation_address,
+            self.thread_id,
+            conversation_address=self.conversation_address,
             conversation_id=child.id,
         )
         deadline = asyncio.timeout(commission_timeout)
@@ -251,6 +239,7 @@ class OctomateSession:
             async with (
                 deadline,
                 agent.inhabit(
+                    preferences=preferences,
                     thread=thread,
                     conversation=conversation,
                     owner_id=self.owner_id,
@@ -258,7 +247,7 @@ class OctomateSession:
             ):
                 result = await agent.subagent_run(
                     prompt,
-                    conversation_address=conversation_address,
+                    conversation_address=self.conversation_address,
                     invocation=replace(
                         invocation,
                         parent_run_id=parent_run_id,
@@ -1117,7 +1106,10 @@ class OctomateSession:
         brief: str,
         effort: str | None = None,
     ) -> str:
-        agents, thread_id, _ = self.commission_deps()
+        if self.agents is None or self.invocations is None:
+            raise RuntimeError("Accomplice runs need agents and an invocation manager")
+        if self.thread_id is None or self.conversation_address is None:
+            raise RuntimeError("Accomplice runs need a thread and an address")
         if not name.strip():
             raise GatewayRefusal("Give the accomplice a short, mnemonic name.")
         if agent_id == self.current_agent_id:
@@ -1126,14 +1118,14 @@ class OctomateSession:
                 f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` to choose a valid route.'
             )
         route = self.resolve_route(agent_id, model, effort, spell="commission")
-        run_model = agents[agent_id].models.get(route.model)
+        run_model = self.agents[agent_id].models.get(route.model)
         if run_model is None:
             raise GatewayRefusal(
                 f"Agent {agent_id!r} does not serve model {model!r}. "
                 f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` and copy a route exactly.'
             )
         child = await conversations.ensure(
-            thread_id,
+            self.thread_id,
             agent_tentacle_id=agent_id,
             subagent_id=name,
             name=name,
@@ -1167,7 +1159,10 @@ class OctomateSession:
         name: str,
         message: str,
     ) -> str:
-        _, thread_id, _ = self.commission_deps()
+        if self.agents is None or self.invocations is None:
+            raise RuntimeError("Accomplice runs need agents and an invocation manager")
+        if self.thread_id is None or self.conversation_address is None:
+            raise RuntimeError("Accomplice runs need a thread and an address")
         hands = await conversations.subagents(parent_id)
         stored = next((hand for hand in hands if hand.subagent_id == name), None)
         if stored is None:
@@ -1182,7 +1177,7 @@ class OctomateSession:
                 + f" `{GatewayTool.COMMISSION}` one to start."
             )
         child = await conversations.ensure(
-            thread_id,
+            self.thread_id,
             agent_tentacle_id=stored.agent_tentacle_id,
             subagent_id=name,
             parent_conversation_id=parent_id,

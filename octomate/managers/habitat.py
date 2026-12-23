@@ -17,6 +17,7 @@ from anyio.abc import ByteStream
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
+from octomate.config.agents.common import AgentHabitatConfig
 from octomate.config.habitat import (
     HabitatConfig,
     HabitatMode,
@@ -44,6 +45,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import HabitatScope, InvocationScope
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
+from octomate.schemas.user import AgentPreferences, HabitatPreferences
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.workspaces import Workspace
 from octomate.telemetry import habitat_logfire
@@ -100,6 +102,7 @@ class Invocation:
     conversation: Conversation  # Resolved by core; the run's history and settings.
     workspace: Workspace  # Prepared volume composition, owned by core for this call.
     habitat: Habitat  # Prepared environment, owned by core for this call.
+    preferences: AgentPreferences | None = field(default=None, repr=False)
     interruption: Interruption = field(default_factory=Interruption)
     parent_run_id: str | None = None  # The parent turn commissioning this invocation.
     parent_tool_call_id: str | None = None  # The commission or whisper call it answers.
@@ -208,10 +211,16 @@ class HabitatManager:
 
     @classmethod
     def resolve(
-        cls, managers: dict[str, HabitatManager], agent: AgentTentacle[Any, Any]
+        cls,
+        managers: dict[str, HabitatManager],
+        agent: AgentTentacle[Any, Any],
+        selection: AgentHabitatConfig | HabitatPreferences,
     ) -> tuple[HabitatManager, HabitatMode]:
-        selection = agent.config.habitat
-        manager = managers[selection.name]
+        manager = managers.get(selection.name)
+        if manager is None:
+            raise ValueError(
+                f"Agent {agent.id!r} selects unknown habitat {selection.name!r}"
+            )
         requested = selection.mode
         modes = manager.config.modes
         for mode in modes:
@@ -230,6 +239,7 @@ class HabitatManager:
         conversation: Conversation,
         owner_id: UUID7 | None,
         mode: HabitatMode | None = None,
+        preferences: AgentPreferences | None = None,
         interruption: Interruption | None = None,
     ) -> AsyncGenerator[Invocation]:
         """Own one call's resources for the full consumption of its events.
@@ -313,6 +323,7 @@ class HabitatManager:
                 conversation=conversation,
                 workspace=workspace,
                 habitat=habitat,
+                preferences=preferences,
                 interruption=control,
             )
 

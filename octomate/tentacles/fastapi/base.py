@@ -49,7 +49,7 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import AgentPreferenceMap, User, UserProfile
 from octomate.signals import DrivenAwakeSignal, StillAwake
 from octomate.tentacles.channel import (
     ChannelInk,
@@ -83,6 +83,7 @@ class FastapiDirective(BaseModel):
     message_id: str | None = None
     reply: ReplyData | None = None
     model: str | None = None
+    agents: AgentPreferenceMap = Field(default_factory=dict, repr=False)
     projects: list[UUID7] = Field(default_factory=list)
     worktree: bool | None = None
     permission_mode: AgentPermissionMode | None = None
@@ -507,5 +508,9 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         [thread_message] = await self.octomate.threads.record_inbounds([event])
         self.nerves.signals.dispatch(
             AgentTopic(thread.active_agent_tentacle_id or self.agent_ids[0]),
-            DrivenAwakeSignal([event], trigger_message=thread_message),
+            DrivenAwakeSignal(
+                [event],
+                trigger_message=thread_message,
+                agent_preferences=directive.agents,
+            ),
         )

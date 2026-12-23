@@ -102,6 +102,7 @@ APP_COMMANDS: frozenset[CommandDescriptor] = frozenset(
         ),
         CommandDescriptor(
             id="builtin:fork",
+            requires_preferences=True,
             name="fork",
             description="Copy this conversation into an independent thread.",
         ),

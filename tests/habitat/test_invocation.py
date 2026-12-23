@@ -731,9 +731,10 @@ async def test_sandbox_dispatch_refuses_before_preparing_anything(
             channel_thread_id="turn",
         )
     )
-    agent = FakeAgent(octomate=app)
+    agent = app.connect(FakeAgent(octomate=app))
     with pytest.raises(HabitatError, match="registered user"):
         async with agent.inhabit(
+            preferences=await app.invocations.resolve(agent, None),
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id=agent.id),
             owner_id=None,
@@ -787,12 +788,19 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
         )
     else:
         agent = FakeAgent(octomate=app)
+    app.connect(agent)
+    preferences = await app.invocations.resolve(agent, owner.id)
+    saved = AsyncMock(wraps=app.users.saved_preferences)
+    monkeypatch.setattr(app.users, "saved_preferences", saved)
     try:
         async with agent.inhabit(
+            preferences=preferences,
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id=agent.id),
             owner_id=owner.id,
         ) as invocation:
+            saved.assert_not_awaited()
+            assert invocation.preferences == preferences
             habitat = invocation.habitat
             assert invocation.habitat.mode == (
                 "workspace" if kind == "inkling" else "hosted"
@@ -817,7 +825,9 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
                         habitat=AgentHabitatConfig(mode="workspace"),
                     ),
                 )
+                app.connect(other)
                 async with other.inhabit(
+                    preferences=await app.invocations.resolve(other, owner.id),
                     thread=thread,
                     conversation=Conversation(
                         thread_id=thread.id, agent_tentacle_id=other.id
