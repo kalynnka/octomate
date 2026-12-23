@@ -323,7 +323,9 @@ async def test_download_filename_is_encoded_for_the_response_header(
     )
 
 
-@pytest.mark.parametrize("filename", ["../escape.txt", "/absolute.txt", ".", ".."])
+@pytest.mark.parametrize(
+    "filename", ["../escape.txt", "/absolute.txt", ".", "..", "图" * 84 + ".txt"]
+)
 async def test_invalid_filename_is_rejected_before_persistence(
     browser: tuple[Octomate, User, httpx2.AsyncClient], filename: str
 ) -> None:

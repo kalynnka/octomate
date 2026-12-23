@@ -27,6 +27,7 @@ from octomate.habitat import Habitat, ManagedHabitat
 from octomate.managers.base import Locks, Manager
 from octomate.managers.habitat import Interruption, Invocation
 from octomate.schemas.files import (
+    MAX_FILENAME_BYTES,
     File,
     FileVariant,
     FileVariantAdapter,
@@ -34,6 +35,7 @@ from octomate.schemas.files import (
     MaterializedFile,
     OutboundAttachment,
     Webp,
+    validate_writable_filename,
 )
 from octomate.schemas.segments import (
     FileSegment,
@@ -259,10 +261,12 @@ class FileManager(Manager, Locks[uuid.UUID]):
         image = await thumbnail(original, media_type, preview=preview)
         if image is None:
             return await self.write(attachment, owner_id=owner_id)
+        stem = PurePosixPath(attachment.filename).stem.encode()
+        stem = stem[: MAX_FILENAME_BYTES - len(".webp")]
         with BytesIO(image) as source:
             prepared = UploadFile(
                 source,
-                filename=f"{PurePosixPath(attachment.filename).stem}.webp",
+                filename=f"{stem.decode(errors='ignore')}.webp",
                 headers=Headers({"content-type": "image/webp"}),
             )
             return await self.write(attachment, owner_id=owner_id, thumbnail=prepared)
@@ -324,6 +328,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 ),
             }
         )
+        validate_writable_filename(stored.name)
         await file.seek(0)
         writer = None
         try:
@@ -645,6 +650,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 chunks,
             ):
                 invocation.interruption.check()
+                validate_writable_filename(stored.name)
                 if not (await filesystem.stat(str(thread_directory.parent))).is_dir:
                     raise NotADirectoryError(str(thread_directory.parent))
                 if await filesystem.realpath(str(thread_directory)) != str(
