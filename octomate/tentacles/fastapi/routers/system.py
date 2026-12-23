@@ -8,8 +8,9 @@ from pydantic import BaseModel, Field
 
 from octomate.auth import current_user
 from octomate.base import Octomate
-from octomate.dependencies import application
-from octomate.schemas.user import ProfileInfo, User
+from octomate.dependencies import application, user_manager
+from octomate.managers.user import UserManager
+from octomate.schemas.user import ProfileInfo, User, UserPreferences
 
 
 class ChannelInfo(BaseModel):
@@ -51,3 +52,22 @@ async def profile(
 ) -> ProfileInfo:
     """The signed-in user, linked channel profiles, and OAuth MCP authorizations."""
     return await app.profile(user)
+
+
+@system_router.get("/profile/preferences")
+async def preferences(
+    user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    users: Annotated[UserManager, Depends(user_manager)],
+) -> UserPreferences:
+    """Read the signed-in user's client preferences."""
+    return await users.preferences(user.id)
+
+
+@system_router.put("/profile/preferences", status_code=204, response_model=None)
+async def update_preferences(
+    preferences: UserPreferences,
+    user: Annotated[User, Security(current_user, scopes=["api:write"])],
+    users: Annotated[UserManager, Depends(user_manager)],
+) -> None:
+    """Replace the signed-in user's preference backup. Send an empty object to clear it."""
+    await users.update_preferences(user.id, preferences)

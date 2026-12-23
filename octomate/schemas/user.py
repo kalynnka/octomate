@@ -11,9 +11,19 @@ from arcanus import (
     RelationCollection,
     Relationships,
 )
-from pydantic import UUID7, BaseModel, ConfigDict, Field, SecretStr
+from pydantic import (
+    UUID7,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    with_config,
+)
+from typing_extensions import TypedDict
 from uuid_utils.compat import uuid7
 
+from octomate.config.habitat import HabitatMode, HabitatName
+from octomate.config.providers import ProviderName
 from octomate.models.user import LocalOwner as LocalOwnerModel
 from octomate.models.user import User as UserModel
 from octomate.models.user import UserProfile as UserProfileModel
@@ -73,6 +83,23 @@ class UserProfile(BaseTransmuter):
     )
 
 
+@with_config(ConfigDict(extra="allow"))
+class HabitatPreferences(TypedDict, total=False):
+    name: HabitatName
+    mode: HabitatMode
+
+
+@with_config(ConfigDict(extra="allow"))
+class AgentPreferences(TypedDict, total=False):
+    provider: ProviderName
+    habitat: HabitatPreferences
+
+
+@with_config(ConfigDict(extra="allow"))
+class UserPreferences(TypedDict, total=False):
+    agents: dict[str, AgentPreferences]
+
+
 @sqlalchemy_materia.bless(UserModel)
 class User(BaseTransmuter):
     """A registered human across channels."""
@@ -93,6 +120,12 @@ class User(BaseTransmuter):
     nickname: str | None = Field(
         default=None,
         description="A shorter, casual name for this human.",
+    )
+    preferences: UserPreferences = Field(
+        default_factory=UserPreferences,
+        exclude=True,
+        repr=False,
+        description="Private client preferences, available only through the preferences endpoint.",
     )
     password_hash: SecretStr | None = Field(
         default=None,

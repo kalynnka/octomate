@@ -5,6 +5,7 @@ from __future__ import annotations
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7, SecretStr
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     ForeignKey,
     Integer,
@@ -16,6 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, SecretString
+from octomate.types.json import JsonObject
 
 
 class User(Base, TransmuterProxiedMixin):
@@ -39,6 +41,14 @@ class User(Base, TransmuterProxiedMixin):
         String,
         nullable=True,
         comment="A shorter, casual name for this human.",
+    )
+    preferences: Mapped[JsonObject] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+        server_default="{}",
+        deferred=True,
+        comment="Private backup of the account's client preferences.",
     )
     password_hash: Mapped[SecretStr | None] = mapped_column(
         SecretString,

@@ -8,6 +8,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 
 from arcanus import Relation
+from arcanus.materia.sqlalchemy import noload, undefer
 from pydantic import UUID7, AnyHttpUrl, SecretStr
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -18,7 +19,7 @@ from octomate.schemas.auth import (
     LinkProfileInfo,
     LinkProfileSession,
 )
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import User, UserPreferences, UserProfile
 
 PROFILE_FIELDS = {"name", "nickname", "gender", "age", "title"}
 
@@ -64,6 +65,21 @@ class UserManager(Manager, Locks[tuple[str, str] | UUID7]):
     async def get(self, user_id: UUID7) -> User | None:
         async with async_session() as session:
             return await session.get(User, user_id)
+
+    async def preferences(self, user_id: UUID7) -> UserPreferences:
+        async with async_session() as session:
+            user = await session.one(
+                User, id=user_id, options=[noload("*"), undefer(User["preferences"])]
+            )
+            return user.preferences
+
+    async def update_preferences(
+        self, user_id: UUID7, preferences: UserPreferences
+    ) -> None:
+        async with async_session() as session:
+            user = await session.one(User, id=user_id, options=[noload("*")])
+            user.preferences = preferences
+            await session.commit()
 
     async def unlink_profile(self, user: User, profile_id: UUID7) -> None:
         async with self.lock(profile_id), async_session() as session:

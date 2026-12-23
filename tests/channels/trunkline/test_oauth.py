@@ -216,9 +216,72 @@ async def test_native_identity_sessions_pending_requests_and_live_events(
     assert not server.nerves.events.subscribers
 
 
+async def test_preferences_are_a_private_replaceable_backup(
+    connected: NativeConnection,
+) -> None:
+    path = "/api/system/profile/preferences"
+    browser = connected.browser
+    other = await a_user("other")
+    users = connected.server.users
+    await users.update_preferences(other.id, {"agents": {"other": {}}})
+    assert (await browser.get(path)).json() == {}
+
+    backup = {
+        "agents": {
+            "codex": {"provider": "shared", "habitat": {"name": "tools"}},
+            "claude": {
+                "habitat": {"mode": "hosted", "future_option": 5},
+                "future_setting": True,
+            },
+        },
+        "display": [True, 1, None],
+    }
+    saved = await browser.put(
+        path, params={"user_id": str(other.id)}, json=backup, headers=BROWSER_HEADERS
+    )
+    assert saved.status_code == 204
+    restored = await connected.client.get(path, params={"user_id": str(other.id)})
+    assert restored.json() == backup
+    assert restored.headers["cache-control"] == "no-store"
+    assert await users.preferences(other.id) == {"agents": {"other": {}}}
+    assert "preferences" not in (await browser.get("/api/auth/me")).json()
+    assert (
+        "preferences" not in (await browser.get("/api/system/profile")).json()["user"]
+    )
+
+    for payload in (
+        ["invalid"],
+        {"agents": {"codex": {"provider": 1}}},
+        {"agents": {"codex": {"habitat": {"mode": "unknown"}}}},
+        {"agents": {"codex": {"habitat": {"name": "../invalid"}}}},
+    ):
+        invalid = await browser.put(path, json=payload, headers=BROWSER_HEADERS)
+        assert invalid.status_code == 422
+    assert (await browser.get(path)).json() == backup
+    assert (
+        await browser.put(path, json={}, headers=BROWSER_HEADERS)
+    ).status_code == 204
+    assert (await browser.get(path)).json() == {}
+
+
+@pytest.mark.parametrize("connected", ["api:write"], indirect=True)
+async def test_preference_write_grant_cannot_read_the_backup(
+    connected: NativeConnection,
+) -> None:
+    path = "/api/system/profile/preferences"
+    client = connected.client
+    assert (await client.get(path)).status_code == 403
+    assert (await client.put(path, json={"theme": "dark"})).status_code == 204
+    assert (await connected.browser.get(path)).json() == {"theme": "dark"}
+    client.headers.pop("Authorization")
+    assert (await client.get(path)).status_code == 401
+    assert (await client.put(path, json={})).status_code == 401
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [
+        ("PUT", "/api/system/profile/preferences"),
         ("POST", "/api/threads/new/messages"),
         ("POST", "/api/threads/batches/{id}/resolve"),
         ("POST", "/api/threads/{id}/teleport"),
