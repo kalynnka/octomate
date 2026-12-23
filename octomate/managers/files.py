@@ -46,7 +46,12 @@ from octomate.schemas.segments import (
 )
 from octomate.schemas.workspaces import Workspace
 from octomate.thumbnails import thumbnail
-from octomate.types.files import AsyncFileStream, FileProviderName
+from octomate.types.files import (
+    MEDIA_HEADER_SIZE,
+    AsyncFileStream,
+    FileProviderName,
+    detect_media_type,
+)
 from octomate.utils import complete_on_cancel
 
 CHUNK_SIZE = 512 * 1024
@@ -248,20 +253,30 @@ class FileManager(Manager, Locks[uuid.UUID]):
         preview: bytes | None = None,
     ) -> FileVariant:
         """Store an attachment with a thumbnail derived from the preview or original."""
-        media_type = thumbnail_media_type(attachment)
-        original = attachment.file if self.attachments.generate_thumbnails else None
-        if (
-            not attachment.filename
-            or media_type is None
-            or (original is None and not preview)
-        ):
+        filename = attachment.filename
+        claimed = thumbnail_media_type(attachment)
+        if not filename or not claimed:
             return await self.write(attachment, owner_id=owner_id)
-        if original is not None:
+        await attachment.seek(0)
+        detected = detect_media_type(await attachment.read(MEDIA_HEADER_SIZE))
+        media_type = detected or "application/octet-stream"
+        if media_type != claimed:
+            attachment = UploadFile(
+                attachment.file,
+                filename=filename,
+                size=attachment.size,
+                headers=Headers({"content-type": media_type}),
+            )
+        original = None
+        if detected and self.attachments.generate_thumbnails:
             await attachment.seek(0)
+            original = attachment.file
+        if original is None and not preview:
+            return await self.write(attachment, owner_id=owner_id)
         image = await thumbnail(original, media_type, preview=preview)
         if image is None:
             return await self.write(attachment, owner_id=owner_id)
-        stem = PurePosixPath(attachment.filename).stem.encode()
+        stem = PurePosixPath(filename).stem.encode()
         stem = stem[: MAX_FILENAME_BYTES - len(".webp")]
         with BytesIO(image) as source:
             prepared = UploadFile(

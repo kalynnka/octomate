@@ -13,7 +13,24 @@ from PIL import Image
 from PIL.WebPImagePlugin import WebPImageFile
 
 from octomate.thumbnails import THUMBNAIL_LIMITER, thumbnail
+from octomate.types.files import detect_media_type
 from octomate.utils import sandboxed_python
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"\x89PNG\r\n\x1a\n",
+        b"GIFTS for the team",
+        b"BMW parts catalog",
+        rb"\377\330\377 in a string",
+        b"%PDF is a prefix",
+        b"PK\x03\x04" + bytes(32),
+    ],
+)
+def test_unrecognized_media_is_not_selected_for_processing(data: bytes) -> None:
+    assert detect_media_type(data) is None
 
 
 def decode(data: bytes | None) -> Image.Image:
@@ -135,6 +152,7 @@ async def test_cancellation_reaps_worker(monkeypatch: pytest.MonkeyPatch) -> Non
 async def test_image_fits_long_edge(format: str) -> None:
     source = BytesIO()
     Image.new("RGB", (800, 600), "red").save(source, format)
+    assert detect_media_type(source.getvalue()) == f"image/{format.lower()}"
     result = await thumbnail(source.getvalue(), f"image/{format.lower()}")
     assert decode(result).size == (360, 270)
 
@@ -165,6 +183,7 @@ async def test_animation_uses_first_frame(format: str) -> None:
         append_images=[Image.new("RGB", (64, 48), "blue")],
         duration=100,
     )
+    assert detect_media_type(source.getvalue()) == f"image/{format.lower()}"
     image = decode(await thumbnail(source.getvalue(), f"image/{format.lower()}"))
     assert image.size == (64, 48)
     assert min(image.getchannel("R").tobytes()) > 240
@@ -206,6 +225,7 @@ async def test_invalid_preview_falls_back_to_first_pdf_page(
         save_all=True,
         append_images=[Image.new("RGB", (800, 600), "blue")],
     )
+    assert detect_media_type(source.getvalue()) == "application/pdf"
     result = await thumbnail(source.getvalue(), "application/pdf", preview=b"corrupt")
     sandbox.assert_called_once()
     image = decode(result)
@@ -237,6 +257,7 @@ async def test_video_poster_respects_display_rotation(
         video.mux(stream.encode(frame))
         video.mux(stream.encode())
 
+    assert detect_media_type(source.getvalue()) == media_type
     image = decode(await thumbnail(source.getvalue(), media_type))
     assert image.size == ((200, 360) if rotation else (360, 200))
     assert min(image.getchannel("R").tobytes()) > 240

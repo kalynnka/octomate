@@ -12,6 +12,7 @@ from anyio import Path as AsyncPath
 from arcanus.materia.sqlalchemy import AsyncSession, selectinload
 from fastapi import UploadFile
 from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
+from PIL import Image as PillowImage
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.datastructures import Headers
@@ -505,8 +506,10 @@ async def test_thumbnail_suffix_fits_a_maximum_length_unicode_filename(
         "octomate.managers.files.thumbnail", AsyncMock(return_value=b"preview")
     )
     stem = "ab" + "图" * 83
+    source = BytesIO()
+    PillowImage.new("RGB", (20, 10)).save(source, "PNG")
     stored = await files.store_attachment(
-        UploadFile(BytesIO(b"image"), filename=f"{stem}.png"), owner_id=None
+        UploadFile(source, filename=f"{stem}.png"), owner_id=None
     )
     assert stored.name == f"{stem}.png"
     assert stored.thumbnail_id is not None

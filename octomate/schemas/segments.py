@@ -28,6 +28,7 @@ from octomate.schemas.annotations import (
     MessageQuote,
 )
 from octomate.schemas.comments import CommentData
+from octomate.types.files import detect_media_type
 from octomate.types.json import JsonObject, JsonValue
 
 
@@ -240,15 +241,10 @@ class FileSegment(Segment):
             and self.data.is_image
             and self.data.path.is_file()
         ):
-            media_type = (
-                self.data.media_type
-                or mimetypes.guess_type(self.data.file)[0]
-                or mimetypes.guess_type(self.data.name or "")[0]
-                or "image/png"
-            )
-            return BinaryContent(
-                data=self.data.path.read_bytes(), media_type=media_type
-            )
+            data = self.data.path.read_bytes()
+            media_type = detect_media_type(data)
+            if media_type and media_type.startswith("image/"):
+                return BinaryContent(data=data, media_type=media_type)
         return str(self)
 
 
