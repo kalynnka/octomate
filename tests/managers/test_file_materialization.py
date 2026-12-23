@@ -31,7 +31,7 @@ from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
-from octomate.schemas.files import FileVariant
+from octomate.schemas.files import File, FileVariant
 from octomate.schemas.segments import FileSegment, HabitatFileData, StoredFileData
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
 from octomate.schemas.user import UserProfile
@@ -315,6 +315,25 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     assert not invocation.workspace.volume.path.exists()
     assert invocation.workspace.attachments is not None
     assert not invocation.workspace.attachments.path.exists()
+
+
+async def test_legacy_filename_remains_readable_but_cannot_be_materialized(
+    files: FileManager,
+    stored: FileVariant,
+    destination: tuple[Invocation, Path],
+) -> None:
+    invocation, attachments = destination
+    async with async_session() as session:
+        row = await session.one(File, expressions=[File["id"] == stored.id])
+        row.name = "old\nname.png"
+        await session.commit()
+
+    assert await files.read(stored.id, owner_id=invocation.owner_id) == (
+        bytes(range(256)) * 1024
+    )
+    with pytest.raises(ValueError, match="control characters"):
+        await files.materialize(stored.id, invocation=invocation)
+    assert not list(attachments.iterdir())
 
 
 async def test_dematerialize_streams_the_selected_version(

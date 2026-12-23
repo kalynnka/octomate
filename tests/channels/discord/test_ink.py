@@ -945,5 +945,5 @@ async def test_discord_stops_reading_only_the_oversized_attachment(
     assert isinstance(kept.data, StoredFileData)
     stored = await channel.files.get(kept.data.file_id, owner_id=user.id)
     assert stored.name == "small.pdf"
-    assert stored.media_type == "application/pdf"
+    assert stored.media_type == "application/octet-stream"
     assert await channel.files.read(stored.id, owner_id=user.id) == b"abc"

@@ -20,6 +20,20 @@ from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.segments import HabitatFileData
 from octomate.types.files import FileProviderName
 
+MAX_FILENAME_BYTES = 255
+
+
+class InvalidFilename(ValueError):
+    """A filename cannot be written to storage or a habitat."""
+
+
+def validate_writable_filename(name: str) -> None:
+    """Apply write limits without preventing downloads of older files."""
+    if len(name.encode()) > MAX_FILENAME_BYTES:
+        raise InvalidFilename(f"filename exceeds {MAX_FILENAME_BYTES} UTF-8 bytes")
+    if re.search(r"[\x00-\x1f\x7f-\x9f]", name):
+        raise InvalidFilename("filename must not contain control characters")
+
 
 @sqlalchemy_materia.bless(file_models.File)
 class File(BaseTransmuter):

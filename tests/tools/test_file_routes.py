@@ -75,13 +75,13 @@ async def test_composer_limits_follow_the_operator_settings(
 
 
 @pytest.mark.parametrize(
-    ("name", "media_type", "data"),
+    ("name", "media_type", "data", "expected_type"),
     [
-        ("image.png", "image/png", bytes(range(256))),
-        ("notes.txt", "text/plain; charset=utf-8", "你好".encode()),
-        ("report.pdf", "application/pdf", b"%PDF-1.7\x00\xff"),
-        ("empty.bin", "application/octet-stream", b""),
-        ("报告 final.html", "text/html", b"<html>report</html>"),
+        ("image.png", "image/png", bytes(range(256)), "application/octet-stream"),
+        ("notes.txt", "text/plain; charset=utf-8", "你好".encode(), "text/plain"),
+        ("report.pdf", "application/pdf", b"plain text", "application/octet-stream"),
+        ("empty.bin", "application/octet-stream", b"", "application/octet-stream"),
+        ("报告 final.html", "text/html", b"<html>report</html>", "text/html"),
     ],
     ids=["image", "text", "pdf", "empty", "unicode-filename"],
 )
@@ -90,6 +90,7 @@ async def test_upload_and_metadata_preserve_bytes_without_exposing_storage(
     name: str,
     media_type: str,
     data: bytes,
+    expected_type: str,
 ) -> None:
     app, user, client = browser
     other = await a_user("other")
@@ -112,7 +113,7 @@ async def test_upload_and_metadata_preserve_bytes_without_exposing_storage(
     assert info["thumbnail_id"] is None
     file_id = UUID(info["id"])
     assert info["name"] == name
-    assert info["media_type"] == media_type.split(";")[0]
+    assert info["media_type"] == expected_type
     assert info["size"] == len(data)
     assert await app.files.read(file_id, owner_id=user.id) == data
     with pytest.raises(FileNotFoundError):
@@ -131,6 +132,28 @@ async def test_upload_and_metadata_preserve_bytes_without_exposing_storage(
     disposition = content.headers["content-disposition"]
     assert disposition.startswith("attachment; filename*=UTF-8''")
     assert unquote(disposition.split("''", 1)[1]) == name
+
+
+@pytest.mark.parametrize("browser", [{"generate_thumbnails": False}, {}], indirect=True)
+async def test_image_signature_overrides_conflicting_mime_and_extension(
+    browser: tuple[Octomate, User, httpx2.AsyncClient],
+) -> None:
+    app, _, client = browser
+    source = BytesIO()
+    Image.new("RGB", (20, 10)).save(source, "JPEG")
+    response = await client.post(
+        "/api/files", files={"file": ("picture.gif", source.getvalue(), "image/png")}
+    )
+    assert response.status_code == 201
+    info = response.json()
+    assert info["name"] == "picture.gif"
+    assert info["media_type"] == "image/jpeg"
+    assert (
+        info["thumbnail_id"] is not None
+    ) == app.files.attachments.generate_thumbnails
+    content = await client.get(f"/api/files/{info['id']}/content")
+    assert content.headers["content-type"] == "image/jpeg"
+    assert content.content == source.getvalue()
 
 
 @pytest.mark.parametrize(
@@ -157,6 +180,7 @@ async def test_upload_uses_supplied_preview_and_reuses_stored_webp(
     )
     assert uploaded.status_code == 201, uploaded.text
     original = uploaded.json()
+    assert original["media_type"] == "application/octet-stream"
     assert original["thumbnail_id"] is not None
     url = f"/api/files/{original['id']}"
     assert (await client.get(url)).json() == original
@@ -323,7 +347,9 @@ async def test_download_filename_is_encoded_for_the_response_header(
     )
 
 
-@pytest.mark.parametrize("filename", ["../escape.txt", "/absolute.txt", ".", ".."])
+@pytest.mark.parametrize(
+    "filename", ["../escape.txt", "/absolute.txt", ".", "..", "图" * 84 + ".txt"]
+)
 async def test_invalid_filename_is_rejected_before_persistence(
     browser: tuple[Octomate, User, httpx2.AsyncClient], filename: str
 ) -> None:

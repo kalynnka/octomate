@@ -27,7 +27,12 @@ from octomate.habitat.base import HabitatError
 from octomate.managers.files import FileLimitExceeded, FileManager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.thread import ThreadManager
-from octomate.schemas.files import File, FileVariant, OutboundAttachment
+from octomate.schemas.files import (
+    File,
+    FileVariant,
+    InvalidFilename,
+    OutboundAttachment,
+)
 from octomate.schemas.segments import FileSegment, HabitatFileData
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import User
@@ -192,7 +197,7 @@ async def attachment_upload(
         yield AttachmentUpload.model_validate(form)
     except FileLimitExceeded as error:
         raise HTTPException(413, str(error)) from error
-    except ValidationError as error:
+    except (ValidationError, InvalidFilename) as error:
         raise HTTPException(422, str(error)) from error
     except (MultiPartException, MultipartParseError) as error:
         raise HTTPException(400, "Invalid multipart upload") from error

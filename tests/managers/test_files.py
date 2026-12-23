@@ -12,6 +12,7 @@ from anyio import Path as AsyncPath
 from arcanus.materia.sqlalchemy import AsyncSession, selectinload
 from fastapi import UploadFile
 from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
+from PIL import Image as PillowImage
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.datastructures import Headers
@@ -32,6 +33,7 @@ from octomate.schemas.files import (
     Html,
     Image,
     InlineAttachment,
+    InvalidFilename,
     Jpeg,
     Json,
     Jsonl,
@@ -472,6 +474,12 @@ async def test_unknown_provider_is_rejected_before_storage(
         "folder\\note.txt",
         "C:note.txt",
         "note\x00.txt",
+        "note\n.txt",
+        "note\t.txt",
+        "note\x7f.txt",
+        "note\x85.txt",
+        "a" * 256,
+        "图" * 84 + ".png",
     ],
 )
 async def test_filename_validation_precedes_storage(
@@ -481,11 +489,32 @@ async def test_filename_validation_precedes_storage(
 ) -> None:
     mocked_storage = Mock(wraps=storage)
     mocked_storage.open = AsyncMock()
-    with pytest.raises(ValidationError, match="filename"):
+    with pytest.raises((ValidationError, InvalidFilename), match="filename"):
         await FileManager(storage=mocked_storage).write(
             UploadFile(BytesIO(b"contents"), filename=name)
         )
     mocked_storage.open.assert_not_awaited()
+
+
+async def test_thumbnail_suffix_fits_a_maximum_length_unicode_filename(
+    in_memory_engine: AsyncEngine,
+    storage: opendal.AsyncOperator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = FileManager(storage=storage)
+    monkeypatch.setattr(
+        "octomate.managers.files.thumbnail", AsyncMock(return_value=b"preview")
+    )
+    stem = "ab" + "图" * 83
+    source = BytesIO()
+    PillowImage.new("RGB", (20, 10)).save(source, "PNG")
+    stored = await files.store_attachment(
+        UploadFile(source, filename=f"{stem}.png"), owner_id=None
+    )
+    assert stored.name == f"{stem}.png"
+    assert stored.thumbnail_id is not None
+    preview = await files.get(stored.thumbnail_id)
+    assert preview.name == f"{stem[:-1]}.webp"
 
 
 @pytest.mark.parametrize(
