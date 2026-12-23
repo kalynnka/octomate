@@ -39,7 +39,7 @@ from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
 from tests.support.agents import FakeAgent
 from tests.support.invocations import invocation_for
-from tests.support.managers import FakeConversationManager
+from tests.support.managers import FakeConversationManager, host_with_conversations
 from tests.support.mcp import served_inkling_mcp
 from tests.support.users import a_api_key, a_user, an_owned_profile, auth_config
 from tests.tools.test_mcp_serving import over, served
@@ -157,7 +157,7 @@ async def test_anonymous_inkling_run_does_not_mount_core_mcp_tools() -> None:
         seen.extend(tool.name for tool in info.function_tools)
         yield "Bare agent"
 
-    host = Octomate(conversations=FakeConversationManager())
+    host = host_with_conversations(conversations=FakeConversationManager())
     model = FunctionModel(stream_function=respond, model_name="scripted")
     agent: Agent[None, InklingOutput] = Agent(
         model, output_type=[str, list[MessageSegment], DeferredToolRequests]

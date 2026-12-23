@@ -282,15 +282,15 @@ wheels = [
 
 [[package]]
 name = "arcanus"
-version = "0.1.10"
+version = "0.1.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b9/fb/c9366aa40e3e15378f5b6076f7f15a35a339140a72e581ed3df78a1b31c5/arcanus-0.1.10.tar.gz", hash = "sha256:427fa5cad39bee052558a5668140bf736034b6dff4e07e095cae5e057d115757", size = 398009, upload-time = "2026-12-17T09:24:50.94Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f2/5a/10063fe472a0d8b6054098ff6d3f6e219ac845e6c2e8f7f018511b083712/arcanus-0.1.12.tar.gz", hash = "sha256:5ce8d2943b4162be631b46f22125ae301102c62e3969010ee71e667757c17d25", size = 399268, upload-time = "2026-12-23T16:26:51.451Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d3/00/4456b0b26ce1783b64e81064f2a978faf4c44fa37b47c0133f0daad484e7/arcanus-0.1.10-py3-none-any.whl", hash = "sha256:d9fb7b31dbadd2a21715d0c18a3c3bd06570a02454079b1cd54265eaa0b4ca96", size = 72391, upload-time = "2026-12-17T09:24:49.843Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/0c/43a5a88cfc095e766d4ca6347c8bb7ee25ef4bf0c662277fd69a03bba1b7/arcanus-0.1.12-py3-none-any.whl", hash = "sha256:96d9c315c67cba7642d29012191ef161d4cc0308df178dda48c8c933f721b312", size = 72774, upload-time = "2026-12-23T16:26:50.208Z" },
 ]
 
 [[package]]
@@ -2002,7 +2002,7 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "alembic", specifier = ">=1.15" },
     { name = "anyio", specifier = ">=4.11" },
-    { name = "arcanus", specifier = ">=0.1.10" },
+    { name = "arcanus", specifier = ">=0.1.12" },
     { name = "argon2-cffi", specifier = ">=25.1.0" },
     { name = "asyncssh", specifier = ">=2.24.2,<3" },
     { name = "av", specifier = ">=19.1,<20" },

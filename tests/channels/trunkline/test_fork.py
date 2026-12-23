@@ -646,7 +646,6 @@ async def test_native_teleport_validates_history_before_opening_destination(
             UploadFile(BytesIO(data), filename="rollout.jsonl"),
             0,
             conversation=case.source,
-            files=app.files,
             owner_id=case.owner_id,
         )
     async with app.nerves.events.subscribe(ThreadTopic(await source_key(case))) as live:

@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers import ConversationManager, UserManager
+from octomate.managers import UserManager
 from octomate.managers.files import FileManager
 from octomate.managers.thread import history_match_query
 from octomate.nerve import Nerve
@@ -36,7 +36,11 @@ from octomate.schemas.thread import (
     ThreadQuery,
 )
 from octomate.schemas.user import UserProfile
-from tests.support.managers import a_loaded_thread, a_thread_manager
+from tests.support.managers import (
+    a_conversation_manager,
+    a_loaded_thread,
+    a_thread_manager,
+)
 from tests.support.users import a_user
 
 
@@ -716,7 +720,7 @@ async def test_subthread_advances_the_shared_cursor_without_touching_the_chat() 
 
 async def test_prompt_sources_bind_in_order_to_the_first_user_request() -> None:
     threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
-    conversations = ConversationManager()
+    conversations = a_conversation_manager()
     first, trigger, later = await threads.record_inbounds(
         [
             event("m1", "bob", "first detail"),
@@ -870,7 +874,7 @@ async def test_chat_history_search_paging_and_message_bindings() -> None:
     assert [message.id for message in before] == [second.id]
     assert [message.id for message in after] == [second.id]
 
-    conversation_manager = ConversationManager()
+    conversation_manager = a_conversation_manager()
     conversation = await conversation_manager.ensure(
         thread.id,
         agent_tentacle_id="inkling",
@@ -1062,7 +1066,7 @@ async def test_message_text_is_immutable_after_recording() -> None:
 async def test_history_indexes_fork_notices() -> None:
     manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     [opening] = await manager.record_inbounds([event("m1", "alice", "original")])
-    source = await ConversationManager().ensure(
+    source = await a_conversation_manager().ensure(
         opening.thread_id, agent_tentacle_id="inkling"
     )
     target = await manager.ensure(replace(address(), channel_thread_id="fork"))
@@ -1183,7 +1187,7 @@ async def test_assistant_reply_binding_uses_persisted_response() -> None:
         sender=UserProfile(channel_user_id="bot", name="Bot"),
     )
 
-    conversation_manager = ConversationManager()
+    conversation_manager = a_conversation_manager()
     conversation = await conversation_manager.ensure(
         thread.id,
         agent_tentacle_id="inkling",
@@ -1333,7 +1337,7 @@ async def test_a_kick_never_reads_the_rooms_whole_ledger(
 
 async def test_message_pages_default_to_100_unless_explicitly_unbounded() -> None:
     threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
-    conversations = ConversationManager()
+    conversations = a_conversation_manager()
     await threads.record_inbounds(
         [event(f"m-{i}", "alice", f"line {i}") for i in range(101)]
     )
@@ -1359,7 +1363,7 @@ async def test_unbound_chat_is_what_no_model_message_of_the_thread_carries() -> 
     """A prompt is read through the request it was bound into; a notice nothing
     was built from stays on the thread's own ledger, a page at a time."""
     threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
-    conversations = ConversationManager()
+    conversations = a_conversation_manager()
     [asked] = await threads.record_inbounds([event("m-1", "alice", "fix the build")])
     [notice] = await threads.record_inbounds(
         [event("m-2", "alice", "forked from elsewhere")]
@@ -1576,7 +1580,7 @@ async def test_unregistered_caller_cannot_start_a_platform_task() -> None:
 async def test_dm_conversation_and_owner_survive_manager_restart() -> None:
     owner = await a_user("alice")
     manager = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
-    conversations = ConversationManager()
+    conversations = a_conversation_manager()
     first = await manager.enter(chat_room(), owner_id=owner.id)
     conversation = await conversations.ensure(first.id, agent_tentacle_id="claude")
 
@@ -1587,7 +1591,9 @@ async def test_dm_conversation_and_owner_survive_manager_restart() -> None:
     assert stored is not None
     assert stored.owner_id == owner.id
     second = await restarted.enter(chat_room(), owner_id=owner.id)
-    resumed = await ConversationManager().ensure(second.id, agent_tentacle_id="claude")
+    resumed = await a_conversation_manager().ensure(
+        second.id, agent_tentacle_id="claude"
+    )
 
     assert first.id == second.id
     assert second.parent_thread_id is None
@@ -1607,7 +1613,7 @@ async def test_owned_task_rejects_a_changed_caller(
     thread = await manager.ensure(
         key, owner_id=owner.id, native=chat_type == "native_thread"
     )
-    await ConversationManager().ensure(thread.id, agent_tentacle_id="claude")
+    await a_conversation_manager().ensure(thread.id, agent_tentacle_id="claude")
 
     restarted = a_thread_manager(
         files=FileManager(), nerve=Nerve(), users=UserManager()

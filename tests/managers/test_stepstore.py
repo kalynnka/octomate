@@ -38,7 +38,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager
 from octomate.managers.steps import StepStore, message_adapter
 from octomate.schemas.conversation import Conversation, ConversationRun
 from octomate.schemas.messages import ModelMessage as ArchiveMessage
@@ -54,14 +53,14 @@ from octomate.schemas.steps import (
 from octomate.schemas.steps import (
     StepEvent as StoredStepEvent,
 )
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 NOW = datetime(2026, 11, 9, tzinfo=UTC)
 
 
 @pytest.fixture
 async def conversation(in_memory_engine: AsyncEngine) -> Conversation:
-    return await ConversationManager().ensure(
+    return await a_conversation_manager().ensure(
         await a_thread(), agent_tentacle_id="inkling"
     )
 
@@ -126,7 +125,7 @@ async def test_archive_completes_a_registered_run(
     )
     store = StepStore()
     await store.register_run(record)
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     assert await manager.record_agent_run(conversation, record.run_id, []) is None
     messages = [
         ModelRequest(parts=[UserPromptPart("question")]),
@@ -189,7 +188,7 @@ async def test_archive_cannot_reassign_a_registered_run(
     conversation: Conversation,
     ownership: Literal["conversation", "parent"],
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     target = conversation
     if ownership == "conversation":
         target = await manager.ensure(
@@ -218,7 +217,7 @@ async def test_archive_validates_run_updates_before_persisting(
     context_used: int | None,
 ) -> None:
     with pytest.raises(ValidationError):
-        await ConversationManager().record_agent_run(
+        await a_conversation_manager().record_agent_run(
             conversation,
             run.run_id if registered else str(uuid7()),
             [ModelResponse(parts=[TextPart("invalid context usage")])],
@@ -305,7 +304,7 @@ async def test_upstream_refuses_a_different_registration_for_the_same_run(
 
 async def test_run_filters_combine_and_sort_by_start_time(run: RunRecord) -> None:
     store = StepStore()
-    other = await ConversationManager().ensure(
+    other = await a_conversation_manager().ensure(
         await a_thread("other"), agent_tentacle_id="inkling"
     )
     later = replace(
@@ -601,7 +600,7 @@ async def test_checkpoint_queries_do_not_grow_per_message(
 async def test_checkpoints_preserve_archive_and_compaction_ownership(
     run: RunRecord, conversation: Conversation
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     archive = await manager.record_agent_run(
         conversation,
         str(uuid7()),
@@ -660,7 +659,7 @@ async def test_upstream_step_persistence_uses_the_store_across_runs(
         TestModel(), tools=[lookup], capabilities=[StepPersistence(store=store)]
     )
     first = await agent.run("look it up", conversation_id=str(conversation.id))
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     await manager.record_agent_run(conversation, first.run_id, first.new_messages())
     first_snapshot = await store.latest_snapshot(run_id=first.run_id)
     assert first_snapshot is not None

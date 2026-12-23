@@ -350,7 +350,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                     ),
                     offset,
                     conversation=conversation,
-                    files=self.files,
                     owner_id=key.user_id,
                 )
             except FileOffsetConflict as error:

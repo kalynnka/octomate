@@ -36,7 +36,7 @@ from tests.agent.deepseek.test_tentacle import (
     turn_events,
 )
 from tests.support.invocations import invocation_for
-from tests.support.managers import FakeConversationManager
+from tests.support.managers import FakeConversationManager, host_with_conversations
 
 
 @pytest.mark.parametrize("provider", [None, "firstParty", "bedrock"])
@@ -375,7 +375,7 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
             "failures": [],
         }
     )
-    host = Octomate(conversations=FakeConversationManager())
+    host = host_with_conversations(conversations=FakeConversationManager())
     tentacle = DeepseekTentacle(
         host,
         auth=host.auth,
@@ -453,7 +453,7 @@ def harness(
     monkeypatch: pytest.MonkeyPatch,
     codex_catalog: AsyncMock,
 ) -> AgentTentacle[Any, Any]:
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     if request.param == "claude":
         client = AsyncMock()
         client.get_server_info.return_value = {

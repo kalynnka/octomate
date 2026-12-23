@@ -30,7 +30,7 @@ from octomate import Octomate
 from octomate.config import ModelConfig, ProvidersConfig
 from octomate.config.agents import InklingConfig
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager, ConversationStore
+from octomate.managers.conversation import ConversationStore
 from octomate.managers.steps import StepStore
 from octomate.providers import ProviderRegistry
 from octomate.schemas.commands import CommandContext, CommandIntent, CommandResult
@@ -54,6 +54,7 @@ from tentacles.inkling.react import (
     iter_react_graph_events,
 )
 from tests.support.invocations import invocation_for
+from tests.support.managers import a_conversation_manager
 from tests.support.users import a_user
 
 pytestmark = pytest.mark.usefixtures("in_memory_engine")
@@ -85,7 +86,9 @@ async def assert_completed_run(
     conversation: Conversation, result: AgentRunResult[InklingOutput]
 ) -> None:
     store = StepStore()
-    restored = await ConversationStore(ConversationManager()).load(str(conversation.id))
+    restored = await ConversationStore(a_conversation_manager()).load(
+        str(conversation.id)
+    )
     assert restored is not None
     assert restored.revision is not None
     assert restored.revision == result.conversation.revision

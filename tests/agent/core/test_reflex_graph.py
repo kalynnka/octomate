@@ -34,7 +34,6 @@ from octomate.events import (
 )
 from octomate.fibers import Fiber
 from octomate.habitat import NativeHabitat
-from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
@@ -108,6 +107,7 @@ from tests.support.managers import (
     FakeThreadManager,
     FakeUserManager,
     RecordingWorkspaceManager,
+    a_conversation_manager,
     a_project,
     a_registry,
     a_workspace_manager,
@@ -2803,7 +2803,7 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
     )
     deps.thread_manager = threads
     # The landing is recorded as a handoff, which names real conversation rows.
-    deps.conversation_manager = ConversationManager()
+    deps.conversation_manager = a_conversation_manager()
     target = _source_target(address)
 
     result = await _run(

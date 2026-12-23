@@ -10,19 +10,18 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers import ConversationManager
 from octomate.models.compactions import CompactionMembership as MembershipModel
 from octomate.models.messages import ModelMessage as ModelMessageModel
 from octomate.schemas.compactions import Compaction, CompactionMembership
 from octomate.schemas.conversation import ConversationCompaction
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 
 async def test_context_read_query_count_does_not_grow_with_compactions(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     query_counts: list[int] = []
     for count in (1, 5):
         conversation = await manager.ensure(
@@ -72,7 +71,7 @@ async def test_context_read_query_count_does_not_grow_with_compactions(
 async def test_record_compaction_validates_ids_without_loading_message_bodies(
     in_memory_engine: AsyncEngine, count: int
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="inkling")
     run = await manager.record_agent_run(
         conversation,
@@ -105,7 +104,7 @@ async def test_record_compaction_validates_ids_without_loading_message_bodies(
 async def test_rewrites_preserve_archive_owners_and_append_later_messages(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="inkling")
     run = await manager.record_agent_run(
         conversation,
@@ -137,7 +136,7 @@ async def test_rewrites_preserve_archive_owners_and_append_later_messages(
     ]
     archived = await manager.get(conversation.id)
     assert [
-        message.id for message in (await ConversationManager().history(archived.id))
+        message.id for message in (await a_conversation_manager().history(archived.id))
     ] == [message.id for message in original]
     async with async_session() as session:
         compacted = await session.one(Compaction)
@@ -191,7 +190,7 @@ async def test_rewrites_preserve_archive_owners_and_append_later_messages(
 async def test_noop_and_invalid_prefix_do_not_record_compactions(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="inkling")
     run = await manager.record_agent_run(
         conversation,
@@ -227,7 +226,9 @@ async def test_noop_and_invalid_prefix_do_not_record_compactions(
     assert await manager.effective_messages(conversation) == []
     assert (
         len(
-            await ConversationManager().history((await manager.get(conversation.id)).id)
+            await a_conversation_manager().history(
+                (await manager.get(conversation.id)).id
+            )
         )
         == 2
     )
@@ -239,7 +240,7 @@ async def test_noop_and_invalid_prefix_do_not_record_compactions(
 async def test_unknown_context_is_refused_instead_of_replaying_the_archive(
     in_memory_engine: AsyncEngine, position: int | None, complete: bool
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="inkling")
     compacted = Compaction(
         conversation_id=conversation.id,
@@ -264,7 +265,7 @@ async def test_unknown_context_is_refused_instead_of_replaying_the_archive(
 async def test_unlinked_compaction_does_not_restore_the_archive(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="inkling")
     async with async_session() as session:
         session.add(Compaction(conversation_id=conversation.id))

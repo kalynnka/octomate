@@ -47,7 +47,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager, ConversationStore
+from octomate.managers.conversation import ConversationStore
 from octomate.managers.steps import StepStore
 from octomate.models.conversation import Conversation as ConversationModel
 from octomate.schemas.compactions import Compaction, CompactionMembership
@@ -58,12 +58,12 @@ from octomate.schemas.conversation import (
 )
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
 from octomate.schemas.runs import AgentRun
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 
 @pytest.fixture
 async def conversation(in_memory_engine: AsyncEngine) -> Conversation:
-    return await ConversationManager().ensure(
+    return await a_conversation_manager().ensure(
         await a_thread(), agent_tentacle_id="inkling"
     )
 
@@ -95,7 +95,7 @@ async def test_archive_preserves_instruction_identity_like_checkpoints(
             InstructionDeltaPart(id=instruction_id, content="Updated policy"),
         ],
     )
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     run = await manager.record_agent_run(conversation, run_id, [request])
     assert run is not None
     expected = ModelMessagesTypeAdapter.validate_python([vars(request)])
@@ -143,7 +143,7 @@ async def test_archive_round_trips_request_and_response_binary_parts(
     image = BinaryContent(data=b"\xff\x00\xfe", media_type="image/png")
     request = ModelRequest(parts=[UserPromptPart([image])])
     response = ModelResponse(parts=[FilePart(content=image)])
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     await manager.record_agent_run(conversation, str(uuid7()), [request, response])
     restored = await manager.get(conversation.id, with_runs=False, with_messages=True)
     [prompt] = restored.messages[0].parts
@@ -162,7 +162,7 @@ async def test_archive_round_trips_request_and_response_binary_parts(
 async def test_store_loads_effective_context_and_carryover(
     conversation: Conversation,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     run = await manager.record_agent_run(
         conversation,
@@ -210,7 +210,7 @@ async def test_store_load_does_not_hide_invalid_compaction_history(
         session.add(Compaction(conversation_id=conversation.id))
         await session.commit()
     with pytest.raises(ValueError, match="every compaction to be linked"):
-        await ConversationStore(ConversationManager()).load(str(conversation.id))
+        await ConversationStore(a_conversation_manager()).load(str(conversation.id))
 
 
 async def test_unsupported_store_save_does_not_write(
@@ -219,7 +219,7 @@ async def test_unsupported_store_save_does_not_write(
     conversation.messages.append(
         ModelRequest(run_id=str(uuid7()), parts=[UserPromptPart("new question")])
     )
-    store = ConversationStore(ConversationManager())
+    store = ConversationStore(a_conversation_manager())
     queries = Mock()
     event.listen(in_memory_engine.sync_engine, "before_cursor_execute", queries)
     try:
@@ -237,7 +237,7 @@ async def test_store_rejects_unsupported_load_options(
     conversation: Conversation, limit: int | None, scope: str | None
 ) -> None:
     with pytest.raises(NotImplementedError, match="Scoped and windowed"):
-        await ConversationStore(ConversationManager()).load(
+        await ConversationStore(a_conversation_manager()).load(
             str(conversation.id), limit=limit, scope=scope
         )
 
@@ -250,7 +250,7 @@ async def test_get_loads_runs_and_effective_context_independently(
     with_runs: bool,
     with_messages: bool,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     run = await manager.record_agent_run(
         conversation,
         str(uuid7()),
@@ -308,7 +308,7 @@ def test_upstream_bookkeeping_is_inherited_without_message_or_cursor_columns() -
 async def test_history_is_explicit_and_limits_the_database_read(
     conversation: Conversation, in_memory_engine: AsyncEngine
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     assert not await manager.has_history(conversation.id)
     run = await manager.record_agent_run(
         conversation,
@@ -425,7 +425,7 @@ async def test_runtime_context_validates_serializes_and_revalidates(
 async def test_listing_serializes_prefetched_runs_without_reading_messages(
     conversation: Conversation, in_memory_engine: AsyncEngine
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     peer = await manager.ensure(conversation.thread_id, agent_tentacle_id="codex")
     expected: dict[str, list[str]] = {}
     for owner in (conversation, peer):
@@ -456,7 +456,7 @@ async def test_listing_serializes_prefetched_runs_without_reading_messages(
 async def test_loading_and_editing_runtime_context_does_not_dirty_the_archive(
     conversation: Conversation, in_memory_engine: AsyncEngine, compacted: bool
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     run = await manager.record_agent_run(
         conversation,
         str(uuid7()),
@@ -507,7 +507,7 @@ async def test_loading_and_editing_runtime_context_does_not_dirty_the_archive(
     assert archive.messages == []
     assert archive.new_message_index is None
     assert [
-        message.id for message in (await ConversationManager().history(archive.id))
+        message.id for message in (await a_conversation_manager().history(archive.id))
     ] == archive_ids
     restored = await manager.get(conversation.id, with_runs=False, with_messages=True)
     assert [message.id for message in restored.ledger_messages] == [
@@ -521,7 +521,7 @@ async def test_loading_and_editing_runtime_context_does_not_dirty_the_archive(
 async def test_context_reuses_rows_and_replaces_cumulative_usage(
     conversation: Conversation, in_memory_engine: AsyncEngine
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     initial = await manager.get(conversation.id, with_runs=False, with_messages=True)
     assert initial.new_message_index == 0
@@ -595,7 +595,7 @@ async def test_upstream_runs_save_messages_and_usage_once(
     def lookup() -> str:
         return "found it"
 
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     agent = Agent(
         TestModel(),
@@ -652,7 +652,7 @@ async def test_upstream_runs_save_messages_and_usage_once(
 async def test_record_conversation_rejects_run_results_before_database_access(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     result = AgentRunResult(output="answer")
     queries = Mock()
@@ -669,7 +669,7 @@ async def test_record_conversation_rejects_run_results_before_database_access(
 async def test_compaction_and_fork_share_rows_and_lifetime_usage(
     conversation: Conversation,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     run = await manager.record_agent_run(
         conversation,
@@ -719,7 +719,7 @@ async def test_compaction_and_fork_share_rows_and_lifetime_usage(
         assert await session.count(CompactionMembership) == 7
         assert await session.count(ConversationCompaction) == 2
     archived = await manager.get(conversation.id)
-    assert [m.id for m in (await ConversationManager().history(archived.id))] == [
+    assert [m.id for m in (await a_conversation_manager().history(archived.id))] == [
         m.id for m in run.messages
     ]
     with pytest.raises(ValueError, match="saved context"):
@@ -735,7 +735,7 @@ async def test_compaction_and_fork_share_rows_and_lifetime_usage(
 async def test_concurrent_saves_have_one_winner(
     conversation: Conversation, initialized: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     loaded = await manager.get(conversation.id, with_runs=False, with_messages=True)
     if initialized:
@@ -811,7 +811,7 @@ async def test_conversation_flush_rejects_stale_objects(
 async def test_compaction_flush_rejects_a_competing_save(
     conversation: Conversation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     run = await manager.record_agent_run(
         conversation,
         str(uuid7()),
@@ -856,7 +856,7 @@ async def test_compaction_flush_rejects_a_competing_save(
 async def test_stale_save_rolls_back_messages_and_deleted_owners_are_rejected(
     conversation: Conversation,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     agent = Agent(TestModel(), deps_type=type(None))
     loaded = await manager.get(conversation.id, with_runs=False, with_messages=True)
@@ -885,7 +885,7 @@ async def test_stale_save_rolls_back_messages_and_deleted_owners_are_rejected(
 async def test_serialized_context_appends_once_and_rejects_unrecorded_rewrites(
     conversation: Conversation,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     agent = Agent(TestModel(), deps_type=type(None))
     first = await agent.run(
@@ -917,7 +917,7 @@ async def test_serialized_context_appends_once_and_rejects_unrecorded_rewrites(
 async def test_run_ownership_failure_rolls_back_carryover(
     conversation: Conversation,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     other = await manager.ensure(await a_thread("other"), agent_tentacle_id="inkling")
     run_id = str(uuid7())
@@ -940,7 +940,7 @@ async def test_run_ownership_failure_rolls_back_carryover(
 async def test_incremental_save_preserves_an_existing_runs_messages(
     conversation: Conversation,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     loaded = await manager.get(conversation.id, with_runs=False, with_messages=True)
     run_id = str(uuid7())
@@ -966,7 +966,7 @@ async def test_upstream_summary_survives_storage_and_continuation(
     conversation: Conversation,
     with_runs: bool,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     store = ConversationStore(manager)
     run = await manager.record_agent_run(
         conversation,

@@ -31,7 +31,6 @@ from pydantic_graph import GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
-from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.config.agents import ClaudeCodeConfig
 from octomate.config.habitat import SbxHabitatConfig
@@ -61,6 +60,7 @@ from tests.support.managers import (
     FakeConversationManager,
     a_thread,
     a_workspace_manager,
+    host_with_conversations,
 )
 from tests.support.users import a_user, auth_config
 
@@ -202,7 +202,6 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
         ),
         0,
         conversation=source,
-        files=core.files,
         owner_id=sender.user_id,
     )
     try:
@@ -293,7 +292,6 @@ async def test_driven_teleport_forks_the_guest_session(
         UploadFile(BytesIO(data), filename=transcript.name),
         0,
         conversation=source,
-        files=core.files,
         owner_id=sender.user_id,
     )
     state = ReflexState(
@@ -346,7 +344,6 @@ async def test_driven_teleport_forks_the_guest_session(
         UploadFile(BytesIO(forked.read_bytes()), filename=forked.name),
         0,
         conversation=landed,
-        files=core.files,
         owner_id=sender.user_id,
     )
     assert uploaded.id != retained.id
@@ -745,7 +742,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     )
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
-    host = Octomate(
+    host = host_with_conversations(
         config=OctomateConfig(auth=auth_config()),
         conversations=FakeConversationManager(),
     )

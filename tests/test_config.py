@@ -864,6 +864,20 @@ def test_projects_are_not_deployment_configuration() -> None:
     assert "projects.yaml" not in CONFIG_FILES
 
 
+def test_file_retention_loads_from_yaml_and_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_HOME", str(tmp_path))
+    assert OctomateConfig().files.retention == timedelta(days=30)
+    (tmp_path / "octomate.yaml").write_text("files:\n  retention: P7D\n")
+    assert OctomateConfig().files.retention == timedelta(days=7)
+    monkeypatch.setenv("OCTOMATE__FILES__RETENTION", "PT12H")
+    assert OctomateConfig().files.retention == timedelta(hours=12)
+    monkeypatch.setenv("OCTOMATE__FILES__RETENTION", "P0D")
+    with pytest.raises(ValidationError, match="retention"):
+        OctomateConfig()
+
+
 def test_artifact_config_loads_from_yaml_and_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

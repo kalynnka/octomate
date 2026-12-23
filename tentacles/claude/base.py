@@ -711,7 +711,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             ),
             kept,
             conversation=conversation,
-            files=self.files,
             owner_id=owner_id,
         )
         return end
@@ -979,7 +978,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     ),
                     start,
                     conversation=target,
-                    files=self.files,
                     owner_id=habitat.user_id,
                 )
 

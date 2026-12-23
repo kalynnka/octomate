@@ -29,7 +29,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
-from octomate.managers import ConversationManager, UserManager
+from octomate.managers import UserManager
 from octomate.managers.files import FileManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import ChannelAddress, Conversation
@@ -62,6 +62,7 @@ from tests.support.agents import (
 from tests.support.managers import (
     FakeConversation,
     FakeConversationManager,
+    a_conversation_manager,
     a_thread,
     a_thread_manager,
 )
@@ -424,7 +425,7 @@ async def test_run_agent_records_new_messages_with_run_name() -> None:
 async def test_graph_continues_effective_context_without_reviving_history(
     in_memory_engine: AsyncEngine, streaming: bool
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="inkling")
     prior = await manager.record_agent_run(
         conversation,
@@ -529,7 +530,7 @@ async def test_run_agent_binds_request_sources_without_advancing_cursor(
     )
     [trigger] = await thread_manager.record_inbounds([_event("m3", "wake now")])
     thread = await thread_manager.ensure(address)
-    conversations = ConversationManager()
+    conversations = a_conversation_manager()
     agent = build_non_stream_agent()
 
     start = StartTurn(user_prompt="first detail\n\nsecond detail\n\nwake now")
@@ -602,7 +603,7 @@ async def test_deferred_resume_loop_skips_source_binding(
     )
     [trigger] = await thread_manager.record_inbounds([_event("m1", "please ask")])
     thread = await thread_manager.ensure(address)
-    conversations = ConversationManager()
+    conversations = a_conversation_manager()
     agent, _ = build_scripted_agent(
         [
             ScriptedTurn(

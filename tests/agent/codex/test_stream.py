@@ -62,7 +62,6 @@ from octomate.events import (
     RunStartedEvent,
     to_wire,
 )
-from octomate.managers.files import FileManager
 from octomate.nerve import Impulse, ThreadTopic
 from octomate.schemas.artifacts import HtmlArtifact, HtmlView
 from octomate.schemas.conversation import Conversation
@@ -694,7 +693,7 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
 
 async def test_stale_upload_cannot_replace_a_newer_transcript(tmp_path: Path) -> None:
     octomate, _ = remote_tailer()
-    files = FileManager(storage=opendal.AsyncOperator("fs", root=str(tmp_path)))
+    octomate.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     owner = await a_user()
     conversation = await octomate.conversations.ensure(
         await a_thread(), agent_tentacle_id="codex"
@@ -703,7 +702,6 @@ async def test_stale_upload_cannot_replace_a_newer_transcript(tmp_path: Path) ->
         UploadFile(BytesIO(b"first\n"), filename="rollout.jsonl"),
         0,
         conversation=conversation,
-        files=files,
         owner_id=owner.id,
     )
 
@@ -712,20 +710,18 @@ async def test_stale_upload_cannot_replace_a_newer_transcript(tmp_path: Path) ->
             UploadFile(BytesIO(b"stale\n"), filename="rollout.jsonl"),
             0,
             conversation=conversation,
-            files=files,
             owner_id=owner.id,
         )
 
     current = await octomate.conversations.get(conversation.id, with_runs=False)
     assert current.transcript_file_id == first.id
-    assert await files.read(first.id, owner_id=owner.id) == b"first\n"
+    assert await octomate.files.read(first.id, owner_id=owner.id) == b"first\n"
     assert conversation.transcript_file_id is None
     with pytest.raises(ConversationConflict):
         await octomate.conversations.store_transcript(
             UploadFile(BytesIO(b"stale\n"), filename="rollout.jsonl"),
             0,
             conversation=conversation,
-            files=files,
             owner_id=owner.id,
             replace=True,
         )

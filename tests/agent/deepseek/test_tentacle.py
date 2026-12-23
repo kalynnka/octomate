@@ -73,6 +73,7 @@ from tests.support.managers import (
     FakeConversationManager,
     FakePresentedBatch,
     RecordingSuspender,
+    host_with_conversations,
 )
 from tests.support.nerve import interrupt_and_wait, kick_and_wait
 from tests.support.users import a_user, an_owned_profile, auth_config
@@ -355,7 +356,7 @@ def _tentacle(
     config: DeepseekConfig | None = None,
     octomate: Octomate | None = None,
 ) -> DeepseekTentacle:
-    host = octomate or Octomate(conversations=conversations)
+    host = octomate or host_with_conversations(conversations=conversations)
     return DeepseekTentacle(
         host,
         auth=host.auth,
@@ -430,7 +431,9 @@ def interaction_octomate(
     deferred_actions: RecordingDeferredActions,
     conversations: FakeConversationManager | None = None,
 ) -> Octomate:
-    octomate = Octomate(conversations=conversations or FakeConversationManager())
+    octomate = host_with_conversations(
+        conversations=conversations or FakeConversationManager()
+    )
     octomate.deferred_actions = cast(DeferredActionManager, deferred_actions)
     return octomate
 
