@@ -272,7 +272,7 @@ class Siphon:
         )
         files = ReplyFiles(
             threads=host.threads,
-            habitats=host.habitats[config.habitat]
+            habitats=host.habitats[config.habitat.name]
             if workspace and isinstance(config, AgentConfig) and config.enabled
             else None,
             owner_id=start.sender.user_id

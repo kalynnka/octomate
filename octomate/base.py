@@ -326,6 +326,8 @@ class Octomate(FastAPI):
     def connect(self, tentacle: TentacleT) -> TentacleT:
         if tentacle.id in self.tentacles:
             raise ValueError(f"tentacle {tentacle.id!r} already connected")
+        if isinstance(tentacle, AgentTentacle):
+            HabitatManager.resolve(self.habitats, tentacle)
         tentacle.octomate = self
         if isinstance(tentacle, AgentTentacle | ChannelTentacle):
             tentacle.nerves = self.nerves

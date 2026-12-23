@@ -26,9 +26,10 @@ async def habitat(
     request: pytest.FixtureRequest, executable: Path, tmp_path: Path
 ) -> AsyncGenerator[Habitat]:
     if request.param == "native":
-        yield NativeHabitat()
+        yield NativeHabitat(mode="native")
         return
     sandbox = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         host_path=tmp_path,

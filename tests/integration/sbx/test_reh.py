@@ -36,7 +36,10 @@ async def test_commands_and_files_share_reh(
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     owner = uuid7()
     habitat = SbxHabitat(
-        config=SbxHabitatConfig(image=image), user_id=owner, host_path=tmp_path
+        mode="hosted",
+        config=SbxHabitatConfig(image=image),
+        user_id=owner,
+        host_path=tmp_path,
     )
     sbx_cleanup.push_async_callback(remove_sandbox, habitat)
     sbx_cleanup.push_async_callback(habitat.stop)

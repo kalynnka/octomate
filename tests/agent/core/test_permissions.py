@@ -13,7 +13,6 @@ from pydantic import ValidationError
 
 from octomate import Octomate
 from octomate.config.agents import CodexConfig, DeepseekConfig
-from octomate.config.base import OctomateConfig
 from tentacles.claude import ClaudeTentacle
 from tentacles.codex import CodexTentacle
 from tentacles.deepseek import DeepseekTentacle
@@ -124,9 +123,6 @@ def test_old_deny_all_config_requires_an_explicit_preset_choice() -> None:
         CodexConfig.model_validate({"permission_mode": "deny_all"})
 
 
-@pytest.mark.parametrize("sandbox", ["read_only", "workspace_write", "full_access"])
-def test_separate_sandbox_config_is_not_silently_ignored(sandbox: str) -> None:
-    with pytest.raises(ValidationError, match="select a named habitat"):
-        OctomateConfig.model_validate(
-            {"tentacles": {"codex": {"type": "codex", "sandbox": sandbox}}}
-        )
+def test_agent_ignores_unknown_top_level_settings() -> None:
+    config = CodexConfig.model_validate({"sandbox": "full_access", "mode": "hosted"})
+    assert config == CodexConfig()

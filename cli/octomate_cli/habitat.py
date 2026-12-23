@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
-from octomate_protocol.config import HabitatType
 from rich.console import Console
 from rich.prompt import Confirm
 
@@ -27,16 +26,6 @@ class HabitatProvider(StrEnum):
     native = "native"
     srt = "srt"
     sbx = "sbx"
-
-    @property
-    def type(self) -> HabitatType:
-        match self:
-            case HabitatProvider.native:
-                return HabitatType.native
-            case HabitatProvider.srt:
-                return HabitatType.workspace
-            case HabitatProvider.sbx:
-                return HabitatType.hosted
 
 
 def parse_agent_habitats(

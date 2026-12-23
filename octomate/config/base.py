@@ -25,7 +25,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Annotated, Self
 
-from octomate_protocol.config import CONFIG_FILES, HabitatType, config_home
+from octomate_protocol.config import CONFIG_FILES, config_home
 from octomate_protocol.config import OCTOMATE_HOME_ENV as OCTOMATE_HOME_ENV
 from pydantic import (
     BaseModel,
@@ -153,30 +153,22 @@ class OctomateConfig(BaseSettings):
         description="Named execution habitats selected by agent tentacles. Each name owns a separate pool of user runtimes; agents selecting the same name share that pool.",
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def reject_service_habitat[T](cls, value: T) -> T:
-        if isinstance(value, dict) and "habitat" in value:
-            raise ValueError(
-                "Replace service-wide habitat with named habitats and select "
-                "a habitat on each agent tentacle"
-            )
-        return value
-
     @model_validator(mode="after")
     def validate_agent_habitats(self) -> Self:
         for name, agent in self.tentacles.items():
             if not isinstance(agent, AgentConfig) or not agent.enabled:
                 continue
-            if agent.habitat not in self.habitats:
+            selection = agent.habitat
+            if selection.name not in self.habitats:
                 raise ValueError(
-                    f"Agent {name!r} selects unknown habitat {agent.habitat!r}"
+                    f"Agent {name!r} selects unknown habitat {selection.name!r}"
                 )
-            habitat = self.habitats[agent.habitat]
-            if habitat.type not in agent.habitat_types:
+            habitat = self.habitats[selection.name]
+            if selection.mode is None:
+                continue
+            if selection.mode not in habitat.modes:
                 raise ValueError(
-                    f"Agent {name!r} does not support {habitat.type} habitats; "
-                    f"supported types: {', '.join(agent.habitat_types)}"
+                    f"Habitat {selection.name!r} disables {selection.mode} mode required by agent {name!r}"
                 )
         return self
 
@@ -214,9 +206,10 @@ class OctomateConfig(BaseSettings):
                 and agent.enabled
                 and agent.provider is not None
             ):
-                if self.habitats[agent.habitat].type == HabitatType.hosted:
+                habitat = self.habitats[agent.habitat.name]
+                if (agent.habitat.mode or habitat.modes[0]) == "hosted":
                     raise ValueError(
-                        "Codex provider overrides are unavailable in hosted habitats"
+                        "Codex provider overrides are unavailable in hosted mode"
                     )
                 if agent.provider not in configured:
                     raise ValueError(f"Unknown Codex provider {agent.provider!r}")

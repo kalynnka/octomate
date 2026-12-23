@@ -1,22 +1,32 @@
 from __future__ import annotations
 
 import importlib
+from contextlib import AsyncExitStack
+from copy import copy
 from dataclasses import fields
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
+import anyio
 import pytest
-from octomate_protocol.config import HabitatType
 from pydantic import ValidationError
 from pydantic_ai.models.test import TestModel
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
+from octomate.base import Octomate
 from octomate.config.acp import AcpAgentConfig
+from octomate.config.agents import AgentConfig
 from octomate.config.base import OctomateConfig
 from octomate.config.habitat import (
     NativeHabitatConfig,
     SbxHabitatConfig,
     SrtHabitatConfig,
+)
+from octomate.habitat import (
+    HabitatError,
+    HostedHabitat,
+    PublishedHabitat,
 )
 from octomate.habitat.native import NativeHabitat
 from octomate.habitat.sbx import SbxHabitat
@@ -24,16 +34,26 @@ from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
+from octomate.tentacles.agent import AgentTentacle
 from tests.habitat.test_contracts import IMAGE
 from tests.support.managers import a_workspace_manager
 
 
 @pytest.mark.parametrize(
-    "habitat",
-    [None, {"provider": "native"}, {"provider": "sbx", "image": IMAGE}],
+    ("habitat", "codex", "claude", "inkling"),
+    [
+        (None, "native", "native", "native"),
+        ({"type": "native"}, "native", "native", "native"),
+        ({"type": "srt"}, "workspace", "hosted", "workspace"),
+        ({"type": "sbx", "image": IMAGE}, "hosted", "hosted", "workspace"),
+    ],
 )
 def test_factory_builds_every_harness_without_launching_a_habitat(
-    monkeypatch: pytest.MonkeyPatch, habitat: dict[str, str] | None
+    monkeypatch: pytest.MonkeyPatch,
+    habitat: dict[str, str] | None,
+    codex: str,
+    claude: str,
+    inkling: str,
 ) -> None:
     application = importlib.import_module("octomate.app")
     config = OctomateConfig.model_validate(
@@ -65,7 +85,26 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
         ),
     ):
         app = application.create_app()
-    assert set(app.agents) == {"claude", "codex", "deepseek", "assistant", "external"}
+    assert {
+        name: HabitatManager.resolve(app.habitats, agent)[1]
+        for name, agent in app.agents.items()
+    } == {
+        "codex": codex,
+        "claude": claude,
+        "deepseek": codex,
+        "assistant": inkling,
+        "external": codex,
+    }
+    assert AgentTentacle.habitable == ("native",)
+    assert app.agents["codex"].habitable == ("native", "workspace", "hosted")
+    assert app.agents["claude"].habitable == ("native", "hosted")
+    assert app.agents["assistant"].habitable == ("native", "workspace")
+    assert (
+        app.agents["deepseek"].habitable
+        == app.agents["external"].habitable
+        == app.agents["codex"].habitable
+    )
+    assert OctomateConfig.model_validate_json(config.model_dump_json()) == config
     assert app.habitats["native"].config == config.habitats["native"]
     for agent in app.agents.values():
         assert agent.habitats is app.habitats["native"]
@@ -73,42 +112,199 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
     cli.assert_not_called()
 
 
+def test_native_only_agent_cannot_inherit_managed_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    application = importlib.import_module("octomate.app")
+    config = OctomateConfig.model_validate(
+        {
+            "habitats": {"tools": {"type": "srt"}},
+            "tentacles": {"codex": {"type": "codex", "habitat": {"name": "tools"}}},
+        }
+    )
+    app = Octomate(config=config)
+    agent = application.build_tentacle("codex", config.tentacles["codex"], app)
+    assert isinstance(agent, AgentTentacle)
+    monkeypatch.delattr(type(agent), "habitable")
+    with pytest.raises(ValueError, match=r"supports.*native"):
+        app.connect(agent)
+    assert not app.agents
+    assert not app.habitats["tools"].residences
+
+
 def test_native_is_the_default_provider() -> None:
     assert OctomateConfig().habitats["native"] == NativeHabitatConfig()
+
+
+def test_habitat_allows_explicit_mode_on_a_named_backend() -> None:
+    config = OctomateConfig.model_validate(
+        {
+            "habitats": {"tools": {"type": "srt", "modes": ["workspace"]}},
+            "tentacles": {
+                "codex": {
+                    "type": "codex",
+                    "habitat": {"name": "tools", "mode": "workspace"},
+                }
+            },
+        }
+    )
+    agent = config.tentacles["codex"]
+    assert isinstance(agent, AgentConfig)
+    assert agent.habitat.name == "tools"
+    assert agent.habitat.mode == "workspace"
+    habitat = config.habitats["tools"]
+    assert isinstance(habitat, SrtHabitatConfig)
+    assert habitat.modes == ("workspace",)
+    assert SrtHabitatConfig().modes == ("workspace", "hosted")
+    assert SbxHabitatConfig(image=IMAGE).modes == ("hosted", "workspace")
+
+
+@pytest.mark.parametrize(
+    ("habitat", "settings", "agent", "mode", "reason"),
+    [
+        ("native", {}, "codex", "workspace", "native"),
+        ("srt", {"modes": ["workspace"]}, "claude", "hosted", "hosted"),
+    ],
+)
+def test_config_rejects_explicit_modes_disabled_by_the_habitat(
+    habitat: str,
+    settings: dict[str, str | list[str]],
+    agent: str,
+    mode: str | None,
+    reason: str,
+) -> None:
+    with pytest.raises(ValidationError, match=reason):
+        OctomateConfig.model_validate(
+            {
+                "habitats": {habitat: {"type": habitat, **settings}},
+                "tentacles": {
+                    agent: {"type": agent, "habitat": {"name": habitat, "mode": mode}}
+                },
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("habitat", "settings", "agent", "mode", "reason"),
+    [
+        ("srt", {"modes": ["workspace"]}, "claude", None, "enables.*workspace"),
+        ("srt", {}, "claude", "workspace", "requested.*workspace"),
+    ],
+)
+def test_tentacle_rejects_disabled_or_unimplemented_modes(
+    habitat: str,
+    settings: dict[str, str | list[str]],
+    agent: str,
+    mode: str | None,
+    reason: str,
+) -> None:
+    application = importlib.import_module("octomate.app")
+    config = OctomateConfig.model_validate(
+        {
+            "habitats": {habitat: {"type": habitat, **settings}},
+            "tentacles": {
+                agent: {"type": agent, "habitat": {"name": habitat, "mode": mode}}
+            },
+        }
+    )
+    app = Octomate(config=config)
+    with pytest.raises(ValueError, match=reason):
+        app.connect(application.build_tentacle(agent, config.tentacles[agent], app))
+
+
+def test_managed_habitats_support_hosting_independently_of_transport() -> None:
+    srt = SrtHabitat(
+        mode="workspace",
+        config=SrtHabitatConfig(),
+        user_id=uuid7(),
+        host_path=Path("/srt"),
+    )
+    sbx = SbxHabitat(
+        mode="hosted",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=Path("/sbx"),
+    )
+    for habitat in (srt, sbx):
+        assert isinstance(habitat, HostedHabitat)
+    assert not isinstance(srt, PublishedHabitat)
+    assert isinstance(sbx, PublishedHabitat)
+
+
+async def test_default_scope_reuses_the_habitat_without_granting_new_access(
+    tmp_path: Path,
+) -> None:
+    sbx = SbxHabitat(
+        mode="hosted",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=tmp_path,
+    )
+    native = NativeHabitat(mode="native", host_path=tmp_path)
+    async with native.scope(tmp_path) as scoped_native:
+        assert scoped_native is native
+    cwd = Path("/volumes/projects/example")
+    async with sbx.scope(
+        cwd, additional_dirs=(Path("/volumes/attachments"),)
+    ) as scoped:
+        assert scoped is sbx
+    assert sbx.protected_paths is None
+    with pytest.raises(HabitatError, match="per-invocation"):
+        async with sbx.scope(cwd, read_only=True):
+            pytest.fail("A read-only request must not receive a writable workspace")
+    with pytest.raises(HabitatError, match="per-invocation"):
+        async with sbx.scope(cwd, read_paths=(tmp_path,)):
+            pytest.fail("Host access requires an explicit implementation")
 
 
 def test_habitat_types_are_class_metadata_and_native_instances_have_distinct_ids() -> (
     None
 ):
     for cls, habitat_type in (
-        (NativeHabitat, HabitatType.native),
-        (SbxHabitat, HabitatType.hosted),
-        (SrtHabitat, HabitatType.workspace),
+        (NativeHabitat, "native"),
+        (SbxHabitat, "sbx"),
+        (SrtHabitat, "srt"),
     ):
         assert cls.type == habitat_type
-        assert "type" not in {field.name for field in fields(cls)}
-    first, second = NativeHabitat(), NativeHabitat()
+        assert "type" not in {f.name for f in fields(cls)}
+    first, second = NativeHabitat(mode="native"), NativeHabitat(mode="native")
     identifier = first.id
     assert first.id == identifier
     assert first.id != second.id
 
 
+async def test_native_invocation_shares_runtime_identity_and_cleanup() -> None:
+    manager = HabitatManager(NativeHabitatConfig(), Nerve(), a_workspace_manager())
+    scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
+    retained = manager.residence(scope).habitat
+    invocation = copy(retained)
+    assert invocation.id == retained.id
+    assert invocation.reh is retained.reh
+    async with AsyncExitStack() as stack:
+        paths = await invocation.prepare_reh(stack)
+        await retained.resources.aclose()
+        assert await anyio.Path(paths.runtime).is_dir()
+    assert not await anyio.Path(paths.runtime).exists()
+
+
 def test_unknown_agent_habitat_is_rejected() -> None:
     with pytest.raises(ValidationError, match="selects unknown habitat 'missing'"):
         OctomateConfig.model_validate(
-            {"tentacles": {"codex": {"type": "codex", "habitat": "missing"}}}
+            {"tentacles": {"codex": {"type": "codex", "habitat": {"name": "missing"}}}}
         )
 
 
-def test_service_wide_habitat_requires_explicit_migration() -> None:
-    with pytest.raises(ValidationError, match="Replace service-wide habitat"):
-        OctomateConfig.model_validate({"habitat": {"provider": "native"}})
+def test_agent_requires_a_structured_habitat_selection() -> None:
+    with pytest.raises(ValidationError, match="habitat"):
+        OctomateConfig.model_validate(
+            {"tentacles": {"codex": {"type": "codex", "habitat": "native"}}}
+        )
 
 
 @pytest.mark.parametrize("name", ["", "../shared", "mixed name", "x" * 49])
 def test_habitat_names_are_safe_runtime_identifiers(name: str) -> None:
     with pytest.raises(ValidationError):
-        OctomateConfig.model_validate({"habitats": {name: {"provider": "native"}}})
+        OctomateConfig.model_validate({"habitats": {name: {"type": "native"}}})
 
 
 async def test_agents_share_selected_pool_per_user_and_shutdown_all_pools(
@@ -118,14 +314,14 @@ async def test_agents_share_selected_pool_per_user_and_shutdown_all_pools(
     config = OctomateConfig.model_validate(
         {
             "habitats": {
-                "local-srt": {"provider": "srt"},
-                "shared-sbx": {"provider": "sbx", "image": IMAGE},
-                "other-sbx": {"provider": "sbx", "image": IMAGE},
+                "local-srt": {"type": "srt"},
+                "shared-sbx": {"type": "sbx", "image": IMAGE},
+                "other-sbx": {"type": "sbx", "image": IMAGE},
             },
             "tentacles": {
-                "claude": {"type": "claude", "habitat": "local-srt"},
-                "codex": {"type": "codex", "habitat": "shared-sbx"},
-                "deepseek": {"type": "deepseek", "habitat": "shared-sbx"},
+                "claude": {"type": "claude", "habitat": {"name": "local-srt"}},
+                "codex": {"type": "codex", "habitat": {"name": "shared-sbx"}},
+                "deepseek": {"type": "deepseek", "habitat": {"name": "shared-sbx"}},
             },
         }
     )
@@ -183,7 +379,7 @@ async def test_agents_share_selected_pool_per_user_and_shutdown_all_pools(
 def test_srt_accepts_supported_agents(agent: str) -> None:
     config = OctomateConfig.model_validate(
         {
-            "habitats": {"native": {"provider": "srt"}},
+            "habitats": {"native": {"type": "srt"}},
             "tentacles": {
                 agent: {
                     "type": agent,
@@ -198,11 +394,11 @@ def test_srt_accepts_supported_agents(agent: str) -> None:
 def test_srt_accepts_an_independent_acp_provider() -> None:
     config = OctomateConfig.model_validate(
         {
-            "habitats": {"workspace": {"provider": "srt"}},
+            "habitats": {"workspace": {"type": "srt"}},
             "tentacles": {
                 "custom": {
                     "type": "acp_agent",
-                    "habitat": "workspace",
+                    "habitat": {"name": "workspace"},
                     "provider": {"command": "custom-acp"},
                 }
             },
@@ -210,29 +406,27 @@ def test_srt_accepts_an_independent_acp_provider() -> None:
     )
     agent = config.tentacles["custom"]
     assert isinstance(agent, AcpAgentConfig)
-    assert agent.habitat == "workspace"
+    assert agent.habitat.name == "workspace"
 
 
 @pytest.mark.parametrize("field", ["os_sandbox", "builtin_sandbox"])
 def test_habitat_rejects_removed_sandbox_switch(field: str) -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         OctomateConfig.model_validate(
-            {"habitats": {"native": {"provider": "srt", field: False}}}
+            {"habitats": {"native": {"type": "srt", field: False}}}
         )
 
 
 def test_sbx_provider_round_trips() -> None:
     config = OctomateConfig.model_validate(
-        {"habitats": {"native": {"provider": "sbx", "image": IMAGE, "cpus": 4}}}
+        {"habitats": {"native": {"type": "sbx", "image": IMAGE, "cpus": 4}}}
     )
     assert config.habitats["native"] == SbxHabitatConfig(image=IMAGE, cpus=4)
     assert OctomateConfig.model_validate_json(config.model_dump_json()) == config
 
 
 def test_srt_provider_round_trips() -> None:
-    config = OctomateConfig.model_validate(
-        {"habitats": {"native": {"provider": "srt"}}}
-    )
+    config = OctomateConfig.model_validate({"habitats": {"native": {"type": "srt"}}})
     assert config.habitats["native"] == SrtHabitatConfig()
     assert OctomateConfig.model_validate_json(config.model_dump_json()) == config
 
@@ -241,11 +435,15 @@ def test_srt_provider_round_trips() -> None:
     "habitat",
     [
         {"image": IMAGE},
-        {"provider": "srt", "version": "unsupported"},
-        {"provider": "cloud", "image": IMAGE},
-        {"provider": "sbx"},
-        {"provider": "native", "image": IMAGE},
-        [{"provider": "sbx", "image": IMAGE}],
+        {},
+        {"provider": "native"},
+        {"type": "srt", "modes": []},
+        {"type": "srt", "modes": ["native"]},
+        {"type": "srt", "version": "unsupported"},
+        {"type": "cloud", "image": IMAGE},
+        {"type": "sbx"},
+        {"type": "native", "image": IMAGE},
+        [{"type": "sbx", "image": IMAGE}],
     ],
 )
 def test_invalid_providers_are_rejected(
@@ -295,20 +493,38 @@ async def test_each_user_gets_one_habitat_shared_by_their_invocations(
     assert stop.await_count == 2
 
 
-def test_validation_uses_execution_contract_not_provider_name(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({"type": "srt", "modes": ["hosted", "workspace"]}, "hosted"),
+        (
+            {"type": "sbx", "image": IMAGE, "modes": ["workspace", "hosted"]},
+            "workspace",
+        ),
+        ({"type": "srt", "modes": ["hosted"]}, "hosted"),
+    ],
+)
+def test_first_configured_mode_selects_agent_mode(
+    settings: dict[str, str | list[str]], expected: str
 ) -> None:
-    monkeypatch.setattr(SrtHabitatConfig, "type", HabitatType.hosted)
+    application = importlib.import_module("octomate.app")
     config = OctomateConfig.model_validate(
         {
-            "habitats": {"execution": {"provider": "srt"}},
+            "habitats": {"execution": settings},
             "tentacles": {
                 "external": {
                     "type": "acp_agent",
-                    "habitat": "execution",
+                    "habitat": {"name": "execution"},
                     "provider": {"command": "unused-agent"},
                 }
             },
         }
     )
-    assert config.habitats["execution"].type == HabitatType.hosted
+    app = Octomate(config=config)
+    agent = application.build_tentacle("external", config.tentacles["external"], app)
+    assert isinstance(agent, AgentTentacle)
+    assert agent.habitats.create_habitat(uuid7()).mode == expected
+    assert HabitatManager.resolve(app.habitats, agent) == (
+        app.habitats["execution"],
+        expected,
+    )

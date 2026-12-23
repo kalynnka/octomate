@@ -9,7 +9,7 @@ import { useDialogDrag } from '@/lib/useDialogDrag'
 
 function habitatStatusText(habitat: HabitatStatus): string {
   if (habitat.type === 'native') return 'Native execution'
-  const subject = habitat.type === 'workspace' ? 'Workspace' : 'Environment'
+  const subject = habitat.type === 'srt' ? 'Workspace' : 'Environment'
   return {
     unknown: 'Not observed',
     preparing: `Preparing ${subject.toLowerCase()}`,
@@ -67,7 +67,7 @@ function DeleteSandboxDialog({ name, busy, onClose }: {
 function ReleaseHabitat({ habitat }: { habitat: HabitatStatus }) {
   const [confirming, setConfirming] = useState(false)
   const release = useMutation({ mutationFn: () => releaseHabitat(habitat.name) })
-  const sandbox = habitat.type === 'hosted'
+  const sandbox = habitat.type === 'sbx'
   const phase = habitat.event?.phase
   if (!sandbox && (!phase || phase === 'unknown' || phase === 'stopped')) return null
   const busy = release.isPending || phase === 'preparing' || phase === 'starting' || phase === 'stopping'
@@ -111,10 +111,10 @@ export function HabitatsPanel() {
           </div>)}
         </div>
         {habitats.map(habitat => <article key={habitat.name} className="trk-habitat" data-phase={habitat.event?.phase} aria-label={`Habitat ${habitat.name}`}>
-          <header><strong>{habitat.name}</strong><span style={mono(10)}>{habitat.provider}</span></header>
+          <header><strong>{habitat.name}</strong><span style={mono(10)}>{habitat.type}</span></header>
           <div className="trk-habitat-phase">{habitatStatusText(habitat)}</div>
           {habitat.event?.event_kind === 'habitat_failed' && <p className="trk-habitat-error">{habitat.event.message}</p>}
-          <p>{habitat.type === 'native' ? 'Runs directly on the host.' : habitat.type === 'workspace'
+          <p>{habitat.type === 'native' ? 'Runs directly on the host.' : habitat.type === 'srt'
             ? 'Workspace operations are isolated. Harness services may run on the host.'
             : 'Harness processes run in your hosted environment.'}</p>
           {habitat.event?.thread_id && <a href={`/threads/${encodeURIComponent(habitat.event.thread_id)}`}>View triggering thread</a>}

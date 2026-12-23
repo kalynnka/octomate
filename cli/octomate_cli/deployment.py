@@ -253,7 +253,7 @@ def prepare(
     configured_tentacles = tentacle_configs_adapter.validate_python(
         {
             name: {
-                "habitat": selections[name],
+                "habitat": {"name": selections[name]},
                 "type": "acp_agent",
                 "provider": {"command": acp_command, "args": acp_args or []},
             }
@@ -261,10 +261,10 @@ def prepare(
             else {
                 "type": "inkling",
                 "models": [{"name": inkling_model}],
-                "habitat": selections[name],
+                "habitat": {"name": selections[name]},
             }
             if name == "inkling"
-            else {"type": name, "habitat": selections[name]}
+            else {"type": name, "habitat": {"name": selections[name]}}
             for name in agents
         }
     )
@@ -368,6 +368,7 @@ def prepare(
         mode="json",
         exclude={
             "auth": set(salts),
+            "habitats": {"__all__": {"modes"}},
             "oauth": {"encryption_key"},
             "tentacles": {mcp.name: {"client_secret"} for mcp in mcps},
         },

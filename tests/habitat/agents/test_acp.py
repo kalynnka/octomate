@@ -42,6 +42,7 @@ def habitat(
         Mock(side_effect=AssertionError("ACP must launch through habitat RPC")),
     )
     return SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         host_path=tmp_path,

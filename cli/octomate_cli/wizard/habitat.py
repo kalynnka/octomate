@@ -33,26 +33,17 @@ def habitat_step(
         if agent not in AGENTS:
             raise typer.BadParameter(f"Agent {agent!r} has no supported habitat setup.")
         if agent not in selections:
-            choices = [
-                choice
-                for choice in HabitatProvider
-                if choice.type in AGENTS[agent].habitat_types
-            ]
             selections[agent] = provider or (
                 HabitatProvider(
                     Prompt.ask(
                         f"Habitat for {agent}",
-                        choices=[choice.value for choice in choices],
+                        choices=[choice.value for choice in HabitatProvider],
                         default="native",
                         console=console,
                     )
                 )
                 if interactive
                 else HabitatProvider.native
-            )
-        if selections[agent].type not in AGENTS[agent].habitat_types:
-            raise typer.BadParameter(
-                f"Agent {agent!r} does not support {selections[agent].type} habitats."
             )
     managed = set(selections.values()) - {HabitatProvider.native}
     if managed and target == DeploymentTarget.docker:

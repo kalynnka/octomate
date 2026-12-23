@@ -50,15 +50,22 @@ from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
 from starlette.datastructures import Headers
+from yarl import URL
 
 from octomate.config.agents import AgentConfig, AgentRouteModelName
+from octomate.config.habitat import HabitatMode
 from octomate.database import async_session
 from octomate.events import RunErrorEvent
 from octomate.fibers import MemoryFiber
 from octomate.habitat import Habitat, HabitatError
 from octomate.managers.conversation import ConversationNotFound
 from octomate.managers.files import FileOffsetConflict
-from octomate.managers.habitat import Interruption, Invocation, RunInterrupted
+from octomate.managers.habitat import (
+    HabitatManager,
+    Interruption,
+    Invocation,
+    RunInterrupted,
+)
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.agent import AgentInfo
 from octomate.schemas.auth import ApiKey, RuntimeApiKey
@@ -105,7 +112,6 @@ if TYPE_CHECKING:
     from octomate.managers.commands import CommandManager
     from octomate.managers.conversation import ConversationManager
     from octomate.managers.files import FileManager
-    from octomate.managers.habitat import HabitatManager
     from octomate.managers.project import ProjectManager
     from octomate.managers.thread import ThreadManager
     from octomate.managers.workspaces import WorkspaceManager
@@ -153,6 +159,15 @@ class AgentInk:
 class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     """Base class for Octomate agents wrapping pydantic-ai run entrypoints."""
 
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native",)
+    # Whether the agent keeps a live in-process run that can park on a human
+    # deferral (approval/question) and resume by delivering the response to its
+    # waiter, instead of resuming durably through the triage graph. In-process
+    # agents populate `pending` (batch id -> waiter); the rest never touch it.
+    in_process: ClassVar[bool] = False
+    # Browser-loadable brand mark, replaceable by the deployment's agent config.
+    default_icon_url: ClassVar[URL | None] = None
+
     resources: AsyncExitStack  # Closed after the receiver and active reflexes.
     nerves: Nerves
     signals: MemoryFiber[Signal] | None = None
@@ -175,6 +190,24 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     # Programmatically assembled agents may have no deployment config.
     config: AgentConfig | None = None
 
+    # Capability blurb the triage agent reads when routing to a reception agent.
+    # Subclasses refine this default; overridable at init.
+    description: str = "General-purpose agent for handling user requests."
+
+    # Model metadata supplied by the runtime.
+    model_meta: Mapping[AgentRouteModelName, ModelMeta] = MappingProxyType({})
+
+    # Whether this agent's driven turns offer the gateway spells; the only switch,
+    # read by `ReflexDeps.gateway_agents`. Subclasses assign it from their config
+    # in `__init__`.
+    gateway: bool = True
+
+    pendings: dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]
+
+    permission_modes: tuple[PermissionMode, ...] = ()
+
+    models: dict[AgentRouteModelName, Model | str]
+
     def __init__(
         self,
         id: str,
@@ -187,6 +220,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         files: FileManager,
         auth: AuthManager | None,
         habitats: HabitatManager,
+        config: AgentConfig | None = None,
     ) -> None:
         super().__init__(id=id, octomate=octomate)
         self.resources = AsyncExitStack()
@@ -199,6 +233,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self.files = files
         self.auth = auth
         self.habitats = habitats
+        self.config = config
 
     def routers(self) -> tuple[APIRouter, ...]:
         return self.hook_router, self.transcript_router
@@ -384,32 +419,18 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         for key in keys:
             await auth.revoke_api_key(key.user_id, key.id)
 
-    # Capability blurb the triage agent reads when routing to a reception agent.
-    # Subclasses refine this default; overridable at init.
-    description: str = "General-purpose agent for handling user requests."
-
-    # Model metadata supplied by the runtime.
-    model_meta: Mapping[AgentRouteModelName, ModelMeta] = MappingProxyType({})
-
-    # Whether this agent's driven turns offer the gateway spells; the only switch,
-    # read by `ReflexDeps.gateway_agents`. Subclasses assign it from their config
-    # in `__init__`.
-    gateway: bool = True
-
-    # Browser-loadable brand mark, replaceable by the deployment's agent config.
-    default_icon_url: ClassVar[str | None] = None
-
     @property
-    def icon_url(self) -> str | None:
+    def icon_url(self) -> URL | None:
         if self.config is not None and self.config.icon_url is not None:
-            return self.config.icon_url
+            return URL(self.config.icon_url, encoded=True)
         return self.default_icon_url
 
     @property
     def info(self) -> AgentInfo:
+        icon_url = self.icon_url
         return AgentInfo(
             id=self.id,
-            icon_url=self.icon_url,
+            icon_url=str(icon_url) if icon_url is not None else None,
             description=self.description,
             gateway=self.gateway,
             default_model=self.default_model,
@@ -608,15 +629,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 return matches[0]
         return None
 
-    # Whether the agent keeps a live in-process run that can park on a human
-    # deferral (approval/question) and resume by delivering the response to its
-    # waiter, instead of resuming durably through the triage graph. In-process
-    # agents populate `pending` (batch id -> waiter); the rest never touch it.
-    in_process: ClassVar[bool] = False
-    pendings: dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]
-
-    permission_modes: tuple[PermissionMode, ...] = ()
-
     def check_permission_mode(self, mode: str) -> None:
         """Reject selections absent from this tentacle's current catalog."""
         if not any(option.value == mode for option in self.permission_modes):
@@ -731,8 +743,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         showing a blank. None only for an agent that answers to no posture at all."""
         return None
 
-    models: dict[AgentRouteModelName, Model | str]
-
     async def discover_models(self) -> None:
         """Refresh models and metadata once the harness connection is ready.
 
@@ -787,7 +797,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         """Own invocation resources and expose its harness stop control while active."""
         control = interruption or Interruption()
         control.check()
-        async with self.habitats.invoke(
+        manager, mode = HabitatManager.resolve(self.octomate.habitats, self)
+        async with manager.invoke(
+            mode=mode,
             thread=thread,
             conversation=conversation,
             owner_id=owner_id,

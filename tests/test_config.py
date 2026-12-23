@@ -12,6 +12,7 @@ import pytest
 from fastapi.routing import APIWebSocketRoute, iter_route_contexts
 from mcp.server.streamable_http import StreamableHTTPServerTransport
 from pydantic import ValidationError
+from yarl import URL
 
 from octomate.config import (
     AcpChannelConfig,
@@ -404,13 +405,23 @@ def test_codex_rejects_invalid_assignments(entry: dict[str, str], reason: str) -
     assert "private-" not in str(error.value)
 
 
-def test_codex_accepts_a_named_provider_for_workspace_execution() -> None:
+@pytest.mark.parametrize(
+    ("modes", "mode"),
+    [(["workspace", "hosted"], None), (["hosted", "workspace"], "workspace")],
+)
+def test_codex_accepts_a_named_provider_for_workspace_execution(
+    modes: list[str], mode: str | None
+) -> None:
     config = OctomateConfig.model_validate(
         {
             "providers": [{"type": "openai", "api_key": "private-key"}],
-            "habitats": {"tools": {"provider": "srt"}},
+            "habitats": {"tools": {"type": "srt", "modes": modes}},
             "tentacles": {
-                "codex": {"type": "codex", "provider": "openai", "habitat": "tools"}
+                "codex": {
+                    "type": "codex",
+                    "provider": "openai",
+                    "habitat": {"name": "tools", "mode": mode},
+                }
             },
         }
     )
@@ -419,15 +430,29 @@ def test_codex_accepts_a_named_provider_for_workspace_execution() -> None:
     assert agent.provider == "openai"
 
 
-def test_codex_provider_key_stays_out_of_hosted_habitats() -> None:
-    habitat = {"provider": "sbx", "image": "example.org/octomate@sha256:" + "a" * 64}
+@pytest.mark.parametrize(
+    ("habitat", "mode"),
+    [
+        ({"type": "sbx", "image": "example.org/octomate@sha256:" + "a" * 64}, None),
+        ({"type": "srt", "modes": ["hosted", "workspace"]}, None),
+        ({"type": "srt"}, "hosted"),
+    ],
+)
+def test_codex_provider_key_stays_out_of_hosted_habitats(
+    habitat: dict[str, str | list[str]],
+    mode: str | None,
+) -> None:
     with pytest.raises(ValidationError, match="hosted"):
         OctomateConfig.model_validate(
             {
                 "providers": [{"type": "openai", "api_key": "private-key"}],
                 "habitats": {"guest": habitat},
                 "tentacles": {
-                    "codex": {"type": "codex", "provider": "openai", "habitat": "guest"}
+                    "codex": {
+                        "type": "codex",
+                        "provider": "openai",
+                        "habitat": {"name": "guest", "mode": mode},
+                    }
                 },
             }
         )
@@ -1390,14 +1415,20 @@ def test_agent_icons_keep_runtime_defaults_and_configured_overrides(
         "deepseek": "/agent-icons/deepseek.svg",
         "acp_agent": None,
     }
-    assert host.agents[tentacle_id].info.icon_url == (
-        defaults[agent_type] if icon_url is None else icon_url
-    )
-    agent_config = host.agents[tentacle_id].config
+    agent = host.agents[tentacle_id]
+    expected = defaults[agent_type] if icon_url is None else icon_url
+    assert agent.icon_url == (URL(expected) if expected is not None else None)
+    assert agent.info.icon_url == expected
+    agent_config = agent.config
     assert agent_config is not None
-    for override in ["/updated-agent.svg", "", None]:
+    for override in [
+        "/updated-agent.svg",
+        "https://icons.example.com/icon.svg?v=1%2F2#light",
+        "",
+        None,
+    ]:
         agent_config.icon_url = override
-        assert host.agents[tentacle_id].info.icon_url == (
+        assert agent.info.icon_url == (
             defaults[agent_type] if override is None else override
         )
 

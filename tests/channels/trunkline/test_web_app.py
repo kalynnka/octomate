@@ -1511,7 +1511,7 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
         a_project(inky, owner_id=CONSOLE_USER_ID)
     )
     if worktree:
-        habitat = NativeHabitat()
+        habitat = NativeHabitat(mode="native")
         result = await habitat.run(
             ["git", "-C", str(inky), "init", "--template="], workdir=str(inky)
         )

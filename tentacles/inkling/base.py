@@ -61,8 +61,8 @@ from pydantic_ai_harness.step_persistence.conversations import conversation_text
 from rich.style import Style
 
 from octomate.config.agents import AgentRouteModelName, InklingConfig
+from octomate.config.habitat import HabitatMode
 from octomate.events import RunReadyEvent
-from octomate.habitat import ManagedHabitat, WorkspaceHabitat
 from octomate.managers.conversation import ConversationManager, ConversationStore
 from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
@@ -197,7 +197,9 @@ class InklingDeferrals:
 class InklingTentacle(AgentTentacle[InklingOutput, None]):
     """Inkling agent wrapper with pydantic-ai-style run entrypoints."""
 
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace")
     brand_color: ClassVar[Style | None] = Style(color="#C29145", bold=True)
+
     config: InklingConfig | None = None  # ty: ignore[incompatible-mutable-override]
 
     ink: AgentInk = field(init=False)
@@ -222,6 +224,16 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         PermissionMode(value=mode, name=mode)
         for mode in get_args(InklingPermissionMode)
     )
+
+    description: str = (
+        "General assistant for conversation, questions, writing, analysis, and "
+        "coordinating multi-step work."
+    )
+
+    exit_stack: AsyncExitStack = field(init=False)
+    toolsets: list[AbstractToolset[None]] = field(init=False)
+    # Background MCP/agent warming, spawned by `__aenter__`; `__aexit__` settles it.
+    warm_task: asyncio.Task[None] | None = field(init=False)
 
     def resolve_model(
         self, model: AgentRouteModelName | None = None
@@ -335,16 +347,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             ]
         )
 
-    description: str = (
-        "General assistant for conversation, questions, writing, analysis, and "
-        "coordinating multi-step work."
-    )
-
-    _exit_stack: AsyncExitStack = field(init=False)
-    toolsets: list[AbstractToolset[None]] = field(init=False)
-    # Background MCP/agent warming, spawned by `__aenter__`; `__aexit__` settles it.
-    warm_task: asyncio.Task[None] | None = field(init=False)
-
     def __init__(
         self,
         id: str,
@@ -377,9 +379,9 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             files=octomate.files,
             auth=auth,
             habitats=habitats,
+            config=config,
         )
         self.ink = AgentInk()
-        self.config = config
         self.mcp = octomate.mcp
         self.workspaces = octomate.workspaces
         self.permission_mode = permission_mode
@@ -422,7 +424,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             for name, model in self.models.items()
             if isinstance(model, Model)
         }
-        self._exit_stack = AsyncExitStack()
+        self.exit_stack = AsyncExitStack()
         self.toolsets = list(toolsets or [])
         self.warm_task = None
 
@@ -511,7 +513,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         # runs find them warm.
         for capability in (*self.capabilities, *self.user_scoped_capabilities):
             if isinstance(capability, AbstractAsyncContextManager):
-                await self._exit_stack.enter_async_context(capability)
+                await self.exit_stack.enter_async_context(capability)
         # Warming runs behind the tentacle, not in front of it: entering returns
         # immediately, so the host never waits on an MCP server and the agent takes
         # messages from its first moment — a run that lands before warming finishes
@@ -542,7 +544,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                     mcp_servers=[server.id for server in servers],
                 ):
                     await asyncio.wait_for(
-                        self._exit_stack.enter_async_context(toolset),
+                        self.exit_stack.enter_async_context(toolset),
                         timeout=MCP_WARM_TIMEOUT,
                     )
                     await asyncio.wait_for(
@@ -576,7 +578,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         # refcount instantly.
         try:
             await asyncio.wait_for(
-                self._exit_stack.enter_async_context(self.agent),
+                self.exit_stack.enter_async_context(self.agent),
                 timeout=MCP_WARM_TIMEOUT,
             )
         except Exception:
@@ -605,7 +607,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 except asyncio.CancelledError:
                     pass
                 self.warm_task = None
-            await self._exit_stack.aclose()
+            await self.exit_stack.aclose()
 
     async def resolve_conversation(
         self,
@@ -999,7 +1001,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         if invocation.owner_id is not None:
             capabilities.append(TodoCapability(conversation_id=conversation.id))
         home = invocation.workspace.home
-        if home is None and isinstance(invocation.habitat, ManagedHabitat):
+        if home is None and invocation.habitat.mode == "workspace":
             raise ValueError("Managed memory requires a home volume")
         if home is not None:
             capabilities.append(
@@ -1007,7 +1009,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                     HabitatMemoryStore(
                         str(invocation.habitat.path(home) / ".inkling/memory"),
                         HabitatWorkspaceBackend(invocation)
-                        if isinstance(invocation.habitat, ManagedHabitat)
+                        if invocation.habitat.mode == "workspace"
                         else LocalWorkspaceBackend(
                             str(invocation.habitat.path(home)),
                             env=invocation.habitat.environment,
@@ -1121,7 +1123,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                         ),
                     )
                     if invocation.project is not None
-                    and isinstance(invocation.habitat, WorkspaceHabitat)
                     else nullcontext(invocation.habitat)
                 )
                 async with (

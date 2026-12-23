@@ -60,6 +60,7 @@ async def test_gateway_reuse_requires_a_new_invocation_grant(
     session = await a_driven_turn(host)
     assert session.conversation_id is not None
     habitat = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE, internet_access=False),
         user_id=owner.id,
         host_path=tmp_path,
@@ -76,6 +77,11 @@ async def test_gateway_reuse_requires_a_new_invocation_grant(
         ),
         habitat=habitat,
     )
+    with pytest.raises(HabitatError, match="hosted"):
+        await RehMcpGateway.endpoint(
+            host,
+            replace(invocation, habitat=replace(habitat, mode="workspace")),
+        )
     with pytest.raises(HabitatError, match="deny-all"):
         await RehMcpGateway.endpoint(host, invocation)
     habitat.config = SbxHabitatConfig(image=IMAGE)

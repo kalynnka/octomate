@@ -247,7 +247,10 @@ async def test_resident_launches_through_rpc(
     peer: TerminalPeer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     habitat = SbxHabitat(
-        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), host_path=peer.directory
+        mode="hosted",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=peer.directory,
     )
     habitat.rpc = AsyncMock(return_value=peer.client)
     monkeypatch.setattr(

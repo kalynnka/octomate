@@ -6,13 +6,14 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path, PurePosixPath
-from typing import Unpack
+from typing import ClassVar, Unpack
 from unittest.mock import AsyncMock
 
 import anyio
 import pytest
 from anyio.abc import ByteStream
 from anyio.lowlevel import checkpoint
+from octomate_protocol.config import HabitatType
 from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
@@ -277,9 +278,15 @@ async def test_manager_uses_the_habitat_base_class(
     calls: list[str] = []
 
     class OtherHabitat(ManagedHabitat):
+        type: ClassVar[HabitatType] = "srt"
+
         def __init__(self) -> None:
             super().__init__(
-                config=manager.config, user_id=scope.user_id, host_path=tmp_path
+                config=manager.config,
+                mode=manager.config.modes[0],
+                user_id=scope.user_id,
+                host_path=tmp_path,
+                protected_paths=frozenset(),
             )
 
         @property
@@ -304,7 +311,7 @@ async def test_manager_uses_the_habitat_base_class(
         def reh_directory(self) -> PurePosixPath:
             return PurePosixPath("/runtime")
 
-        async def prepare_reh(self) -> RehPaths:
+        async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths:
             pytest.fail("acquisition must not start REH")
 
         @asynccontextmanager
@@ -317,13 +324,28 @@ async def test_manager_uses_the_habitat_base_class(
         async def stop(self) -> None:
             calls.append("stop")
 
+        async def remove(self) -> None:
+            calls.append("remove")
+
     state = manager.residence(scope)
-    state.habitat = OtherHabitat()
+    other = OtherHabitat()
+    state.habitat = other
+    assert other.host_home == tmp_path / "profiles" / "srt"
+    profile = Volume(
+        owner_id=scope.user_id,
+        usage=other.type,
+        storage=HostDirectory(other.host_home),
+        protected_paths=[".agent/auth.json"],
+    )
+    assert other.mount_key(profile) == "home"
+    await manager.protect_home(state, profile)
+    assert other.protected_paths == {PurePosixPath(".agent/auth.json")}
     async with manager.enter(scope, uuid7()):
         assert state.status.phase == "ready"
         assert manager.status(scope).habitat == "another-runtime"
+    await manager.stop(state, reason="release")
     await manager.close()
-    assert calls == ["start", "stop"]
+    assert calls == ["start", "stop", "remove"]
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
     command.assert_not_called()
@@ -585,6 +607,7 @@ async def test_preflight_checks_host_cli_version_and_ssh_forwarding(
     prefix: str,
 ) -> None:
     habitat = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         host_path=Path("root"),
@@ -628,6 +651,7 @@ async def test_linux_preflight_requires_supported_host_and_accessible_kvm(
     error: str | None,
 ) -> None:
     habitat = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         host_path=Path("root"),

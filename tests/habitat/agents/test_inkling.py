@@ -21,7 +21,6 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
-from octomate.habitat import HostedHabitat
 from octomate.habitat.base import ManagedHabitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
@@ -55,6 +54,7 @@ async def inkling_habitat(
         SbxHabitat, "path", lambda self, volume: PurePosixPath(tmp_path / "guest")
     )
     habitat = SbxHabitat(
+        mode="workspace",
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         host_path=tmp_path,
@@ -115,21 +115,15 @@ async def test_approved_project_tools_run_in_the_habitat(
             project=project,
             volume=Volume(
                 owner_id=inkling_habitat.user_id,
-                storage=HostDirectory(
-                    core if isinstance(inkling_habitat, HostedHabitat) else guest
-                ),
+                storage=HostDirectory(core),
             ),
             home=Volume(
                 owner_id=inkling_habitat.user_id,
-                storage=HostDirectory(
-                    core if isinstance(inkling_habitat, HostedHabitat) else guest
-                ),
+                storage=HostDirectory(core),
             ),
             environments=Volume(
                 owner_id=inkling_habitat.user_id,
-                storage=HostDirectory(
-                    core if isinstance(inkling_habitat, HostedHabitat) else guest
-                ),
+                storage=HostDirectory(core),
             ),
         ),
         habitat=inkling_habitat,
@@ -205,7 +199,9 @@ async def test_workspace_scope_closes_when_the_graph_fails(
 ) -> None:
     work = tmp_path / "work"
     work.mkdir()
-    owner = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path)
+    owner = SrtHabitat(
+        mode="workspace", config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path
+    )
     scopes: list[SrtHabitat] = []
 
     async def prepare(self: SrtHabitat) -> None:

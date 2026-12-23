@@ -248,7 +248,7 @@ async def capture(
             "capture-accomplice",
             host,
             auth=host.auth,
-            habitats=host.habitats[inkling.habitat],
+            habitats=host.habitats[inkling.habitat.name],
             models={model_config.name: registry.build_model(model_config)},
             conversation_manager=conversations,
         )

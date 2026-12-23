@@ -12,18 +12,19 @@ import re
 import socket
 from collections import deque
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Literal, TypedDict, Unpack
 
 import anyio
 from anyio.abc import SocketStream
+from octomate_protocol.config import HabitatType
 from pydantic import UUID7, BaseModel, Field, TypeAdapter
 from yarl import URL
 
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.habitat.base import HabitatError, HostedHabitat, RehPaths
+from octomate.habitat.base import HabitatError, ManagedHabitat, RehPaths
 from octomate.schemas.volumes import Volume
 from octomate.telemetry import habitat_logfire
 
@@ -73,7 +74,8 @@ class SbxOptions(TypedDict, total=False):
 
 
 @dataclass(kw_only=True)
-class SbxHabitat(HostedHabitat):
+class SbxHabitat(ManagedHabitat):
+    type: ClassVar[HabitatType] = "sbx"
     mount_path: ClassVar[PurePosixPath] = PurePosixPath("/volumes")
     config: SbxHabitatConfig
     managed: bool = field(default=False, init=False)  # Name found or create tried.
@@ -335,7 +337,7 @@ class SbxHabitat(HostedHabitat):
             raise HabitatError("Prepare the sbx home volume before opening RPC")
         return home
 
-    async def prepare_reh(self) -> RehPaths:
+    async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths:
         if not self.managed:
             raise HabitatError("Prepare the sbx habitat before opening RPC")
         runtime = PurePosixPath("/run/octomate/reh")

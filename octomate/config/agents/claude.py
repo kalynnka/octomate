@@ -5,9 +5,8 @@ from __future__ import annotations
 import os
 from importlib.util import find_spec
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Literal
 
-from octomate_protocol.config import HabitatType
 from pydantic import ConfigDict, Field
 
 from octomate.config.agents.common import (
@@ -29,12 +28,6 @@ class ClaudeCodeConfig(AgentConfig):
     """
 
     model_config = ConfigDict(extra="ignore")
-
-    habitat_types: ClassVar[tuple[HabitatType, ...]] = (
-        HabitatType.native,
-        HabitatType.workspace,
-        HabitatType.hosted,
-    )
 
     type: Literal["claude"] = "claude"  # ty: ignore[incompatible-mutable-override]
     protected_paths: ProtectedPaths = (CLAUDE_CREDENTIALS,)

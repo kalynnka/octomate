@@ -83,7 +83,7 @@ def test_prepare_persists_sbx_and_the_selected_core_port(
     deployment.prepare(8123, [], [agent], sandbox_image=image)
     config = OctomateConfig()
     habitat = config.habitats["sbx"]
-    assert habitat.provider == "sbx"
+    assert habitat.type == "sbx"
     assert habitat.image == image
     assert str(habitat.core_address) == "http://127.0.0.1:8123/"
     assert not (preparation / "octomate.db").exists()
@@ -123,7 +123,7 @@ def test_prepare_acp_persists_provider_and_channel_routing(
     channel = config.tentacles["trunkline"]
     assert isinstance(channel, FastapiChannelConfig)
     assert channel.agents == ["acp"]
-    assert config.habitats[agent.habitat].provider == ("sbx" if sandbox else "native")
+    assert config.habitats[agent.habitat.name].type == ("sbx" if sandbox else "native")
     assert not (preparation / "octomate.db").exists()
 
 
@@ -156,7 +156,7 @@ def test_prepare_inkling_persists_model_and_channel_routing(
     channel = config.tentacles["trunkline"]
     assert isinstance(channel, FastapiChannelConfig)
     assert channel.agents == ["inkling"]
-    assert config.habitats[agent.habitat].provider == ("sbx" if sandbox else "native")
+    assert config.habitats[agent.habitat.name].type == ("sbx" if sandbox else "native")
     assert "config/providers.yaml" in (preparation / "CONFIGURATION.md").read_text()
     assert not (preparation / "octomate.db").exists()
 
@@ -779,8 +779,8 @@ def test_prepare_mixed_habitats_share_one_sbx_definition(
     ):
         agent = config.tentacles[name]
         assert isinstance(agent, AgentConfig)
-        assert agent.habitat == selected
-        assert config.habitats[selected].provider == selected
+        assert agent.habitat.name == selected
+        assert config.habitats[selected].type == selected
         if selected != "native":
             assert (
                 str(config.habitats[selected].core_address) == "http://127.0.0.1:8123/"
@@ -788,4 +788,12 @@ def test_prepare_mixed_habitats_share_one_sbx_definition(
     payload = yaml.safe_load((preparation / "config/octomate.yaml").read_text())
     assert "habitat" not in payload
     assert "habitats" in payload
+    for name, entry in payload["habitats"].items():
+        assert entry["type"] == name
+        assert "modes" not in entry
+    agents = yaml.safe_load((preparation / "config/tentacles.yaml").read_text())[
+        "tentacles"
+    ]
+    assert agents["codex"]["habitat"] == {"name": "sbx"}
+    assert "mode" not in agents["codex"]
     assert not (preparation / "octomate.db").exists()

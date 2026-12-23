@@ -5,10 +5,9 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
 import yaml
-from octomate_protocol.config import HabitatType
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -104,12 +103,6 @@ class DeepseekConfig(AgentConfig):
     """
 
     model_config = ConfigDict(extra="ignore")
-
-    habitat_types: ClassVar[tuple[HabitatType, ...]] = (
-        HabitatType.native,
-        HabitatType.workspace,
-        HabitatType.hosted,
-    )
 
     type: Literal["deepseek"] = "deepseek"  # ty: ignore[incompatible-mutable-override]
     protected_paths: ProtectedPaths = (".dsh/.credentials.yaml",)

@@ -39,7 +39,7 @@ async def mounted(
     home = Volume(
         owner_id=owner, usage="native", storage=HostDirectory(tmp_path / "home")
     )
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     async with source(), home():
         await habitat.prepare(source, home)
         yield a_workspace_manager(root=tmp_path), habitat, source, uuid7()

@@ -106,6 +106,7 @@ async def test_connection_uses_habitat_rpc_limit(
     monkeypatch.setattr("octomate.habitat.reh.client.connect", connection)
     monkeypatch.setattr("octomate.habitat.reh.client.unix_connect", connection)
     owner = SrtHabitat(
+        mode="workspace",
         config=SrtHabitatConfig(rpc_max_message_bytes=4096),
         user_id=uuid7(),
         host_path=Path("/work"),
@@ -278,6 +279,7 @@ async def test_reh_startup_failure_is_reported_and_close_releases_attachment() -
     attachment.__aenter__.return_value = stream
     attachment.__aexit__.return_value = False
     owner = SrtHabitat(
+        mode="workspace",
         config=SrtHabitatConfig(reh_dir=Path("/runtime")),
         user_id=uuid7(),
         host_path=Path("/work"),
@@ -298,7 +300,10 @@ async def test_reh_startup_failure_is_reported_and_close_releases_attachment() -
 
 async def test_reh_close_before_start_does_not_launch_a_process() -> None:
     owner = SrtHabitat(
-        config=SrtHabitatConfig(), user_id=uuid7(), host_path=Path("/work")
+        mode="workspace",
+        config=SrtHabitatConfig(),
+        user_id=uuid7(),
+        host_path=Path("/work"),
     )
     owner.bootstrap = Mock()
     await owner.stop_reh()
@@ -310,7 +315,9 @@ async def test_reh_close_before_start_does_not_launch_a_process() -> None:
 async def test_srt_rpc_requires_explicit_runtime_before_startup(
     tmp_path: Path,
 ) -> None:
-    habitat = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path)
+    habitat = SrtHabitat(
+        mode="workspace", config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path
+    )
     with pytest.raises(HabitatError, match="reh_dir"):
         await habitat.rpc()
     assert habitat.settings is None

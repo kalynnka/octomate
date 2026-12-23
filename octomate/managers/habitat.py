@@ -7,9 +7,10 @@ import json
 from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
+from copy import copy
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import anyio
 from anyio.abc import ByteStream
@@ -18,6 +19,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import (
     HabitatConfig,
+    HabitatMode,
     NativeHabitatConfig,
     SbxHabitatConfig,
     SrtHabitatConfig,
@@ -25,10 +27,8 @@ from octomate.config.habitat import (
 from octomate.events import HabitatEvent, HabitatFailedEvent, HabitatProgressEvent
 from octomate.habitat import HabitatError as HabitatError
 from octomate.habitat import (
-    HostedHabitat,
     ManagedHabitat,
     NativeHabitat,
-    WorkspaceHabitat,
 )
 from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
@@ -47,6 +47,9 @@ from octomate.schemas.thread import Thread
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.workspaces import Workspace
 from octomate.telemetry import habitat_logfire
+
+if TYPE_CHECKING:
+    from octomate.tentacles.agent import AgentTentacle
 
 
 class RunInterrupted(Exception):
@@ -203,6 +206,22 @@ class HabitatManager:
     residences: dict[UUID7, Residence] = field(default_factory=dict, init=False)
     closed: bool = field(default=False, init=False)
 
+    @classmethod
+    def resolve(
+        cls, managers: dict[str, HabitatManager], agent: AgentTentacle[Any, Any]
+    ) -> tuple[HabitatManager, HabitatMode]:
+        selection = agent.config.habitat if agent.config is not None else None
+        manager = managers[selection.name] if selection else agent.habitats
+        requested = selection.mode if selection else None
+        modes = manager.config.modes
+        for mode in modes:
+            if mode in agent.habitable and (requested is None or requested == mode):
+                return manager, mode
+        raise ValueError(
+            f"Agent {agent.id!r} supports {agent.habitable}, "
+            f"habitat {manager.name!r} enables {modes}, requested {requested!r}"
+        )
+
     @asynccontextmanager
     async def invoke(
         self,
@@ -210,6 +229,7 @@ class HabitatManager:
         thread: Thread,
         conversation: Conversation,
         owner_id: UUID7 | None,
+        mode: HabitatMode | None = None,
         interruption: Interruption | None = None,
     ) -> AsyncGenerator[Invocation]:
         """Own one call's resources for the full consumption of its events.
@@ -217,6 +237,10 @@ class HabitatManager:
         A sandbox runs for a registered user; an unregistered sender is refused
         before anything is prepared.
         """
+        modes = self.config.modes
+        if mode is not None and mode not in modes:
+            raise HabitatError(f"Habitat {self.name!r} does not enable mode {mode!r}")
+        mode = mode or modes[0]
         invocation_id = uuid7()
         control = interruption or Interruption()
         async with AsyncExitStack() as resources:
@@ -227,7 +251,8 @@ class HabitatManager:
                     thread_id=thread.id,
                     conversation_id=conversation.id,
                     user_id=owner_id,
-                    provider=self.config.provider,
+                    provider=self.config.type,
+                    mode=mode,
                 )
             )
             selected = (
@@ -242,7 +267,9 @@ class HabitatManager:
                 )
             habitat: Habitat
             if isinstance(self.config, NativeHabitatConfig) and owner_id is None:
-                habitat = NativeHabitat(config=self.config)
+                habitat = NativeHabitat(config=self.config, mode=mode)
+                resources.push_async_callback(habitat.stop)
+                await resources.enter_async_context(habitat.resources)
                 scope = None
             elif owner_id is None:
                 raise HabitatError("Running in a sandbox requires a registered user")
@@ -253,15 +280,12 @@ class HabitatManager:
                     thread_id=thread.id,
                 )
                 habitat = self.residence(scope).habitat
-            if scope is None:
-                resources.push_async_callback(habitat.stop)
-                await resources.enter_async_context(habitat.resources)
             workspace = await resources.enter_async_context(
                 self.workspaces.open(
                     thread.id,
                     project,
                     owner_id,
-                    habitat=self.config.provider,
+                    habitat=self.config.type,
                     additional_projects=selected[1:],
                     worktree=thread.worktree,
                 )
@@ -272,6 +296,9 @@ class HabitatManager:
                 await resources.enter_async_context(
                     self.enter(scope, invocation_id, *workspace.volumes)
                 )
+                # Copy after preparation so both modes borrow the same live runtime.
+                habitat = copy(habitat)
+                habitat.mode = mode
             async with asyncio.TaskGroup() as tasks:
                 for volume in (
                     [workspace.volume, *workspace.additional_volumes]
@@ -314,7 +341,7 @@ class HabitatManager:
                     thread.id,
                     selected[0] if selected else None,
                     owner_id,
-                    habitat=self.config.provider,
+                    habitat=self.config.type,
                     additional_projects=selected[1:],
                     worktree=thread.worktree,
                 )
@@ -384,9 +411,11 @@ class HabitatManager:
         return self.residences[scope.user_id]
 
     def create_habitat(self, owner_id: UUID7 | None) -> Habitat:
+        mode = self.config.modes[0]
         if isinstance(self.config, NativeHabitatConfig):
             return NativeHabitat(
                 config=self.config,
+                mode=mode,
                 host_path=self.workspaces.root(owner_id)
                 if owner_id is not None
                 else Path.cwd(),
@@ -397,6 +426,7 @@ class HabitatManager:
             case SrtHabitatConfig() as config:
                 return SrtHabitat(
                     config=config,
+                    mode=mode,
                     user_id=owner_id,
                     host_path=self.workspaces.root(owner_id),
                     name=self.name,
@@ -404,6 +434,7 @@ class HabitatManager:
             case SbxHabitatConfig() as config:
                 return SbxHabitat(
                     config=config,
+                    mode=mode,
                     user_id=owner_id,
                     host_path=self.workspaces.root(owner_id),
                     name=self.name,
@@ -470,12 +501,12 @@ class HabitatManager:
     async def protect_home(self, residence: Residence, *volumes: Volume) -> None:
         """Apply retained paths under the residence lock before admitting a new use."""
         habitat = residence.habitat
-        if not isinstance(habitat, WorkspaceHabitat):
+        if not isinstance(habitat, ManagedHabitat) or habitat.protected_paths is None:
             return
         paths = frozenset(
             PurePosixPath(path)
             for volume in volumes
-            if volume.usage == habitat.config.provider
+            if volume.usage == habitat.type
             for path in volume.protected_paths
         )
         if paths.issubset(habitat.protected_paths):
@@ -636,7 +667,7 @@ class HabitatManager:
         try:
             if residence.needs_cleanup:
                 await self.halt(residence)
-            if release and isinstance(residence.habitat, HostedHabitat):
+            if release and isinstance(residence.habitat, ManagedHabitat):
                 await residence.habitat.remove()
         except HabitatError as error:
             self.report(residence, "failed", error=error)

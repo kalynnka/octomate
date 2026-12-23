@@ -14,7 +14,7 @@ import socket
 import sys
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Mapping
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -23,19 +23,22 @@ from typing import ClassVar
 import anyio
 from anyio import to_thread
 from anyio.abc import ByteStream, SocketStream
+from octomate_protocol.config import HabitatType
 from pydantic_ai.workspaces import CommandResult, WorkspaceCommand
 
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.habitat.base import HabitatError, RehPaths, WorkspaceHabitat
+from octomate.habitat.base import HabitatError, ManagedHabitat, RehPaths
 from octomate.schemas.volumes import Volume
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(kw_only=True)
-class SrtHabitat(WorkspaceHabitat):
+class SrtHabitat(ManagedHabitat):
+    type: ClassVar[HabitatType] = "srt"
     os_sandbox: ClassVar[bool] = False
     config: SrtHabitatConfig
+    protected_paths: frozenset[PurePosixPath] | None = frozenset()
     additional_dirs: tuple[Path, ...] = field(
         default=(), kw_only=True
     )  # Other selected project checkouts.
@@ -126,7 +129,7 @@ class SrtHabitat(WorkspaceHabitat):
                 state_paths=states,
                 mounts=mounts,
             )
-            if required_credentials:
+            if required_credentials and habitat.protected_paths is not None:
                 habitat.protected_paths -= required_credentials
             try:
                 await habitat.prepare()
@@ -241,7 +244,7 @@ class SrtHabitat(WorkspaceHabitat):
             raise HabitatError("Install VSCodium REH and set reh_dir for SRT RPC")
         return PurePosixPath(directory.resolve())
 
-    async def prepare_reh(self) -> RehPaths:
+    async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths:
         await self.start_runtime()
         if self.settings is None:
             raise HabitatError("SRT policy is not prepared")
@@ -329,6 +332,8 @@ class SrtHabitat(WorkspaceHabitat):
             network["allowUnixSockets"] = [str(state)]
             network["allowMachLookup"] = ["com.apple.FSEvents"]
         home = Path(self.environment["HOME"]).resolve()
+        if self.protected_paths is None:
+            raise HabitatError("SRT requires profile path protections")
         protected = [
             {"path": str(home / path), "literal": True}
             for path in sorted(self.protected_paths)

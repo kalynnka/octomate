@@ -121,7 +121,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
         habitats=host.habitats["shared-sbx"],
         config=DeepseekConfig.model_validate(
             {
-                "habitat": "shared-sbx",
+                "habitat": {"name": "shared-sbx"},
                 "native": {"port": 0, "dsh_home": core_home},
                 "extra_args": ["--patch", str(patch)],
             }
@@ -191,7 +191,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 thread_id=thread.id,
                 owner_id=owner.id,
             ) as invocation:
-                assert invocation.habitat is sandbox
+                assert invocation.habitat.reh is sandbox.reh
                 if boot is not None:
                     assert (
                         await sandbox.control(

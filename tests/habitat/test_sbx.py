@@ -47,7 +47,10 @@ def test_volume_paths_and_invocation_context_are_guest_local(
     thread = uuid7()
     root = tmp_path / "Users" / "operator" / "private-repository" / str(owner)
     habitat = SbxHabitat(
-        config=SbxHabitatConfig(image=IMAGE), user_id=owner, host_path=root
+        mode="hosted",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=owner,
+        host_path=root,
     )
     trees = [
         Volume(
@@ -106,7 +109,10 @@ def test_volume_paths_and_invocation_context_are_guest_local(
 
 async def test_start_requires_the_owner_home_volume(tmp_path: Path) -> None:
     habitat = SbxHabitat(
-        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), host_path=tmp_path
+        mode="hosted",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=tmp_path,
     )
     with pytest.raises(HabitatError, match="owner home volume"):
         await habitat.start()
@@ -129,7 +135,10 @@ def test_volume_mapping_rejects_other_owners_and_storage_escapes(
         owner_id=uuid7() if escape == "owner" else owner, storage=HostDirectory(path)
     )
     habitat = SbxHabitat(
-        config=SbxHabitatConfig(image=IMAGE), user_id=owner, host_path=root
+        mode="hosted",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=owner,
+        host_path=root,
     )
     with pytest.raises(HabitatError, match="owner's own volumes"):
         habitat.path(volume)
@@ -237,6 +246,7 @@ def sandbox(tmp_path: Path) -> SbxHabitat:
     )
     executable.chmod(0o755)
     return SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         host_path=tmp_path / "root",
@@ -499,6 +509,7 @@ async def test_missing_sbx_has_an_actionable_error(
     tmp_path: Path, attach: bool
 ) -> None:
     sandbox = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE, executable=str(tmp_path / "missing")),
         user_id=uuid7(),
         host_path=tmp_path / "root",
@@ -526,6 +537,7 @@ async def test_published_service_uses_assigned_loopback_port_and_unpublishes(
     )
     monkeypatch.setattr(SbxHabitat, "control", command)
     habitat = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         host_path=tmp_path,

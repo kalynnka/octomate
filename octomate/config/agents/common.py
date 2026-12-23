@@ -5,12 +5,11 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
-from octomate_protocol.config import HabitatType
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
-from octomate.config.habitat import HabitatName
+from octomate.config.habitat import HabitatMode, HabitatName
 from octomate.types.volumes import ProtectedPath
 
 type AgentStatus = Literal[
@@ -49,20 +48,26 @@ def probe_cli(binary: Path, *args: str, login_status: bool = True) -> AgentStatu
             return "check failed"
 
 
+class AgentHabitatConfig(BaseModel, extra="forbid"):
+    """An agent's selection of a named habitat and execution mode."""
+
+    name: HabitatName = Field(default="native", description="Configured habitat name.")
+    mode: HabitatMode | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Execution mode for this agent. Omit to use the first compatible mode in the habitat's preference order.",
+    )
+
+
 class AgentConfig(BaseModel):
     """What every agent tentacle's config block declares, whichever runtime it
     drives: the agent reads the same way everywhere — declared and enabled, or
     absent — and carries its own half of the gateway switch."""
 
-    habitat_types: ClassVar[tuple[HabitatType, ...]] = (
-        HabitatType.native,
-        HabitatType.hosted,
-    )
-
     type: str
-    habitat: HabitatName = Field(
-        default="native",
-        description="Name of the configured habitat used for driven runs. Agents selecting the same name share one runtime per user.",
+    habitat: AgentHabitatConfig = Field(
+        default_factory=AgentHabitatConfig,
+        description="Habitat and mode for driven runs. Agents selecting the same name share one runtime per user.",
     )
     protected_paths: ProtectedPaths = ()
     icon_url: str | None = Field(
@@ -86,16 +91,6 @@ class AgentConfig(BaseModel):
         "routing, and binding a thread to a project. Off, no channel connection can "
         "switch them on for it.",
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def reject_agent_sandbox[T](cls, value: T) -> T:
-        if isinstance(value, dict) and "sandbox" in value:
-            raise ValueError(
-                "Remove sandbox and select a named habitat with habitat "
-                "(Codex's own sandbox is its permission_mode)"
-            )
-        return value
 
     def probe_host_provider(self) -> AgentStatus:
         """Check for local credentials without starting a model request."""

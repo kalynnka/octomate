@@ -13,6 +13,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.acp import AcpAgentConfig, AcpProvider
+from octomate.config.agents.common import AgentHabitatConfig
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.habitat import HabitatError, NativeHabitat
 from octomate.habitat.base import Habitat
@@ -43,6 +44,7 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
         for name in ("first", "first-extra", "second", "second-extra")
     ]
     habitat = NativeHabitat(
+        mode="native",
         mounts={
             "home": PurePosixPath("/guest/home"),
             "environments": PurePosixPath("/guest/environments"),
@@ -51,7 +53,7 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
                 volume.id: PurePosixPath("/guest") / volume.path.name
                 for volume in volumes
             },
-        }
+        },
     )
     for primary, additional in (volumes[:2], volumes[2:]):
         thread_id = uuid7()
@@ -100,9 +102,14 @@ async def test_named_habitats_share_profiles_only_within_a_provider(
         assert srt_home.path == root / "profiles/srt"
         assert sbx_home.path == root / "profiles/sbx"
         srt = SrtHabitat(
-            name="srt", user_id=owner.id, host_path=root, config=SrtHabitatConfig()
+            mode="workspace",
+            name="srt",
+            user_id=owner.id,
+            host_path=root,
+            config=SrtHabitatConfig(),
         )
         sbx = SbxHabitat(
+            mode="hosted",
             name="sbx",
             user_id=owner.id,
             host_path=root,
@@ -121,7 +128,7 @@ async def test_named_habitats_share_profiles_only_within_a_provider(
         sbx.name = "srt"
         await sbx.prepare(sbx_home)
         assert sbx.host_home == sbx_home.path
-        native = NativeHabitat(host_path=root)
+        native = NativeHabitat(mode="native", host_path=root)
         native_home = await app.volumes.slot(owner.id, "native")
         for habitat, foreign in (
             (native, srt_home),
@@ -164,13 +171,17 @@ async def test_providers_share_home_environments_and_project_mount_contract(
     chat = Volume(owner_id=owner_id, storage=HostDirectory(tmp_path / "chat"))
     habitat: Habitat
     if provider == "native":
-        habitat = NativeHabitat()
+        habitat = NativeHabitat(mode="native")
     elif provider == "srt":
         habitat = SrtHabitat(
-            config=SrtHabitatConfig(), user_id=owner_id, host_path=tmp_path
+            mode="workspace",
+            config=SrtHabitatConfig(),
+            user_id=owner_id,
+            host_path=tmp_path,
         )
     else:
         habitat = SbxHabitat(
+            mode="hosted",
             config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
             user_id=owner_id,
             host_path=tmp_path,
@@ -198,7 +209,7 @@ async def test_providers_share_home_environments_and_project_mount_contract(
             ),
         )
     else:
-        monkeypatch.setattr(habitat, "run", NativeHabitat().run)
+        monkeypatch.setattr(habitat, "run", NativeHabitat(mode="native").run)
     async with AsyncExitStack() as resources:
         for volume in (home, environments, *projects, chat):
             await resources.enter_async_context(volume())
@@ -225,7 +236,7 @@ async def test_native_invocation_borrows_the_owners_chat_workspace(
     owner_id = (await a_user()).id if registered else None
     thread_id = await a_thread()
     workspaces = a_workspace_manager()
-    habitat: Habitat = NativeHabitat()
+    habitat: Habitat = NativeHabitat(mode="native")
     await habitat.prepare()
     async with workspaces.open(thread_id, None, owner_id) as workspace:
         invocation = Invocation(
@@ -254,7 +265,7 @@ async def test_a_registered_owners_environments_outlive_their_chat_workspace(
 ) -> None:
     owner = await a_user()
     workspaces = a_workspace_manager()
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     async with workspaces.open(await a_thread(), None, owner.id) as workspace:
         await habitat.prepare(*workspace.volumes)
         invocation = Invocation(
@@ -300,7 +311,7 @@ async def test_an_unregistered_workspace_has_no_environments(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
             workspace=workspace,
-            habitat=NativeHabitat(),
+            habitat=NativeHabitat(mode="native"),
         )
         assert workspace.volumes == [workspace.volume]
         assert invocation.habitat.environment == {}
@@ -321,7 +332,7 @@ async def test_native_invocation_keeps_the_project_workspace_owner(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
             workspace=workspace,
-            habitat=NativeHabitat(),
+            habitat=NativeHabitat(mode="native"),
         )
         assert isinstance(workspace.volume, Volume)
         assert invocation.owner_id == workspace.volume.owner_id == owner.id
@@ -336,6 +347,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
     owner = await a_user()
     workspaces = a_workspace_manager()
     habitat = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=owner.id,
         host_path=workspaces.root(owner.id),
@@ -353,7 +365,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
     run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
     monkeypatch.setattr(habitat, "run", run)
     async with workspaces.open(
-        await a_thread(), None, owner.id, habitat=habitat.config.provider
+        await a_thread(), None, owner.id, habitat=habitat.type
     ) as workspace:
         await habitat.prepare(*workspace.volumes)
         assert isinstance(workspace.volume, Volume)
@@ -410,7 +422,7 @@ async def test_project_native_cwd_is_known_before_materialization(
             project=project,
             volume=volume,
         ),
-        habitat=NativeHabitat(),
+        habitat=NativeHabitat(mode="native"),
     )
     assert invocation.volume.storage is storage
     assert invocation.cwd == volume.storage.path
@@ -424,6 +436,7 @@ async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
     owner_id = (await a_user()).id if registered else None
     workspaces = a_workspace_manager()
     habitat = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=uuid7(),
         host_path=workspaces.root(uuid7()),
@@ -533,6 +546,28 @@ async def test_core_uses_the_workspace_volume_lifecycle(
         assert (invocation.workspace.path / "work.txt").read_text() == "turn contents"
     else:
         assert not invocation.workspace.path.exists()
+
+
+async def test_disabled_mode_is_rejected_before_creating_a_residence(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    app = Octomate()
+    owner = await a_user()
+    thread = await app.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="alice"),
+        owner_id=owner.id,
+    )
+    manager = app.habitats["native"]
+    manager.config = SrtHabitatConfig(modes=("workspace",))
+    with pytest.raises(HabitatError, match="does not enable mode 'hosted'"):
+        async with manager.invoke(
+            thread=thread,
+            conversation=Conversation(thread_id=thread.id, agent_tentacle_id="codex"),
+            owner_id=owner.id,
+            mode="hosted",
+        ):
+            pytest.fail("A disabled mode must not start")
+    assert not manager.residences
 
 
 async def test_failed_volume_preparation_does_not_start_native_habitat(
@@ -762,6 +797,9 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             owner_id=owner.id,
         ) as invocation:
             habitat = invocation.habitat
+            assert invocation.habitat.mode == (
+                "workspace" if kind == "inkling" else "hosted"
+            )
             assert isinstance(habitat, SbxHabitat)
             assert habitat.user_id == owner.id
             assert habitat.host_path == app.workspaces.root(owner.id)
@@ -772,6 +810,39 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             assert invocation.home == PurePosixPath("/volumes/profiles/sbx")
             residence = app.habitats["native"].residences[owner.id]
             assert residence.invocations == {invocation.id}
+            if kind == "acp":
+                other = AcpAgentTentacle(
+                    "workspace",
+                    app,
+                    auth=app.auth,
+                    habitats=app.habitats["native"],
+                    config=AcpAgentConfig(
+                        provider=AcpProvider(command="unused"),
+                        habitat=AgentHabitatConfig(mode="workspace"),
+                    ),
+                )
+                async with other.inhabit(
+                    thread=thread,
+                    conversation=Conversation(
+                        thread_id=thread.id, agent_tentacle_id=other.id
+                    ),
+                    owner_id=owner.id,
+                ) as peer:
+                    assert peer.habitat is not habitat
+                    assert peer.habitat.reh is habitat.reh is residence.habitat.reh
+                    assert (
+                        peer.habitat.mounts
+                        is habitat.mounts
+                        is residence.habitat.mounts
+                    )
+                    assert (
+                        peer.habitat.resources
+                        is habitat.resources
+                        is residence.habitat.resources
+                    )
+                    assert residence.habitat.mode == "hosted"
+                    assert peer.habitat.mode == "workspace"
+                    assert invocation.habitat.mode == "hosted"
         assert not residence.invocations
         assert not invocation.workspace.path.exists()
     finally:
@@ -819,7 +890,7 @@ async def test_native_mounts_persist_owner_files_and_reject_a_conflicting_link(
     )
     alias = volume.path.parent / ".mounts" / str(volume.id)
     async with volume():
-        first = NativeHabitat()
+        first = NativeHabitat(mode="native")
         await first.prepare(volume)
         assert alias.is_symlink()
         assert alias.readlink() == Path("../native")
@@ -827,7 +898,7 @@ async def test_native_mounts_persist_owner_files_and_reject_a_conflicting_link(
         (first.path(volume) / "session").write_text("retained")
         alias.unlink()
         alias.symlink_to(volume.path, target_is_directory=True)
-        second = NativeHabitat()
+        second = NativeHabitat(mode="native")
         await second.prepare(volume)
         assert alias.readlink() == Path("../native")
         assert (second.path(volume) / "session").read_text() == "retained"

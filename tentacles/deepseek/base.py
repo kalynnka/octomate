@@ -68,16 +68,17 @@ from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
 from rich.style import Style
 from uuid_utils.compat import uuid7
+from yarl import URL
 
 from octomate.config.agents import DeepseekConfig
+from octomate.config.habitat import HabitatMode
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
     MessageSentEvent,
     RunReadyEvent,
 )
-from octomate.habitat import HostedHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.habitat import HabitatManager, Invocation
 from octomate.mcp.base import OCTOMATE_MCP_PATH
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import octomate_instructions
@@ -139,7 +140,6 @@ if TYPE_CHECKING:
     from octomate.managers.auth import AuthManager
     from octomate.managers.conversation import ConversationManager
     from octomate.managers.deferred import DeferredActionManager
-    from octomate.managers.habitat import HabitatManager
     from octomate.managers.user import UserManager
     from octomate.managers.workspaces import WorkspaceManager
     from octomate.mcp.base import KnownBearers
@@ -192,6 +192,14 @@ class DeepseekTentacle(AgentTentacle[str, None]):
     # Until then, inherit the base rejection to keep teleport/fork blocked.
 
     type: ClassVar[str] = "deepseek"
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
+    # dsh approvals/questions are answered in-process through mux frames while
+    # the turn stays live. `pending` parks the card response futures.
+    in_process: ClassVar[bool] = True
+    # DeepSeek's own blue, so dsh's lines read as dsh's in a shared console.
+    brand_color: ClassVar[Style | None] = Style(color="#4D6BFE", bold=True)
+    default_icon_url: ClassVar[URL | None] = URL("/agent-icons/deepseek.svg")
+
     id: str = field(default=type, init=False)
     config: DeepseekConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     default_provider: str | None = field(init=False)
@@ -205,11 +213,9 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         default_factory=dict, init=False
     )
 
-    # dsh approvals/questions are answered in-process through mux frames while
-    # the turn stays live. `pending` parks the card response futures.
-    in_process: ClassVar[bool] = True
-
     default_model: str | None = field(default=None, init=False)
+
+    description: str = "WIP DeepSeek Harness coding agent for repository-aware software engineering tasks."
 
     @property
     def default_permission_mode(self) -> str | None:
@@ -222,12 +228,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         if session_id is not None and session_id in self.driven_sessions:
             connection = await self.ink.acquire(session_id=session_id)
             await connection.set_permission_mode(session_id, mode)
-
-    # DeepSeek's own blue, so dsh's lines read as dsh's in a shared console.
-    brand_color: ClassVar[Style | None] = Style(color="#4D6BFE", bold=True)
-    default_icon_url: ClassVar[str | None] = "/agent-icons/deepseek.svg"
-
-    description: str = "WIP DeepSeek Harness coding agent for repository-aware software engineering tasks."
 
     def __init__(
         self,
@@ -248,8 +248,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             files=octomate.files,
             auth=auth,
             habitats=habitats,
+            config=config,
         )
-        self.config = config
         self.conversations = octomate.conversations
         self.workspaces = octomate.workspaces
         self.deferred_actions = octomate.deferred_actions
@@ -258,7 +258,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.description = description or self.description
         self.ink = DeepseekInk(
             config,
-            native=self.habitats.config.provider == "native",
+            native=HabitatManager.resolve(octomate.habitats, self)[1] == "native",
             answer_interaction=self.answer_interaction,
             invalidate_commands=partial(self.commands.invalidate, agent_id=self.id),
         )
@@ -1082,7 +1082,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         mcp = None
-        if self.gateway and isinstance(invocation.habitat, HostedHabitat):
+        if self.gateway and invocation.habitat.mode == "hosted":
             mcp = DeepseekMcpConnection(
                 url=await RehMcpGateway.endpoint(self.octomate, invocation),
                 conversation_id=conversation.id,

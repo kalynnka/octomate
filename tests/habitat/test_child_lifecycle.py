@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock
 
 import anyio
 import pytest
-from octomate_protocol.config import HabitatType
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import (
     AgentInfo,
@@ -153,7 +152,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             parent, conversation_address=origin, thread_id=thread.id, owner_id=owner.id
         ) as invocation,
         child.habitats.enter(scope, peer_id)
-        if commission_config.type is not HabitatType.native
+        if commission_config.type != "native"
         else nullcontext(),
     ):
         profile = await host.users.profile("im", "alice")
@@ -181,7 +180,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         )
         peer = (
             child.habitats.residence(scope).habitat
-            if commission_config.type is not HabitatType.native
+            if commission_config.type != "native"
             else invocation.habitat
         )
         await peer.run(["true"], workdir=str(invocation.cwd))
@@ -204,7 +203,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             pid = int(pid_file.read_text())
             if isinstance(peer, ManagedHabitat):
                 assert peer.user_id == owner.id
-                assert (peer is invocation.habitat) is not separate
+                assert (peer.reh is invocation.habitat.reh) is not separate
                 assert len(child.habitats.residence(scope).invocations) == (
                     2 if separate else 3
                 )

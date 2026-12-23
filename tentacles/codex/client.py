@@ -39,7 +39,6 @@ from pydantic import BaseModel, HttpUrl, TypeAdapter, ValidationError
 
 from octomate.config.agents import CodexConfig as AgentCodexConfig
 from octomate.config.providers import ApiKeyAuth, OpenAIProviderConfig, ProviderConfig
-from octomate.habitat import HostedHabitat
 from octomate.habitat.base import ManagedHabitat
 from octomate.telemetry import codex_logfire
 from octomate.types.json import JsonObject
@@ -314,7 +313,7 @@ class SharedCodex(AsyncCodex):
         provider: ProviderConfig | None = None,
     ) -> None:
         if provider is not None and (
-            isinstance(habitat, HostedHabitat)
+            (habitat is not None and habitat.mode == "hosted")
             or not isinstance(provider, OpenAIProviderConfig)
             or provider.api_format not in AgentCodexConfig.api_formats
         ):
@@ -372,7 +371,7 @@ class SharedCodex(AsyncCodex):
                     "codex.connect",
                     habitat=self.habitat.id if self.habitat else "native",
                     transport="habitat-stdio"
-                    if isinstance(self.habitat, HostedHabitat)
+                    if self.habitat is not None and self.habitat.mode == "hosted"
                     else "local-stdio",
                 ):
                     await self.connect()
@@ -409,7 +408,7 @@ class SharedCodex(AsyncCodex):
 
     async def connect(self) -> None:
         """Attach guest stdio before the SDK starts its reader and initializes."""
-        if not isinstance(self.habitat, HostedHabitat):
+        if self.habitat is None or self.habitat.mode != "hosted":
             return
         config = self.transport.config
         if config.cwd is None:

@@ -17,8 +17,8 @@ def a_home_volume(manager: HabitatManager, scope: InvocationScope) -> Volume:
     storage = manager.workspaces.host_storage
     home = Volume(
         owner_id=scope.user_id,
-        usage=manager.config.provider,
-        storage=storage.get(storage.slot(scope.user_id, manager.config.provider)),
+        usage=manager.config.type,
+        storage=storage.get(storage.slot(scope.user_id, manager.config.type)),
     )
     home.path.mkdir(parents=True, exist_ok=True)
     return home

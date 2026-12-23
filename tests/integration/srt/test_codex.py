@@ -192,7 +192,11 @@ async def test_native_and_srt_resume_the_same_user_session(
     memory.parent.mkdir()
     memory.write_text("persistent-user-memory")
     session_id = None
-    for habitat in (NativeHabitat(), invocation.habitat, NativeHabitat()):
+    for habitat in (
+        NativeHabitat(mode="native"),
+        invocation.habitat,
+        NativeHabitat(mode="native"),
+    ):
         if isinstance(habitat, NativeHabitat):
             await habitat.prepare(*invocation.workspace.volumes)
         current = replace(invocation, habitat=habitat)
@@ -454,7 +458,9 @@ async def test_no_executor_does_not_fall_back_to_host(
 ) -> None:
     ink, invocation, state = scenario
     client = await ink.pool.acquire(
-        invocation.habitat, home=invocation.home, env=invocation.habitat.environment
+        invocation.habitat,
+        home=invocation.home,
+        env=invocation.habitat.environment,
     )
     thread, _ = await ink.start_thread(
         client=client,

@@ -79,9 +79,7 @@ from octomate.config.agents import CodexConfig
 from octomate.config.providers import ProviderConfig
 from octomate.habitat import (
     HabitatError,
-    HostedHabitat,
     ManagedHabitat,
-    WorkspaceHabitat,
 )
 from octomate.habitat.base import Habitat
 from octomate.managers.habitat import Invocation
@@ -306,7 +304,7 @@ class CodexInk(AgentInk):
         self, invocation: Invocation, sandbox: Sandbox
     ) -> AsyncGenerator[TurnEnvironmentParams | None]:
         """Retain the harness while a run owns its workspace execution boundary."""
-        if not isinstance(invocation.habitat, WorkspaceHabitat):
+        if invocation.habitat.mode != "workspace":
             yield None
             return
         client = await self.pool.acquire(
@@ -743,7 +741,11 @@ class CodexInk(AgentInk):
                 }
                 for name, server in local_servers.items()
             }
-        if isinstance(client.habitat, HostedHabitat) and mcp_bearer is not None:
+        if (
+            client.habitat is not None
+            and client.habitat.mode == "hosted"
+            and mcp_bearer is not None
+        ):
             raise ValueError("A hosted Codex thread cannot receive a Core bearer")
         if mcp_bearer is None and gateway_url is None:
             return {"mcp_servers": servers}
@@ -899,7 +901,7 @@ class CodexInk(AgentInk):
         imported = metadata.model_dump_json().encode() + b"\n" + remainder
         name = f"rollout-{metadata.timestamp:%Y-%m-%dT%H-%M-%S}-{imported_id}.jsonl"
         if isinstance(habitat, ManagedHabitat):
-            client = await self.pool.acquire(habitat, env=env)
+            client = await self.pool.acquire(habitat, env=env, provider=self.provider)
             home = PurePosixPath(env["CODEX_HOME"])
             path = home / "sessions" / "users" / owner_id.hex / name
             result = await habitat.run(

@@ -605,7 +605,7 @@ async def test_invalid_import_fails_without_creating_a_rollout(
             data,
             external_id=case.source.external_id,
             owner_id=case.owner_id,
-            habitat=NativeHabitat(),
+            habitat=NativeHabitat(mode="native"),
             env={},
         ):
             pytest.fail("Invalid history must not reach Codex")

@@ -72,7 +72,7 @@ async def destination(
     )
     conversation = Conversation(thread_id=thread_id, agent_tentacle_id="test")
     if request.param == "native":
-        native = NativeHabitat()
+        native = NativeHabitat(mode="native")
         native.mounts["attachments"] = PurePosixPath(attachments_path)
         yield (
             Invocation(
@@ -157,6 +157,7 @@ async def destination(
     client = RehClient(AsyncMock(spec=ClientConnection), max_message_bytes=65536 + 1024)
     client.call = AsyncMock(side_effect=call)
     remote = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=owner.id,
         host_path=host,
@@ -167,7 +168,10 @@ async def destination(
     remote.rpc = AsyncMock(return_value=client)
     yield (
         Invocation(
-            id=uuid7(), conversation=conversation, workspace=workspace, habitat=remote
+            id=uuid7(),
+            conversation=conversation,
+            workspace=workspace,
+            habitat=remote,
         ),
         attachments_path,
     )

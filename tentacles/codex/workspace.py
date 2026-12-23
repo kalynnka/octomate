@@ -18,7 +18,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
-from octomate.habitat import WorkspaceHabitat
+from octomate.habitat.base import ManagedHabitat
 from octomate.managers.habitat import Invocation
 from tentacles.codex.client import SharedCodex
 from tentacles.codex.schemas import EnvironmentAddResponse
@@ -30,7 +30,7 @@ async def execution(
 ) -> AsyncGenerator[TurnEnvironmentParams]:
     """Expose only this invocation's executor, then close its listener and processes."""
     owner = invocation.habitat
-    if not isinstance(owner, WorkspaceHabitat):
+    if not isinstance(owner, ManagedHabitat) or invocation.habitat.mode != "workspace":
         raise ValueError("Codex workspace execution requires a workspace habitat")
     binary = Path(
         await anyio.Path(

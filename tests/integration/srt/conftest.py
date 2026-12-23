@@ -21,6 +21,7 @@ async def habitat(tmp_path: Path) -> AsyncGenerator[SrtHabitat]:
     if not executable or not directory:
         pytest.fail("Set SRT_TEST_EXECUTABLE and SRT_TEST_REH for SRT acceptance")
     habitat = SrtHabitat(
+        mode="workspace",
         config=SrtHabitatConfig(executable=executable, reh_dir=Path(directory)),
         user_id=uuid7(),
         host_path=tmp_path,

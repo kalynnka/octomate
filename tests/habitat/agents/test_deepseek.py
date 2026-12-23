@@ -6,6 +6,7 @@ import os
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from copy import copy
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
@@ -33,6 +34,7 @@ from tests.habitat.test_contracts import IMAGE
 
 def habitat(tmp_path: Path, executable: str = "sbx") -> SbxHabitat:
     return SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE, executable=executable),
         user_id=uuid7(),
         host_path=tmp_path,
@@ -138,8 +140,18 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
     monkeypatch.setattr(ink_module, "DeepseekApiClient", client)
     first, second = (
         (
-            SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path),
-            SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path),
+            SrtHabitat(
+                mode="workspace",
+                config=SrtHabitatConfig(),
+                user_id=uuid7(),
+                host_path=tmp_path,
+            ),
+            SrtHabitat(
+                mode="workspace",
+                config=SrtHabitatConfig(),
+                user_id=uuid7(),
+                host_path=tmp_path,
+            ),
         )
         if srt
         else (habitat(tmp_path), habitat(tmp_path))
@@ -162,7 +174,10 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         connections = await asyncio.gather(
             *(
                 ink.acquire(
-                    first, home=tmp_path, env=env, session_id=f"session-{index}"
+                    first,
+                    home=tmp_path,
+                    env=env,
+                    session_id=f"session-{index}",
                 )
                 for index in range(4)
             )
@@ -183,7 +198,13 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         assert connections[0].client.base_url == HttpUrl("http://127.0.0.1:4002")
         with pytest.raises(ValueError, match="another habitat"):
             await ink.acquire(second, home=tmp_path, env=env, session_id="session-1")
+        alternate_habitat = copy(first)
+        alternate_habitat.mode = "hosted" if srt else "workspace"
+        alternate = await ink.acquire(alternate_habitat, home=tmp_path, env=env)
+        assert alternate is not connections[0]
+        assert processes[-1].habitat is alternate_habitat
         await first.resources.aclose()
+        assert not alternate.running
         assert not connections[0].running
         assert other.running
         replacement = await ink.acquire(
@@ -216,7 +237,10 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         assert processes[-1].mcp == peer_mcp
         assert (
             await ink.acquire(
-                first, home=tmp_path, conversation_id=conversation_id, mcp=mcp
+                first,
+                home=tmp_path,
+                conversation_id=conversation_id,
+                mcp=mcp,
             )
             is moving
         )
@@ -250,7 +274,7 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         assert await ink.acquire(session_id="peer") is peer
     await first.resources.aclose()
     await second.resources.aclose()
-    assert len(stopped) == 7
+    assert len(stopped) == 8
     for mock in clients:
         mock.__aexit__.assert_awaited_once()
 

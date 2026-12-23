@@ -157,7 +157,7 @@ async def prepare_workspace_editor(
     manager = habitats.get(agent_id)
     if manager is None:
         raise HTTPException(409, "The workspace agent for this thread is unavailable.")
-    if manager.config.provider == "native":
+    if manager.config.type == "native":
         raise HTTPException(403, "Remote editor access is disabled for this workspace.")
 
     try:
@@ -209,7 +209,7 @@ async def connect_workspace_ssh(
     manager = habitats.get(agent_id)
     if manager is None:
         raise HTTPException(409, "The workspace agent for this thread is unavailable.")
-    if manager.config.provider == "native":
+    if manager.config.type == "native":
         raise HTTPException(403, "Remote editor access is disabled for this workspace.")
 
     await websocket.accept()

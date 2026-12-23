@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 from enum import StrEnum
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
-from octomate_protocol.config import HabitatType
 from pydantic import BaseModel, Field
 
 from octomate.config.agents.common import AgentConfig
@@ -136,11 +135,6 @@ class InklingConfig(AgentConfig):
     """The in-process pydantic-ai agent, selected by `type: inkling`: its models,
     request limit, tool-output handling and permission posture."""
 
-    habitat_types: ClassVar[tuple[HabitatType, ...]] = (
-        HabitatType.native,
-        HabitatType.workspace,
-        HabitatType.hosted,
-    )
     type: Literal["inkling"] = "inkling"  # ty: ignore[incompatible-mutable-override]
 
     models: list[ModelConfig] = Field(min_length=1)

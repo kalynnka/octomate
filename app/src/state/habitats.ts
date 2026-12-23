@@ -18,8 +18,7 @@ export type HabitatEvent = HabitatObservation & (
 
 export interface HabitatStatus {
   name: string
-  type: 'native' | 'workspace' | 'hosted'
-  provider: 'native' | 'srt' | 'sbx'
+  type: 'native' | 'srt' | 'sbx'
   event: HabitatEvent | null
 }
 

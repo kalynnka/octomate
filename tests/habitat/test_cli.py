@@ -17,12 +17,6 @@ from octomate_cli.wizard.agents import AGENTS
 from octomate_cli.wizard.habitat import habitat_step
 from typer.testing import CliRunner
 
-from octomate.config.acp import AcpAgentConfig
-from octomate.config.agents.claude import ClaudeCodeConfig
-from octomate.config.agents.codex import CodexConfig
-from octomate.config.agents.deepseek import DeepseekConfig
-from octomate.config.agents.inkling import InklingConfig
-
 runner = CliRunner()
 
 
@@ -203,7 +197,7 @@ def test_commands_require_their_own_inputs(sbx: Mock, arguments: list[str]) -> N
     sbx.assert_not_called()
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex", "deepseek", "acp", "inkling"])
+@pytest.mark.parametrize("agent", list(AGENTS))
 def test_sbx_selection_accepts_supported_agents(agent: str) -> None:
     image = "image@sha256:" + "a" * 64
     assert habitat_step(
@@ -215,7 +209,7 @@ def test_sbx_selection_accepts_supported_agents(agent: str) -> None:
     ) == ({agent: HabitatProvider.sbx}, image)
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex", "deepseek", "inkling", "acp"])
+@pytest.mark.parametrize("agent", list(AGENTS))
 def test_srt_selection_accepts_supported_agents(agent: str) -> None:
     assert habitat_step(
         [agent],
@@ -366,16 +360,3 @@ def test_srt_setup_surfaces_sdk_diagnostics(
     assert result.exit_code == (2 if returncode else 0)
     assert "runtime diagnostic" in result.output
     assert ("SRT dependency check failed" in result.output) == bool(returncode)
-
-
-def test_standalone_wizard_contracts_match_agent_configurations() -> None:
-    configurations = {
-        "claude": ClaudeCodeConfig,
-        "codex": CodexConfig,
-        "deepseek": DeepseekConfig,
-        "acp": AcpAgentConfig,
-        "inkling": InklingConfig,
-    }
-    assert {name: setup.habitat_types for name, setup in AGENTS.items()} == {
-        name: config.habitat_types for name, config in configurations.items()
-    }

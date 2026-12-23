@@ -25,7 +25,6 @@ from acp.utils import request_model
 from pydantic import JsonValue
 
 from octomate.config.acp import AcpProvider
-from octomate.habitat import HostedHabitat
 from octomate.habitat.base import Habitat
 from octomate.tentacles.acp.transport import stdio_connection
 from octomate.types.permissions import PermissionMode
@@ -341,7 +340,7 @@ class NativeAcpClient:
         ):
             raise ValueError("Only HTTP MCP servers are supported")
         self.check_additional_directories(request.additional_directories)
-        if isinstance(self.habitat, HostedHabitat):
+        if self.habitat is not None:
             if any(
                 not PurePosixPath(path).is_absolute()
                 for path in [request.cwd, *(request.additional_directories or [])]

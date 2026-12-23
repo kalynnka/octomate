@@ -42,13 +42,17 @@ async def habitat(
     owner: Habitat
     match request.param:
         case "native":
-            owner = NativeHabitat(host_path=tmp_path)
+            owner = NativeHabitat(mode="native", host_path=tmp_path)
         case "srt":
             owner = SrtHabitat(
-                config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path
+                mode="workspace",
+                config=SrtHabitatConfig(),
+                user_id=uuid7(),
+                host_path=tmp_path,
             )
         case _:
             owner = SbxHabitat(
+                mode="hosted",
                 config=SbxHabitatConfig(image=IMAGE),
                 user_id=uuid7(),
                 host_path=tmp_path,

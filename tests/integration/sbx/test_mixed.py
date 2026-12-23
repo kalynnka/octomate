@@ -38,16 +38,16 @@ async def test_named_habitats_share_isolate_and_expire(
         {
             "habitats": {
                 "local-srt": {
-                    "provider": "srt",
+                    "type": "srt",
                     "executable": executable,
                     "idle_timeout": 0.1,
                 },
-                "shared-sbx": {"provider": "sbx", "image": image, "idle_timeout": 0.1},
+                "shared-sbx": {"type": "sbx", "image": image, "idle_timeout": 0.1},
             },
             "tentacles": {
-                "claude": {"type": "claude", "habitat": "local-srt"},
-                "codex": {"type": "codex", "habitat": "shared-sbx"},
-                "deepseek": {"type": "deepseek", "habitat": "shared-sbx"},
+                "claude": {"type": "claude", "habitat": {"name": "local-srt"}},
+                "codex": {"type": "codex", "habitat": {"name": "shared-sbx"}},
+                "deepseek": {"type": "deepseek", "habitat": {"name": "shared-sbx"}},
             },
         }
     )

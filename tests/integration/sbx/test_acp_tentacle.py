@@ -199,7 +199,7 @@ async def test_turns_stream_resume_and_use_guest_paths(
             assert any(isinstance(event, PartStartEvent) for event in events)
             assert isinstance(events[-1], AgentRunResultEvent)
             assert events[-1].result.output == "guest ACP answer"
-            assert invocation.habitat is sandbox
+            assert invocation.habitat.reh is sandbox.reh
             conversation = await host.conversations.get(
                 invocation.conversation.id, with_runs=False
             )

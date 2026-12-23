@@ -19,7 +19,6 @@ from acp import schema
 from acp.connection import StreamDirection, StreamEvent
 from acp.utils import notify_model, request_model
 from anyio import CancelScope
-from octomate_protocol.config import HabitatType
 from pydantic import UUID7, JsonValue
 from pydantic_ai import (
     AgentCapability,
@@ -47,13 +46,13 @@ from pydantic_ai.toolsets import AbstractToolset
 from uuid_utils.compat import uuid7
 
 from octomate.config.acp import AcpAgentConfig
+from octomate.config.habitat import HabitatMode
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
     RunReadyEvent,
 )
-from octomate.habitat import HostedHabitat
-from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.habitat import HabitatManager, Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import (
@@ -81,7 +80,6 @@ from octomate.utils import complete_on_cancel
 if TYPE_CHECKING:
     from octomate.base import Octomate
     from octomate.managers.auth import AuthManager
-    from octomate.managers.habitat import HabitatManager
 
 
 logger = logging.getLogger(__name__)
@@ -101,7 +99,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "acp"
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
     in_process: ClassVar[bool] = True
+
     config: AcpAgentConfig  # ty: ignore[incompatible-mutable-override]
     ink: AcpInk  # ty: ignore[incompatible-mutable-override]
     provider_permission_mode: str | None = None
@@ -125,9 +125,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             files=octomate.files,
             auth=auth,
             habitats=habitats,
+            config=config,
         )
         self.ink = AcpInk()
-        self.config = config
         self.gateway = config.gateway
         self.pendings = {}
         self.conversations = octomate.conversations
@@ -136,7 +136,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     async def __aenter__(self) -> Self:
         """Discover a harness catalog without prompting or creating Octomate history."""
-        if self.habitats.config.type == HabitatType.workspace:
+        _, mode = HabitatManager.resolve(self.octomate.habitats, self)
+        if mode == "workspace":
             logger.warning(
                 "ACP agent %s uses a workspace habitat: only filesystem and terminal "
                 "operations delegated to the client are confined. The provider and "
@@ -396,7 +397,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
         async with (
             workspace(
-                invocation.habitat,
+                invocation.habitat if invocation.habitat.mode == "workspace" else None,
                 str(invocation.cwd),
                 additional_dirs=tuple(map(str, invocation.writable_dirs)),
             ) as client_workspace,
@@ -421,7 +422,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         else None,
                     ),
                 ),
-                habitat=invocation.habitat,
+                habitat=invocation.habitat
+                if invocation.habitat.mode == "hosted"
+                else None,
                 cwd=str(invocation.cwd),
                 env=env,
             ) as client,
@@ -499,8 +502,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                             invocation.project_context,
                             invocation.habitat.environment_instruction,
                             octomate_instructions()
-                            if mcp_servers
-                            and isinstance(invocation.habitat, HostedHabitat)
+                            if mcp_servers and invocation.habitat.mode == "hosted"
                             else None,
                         )
                         if part
@@ -745,7 +747,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         ):
             raise ValueError("The ACP provider must support HTTP MCP servers")
         habitat = invocation.habitat
-        if isinstance(habitat, HostedHabitat):
+        if invocation.habitat.mode == "hosted":
             yield [
                 schema.HttpMcpServer(
                     name=OCTOMATE_SERVER_NAME,

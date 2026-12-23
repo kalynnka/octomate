@@ -87,8 +87,10 @@ from pydantic_ai.toolsets import AbstractToolset
 from rich.style import Style
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
+from yarl import URL
 
 from octomate.config.agents import ClaudeCodeConfig
+from octomate.config.habitat import HabitatMode
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
@@ -209,6 +211,15 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "claude"
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "hosted")
+    # A Claude run stays live in-process; `pending` (from `AgentTentacle`) parks a
+    # waiter per gated tool / question until the signal receiver delivers the response.
+    in_process: ClassVar[bool] = True
+    # Claude's own orange, so its lines carry its identity in a console shared with
+    # every other tentacle, instead of whatever hue the connection order landed on.
+    brand_color: ClassVar[Style | None] = Style(color="#D97757", bold=True)
+    default_icon_url: ClassVar[URL | None] = URL("/agent-icons/claude.svg")
+
     id: str = field(default=type, init=False)
     config: ClaudeCodeConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     ink: ClaudeInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
@@ -225,12 +236,13 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     # runs now, so a pin saved under one still finds its model.
     model_aliases: dict[str, str] = field(init=False)
 
-    # A Claude run stays live in-process; `pending` (from `AgentTentacle`) parks a
-    # waiter per gated tool / question until the signal receiver delivers the response.
-    in_process: ClassVar[bool] = True
-
     permission_modes: tuple[PermissionMode, ...] = tuple(
         PermissionMode(value=mode, name=mode) for mode in get_args(ClaudePermissionMode)
+    )
+
+    description: str = (
+        "Coding agent for software engineering and multi-step technical work in a "
+        "code repository."
     )
 
     @property
@@ -243,16 +255,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         if not is_claude_mode(mode):
             raise ValueError(f"{mode!r} is not a Claude permission mode")
         await self.ink.set_permission_mode(conversation.id, mode)
-
-    # Claude's own orange, so its lines carry its identity in a console shared with
-    # every other tentacle, instead of whatever hue the connection order landed on.
-    brand_color: ClassVar[Style | None] = Style(color="#D97757", bold=True)
-    default_icon_url: ClassVar[str | None] = "/agent-icons/claude.svg"
-
-    description: str = (
-        "Coding agent for software engineering and multi-step technical work in a "
-        "code repository."
-    )
 
     def __init__(
         self,
@@ -283,6 +285,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             files=files,
             auth=auth,
             habitats=habitats,
+            config=config,
         )
         self.conversations = conversations
         self.deferred_actions = deferred_actions
@@ -290,7 +293,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         self.users = users
         self.bearers = bearers
         self.mcp = mcp
-        self.config = config
         self.description = description or self.description
         self.pendings = {}
         self.gateway = config.gateway
@@ -1360,7 +1362,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 interjections.interject(activity)
             return {}
 
-        managed = isinstance(invocation.habitat, ManagedHabitat)
+        managed = invocation.habitat.mode == "hosted"
         home_volume = invocation.workspace.home
         memory_dir = (
             invocation.habitat.path(home_volume) / ".claude/memory"
@@ -1488,7 +1490,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             conversation_address=str(conversation_address),
             **agent_input_message_attributes(user_prompt),
             habitat=invocation.habitat.id,
-            habitat_provider=self.habitats.config.provider,
+            habitat_provider=invocation.habitat.type,
             habitat_managed=managed,
         ):
             # The SDK injects the active W3C context when connecting. Starting a

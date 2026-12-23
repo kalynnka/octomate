@@ -69,7 +69,7 @@ async def test_memory_is_shared_by_sbx_names_and_survives_restart(
                     await a_thread(str(turn)),
                     None,
                     alice.id,
-                    habitat=manager.config.provider,
+                    habitat=manager.config.type,
                 ) as workspace,
                 manager.enter(scope, uuid7(), *workspace.volumes) as residence,
             ):
@@ -189,7 +189,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
         async with (
             workspaces.open(await a_thread("theirs"), None, other.id) as theirs,
             workspaces.open(
-                await a_thread(), None, owner.id, habitat=manager.config.provider
+                await a_thread(), None, owner.id, habitat=manager.config.type
             ) as workspace,
             manager.enter(scope, uuid7(), *workspace.volumes),
         ):

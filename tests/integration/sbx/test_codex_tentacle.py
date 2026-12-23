@@ -523,6 +523,7 @@ async def exercise_uploaded_history(
             external_id=native_id,
             owner_id=owner_id,
             habitat=habitat,
+            mode=invocation.mode,
             home=invocation.home,
             env=invocation.habitat.environment,
         ):

@@ -62,6 +62,7 @@ from octomate import Octomate
 from octomate.config.agents import (
     AgentRouteModelName,
 )
+from octomate.config.habitat import HabitatMode
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.habitat import HabitatManager, Invocation
@@ -208,6 +209,8 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     A streamed run and a plain one play the same script, and both are recorded in
     `turns`.
     """
+
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
 
     ink: AgentInk = field(default_factory=AgentInk)
     id: str = "inkling"

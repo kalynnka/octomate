@@ -3409,7 +3409,11 @@ async def test_managed_habitat_preserves_local_mcp_configuration(
         CodexSdkConfig(),
         AsyncMock(return_value={}),
         instrument=False,
-        habitat=Mock(spec=ManagedHabitat, core_url="http://core.test:8000"),
+        habitat=Mock(
+            spec=ManagedHabitat,
+            mode="workspace",
+            core_url="http://core.test:8000",
+        ),
     )
     local_servers = {
         "drawio": {"url": "https://mcp.example/app", "enabled": True},
@@ -3450,7 +3454,7 @@ async def test_local_config_cannot_claim_the_driven_mcp_name(
         CodexSdkConfig(),
         AsyncMock(return_value={}),
         instrument=False,
-        habitat=Mock(spec=ManagedHabitat) if managed else None,
+        habitat=Mock(spec=ManagedHabitat, mode="workspace") if managed else None,
     )
     request = AsyncMock(
         return_value=ConfigReadResponse.model_validate(

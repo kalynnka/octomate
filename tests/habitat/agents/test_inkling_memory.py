@@ -98,9 +98,10 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
         work.mkdir(parents=True)
         home.mkdir(exist_ok=True)
         habitat = (
-            NativeHabitat()
+            NativeHabitat(mode="native")
             if native
             else SbxHabitat(
+                mode="workspace",
                 config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
                 user_id=owner,
                 host_path=root,

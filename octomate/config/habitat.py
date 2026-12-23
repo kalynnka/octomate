@@ -3,7 +3,6 @@
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal
 
-from octomate_protocol.config import HabitatType
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -17,6 +16,15 @@ DNS_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
 
 type HabitatName = Annotated[
     str, StringConstraints(pattern=r"^[a-z][a-z0-9-]*$", max_length=48)
+]
+type ManagedHabitatMode = Literal["workspace", "hosted"]
+type HabitatMode = Literal["native"] | ManagedHabitatMode
+type HabitatModes = Annotated[
+    tuple[ManagedHabitatMode, ...],
+    Field(
+        min_length=1,
+        description="Permitted execution modes in preference order. The first mode is the default. Workspace runs tools in the habitat. Hosted runs the whole agent there.",
+    ),
 ]
 
 
@@ -54,8 +62,6 @@ type NetworkDomainPattern = Annotated[
 class BaseHabitatConfig(BaseModel):
     """The core API endpoint known to an isolated execution environment."""
 
-    type: ClassVar[HabitatType]
-
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     core_address: HttpUrl = Field(
@@ -79,8 +85,8 @@ class BaseHabitatConfig(BaseModel):
 class NativeHabitatConfig(BaseHabitatConfig):
     """Each harness runs directly on the host, inside its own sandbox."""
 
-    type: ClassVar[HabitatType] = HabitatType.native
-    provider: Literal["native"] = "native"
+    type: Literal["native"] = "native"
+    modes: ClassVar[tuple[Literal["native"]]] = ("native",)
     reh_dir: Path | None = Field(
         default=None,
         description="Service-installed VSCodium REH directory (version 1.143.17232 or newer). Required for workspace file connections; native agent execution does not need it.",
@@ -90,8 +96,8 @@ class NativeHabitatConfig(BaseHabitatConfig):
 class SrtHabitatConfig(BaseHabitatConfig):
     """Owner-scoped host processes confined by the service-installed SRT runtime."""
 
-    type: ClassVar[HabitatType] = HabitatType.workspace
-    provider: Literal["srt"] = "srt"
+    type: Literal["srt"] = "srt"
+    modes: HabitatModes = ("workspace", "hosted")
     executable: str = Field(
         default="srt",
         min_length=1,
@@ -114,8 +120,8 @@ class SrtHabitatConfig(BaseHabitatConfig):
 class SbxHabitatConfig(BaseHabitatConfig):
     """Each registered user's agents run in one persistent sbx VM."""
 
-    type: ClassVar[HabitatType] = HabitatType.hosted
-    provider: Literal["sbx"] = "sbx"
+    type: Literal["sbx"] = "sbx"
+    modes: HabitatModes = ("hosted", "workspace")
     executable: str = Field(default="sbx", min_length=1)
     version: Literal["0.51.0"] = "0.51.0"
     image: str = Field(
@@ -150,5 +156,5 @@ class SbxHabitatConfig(BaseHabitatConfig):
 
 type HabitatConfig = Annotated[
     NativeHabitatConfig | SrtHabitatConfig | SbxHabitatConfig,
-    Field(discriminator="provider"),
+    Field(discriminator="type"),
 ]

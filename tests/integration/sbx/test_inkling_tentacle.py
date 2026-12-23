@@ -125,7 +125,7 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
             thread_id=thread.id,
             owner_id=owner.id,
         ) as invocation:
-            assert invocation.habitat is sandbox
+            assert invocation.habitat.reh is sandbox.reh
             if boot is not None:
                 assert (
                     await sandbox.control(
@@ -187,7 +187,7 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
     async with invocation_for(
         peer, conversation_address=address, thread_id=thread.id, owner_id=owner.id
     ) as invocation:
-        assert invocation.habitat is sandbox
+        assert invocation.habitat.reh is sandbox.reh
         backend = HabitatWorkspaceBackend(invocation)
         assert (
             await backend.read_bytes(str(invocation.cwd / "proof.txt"))

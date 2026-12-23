@@ -21,8 +21,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from octomate.config.agents.claude import CLAUDE_CREDENTIALS
 from octomate.fibers import MAX_FRAME_BYTES, FiberError
-from octomate.habitat import HabitatError
-from octomate.habitat.base import ManagedHabitat, WorkspaceHabitat
+from octomate.habitat import HabitatError, HostedHabitat, ManagedHabitat
 from octomate.types.json import JsonObject
 
 message_adapter = TypeAdapter(JsonObject)
@@ -31,8 +30,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def workspace(
-    owner: WorkspaceHabitat, options: ClaudeAgentOptions
-) -> AsyncGenerator[tuple[WorkspaceHabitat, ClaudeAgentOptions]]:
+    owner: ManagedHabitat, options: ClaudeAgentOptions
+) -> AsyncGenerator[tuple[ManagedHabitat, ClaudeAgentOptions]]:
     """Confine the whole CLI to its workspace while retaining Claude session state.
 
     Native tool permissions remain Claude's responsibility. This outer policy
@@ -141,7 +140,7 @@ class HabitatTransport(Transport):
     @classmethod
     @asynccontextmanager
     async def client(
-        cls, habitat: ManagedHabitat, options: ClaudeAgentOptions
+        cls, habitat: HostedHabitat, options: ClaudeAgentOptions
     ) -> AsyncGenerator[ClaudeSDKClient]:
         """Run the CLI in a habitat the caller holds; option paths refer to the guest."""
         if options.cwd is None:

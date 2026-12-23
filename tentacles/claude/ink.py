@@ -27,8 +27,6 @@ from pydantic_ai.messages import BinaryContent, TextContent, UserContent
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
-    NativeHabitat,
-    WorkspaceHabitat,
 )
 from octomate.habitat.base import Habitat
 from octomate.managers.habitat import Interruption, Invocation
@@ -84,13 +82,20 @@ class ClaudeInk(AgentInk):
 
         if not session_id:
             raise ValueError("Cannot fork a Claude conversation without a session id")
-        if isinstance(habitat, ManagedHabitat) or (
-            isinstance(habitat, NativeHabitat) and home is not None
-        ):
+        if habitat.mode == "workspace":
+            raise HabitatError(
+                f"Claude cannot fork in {habitat.mode} mode in {habitat.id}"
+            )
+        if habitat.mode == "hosted" or home is not None:
             if home is not None:
                 env = {**(env or {}), "CLAUDE_CONFIG_DIR": str(home / ".claude")}
             args = ("--transcript",) if transcript is not None else ()
-            async with habitat.resident(
+            launch = (
+                habitat.resident
+                if isinstance(habitat, ManagedHabitat)
+                else habitat.bootstrap
+            )
+            async with launch(
                 "octomate",
                 "claude",
                 "habitat",
@@ -247,11 +252,11 @@ class ClaudeInk(AgentInk):
             ["user", "project", "local"] if isinstance(habitat, ManagedHabitat) else []
         )
         async with contextlib.AsyncExitStack() as resources:
-            if isinstance(habitat, WorkspaceHabitat):
-                habitat, options = await resources.enter_async_context(
-                    workspace(habitat, options)
-                )
             if isinstance(habitat, ManagedHabitat):
+                if not habitat.os_sandbox:
+                    habitat, options = await resources.enter_async_context(
+                        workspace(habitat, options)
+                    )
                 options.sandbox = {
                     **(options.sandbox or {}),
                     "enabled": False,

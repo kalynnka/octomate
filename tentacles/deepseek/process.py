@@ -32,7 +32,12 @@ from anyio.abc import ByteStream
 from anyio.streams.buffered import BufferedByteReceiveStream
 from pydantic import HttpUrl, SecretStr
 
-from octomate.habitat import HostedHabitat, WorkspaceHabitat
+from octomate.habitat import (
+    HabitatError,
+    HostedHabitat,
+    ManagedHabitat,
+    PublishedHabitat,
+)
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from tentacles.deepseek.schema import (
     DeepseekMcpConnection,
@@ -93,7 +98,7 @@ class DeepseekProcess:
     ready_timeout: float
     settings_home: Path | None = None  # Native configuration outside owned sessions.
     browser_url: HttpUrl | None = None
-    habitat: HostedHabitat | WorkspaceHabitat | None = None
+    habitat: ManagedHabitat | None = None
     env: dict[str, str] = field(default_factory=dict)
     mcp: DeepseekMcpConnection | None = field(default=None, repr=False)
     guest_task: asyncio.Task[None] | None = field(default=None, init=False)
@@ -165,7 +170,7 @@ class DeepseekProcess:
         the retry would only hide the real error behind a second identical
         failure.
         """
-        if isinstance(self.habitat, HostedHabitat):
+        if self.habitat is not None and self.habitat.mode == "hosted":
             endpoint: asyncio.Future[HttpUrl] = (
                 asyncio.get_running_loop().create_future()
             )
@@ -203,6 +208,8 @@ class DeepseekProcess:
     ) -> None:
         """Keep the guest process and its port mapping in one owning task."""
         try:
+            if not isinstance(habitat, PublishedHabitat):
+                raise HabitatError("Hosted DSH requires TCP port publishing")
             launcher = await asyncio.to_thread(
                 Path(__file__).with_name("guest.py").read_text
             )
@@ -246,7 +253,7 @@ class DeepseekProcess:
 
     async def connect_guest(
         self,
-        habitat: HostedHabitat,
+        habitat: PublishedHabitat,
         stream: ByteStream,
         stdout: BufferedByteReceiveStream,
         endpoint: asyncio.Future[HttpUrl],
@@ -454,7 +461,11 @@ class DeepseekProcess:
             ]
         )
         if self.mcp is not None:
-            if isinstance(self.habitat, HostedHabitat) and self.mcp.bearer is not None:
+            if (
+                self.habitat is not None
+                and self.habitat.mode == "hosted"
+                and self.mcp.bearer is not None
+            ):
                 raise ValueError("A hosted DSH process cannot receive a Core bearer")
             patch.root.append(
                 {
@@ -478,7 +489,7 @@ class DeepseekProcess:
                     ]
                 }
             )
-        if isinstance(self.habitat, WorkspaceHabitat):
+        if self.habitat is not None and self.habitat.mode == "workspace":
             habitat = self.habitat
             executable = shutil.which(self.executable)
             if executable is None:

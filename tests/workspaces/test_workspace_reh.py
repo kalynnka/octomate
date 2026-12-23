@@ -67,8 +67,9 @@ async def test_host_reh_lifecycle(workspace_client: WorkspaceClient) -> None:
             client = habitat.reh.client
             assert client is not None
             process = portal.call(client.environment)
-            runtime = habitat.runtime
-            assert runtime is not None
+            assert habitat.reh.ready is not None
+            endpoint = habitat.reh.ready.result()
+            assert isinstance(endpoint, Path)
             c.principal.scopes = ["api:read"]
             with c.http.websocket_connect(c.url) as second:
                 assert receive(second) == ([200], None)
@@ -97,7 +98,7 @@ async def test_host_reh_lifecycle(workspace_client: WorkspaceClient) -> None:
 
         portal.call(wait_stopped)
         assert not client.connected
-        assert not await anyio.Path(runtime.name).exists()
+        assert not await anyio.Path(endpoint.parent).exists()
         with pytest.raises(ProcessLookupError):
             os.kill(process.pid, 0)
         with c.http.websocket_connect(c.url) as resumed:

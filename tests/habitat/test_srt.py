@@ -20,7 +20,7 @@ from octomate import Octomate
 from octomate.config import AcpAgentConfig, CodexConfig, OctomateConfig
 from octomate.config.acp import AcpProvider
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.habitat import HabitatError, WorkspaceHabitat
+from octomate.habitat import Habitat, HabitatError
 from octomate.habitat.reh.client import RehClient
 from octomate.habitat.srt import SrtHabitat
 from octomate.schemas.habitat import HabitatScope, InvocationScope
@@ -181,6 +181,7 @@ def habitat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SrtHabitat:
         lambda value: "/usr/bin/true" if value == "node" else value,
     )
     return SrtHabitat(
+        mode="workspace",
         config=SrtHabitatConfig(executable=str(executable)),
         user_id=uuid7(),
         host_path=tmp_path / "owner",
@@ -340,7 +341,6 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
             read_paths=(Path("/trusted-runtime"),),
             state_paths=(state,),
         ) as scoped:
-            assert isinstance(scoped, WorkspaceHabitat)
             assert isinstance(scoped, SrtHabitat)
             assert scoped.settings is not None
             settings = Path(scoped.settings.name)
@@ -598,7 +598,7 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
         )
     }
 
-    def check_policy(runtime: WorkspaceHabitat, expected: set[Path]) -> None:
+    def check_policy(runtime: Habitat, expected: set[Path]) -> None:
         assert isinstance(runtime, SrtHabitat)
         assert runtime.settings is not None
         policy = json.loads((Path(runtime.settings.name) / "settings.json").read_text())

@@ -8,7 +8,6 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from octomate_protocol.config import HabitatType
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from octomate.config.agents.common import (
@@ -115,12 +114,6 @@ class CodexConfig(AgentConfig):
     """
 
     model_config = ConfigDict(extra="ignore")
-
-    habitat_types: ClassVar[tuple[HabitatType, ...]] = (
-        HabitatType.native,
-        HabitatType.workspace,
-        HabitatType.hosted,
-    )
 
     type: Literal["codex"] = "codex"  # ty: ignore[incompatible-mutable-override]
     api_formats: ClassVar[tuple[ApiFormat, ...]] = ("openai-responses", "responses")

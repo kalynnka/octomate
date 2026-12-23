@@ -67,10 +67,11 @@ async def test_snapshot_is_owner_scoped_and_does_not_create_residences(
     statuses = response.json()
     assert [row["type"] for row in statuses] == [
         "native",
-        "workspace",
-        "hosted",
-        "hosted",
+        "srt",
+        "sbx",
+        "sbx",
     ]
+    assert all("provider" not in row for row in statuses)
     assert all(row["event"] is None for row in statuses)
     assert all(owner.id not in manager.residences for manager in app.habitats.values())
     assert list(app.tentacles) == []

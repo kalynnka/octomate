@@ -40,6 +40,7 @@ async def invocation(executable: Path, tmp_path: Path) -> AsyncGenerator[Invocat
     prepared = Invocation(
         id=uuid7(),
         habitat=SbxHabitat(
+            mode="workspace",
             config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
             user_id=owner,
             host_path=tmp_path,

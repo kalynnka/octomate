@@ -18,6 +18,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import AcpAgentConfig, OctomateConfig
+from octomate.config.agents.common import AgentHabitatConfig
 from octomate.database import async_session
 from octomate.events import (
     ActionBatchEvent,
@@ -92,7 +93,7 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
     )
     host = Octomate(
         config=OctomateConfig.model_validate(
-            {"habitats": {"selected": {"provider": habitat}}}
+            {"habitats": {"selected": {"type": habitat}}}
         )
     )
     agent = AcpAgentTentacle(
@@ -100,7 +101,9 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
         host,
         auth=host.auth,
         habitats=host.habitats["selected"],
-        config=AcpAgentConfig(provider=provider),
+        config=AcpAgentConfig(
+            provider=provider, habitat=AgentHabitatConfig(name="selected")
+        ),
     )
     async with agent:
         assert ("ACP cannot verify delegation" in caplog.text) == (habitat == "srt")

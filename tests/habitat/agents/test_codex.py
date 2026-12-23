@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import sys
+from copy import copy
 from dataclasses import replace
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -28,15 +29,15 @@ from pydantic import BaseModel
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig as AgentCodexConfig
-from octomate.config.habitat import SbxHabitatConfig
+from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.config.providers import OpenAIProviderConfig
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
     NativeHabitat,
-    WorkspaceHabitat,
 )
 from octomate.habitat.sbx import SbxHabitat
+from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
@@ -73,7 +74,12 @@ async def test_workspace_preserves_and_rejects_persistent_executor_configuration
     pool.watch_notifications = AsyncMock()
     with pytest.raises(HabitatError, match="no persistent environments"):
         await pool.acquire(
-            Mock(spec=WorkspaceHabitat, id="workspace"),
+            SrtHabitat(
+                mode="workspace",
+                config=SrtHabitatConfig(),
+                user_id=uuid7(),
+                host_path=tmp_path,
+            ),
             env={"CODEX_HOME": str(tmp_path)},
         )
     assert config.read_text() == "include_local = true\n"
@@ -114,9 +120,15 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
         (home / "auth.json").write_text('{"OPENAI_API_KEY":"synthetic-user-login"}')
         (home / "config.toml").write_text('model="user-model"\n')
     try:
-        first = await ink.pool.acquire(NativeHabitat(), home=homes[0].parent)
-        later = await ink.pool.acquire(NativeHabitat(), home=homes[0].parent)
-        other = await ink.pool.acquire(NativeHabitat(), home=homes[1].parent)
+        first = await ink.pool.acquire(
+            NativeHabitat(mode="native"), home=homes[0].parent
+        )
+        later = await ink.pool.acquire(
+            NativeHabitat(mode="native"), home=homes[0].parent
+        )
+        other = await ink.pool.acquire(
+            NativeHabitat(mode="native"), home=homes[1].parent
+        )
         assert first is later
         assert first is not other
         assert first is not ink.pool.core_client
@@ -157,7 +169,7 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
         assert await ink.pool.acquire(thread_id=thread.thread.id) is first
         with pytest.raises(ValueError, match="already open in another habitat"):
             await ink.pool.acquire(
-                NativeHabitat(),
+                NativeHabitat(mode="native"),
                 env={"CODEX_HOME": str(homes[1])},
                 thread_id=thread.thread.id,
             )
@@ -165,6 +177,31 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
         await ink.close()
     assert first.transport.closing
     assert other.transport.closing
+
+
+async def test_one_habitat_keeps_workspace_and_hosted_clients_separate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
+    monkeypatch.setattr(SharedCodex, "start", AsyncMock())
+    pool = codex_pool.CodexClientPool(
+        CodexConfig(), handler=AsyncMock(), instrument=False, handle_request=AsyncMock()
+    )
+    habitat = SrtHabitat(
+        mode="workspace", config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path
+    )
+    await pool.start(watch_notifications=AsyncMock())
+    try:
+        guest = copy(habitat)
+        guest.mode = "hosted"
+        workspace = await pool.acquire(habitat, home=tmp_path)
+        hosted = await pool.acquire(guest, home=tmp_path)
+        assert workspace.habitat is habitat
+        assert hosted.habitat is guest
+        assert await pool.acquire(habitat) is workspace
+        assert await pool.acquire(guest) is hosted
+    finally:
+        await pool.close()
 
 
 async def test_native_clients_isolate_providers_in_one_home(
@@ -181,7 +218,7 @@ async def test_native_clients_isolate_providers_in_one_home(
         handle_request=AsyncMock(),
         provider=first,
     )
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     await pool.start(watch_notifications=AsyncMock())
     try:
         a, b, host = await asyncio.gather(
@@ -239,7 +276,13 @@ async def test_ink_reuses_and_isolates_habitat_clients(
     second = tmp_path / "second"
     first.mkdir()
     second.mkdir()
-    other = replace(sandbox, user_id=uuid7())
+    other = SbxHabitat(
+        mode="hosted",
+        config=sandbox.config,
+        host_path=sandbox.host_path,
+        mounts=sandbox.mounts,
+        user_id=uuid7(),
+    )
     try:
         peers = await asyncio.gather(
             *(
@@ -318,6 +361,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SbxHabitat:
     )
     executable.chmod(0o700)
     return SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(executable=str(executable), image=IMAGE),
         user_id=uuid7(),
         host_path=tmp_path,

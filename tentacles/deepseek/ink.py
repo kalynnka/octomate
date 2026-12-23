@@ -23,7 +23,7 @@ from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
 )
-from octomate.habitat import HostedHabitat, ManagedHabitat, WorkspaceHabitat
+from octomate.habitat import ManagedHabitat
 from octomate.habitat.base import Habitat
 from octomate.tentacles.agent import AgentInk
 from octomate.types.json import JsonObject
@@ -416,7 +416,11 @@ class DeepseekInk(AgentInk):
             raise ValueError("DSH MCP requires its conversation's owned home")
         if home is not None:
             env = {**(env or {}), "DSH_HOME": str(home / ".dsh")}
-        name = habitat.id if isinstance(habitat, ManagedHabitat) else "core"
+        name = (
+            f"{habitat.id}:{habitat.mode}"
+            if isinstance(habitat, ManagedHabitat)
+            else "core"
+        )
         if conversation_id is not None and home is not None:
             name = f"{name}:{conversation_id}"
         async with self.lock:
@@ -490,9 +494,7 @@ class DeepseekInk(AgentInk):
             else None,
             ready_timeout=self.config.ready_timeout,
             browser_url=self.config.browser_url,
-            habitat=habitat
-            if isinstance(habitat, HostedHabitat | WorkspaceHabitat)
-            else None,
+            habitat=habitat if isinstance(habitat, ManagedHabitat) else None,
             env=env or {},
             mcp=mcp,
         )

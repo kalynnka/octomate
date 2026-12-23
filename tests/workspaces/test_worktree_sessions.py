@@ -29,7 +29,7 @@ async def project_session(
         for name in ("primary", "additional")
     ]
     home = await app.volumes.slot(owner.id, "native")
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     async with home():
         await habitat.prepare(home)
         for project in projects:

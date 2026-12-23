@@ -31,6 +31,7 @@ from typing import (
 )
 
 import anyio
+import yarl
 from anyio.abc import ObjectSendStream
 from fastapi import (
     APIRouter,
@@ -110,13 +111,13 @@ from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
+from octomate.config.habitat import HabitatMode
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
     ArtifactAvailableEvent,
     RunReadyEvent,
 )
-from octomate.habitat import HostedHabitat
 from octomate.managers.habitat import Invocation
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import OCTOMATE_MCP_PATH, octomate_instructions
@@ -260,6 +261,15 @@ class CodexTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "codex"
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
+    # Codex approvals/questions are answered in-process through SDK callbacks while
+    # the turn stays live. `pending` parks the card response futures.
+    in_process: ClassVar[bool] = True
+    # OpenAI's own green, so Codex's lines read as Codex's in a console it shares
+    # with every other tentacle.
+    brand_color: ClassVar[Style | None] = Style(color="#10A37F", bold=True)
+    default_icon_url: ClassVar[yarl.URL | None] = yarl.URL("/agent-icons/openai.svg")
+
     id: str = field(default=type, init=False)
     config: CodexConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     provider: str = field(init=False)
@@ -277,9 +287,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         default_factory=dict, init=False
     )
 
-    # Codex approvals/questions are answered in-process through SDK callbacks while
-    # the turn stays live. `pending` parks the card response futures.
-    in_process: ClassVar[bool] = True
     default_model: str | None = field(default=None, init=False)
 
     permission_modes: tuple[PermissionMode, ...] = (
@@ -298,6 +305,10 @@ class CodexTentacle(AgentTentacle[str, None]):
             name="Full access",
             description="Unrestricted filesystem and internet access without approval prompts.",
         ),
+    )
+
+    description: str = (
+        "Codex coding agent for repository-aware software engineering tasks."
     )
 
     @property
@@ -323,15 +334,6 @@ class CodexTentacle(AgentTentacle[str, None]):
             if mode == "full_access"
             else Sandbox.workspace_write,
         )
-
-    # OpenAI's own green, so Codex's lines read as Codex's in a console it shares
-    # with every other tentacle.
-    brand_color: ClassVar[Style | None] = Style(color="#10A37F", bold=True)
-    default_icon_url: ClassVar[str | None] = "/agent-icons/openai.svg"
-
-    description: str = (
-        "Codex coding agent for repository-aware software engineering tasks."
-    )
 
     def __init__(
         self,
@@ -362,6 +364,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             files=files,
             auth=auth,
             habitats=habitats,
+            config=config,
         )
         self.conversations = conversations
         self.deferred_actions = deferred_actions
@@ -369,7 +372,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         self.users = users
         self.bearers = bearers
         self.gateway_manager = gateway_manager
-        self.config = config
         self.description = description or self.description
         self.live_turns = {}
         self.conversation_locks = SessionLocks()
@@ -1151,8 +1153,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                         invocation.project_context,
                         invocation.habitat.environment_instruction,
                         octomate_instructions()
-                        if self.gateway
-                        and isinstance(invocation.habitat, HostedHabitat)
+                        if self.gateway and invocation.habitat.mode == "hosted"
                         else None,
                     )
                     if part
@@ -1362,7 +1363,7 @@ class CodexTentacle(AgentTentacle[str, None]):
     async def driven_mcp(
         self, invocation: Invocation
     ) -> tuple[str | None, RuntimeApiKey | None]:
-        if isinstance(invocation.habitat, HostedHabitat):
+        if invocation.habitat.mode == "hosted":
             if not self.gateway:
                 return None, None
             return await RehMcpGateway.endpoint(self.octomate, invocation), None
@@ -1906,7 +1907,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     invocation.project_context,
                     invocation.habitat.environment_instruction,
                     octomate_instructions()
-                    if self.gateway and isinstance(invocation.habitat, HostedHabitat)
+                    if self.gateway and invocation.habitat.mode == "hosted"
                     else None,
                 )
                 if part

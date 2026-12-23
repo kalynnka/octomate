@@ -10,12 +10,11 @@ from pathlib import Path, PurePosixPath
 import anyio
 from openai_codex import CodexConfig
 
+from octomate.config.habitat import HabitatMode
 from octomate.config.providers import ProviderConfig
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
-    NativeHabitat,
-    WorkspaceHabitat,
 )
 from octomate.habitat.base import Habitat
 from octomate.telemetry import codex_logfire
@@ -28,8 +27,8 @@ class CodexClientPool:
 
     core_client: SharedCodex
     config: CodexConfig  # Launch settings before client-specific provider overrides.
-    # Indexed by habitat ID or native user home and the configured connection name.
-    habitat_clients: dict[tuple[str, str | None], SharedCodex]
+    # Indexed by habitat ID or native home, execution mode and provider.
+    habitat_clients: dict[tuple[str, HabitatMode, str | None], SharedCodex]
     thread_routes: dict[
         str, SharedCodex
     ]  # References to clients, including closed ones.
@@ -135,7 +134,7 @@ class CodexClientPool:
             env = {**(env or {}), "HOME": str(home), "CODEX_HOME": ""}
         native_home = (
             (str(home) if home is not None else (env or {}).get("CODEX_HOME"))
-            if isinstance(habitat, NativeHabitat)
+            if habitat is not None and not isinstance(habitat, ManagedHabitat)
             else None
         )
         if not isinstance(habitat, ManagedHabitat) and native_home is None:
@@ -154,7 +153,8 @@ class CodexClientPool:
             if isinstance(habitat, ManagedHabitat)
             else f"native:{native_home}"
         )
-        key = (name, provider.name if provider is not None else None)
+        mode = habitat.mode if habitat is not None else "native"
+        key = (name, mode, provider.name if provider is not None else None)
         async with self.creation_lock:
             existing = self.habitat_clients.get(key)
             codex_logfire.info(
@@ -185,7 +185,9 @@ class CodexClientPool:
                 "memories.generate_memories=true",
                 "memories.use_memories=true",
             )
-            if isinstance(habitat, NativeHabitat | WorkspaceHabitat):
+            guest = mode == "hosted"
+            workspace = mode == "workspace"
+            if not guest:
                 environments = anyio.Path(codex_home) / "environments.toml"
                 # Earlier workspace clients persisted their process-only policy here.
                 if (
@@ -193,26 +195,19 @@ class CodexClientPool:
                     and await environments.read_text() == "include_local = false\n"
                 ):
                     await environments.unlink()
-                if (
-                    isinstance(habitat, WorkspaceHabitat)
-                    and await environments.exists()
-                ):
+                if workspace and await environments.exists():
                     raise HabitatError(
                         "Workspace Codex requires no persistent environments.toml; "
                         "its executor is provided by the habitat"
                     )
             config = replace(
                 self.config,
-                codex_bin=self.config.codex_bin
-                if isinstance(habitat, WorkspaceHabitat | NativeHabitat)
-                else self.guest_binary,
+                codex_bin=self.guest_binary if guest else self.config.codex_bin,
                 cwd=cwd,
                 env={
                     **(self.config.env or {}),
                     **env,
-                    "CODEX_EXEC_SERVER_URL": "none"
-                    if isinstance(habitat, WorkspaceHabitat)
-                    else "",
+                    "CODEX_EXEC_SERVER_URL": "none" if workspace else "",
                 },
                 config_overrides=overrides,
             )

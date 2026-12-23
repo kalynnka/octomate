@@ -6,11 +6,24 @@ import asyncio
 import secrets
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict
+from typing import (
+    TYPE_CHECKING,
+    ClassVar,
+    Literal,
+    Protocol,
+    Self,
+    TypedDict,
+    runtime_checkable,
+)
 
 import anyio
 from anyio.abc import ByteStream
@@ -26,7 +39,7 @@ from pydantic_ai.workspaces import (
 from pydantic_core import to_json
 from yarl import URL
 
-from octomate.config.habitat import HabitatConfig
+from octomate.config.habitat import HabitatConfig, HabitatMode
 from octomate.habitat.local import LocalWorkspaceBackend
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.reh.commands import RemoteCommands
@@ -41,6 +54,26 @@ if TYPE_CHECKING:
 
 class HabitatError(RuntimeError):
     """An actionable failure safe to publish without guest or credential output."""
+
+
+@runtime_checkable
+class HostedHabitat(Protocol):
+    """Duplex process transport for an agent running inside the habitat."""
+
+    def resident(
+        self,
+        *command: str,
+        workdir: str,
+        env: dict[str, str] | None = None,
+        stderr: Callable[[str], None] | None = None,
+    ) -> AbstractAsyncContextManager[ByteStream]: ...
+
+
+@runtime_checkable
+class PublishedHabitat(Protocol):
+    """Expose a guest TCP service to core for the lifetime of the context."""
+
+    def publish(self, port: int) -> AbstractAsyncContextManager[str]: ...
 
 
 class Mounts(TypedDict):
@@ -88,6 +121,7 @@ class Habitat(ABC):
         True  # Whether harnesses should install their own OS sandbox.
     )
     config: HabitatConfig  # This environment's settings, including core access.
+    mode: HabitatMode  # Execution mode selected for this invocation.
     host_path: Path  # Host storage root, also exported by hosted providers.
     reh: RehState = field(default_factory=RehState, init=False, repr=False)
 
@@ -159,6 +193,23 @@ class Habitat(ABC):
     def id(self) -> str:
         """Stable runtime identifier used for process routing and lifecycle operations."""
 
+    def scope(
+        self,
+        cwd: Path,
+        *,
+        additional_dirs: tuple[Path, ...] = (),
+        read_only: bool = False,
+        read_paths: tuple[Path, ...] = (),
+        state_paths: tuple[Path, ...] = (),
+        required_credentials: frozenset[PurePosixPath] = frozenset(),
+    ) -> AbstractAsyncContextManager[Self]:
+        """Reuse already accessible workspace directories without changing permissions."""
+        if read_only or read_paths or state_paths or required_credentials:
+            raise HabitatError(
+                "This habitat cannot apply per-invocation access restrictions"
+            )
+        return nullcontext(self)
+
     @cached_property
     def filesystem(self) -> LocalWorkspaceBackend | RehWorkspaceBackend:
         """Shared backend for absolute paths in this habitat."""
@@ -178,7 +229,7 @@ class Habitat(ABC):
         self, volume: Volume
     ) -> Literal["home", "environments", "attachments"] | None:
         if volume.is_profile:
-            if volume.usage != self.config.provider:
+            if volume.usage != self.type:
                 raise HabitatError("Profile belongs to another habitat provider")
             return "home"
         if volume.usage in ("environments", "attachments"):
@@ -282,7 +333,7 @@ class Habitat(ABC):
         return PurePosixPath(self.host_path)
 
     @abstractmethod
-    async def prepare_reh(self) -> RehPaths:
+    async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths:
         """Prepare REH runtime storage, optional persistent data and a Unix socket."""
         ...
 
@@ -290,11 +341,11 @@ class Habitat(ABC):
         """Keep the JS server and its published endpoint within the habitat lifetime."""
         try:
             directory = self.reh_directory
-            paths = await self.prepare_reh()
             source = await anyio.Path(
                 Path(__file__).with_name("reh") / "server.mjs"
             ).read_text()
             async with AsyncExitStack() as stack:
+                paths = await self.prepare_reh(stack)
                 stream = await stack.enter_async_context(
                     self.bootstrap(
                         str(directory / "node"),
@@ -322,7 +373,7 @@ class Habitat(ABC):
                 listener = await self.read_reh_listener(reader)
                 if paths.socket is not None:
                     endpoint = paths.socket
-                elif isinstance(self, HostedHabitat):
+                elif isinstance(self, PublishedHabitat):
                     address = await stack.enter_async_context(
                         self.publish(int(listener))
                     )
@@ -430,7 +481,7 @@ class Habitat(ABC):
 
 
 @dataclass(kw_only=True)
-class ManagedHabitat(Habitat):
+class ManagedHabitat(Habitat, ABC):
     """One registered user's storage and managed execution lifetime."""
 
     shared_directories: ClassVar[tuple[str, ...]] = (
@@ -441,10 +492,13 @@ class ManagedHabitat(Habitat):
     )
     name: str = "default"  # Configured habitat name, independent of the owner.
     user_id: UUID7  # The registered user whose private runtime this is.
+    protected_paths: frozenset[PurePosixPath] | None = (
+        None  # None disables per-path profile rules.
+    )
 
     @property
     def host_home(self) -> Path:
-        return self.host_path.resolve() / PROFILE_DIRECTORY / self.config.provider
+        return self.host_path.resolve() / PROFILE_DIRECTORY / self.type
 
     def prepare_profile(self, volume: Volume) -> None:
         home = self.host_home
@@ -466,6 +520,13 @@ class ManagedHabitat(Habitat):
             await asyncio.to_thread(self.prepare_profile, volume)
             self.mounts["home"] = PurePosixPath(self.path(volume))
         await super().prepare(*shared)
+
+    async def remove(self) -> None:
+        """Release persistent runtime resources, if any, after stopping."""
+
+    def command_prefix(self) -> list[str]:
+        """Launch confined commands from a host-side workspace plugin."""
+        raise HabitatError("This habitat does not support a workspace command launcher")
 
     def workspace_backend(self, cwd: str) -> RehWorkspaceBackend:
         return RehWorkspaceBackend(self, cwd)
@@ -537,49 +598,3 @@ class ManagedHabitat(Habitat):
                 client, str(self.reh_directory / "node"), str(self.reh_workdir)
             )
         ).realpath(path)
-
-
-@dataclass(kw_only=True)
-class WorkspaceHabitat(ManagedHabitat):
-    """Owner storage with execution boundaries scoped to individual workspaces."""
-
-    type: ClassVar[HabitatType] = HabitatType.workspace
-    protected_paths: frozenset[PurePosixPath] = frozenset()
-
-    @abstractmethod
-    def scope(
-        self,
-        cwd: Path,
-        *,
-        additional_dirs: tuple[Path, ...] = (),
-        read_only: bool = False,
-        read_paths: tuple[Path, ...] = (),
-        state_paths: tuple[Path, ...] = (),
-        required_credentials: frozenset[PurePosixPath] = frozenset(),
-    ) -> AbstractAsyncContextManager[WorkspaceHabitat]:
-        """Prepare a workspace boundary and release its processes on context exit."""
-
-    @abstractmethod
-    def command_prefix(self) -> list[str]:
-        """Launch a scoped command from a host-side harness.
-
-        Append a JSON object with cwd, read_only and trusted read_paths, then
-        the command argv. The launcher owns confinement, stdio and cleanup;
-        OCTOMATE_EXECUTE_ENV carries explicit command environment as JSON.
-        Startup failures include the marker 'habitat-execution-start:'.
-        """
-
-
-@dataclass(kw_only=True)
-class HostedHabitat(ManagedHabitat):
-    """An owner's environment capable of hosting complete agent harnesses."""
-
-    type: ClassVar[HabitatType] = HabitatType.hosted
-
-    @abstractmethod
-    async def remove(self) -> None:
-        """Delete the hosted runtime if present, preserving mounted volumes."""
-
-    @abstractmethod
-    def publish(self, port: int) -> AbstractAsyncContextManager[str]:
-        """Expose a hosted TCP service to core for the owning context."""
