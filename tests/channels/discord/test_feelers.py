@@ -16,7 +16,6 @@ from octomate import Octomate
 from octomate.database import async_session
 from octomate.events import OAuthDeviceAuthorizationEvent
 from octomate.fibers import MemoryFiber
-from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress
@@ -58,7 +57,7 @@ from tentacles.discord.ink import DiscordInk
 from tentacles.discord.schema import DiscordOutboundMessage
 from tests.channels.discord.fakes import a_user
 from tests.support.channels import RecordingSignals
-from tests.support.managers import THREAD_OWNER_ID, a_thread
+from tests.support.managers import THREAD_OWNER_ID, a_conversation_manager, a_thread
 
 
 @dataclass(frozen=True)
@@ -205,7 +204,7 @@ async def create_batch(
     shared: bool = False,
 ) -> DeferredActionBatch:
     address = discord_address(shared=shared)
-    conversation = await ConversationManager().ensure(
+    conversation = await a_conversation_manager().ensure(
         await a_thread(f"discord-{uuid7()}"),
         agent_tentacle_id="inkling",
     )

@@ -51,7 +51,6 @@ from octomate.config import ChannelConfig
 from octomate.config.agents import CodexConfig
 from octomate.database import async_session
 from octomate.events import RunReadyEvent
-from octomate.managers.conversation import ConversationManager
 from octomate.managers.habitat import RunInterrupted
 from octomate.schemas.commands import (
     CommandContext,
@@ -89,6 +88,7 @@ from tests.agent.codex.test_tentacle import (
 )
 from tests.support.channels import FakeChannelTentacle
 from tests.support.invocations import invocation_for
+from tests.support.managers import a_conversation_manager
 from tests.support.nerve import interrupt_and_wait, kick_and_wait
 from tests.support.users import a_user
 
@@ -1242,7 +1242,7 @@ async def test_automatic_compactions_persist_independently_of_the_run_outcome(
     assert len(stored.runs) == 1
     assert [
         message.message_text
-        for message in (await ConversationManager().history(stored.id))
+        for message in (await a_conversation_manager().history(stored.id))
     ] == (["ask", "model failed"] if failed else ["ask", "answer"])
 
 

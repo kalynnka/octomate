@@ -123,6 +123,7 @@ class IncompleteCompactionContext(ValueError):
     """Native provenance cannot yet establish the effective context."""
 
 
+@dataclass(eq=False, kw_only=True)
 class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]):
     """Resolves and persists agent `Conversation` entities, and owns their model
     message history.
@@ -133,6 +134,8 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
     `(thread_id, agent_tentacle_id, subagent_id)`: every sender in a group thread
     keys to the same owning agent's conversation, regardless of who woke it.
     """
+
+    files: FileManager
 
     @validate_call
     async def get(
@@ -2024,7 +2027,6 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         start: int,
         *,
         conversation: Conversation,
-        files: FileManager,
         owner_id: UUID7,
         replace: bool = False,
     ) -> FileVariant:
@@ -2042,13 +2044,13 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             ):
                 raise ConversationConflict(str(conversation.id))
             if previous_id is not None and not replace:
-                return await files.append(
+                return await self.files.append(
                     previous_id, uploaded.file, offset=start, owner_id=owner_id
                 )
             if start != 0:
                 raise FileOffsetConflict(0)
             async with (
-                files.upload(uploaded, owner_id=owner_id) as transcript,
+                self.files.upload(uploaded, owner_id=owner_id) as transcript,
                 async_session() as session,
             ):
                 session.add(transcript)
@@ -2060,6 +2062,8 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 )
                 if stored is None:
                     raise ValueError(f"unknown conversation {conversation.id}")
+                if stored.transcript_file_id is not None:
+                    await self.files.schedule_expiry(session, stored.transcript_file_id)
                 stored.transcript_file_id = transcript.id
                 await session.commit()
             return transcript
@@ -2072,7 +2076,11 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             stored = await session.get(Conversation, conversation.id)
             if stored is None:
                 raise ValueError(f"unknown conversation {conversation.id}")
-            if stored.external_id != external_id:
+            if (
+                stored.external_id != external_id
+                and stored.transcript_file_id is not None
+            ):
+                await self.files.schedule_expiry(session, stored.transcript_file_id)
                 stored.transcript_file_id = None
             stored.external_id = external_id
             await session.commit()

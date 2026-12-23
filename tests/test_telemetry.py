@@ -13,7 +13,6 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.tools import DeferredToolRequests
 from uuid_utils.compat import uuid7
 
-from octomate import Octomate
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import MessageSegment
 from octomate.telemetry import (
@@ -26,7 +25,7 @@ from tentacles.codex.telemetry import TracedCodexClient
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tests.support.invocations import invocation_for
-from tests.support.managers import FakeConversationManager
+from tests.support.managers import FakeConversationManager, host_with_conversations
 
 
 def test_agent_input_messages_render_every_user_prompt_segment() -> None:
@@ -99,7 +98,7 @@ async def test_inkling_native_model_spans_keep_the_driving_trace(
         output_type=[str, list[MessageSegment], DeferredToolRequests],
     )
     agent.instrument = True
-    host = Octomate(conversations=FakeConversationManager())
+    host = host_with_conversations(conversations=FakeConversationManager())
     tentacle = InklingTentacle(
         "inkling", host, auth=host.auth, habitats=host.habitats["native"], agent=agent
     )

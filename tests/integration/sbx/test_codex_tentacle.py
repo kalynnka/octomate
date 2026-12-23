@@ -448,7 +448,6 @@ async def exercise_uploaded_history(
         UploadFile(BytesIO(uploaded), filename="rollout.jsonl"),
         0,
         conversation=native,
-        files=tentacle.files,
         owner_id=owner_id,
     )
     native = await tentacle.conversations.get(native.id)

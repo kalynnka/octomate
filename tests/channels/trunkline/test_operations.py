@@ -28,7 +28,6 @@ from octomate.config import ChannelConfig, DiscordChannelConfig
 from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import RunActivityChangedEvent
-from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
 from octomate.nerve import Impulse, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress
@@ -45,7 +44,7 @@ from tentacles.discord.schema import DiscordAddress
 from tests.channels.trunkline.test_web_app import ConsoleSocket
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
-from tests.support.managers import a_project
+from tests.support.managers import a_conversation_manager, a_project
 from tests.support.nerve import listening, settled
 from tests.support.users import a_linked_profile, a_user, an_owned_profile
 
@@ -433,7 +432,7 @@ async def test_teleport_creates_independent_owned_destination(
     assert copied.runs[-1].model_name == "opus"
     assert (
         len(
-            await ConversationManager().history(
+            await a_conversation_manager().history(
                 (await case.app.conversations.get(copied.id)).id
             )
         )

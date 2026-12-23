@@ -32,7 +32,6 @@ from claude_agent_sdk.types import Message, ToolPermissionContext
 from pydantic import UUID7, SecretStr
 from uuid_utils.compat import uuid7
 
-from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig
 from octomate.events import ActionBatchEvent
 from octomate.managers.deferred import DeferredActionManager
@@ -54,6 +53,7 @@ from tests.support.managers import (
     FakeConversationManager,
     FakePresentedBatch,
     RecordingSuspender,
+    host_with_conversations,
 )
 from tests.support.nerve import kick_and_wait
 
@@ -192,7 +192,7 @@ def _build(
     conversations = FakeConversationManager()
     if conversation is not None:
         conversations.store[(_THREAD, "claude", "")] = conversation
-    octomate = Octomate(conversations=conversations)
+    octomate = host_with_conversations(conversations=conversations)
     octomate.deferred_actions = cast(DeferredActionManager, dam)
     tentacle = ClaudeTentacle(
         octomate,

@@ -35,6 +35,7 @@ from tests.support.managers import (
     FakeConversationManager,
     a_project,
     a_registry,
+    host_with_conversations,
 )
 
 KEY = ChannelAddress(
@@ -155,8 +156,9 @@ def test_a_host_shares_its_registry_and_volumes_with_its_workspaces() -> None:
     # The default is for a host nobody composed one for. It has to be built around
     # this host's own managers: a second registry would resolve no thread to a
     # project.
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = Octomate()
 
+    assert octomate.conversations.files is octomate.files
     assert octomate.workspaces.projects is octomate.projects
     assert octomate.workspaces.host_storage is octomate.volumes.host_storage
 
@@ -165,7 +167,7 @@ async def test_with_nothing_declared_claude_runs_in_a_workspace_of_its_own() -> 
     # Never Octomate's own directory, which is where a run with nothing
     # set lands — on a server, the one holding the database and the config secrets.
     # A fork of the empty repository instead, which this run may write in.
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     thread = await a_thread(octomate, "chat")
 
     options = await claude_run(octomate, thread)
@@ -184,7 +186,7 @@ async def test_with_nothing_declared_claude_runs_in_a_workspace_of_its_own() -> 
 
 
 async def test_with_nothing_declared_codex_runs_in_a_workspace_of_its_own() -> None:
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     thread = await a_thread(octomate, "chat")
 
     cwd = await codex_run(octomate, thread)
@@ -198,7 +200,7 @@ async def test_the_workspace_a_chat_run_had_is_gone_when_it_finishes() -> None:
     # The other half of forking one per run: nothing survives the turn, so the
     # empty tree stays empty and a conversation cannot accumulate a mess nobody
     # asked for.
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     thread = await a_thread(octomate, "chat")
 
     options = await claude_run(octomate, thread)
@@ -210,7 +212,7 @@ async def test_the_workspace_a_chat_run_had_is_gone_when_it_finishes() -> None:
 async def test_the_workspace_a_codex_chat_run_had_is_gone_when_it_finishes() -> None:
     # Codex enters its workspace around the pooled client rather than around a
     # subprocess, so the ending is worth its own proof.
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     thread = await a_thread(octomate, "chat")
 
     cwd = await codex_run(octomate, thread)
@@ -223,7 +225,7 @@ async def test_no_two_threads_in_no_project_share_a_directory() -> None:
     # What made one shared directory safe was that nothing could write in it. A
     # fork each is what lets a chat run write at all, and keeps two conversations
     # out of each other's files.
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     first = await a_thread(octomate, "first")
     second = await a_thread(octomate, "second")
 
@@ -244,7 +246,7 @@ async def test_codex_scopes_writes_to_the_workspace_in_every_thread(
     # The directory is the whole of Codex's boundary, and every run now has one of
     # its own to be scoped to — so the chat exception that made a shared directory
     # safe has nothing left to protect.
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     octomate.workspaces.projects = await a_registry(
         a_project(repo(tmp_path / "inky"), owner_id=OWNER_ID)
     )
@@ -261,7 +263,7 @@ async def test_a_thread_in_a_project_runs_claude_in_its_workspace(
 ) -> None:
     inky = repo(tmp_path / "inky")
     (inky / "readme.md").write_text("hello")
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     thread = await a_thread(octomate, "chat", "inky")
 
@@ -277,7 +279,7 @@ async def test_a_thread_in_a_project_runs_codex_in_its_workspace(
     tmp_path: Path,
 ) -> None:
     inky = repo(tmp_path / "inky")
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
 
     thread = await a_thread(octomate, "chat", "inky")
@@ -291,7 +293,7 @@ async def test_two_threads_on_one_project_share_its_volume(
     tmp_path: Path,
 ) -> None:
     inky = repo(tmp_path / "inky")
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     one = await a_thread(octomate, "first", "inky")
     other = await a_thread(octomate, "second", "inky")
@@ -314,7 +316,7 @@ async def test_a_second_run_in_the_same_conversation_stays_in_the_workspace(
     # so a conversation that already exists is not a path around it — and the second
     # turn lands in the tree the first one left, work in progress included.
     inky = repo(tmp_path / "inky")
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     thread = await a_thread(octomate, "chat", "inky")
 
@@ -330,7 +332,7 @@ async def test_a_second_run_in_the_same_conversation_stays_in_the_workspace(
 async def test_a_thread_naming_an_undeclared_project_falls_back(
     tmp_path: Path,
 ) -> None:
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     octomate.workspaces.projects = await a_registry(
         a_project(repo(tmp_path / "inky"), owner_id=OWNER_ID)
     )
@@ -350,7 +352,7 @@ async def a_project_thread(tmp_path: Path) -> tuple[Octomate, Thread, Path]:
     """An Octomate with one declared project, and a thread in it."""
     inky = repo(tmp_path / "inky")
     (inky / "readme.md").write_text("hello")
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     return octomate, await a_thread(octomate, "chat", "inky"), inky
 
@@ -360,7 +362,7 @@ async def test_claude_and_codex_receive_every_selected_checkout(tmp_path: Path) 
         a_project(repo(tmp_path / name), owner_id=OWNER_ID)
         for name in ("primary", "additional")
     ]
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     octomate.workspaces.projects = await a_registry(*projects)
     thread = await octomate.threads.ensure(
         ThreadKey(

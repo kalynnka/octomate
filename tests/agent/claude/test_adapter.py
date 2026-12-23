@@ -43,7 +43,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.events import RunActivityChangedEvent, TodoSnapshotEvent
-from octomate.managers.conversation import ConversationManager
 from octomate.tentacles.feelers.output import render_stream_event_delta
 from octomate.types.json import JsonObject
 from tentacles.claude.adapter import (
@@ -51,7 +50,7 @@ from tentacles.claude.adapter import (
     map_usage,
     normalize_tool_result_content,
 )
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 
 def test_adapter_maps_a_full_turn_to_messages_and_events() -> None:
@@ -145,7 +144,7 @@ def test_adapter_maps_a_full_turn_to_messages_and_events() -> None:
 async def test_only_confirmed_task_changes_replace_the_display(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="claude")
     acc = ClaudeRunAccumulator()
 
@@ -684,7 +683,7 @@ def test_adapter_does_not_double_count_turn_usage_over_response_usage() -> None:
 async def test_adapter_usage_survives_persistence(
     in_memory_engine: AsyncEngine, turn_usage: bool
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     thread_id = await a_thread()
     conversation = await manager.ensure(thread_id, agent_tentacle_id="claude")
     acc = ClaudeRunAccumulator()
@@ -707,7 +706,7 @@ async def test_adapter_usage_survives_persistence(
         list(acc.consume(result_message(raw)))
     await manager.record_agent_run(conversation, str(uuid7()), acc.messages)
 
-    reloaded = await ConversationManager().get(conversation.id)
+    reloaded = await a_conversation_manager().get(conversation.id)
     last = reloaded.runs[-1].messages[-1]
     assert isinstance(last, ModelResponse)
     assert (
@@ -715,7 +714,7 @@ async def test_adapter_usage_survives_persistence(
         last.usage.cache_read_tokens,
         last.usage.output_tokens,
     ) == (5300, 5000, 50)
-    usage = await ConversationManager().usage(thread_id)
+    usage = await a_conversation_manager().usage(thread_id)
     assert (
         usage.input_tokens,
         usage.cache_read_tokens,

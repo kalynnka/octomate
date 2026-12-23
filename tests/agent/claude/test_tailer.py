@@ -37,7 +37,6 @@ from octomate.events import (
     TodoSnapshotEvent,
     to_wire,
 )
-from octomate.managers.conversation import ConversationManager
 from octomate.nerve import Impulse, Nerve, ThreadTopic
 from octomate.schemas.annotations import MessageAgent
 from octomate.schemas.events import MessageEvent
@@ -54,7 +53,7 @@ from tentacles.claude.hooks import ClaudeHookInput
 from tentacles.claude.ingest import ClaudeHookIngest
 from tentacles.claude.tailer import ClaudeTranscriptTailer, TailState
 from tentacles.claude.todos import ClaudeChecklist
-from tests.support.managers import a_loaded_thread
+from tests.support.managers import a_conversation_manager, a_loaded_thread
 from tests.support.nerve import held, publish_transcript
 from tests.support.users import a_user, an_owned_profile
 
@@ -1237,7 +1236,7 @@ async def test_a_streamed_session_reconstructs_full_fidelity() -> None:
     texts = json.dumps(
         [
             message.message_text
-            for message in (await ConversationManager().history(conversation.id))
+            for message in (await a_conversation_manager().history(conversation.id))
         ]
     )
     assert "subagent chatter" not in texts
@@ -1533,7 +1532,7 @@ async def test_a_subagent_transcript_becomes_a_child_run() -> None:
     # And the child's timeline never leaks into the parent conversation's history.
     assert all(
         "audit the repo" != message.message_text
-        for message in (await ConversationManager().history(parent.id))
+        for message in (await a_conversation_manager().history(parent.id))
     )
 
 

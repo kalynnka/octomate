@@ -14,7 +14,6 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config.agents import DeepseekConfig
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager
 from octomate.schemas.commands import CommandContext, CommandResult
 from octomate.schemas.compactions import Compaction, CompactionMembership
 from octomate.schemas.conversation import ConversationCompaction
@@ -49,7 +48,7 @@ from tests.agent.deepseek.test_tentacle import (
     session_event,
 )
 from tests.support.invocations import invocation_for
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 from tests.support.users import a_user
 
 
@@ -124,7 +123,8 @@ async def test_native_compactions_between_turns_and_replay_preserve_archive(
     conversation = await native_conversation(app)
     assert len(conversation.runs) == 2
     assert [
-        m.message_text for m in (await ConversationManager().history(conversation.id))
+        m.message_text
+        for m in (await a_conversation_manager().history(conversation.id))
     ] == [
         "first",
         "one",

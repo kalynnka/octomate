@@ -586,7 +586,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 upload,
                 start,
                 conversation=conversation,
-                files=self.files,
                 owner_id=sender.user_id,
                 replace=replacement is not None and start == 0,
             )

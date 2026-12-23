@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
@@ -15,7 +14,7 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread
-from tests.support.managers import a_thread_manager
+from tests.support.managers import a_conversation_manager, a_thread_manager
 from tests.support.users import a_user
 
 
@@ -129,7 +128,7 @@ async def test_quoted_answer_resolves_original_task_not_a_fork() -> None:
     assert profile is not None
     surface = await manager.ensure(ChannelAddress("im", "group", "room", "alice"))
     task = await manager.open_sub_thread(surface, owner_id=owner.id)
-    conversations = ConversationManager()
+    conversations = a_conversation_manager()
     conversation = await conversations.ensure(task.id, agent_tentacle_id="agent")
     run = await conversations.record_agent_run(
         conversation,

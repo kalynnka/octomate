@@ -142,7 +142,7 @@ class Octomate(FastAPI):
     bearers: KnownBearers = field(init=False)
 
     threads: ThreadManager = field(init=False)
-    conversations: ConversationManager = field(default_factory=ConversationManager)
+    conversations: ConversationManager = field(init=False)
     commands: CommandManager = field(init=False)
     deferred_actions: DeferredActionManager = field(init=False)
     gateway: GatewayManager = field(default_factory=GatewayManager)
@@ -223,7 +223,11 @@ class Octomate(FastAPI):
             projects=ProjectManager(volumes=volumes),
             volumes=volumes,
         )
-        self.files = FileManager(attachments=self.config.attachments)
+        self.files = FileManager(
+            config=self.config.files,
+            attachments=self.config.attachments,
+        )
+        self.conversations = ConversationManager(files=self.files)
         self.threads = ThreadManager(
             users=self.users,
             files=self.files,

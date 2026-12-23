@@ -16,7 +16,6 @@ from pydantic_ai.exceptions import AgentRunError
 
 from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager
 from octomate.schemas.commands import (
     CommandContext,
     CommandError,
@@ -34,7 +33,7 @@ from tests.agent.codex.test_command_execution import execution as execution
 from tests.agent.codex.test_command_execution import request_for
 from tests.agent.codex.test_tentacle import FakeCodex, failed_script, text_script
 from tests.support.invocations import invocation_for
-from tests.support.managers import a_project
+from tests.support.managers import a_conversation_manager, a_project
 from tests.support.users import a_linked_profile
 
 
@@ -419,14 +418,16 @@ async def test_fork_copies_history_settings_and_preserves_source(
     assert copied.effort == source.effort == "high"
     assert copied.permission_mode == source.permission_mode == "user_review"
     assert [
-        message.parts for message in (await ConversationManager().history(copied.id))
-    ] == [message.parts for message in (await ConversationManager().history(source.id))]
+        message.parts for message in (await a_conversation_manager().history(copied.id))
+    ] == [
+        message.parts for message in (await a_conversation_manager().history(source.id))
+    ]
     assert [run.model_name for run in copied.runs] == [
         run.model_name for run in source.runs
     ]
     assert [
-        message.id for message in (await ConversationManager().history(copied.id))
-    ] == [message.id for message in (await ConversationManager().history(source.id))]
+        message.id for message in (await a_conversation_manager().history(copied.id))
+    ] == [message.id for message in (await a_conversation_manager().history(source.id))]
     assert target.active_agent_tentacle_id == agent.id
     assert target.active_model == context.model
     assert target.project_id == source_thread.project_id

@@ -22,13 +22,12 @@ from pydantic_ai_harness.tool_output_limits import (
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
-from octomate import Octomate
 from octomate.config.agents import ToolOutputConfig
 from octomate.managers.spills import SpillStore
 from octomate.schemas.conversation import ChannelAddress
 from tentacles.inkling import InklingTentacle
 from tests.support.invocations import invocation_for
-from tests.support.managers import FakeConversationManager
+from tests.support.managers import FakeConversationManager, host_with_conversations
 
 # Well past the 10k-char band the capability defaults to.
 HUGE_TOOL_OUTPUT = "x" * 50_000
@@ -73,7 +72,7 @@ def _tentacle() -> tuple[InklingTentacle, FakeConversationManager]:
         bands=[Band(over=10_000, action=Spill(then=Truncate()))],
         store=SpillStore(retention=ToolOutputConfig().retention),
     )
-    host = Octomate(conversations=conversations)
+    host = host_with_conversations(conversations=conversations)
     tentacle = InklingTentacle(
         "inkling",
         host,

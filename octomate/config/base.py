@@ -56,6 +56,7 @@ from octomate.config.channels import (
     LarkChannelConfig,
     SlackChannelConfig,
 )
+from octomate.config.file import FileConfig
 from octomate.config.habitat import HabitatConfig, HabitatName, NativeHabitatConfig
 from octomate.config.mcp import (
     DiscoveredOAuthMcpConfig,
@@ -129,6 +130,7 @@ class OctomateConfig(BaseSettings):
     host: IPvAnyAddress = IPv4Address("127.0.0.1")
     port: Annotated[int, Field(ge=1, le=65535)] = 8000
 
+    files: FileConfig = Field(default_factory=FileConfig)
     attachments: AttachmentConfig = Field(default_factory=AttachmentConfig)
     artifacts: ArtifactConfig = Field(
         default_factory=ArtifactConfig,

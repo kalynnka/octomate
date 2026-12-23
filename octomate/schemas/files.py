@@ -71,6 +71,11 @@ class File(BaseTransmuter):
         default_factory=lambda: datetime.now(UTC),
         description="When the file was created, in UTC.",
     )
+    expires_at: AwareDatetime | None = Field(
+        default=None,
+        exclude=True,
+        description="When an unreferenced file becomes eligible for cleanup. None keeps it indefinitely.",
+    )
     thumbnail: Relation[Webp | None] = Field(
         default_factory=Relation, frozen=True, exclude=True
     )

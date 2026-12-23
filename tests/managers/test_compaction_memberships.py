@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager
 from octomate.schemas.compactions import (
     Compaction,
     CompactionMembership,
@@ -18,14 +17,14 @@ from octomate.schemas.compactions import (
 )
 from octomate.schemas.messages import ModelRequest
 from octomate.types.compactions import CompactionRewrite
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 
 
 @pytest.mark.parametrize("split", [False, True])
 async def test_native_aliases_preserve_message_identity_and_require_whole_messages(
     in_memory_engine: AsyncEngine, split: bool
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id="codex")
     messages = [
         ModelRequest(
@@ -107,7 +106,7 @@ async def test_memberships_are_batched_immutable_and_fill_inherited_order(
     in_memory_engine: AsyncEngine,
     count: int,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     source = await manager.ensure(
         await a_thread("source"), agent_tentacle_id="deepseek"
     )
@@ -184,7 +183,7 @@ async def test_invalid_membership_does_not_complete_the_compaction(
     in_memory_engine: AsyncEngine,
     invalid: str,
 ) -> None:
-    manager = ConversationManager()
+    manager = a_conversation_manager()
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="deepseek")
     await manager.record_external_run(
         conversation,

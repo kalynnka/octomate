@@ -23,7 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate import Octomate
 from octomate.database import async_session
 from octomate.events import to_wire
-from octomate.managers.conversation import ConversationManager
 from octomate.nerve import Impulse, Nerve
 from octomate.schemas.compactions import Compaction, ExternalCompaction
 from octomate.schemas.messages import ModelMessage
@@ -36,7 +35,7 @@ from tentacles.codex.hooks import CodexHookInput
 from tentacles.codex.ingest import CodexHookIngest
 from tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from tentacles.codex.transcript import CompactedItem, rollout_line_adapter
-from tests.support.managers import a_loaded_thread, a_thread
+from tests.support.managers import a_conversation_manager, a_loaded_thread, a_thread
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
 
@@ -612,7 +611,7 @@ async def test_hooks_for_an_sdk_session_are_recorded_as_external() -> None:
     assert [run.id for run in sdk.runs] == ["sdk-run"]
     assert [
         message.message_text
-        for message in (await ConversationManager().history(sdk.id))
+        for message in (await a_conversation_manager().history(sdk.id))
     ] == ["SDK prompt"]
     await tailer.shutdown()
 
@@ -925,7 +924,7 @@ async def test_thread_spawn_rollout_tree_records_resumed_child_runs(
     ]
     assert [
         message.message_text
-        for message in (await ConversationManager().history(child.id))
+        for message in (await a_conversation_manager().history(child.id))
     ] == [
         "first finding",
         "second finding",
@@ -1151,7 +1150,7 @@ async def test_compactions_survive_turn_replay_and_use_the_runtime_owner(
     assert [run.id for run in conversation.runs] == [TURN_ID]
     assert [
         message.message_text
-        for message in (await ConversationManager().history(conversation.id))
+        for message in (await a_conversation_manager().history(conversation.id))
     ] == [
         "original prompt",
         "original answer",

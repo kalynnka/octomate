@@ -477,6 +477,13 @@ def test_sandbox_bootstrap_commands_are_removed(command: str) -> None:
     assert f"No such command '{command}'" in result.output
 
 
+def test_cleanup_requires_the_server_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("octomate_cli.service.find_spec", lambda name: None)
+    result = CliRunner().invoke(app, ["service", "cleanup", "--apply"])
+    assert result.exit_code == 2
+    assert "Cleanup requires the Octomate server package" in result.output
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -487,6 +494,7 @@ def test_sandbox_bootstrap_commands_are_removed(command: str) -> None:
         ["service", "serve"],
         ["service", "init"],
         ["service", "upgrade"],
+        ["service", "cleanup"],
         ["service", "invite"],
         ["service", "user"],
     ],

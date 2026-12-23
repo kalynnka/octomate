@@ -113,9 +113,11 @@ from tests.support.managers import (
     FakeConversationManager,
     FakePresentedBatch,
     RecordingSuspender,
+    a_conversation_manager,
     a_project,
     a_registry,
     a_thread,
+    host_with_conversations,
 )
 from tests.support.nerve import kick_and_wait, unwired
 from tests.support.scenarios import play
@@ -769,7 +771,7 @@ async def test_driven_title_for_unnamed_root(
         monkeypatch.setattr(
             FakeThread, "set_name", AsyncMock(side_effect=CodexError("write failed"))
         )
-    agent = _tentacle(ConversationManager())
+    agent = _tentacle(a_conversation_manager())
     address = replace(KEY, chat_type="thread", channel_thread_id="task")
     owner = await a_user("alice")
     thread_id = (await agent.threads.enter(address, owner_id=owner.id)).id
@@ -891,7 +893,7 @@ def _tentacle(
     *,
     config: CodexConfig | None = None,
 ) -> CodexTentacle:
-    host = Octomate(conversations=conversations)
+    host = host_with_conversations(conversations=conversations)
     return CodexTentacle(
         host,
         habitats=host.habitats["native"],
@@ -1210,8 +1212,8 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
             assert (
                 await octomate.conversations.get(source.id)
             ).external_id == "thread-new"
-            assert len(await ConversationManager().history(destination.id)) == len(
-                await ConversationManager().history(source.id)
+            assert len(await a_conversation_manager().history(destination.id)) == len(
+                await a_conversation_manager().history(source.id)
             )
         fork.assert_awaited_once_with(
             "thread-new",
@@ -1256,10 +1258,10 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
             assert original.external_id == "thread-new"
             assert forked.external_id == "thread-fork"
             assert "local continuation" not in str(
-                list(await ConversationManager().history(forked.id))
+                list(await a_conversation_manager().history(forked.id))
             )
             assert "after" not in str(
-                list(await ConversationManager().history(original.id))
+                list(await a_conversation_manager().history(original.id))
             )
 
     # A fresh app-server must also select the persisted fork, without forking again.
@@ -1463,7 +1465,7 @@ async def test_user_approval_mode_bridges_sdk_requests_to_cards(
         agent_tentacle_id="codex", batch=FakePresentedBatch(approvals=[approval])
     )
     deferred_actions = RecordingDeferredActions(batch=suspender.batch)
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     octomate.deferred_actions = cast(DeferredActionManager, deferred_actions)
     tentacle = CodexTentacle(
         octomate,
@@ -1666,7 +1668,7 @@ async def test_codex_approval_deny_and_timeout_paths() -> None:
     )
     deferred_actions = RecordingDeferredActions(batch=suspender.batch)
     conversation = FakeConversation(thread_id=_THREAD)
-    octomate = Octomate(conversations=FakeConversationManager())
+    octomate = host_with_conversations(conversations=FakeConversationManager())
     octomate.deferred_actions = cast(DeferredActionManager, deferred_actions)
     tentacle = CodexTentacle(
         octomate,
@@ -1732,7 +1734,7 @@ async def test_codex_allow_session_auto_approves_the_next_request() -> None:
     deferred_actions = RecordingDeferredActions(batch=suspender.batch)
     conversation = FakeConversation(thread_id=_THREAD)
     conversations = FakeConversationManager()
-    octomate = Octomate(conversations=conversations)
+    octomate = host_with_conversations(conversations=conversations)
     octomate.deferred_actions = cast(DeferredActionManager, deferred_actions)
     tentacle = CodexTentacle(
         octomate,
@@ -2826,10 +2828,8 @@ async def test_shared_client_reuses_keys_per_user(
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     reset_fake_codex(text_script("done"))
-    conversations = ConversationManager()
-    octomate = Octomate(
-        conversations=conversations, config=OctomateConfig(auth=auth_config())
-    )
+    octomate = Octomate(config=OctomateConfig(auth=auth_config()))
+    conversations = octomate.conversations
     tentacle = CodexTentacle(
         octomate,
         habitats=octomate.habitats["native"],
@@ -2982,10 +2982,8 @@ async def test_expired_user_key_is_replaced_once_and_applied_to_each_thread(
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     reset_fake_codex(text_script("done"))
-    conversations = ConversationManager()
-    octomate = Octomate(
-        conversations=conversations, config=OctomateConfig(auth=auth_config())
-    )
+    octomate = Octomate(config=OctomateConfig(auth=auth_config()))
+    conversations = octomate.conversations
     tentacle = CodexTentacle(
         octomate,
         habitats=octomate.habitats["native"],
@@ -3266,7 +3264,7 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
         "personal-octomate": {"command": "local-mcp"},
     }
     conversations = FakeConversationManager()
-    octomate = Octomate(
+    octomate = host_with_conversations(
         conversations=conversations,
         config=OctomateConfig(auth=auth_config(), host=ip_address(host), port=8123),
     )
@@ -3530,7 +3528,7 @@ async def test_a_turn_kicked_by_an_unregistered_user_launches_clean(
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     reset_fake_codex(text_script("done"))
     conversations = FakeConversationManager()
-    octomate = Octomate(
+    octomate = host_with_conversations(
         conversations=conversations,
         config=OctomateConfig(port=8123),
     )
@@ -3591,7 +3589,7 @@ async def test_an_mcp_wiring_flip_reloads_only_the_conversations_thread(
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     reset_fake_codex(text_script("done"))
     conversations = FakeConversationManager()
-    octomate = Octomate(
+    octomate = host_with_conversations(
         conversations=conversations,
         config=OctomateConfig(auth=auth_config(), port=8123),
     )
@@ -3673,7 +3671,7 @@ async def test_a_registered_gateway_uses_the_default_served_endpoint(
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     reset_fake_codex(text_script("done"))
     conversations = FakeConversationManager()
-    octomate = Octomate(
+    octomate = host_with_conversations(
         config=OctomateConfig(auth=auth_config()), conversations=conversations
     )
     conversation = await conversations.ensure(_THREAD, agent_tentacle_id="codex")
@@ -3762,7 +3760,7 @@ async def test_a_teleport_mid_turn_interrupts_it_and_ends_it_as_a_deferral(
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     reset_fake_codex(text_script("working"))
     conversations = FakeConversationManager()
-    octomate = Octomate(
+    octomate = host_with_conversations(
         conversations=conversations,
         config=OctomateConfig(auth=auth_config(), port=8123),
     )
@@ -4047,7 +4045,7 @@ async def test_async_questions_continue_and_answers_resume_the_same_thread(
         assert conversation.external_id == "thread-new"
         assert any(
             "Which region?" in (message.message_text or "")
-            for message in (await ConversationManager().history(conversation.id))
+            for message in (await a_conversation_manager().history(conversation.id))
         )
 
         # Partial replies settle their cards without starting a premature turn.

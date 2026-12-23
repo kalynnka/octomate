@@ -9,14 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.database import async_session
-from octomate.managers.conversation import ConversationManager
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from tentacles.claude.hooks import ClaudeHookInput
 from tentacles.claude.ingest import ClaudeHookIngest
 from tentacles.claude.tailer import ClaudeTranscriptTailer
-from tests.support.managers import a_loaded_thread, a_thread
+from tests.support.managers import a_conversation_manager, a_loaded_thread, a_thread
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
 
@@ -210,7 +209,7 @@ async def test_hooks_for_an_sdk_session_are_recorded_as_external() -> None:
     assert [run.id for run in sdk.runs] == ["sdk-run"]
     assert [
         message.message_text
-        for message in (await ConversationManager().history(sdk.id))
+        for message in (await a_conversation_manager().history(sdk.id))
     ] == ["SDK prompt"]
 
 

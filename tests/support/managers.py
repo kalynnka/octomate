@@ -15,8 +15,9 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
+import opendal
 from arcanus import Relation
 from pydantic import UUID7, TypeAdapter
 from pydantic_ai import Conversation as PydanticConversation
@@ -25,6 +26,8 @@ from pydantic_ai.messages import ModelMessage
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from uuid_utils.compat import uuid7
 
+from octomate import Octomate
+from octomate.config import OctomateConfig
 from octomate.config.agents import AgentRouteModelName
 from octomate.config.habitat import NativeHabitatConfig
 from octomate.database import async_session
@@ -101,6 +104,24 @@ def a_workspace_manager(
         projects=projects if projects is not None else ProjectManager(volumes=volumes),
         volumes=volumes,
     )
+
+
+def a_conversation_manager() -> ConversationManager:
+    """Give standalone conversation tests their own in-memory file store."""
+    return ConversationManager(
+        files=FileManager(storage=opendal.AsyncOperator("memory"))
+    )
+
+
+def host_with_conversations(
+    conversations: ConversationManager, *, config: OctomateConfig | None = None
+) -> Octomate:
+    """Use the test's conversation manager throughout host construction."""
+    with (
+        patch("octomate.base.FileManager", return_value=conversations.files),
+        patch("octomate.base.ConversationManager", return_value=conversations),
+    ):
+        return Octomate(config=config or OctomateConfig())
 
 
 def a_thread_manager(
@@ -245,6 +266,7 @@ class FakeConversation(PydanticConversation):
 
 @dataclass
 class FakeConversationManager(ConversationManager):
+    files: FileManager = field(default_factory=FileManager, kw_only=True)
     fork: AsyncMock = field(default_factory=lambda: AsyncMock(return_value=None))
     store: dict[tuple[UUID7, str | None, str], FakeConversation] = field(
         default_factory=dict

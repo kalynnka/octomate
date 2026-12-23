@@ -216,10 +216,10 @@ async def capture(
     channel_thread_id: str,
 ) -> dict[str, int]:
     config = OctomateConfig()
-    conversations = ConversationManager()
     # The host owns the ledger manager, built around its one identity registry —
     # every recorded row references a sender's profile from it.
-    host = Octomate(conversations=conversations)
+    host = Octomate(config=config)
+    conversations = host.conversations
     threads = host.threads
     registry = ProviderRegistry(config.providers)
     inkling = config.tentacles.get("inkling")

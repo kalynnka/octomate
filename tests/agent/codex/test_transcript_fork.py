@@ -23,7 +23,6 @@ from octomate import Octomate
 from octomate.config.agents import CodexConfig
 from octomate.database import async_session
 from octomate.habitat import NativeHabitat
-from octomate.managers.conversation import ConversationManager
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import File
 from octomate.schemas.runs import ExternalAgentRun
@@ -31,7 +30,7 @@ from octomate.schemas.thread import ThreadKey
 from octomate.types.json import JsonObject
 from tentacles.codex import CodexTentacle
 from tentacles.codex.transcript import TurnPermissions
-from tests.support.managers import a_thread
+from tests.support.managers import a_conversation_manager, a_thread
 from tests.support.users import a_user
 
 
@@ -161,7 +160,6 @@ async def case(
         UploadFile(BytesIO(prefix + pending), filename="rollout.jsonl"),
         0,
         conversation=source,
-        files=octomate.files,
         owner_id=owner.id,
     )
     source = await octomate.conversations.get(source.id)
@@ -217,8 +215,8 @@ async def test_fork_copies_only_completed_uploaded_history(
     assert result.runs[-1].permission_mode == "auto_review"
     assert result.transcript_file_id is not None
     assert result.transcript_file_id != case.source.transcript_file_id
-    assert len(await ConversationManager().history(result.id)) == 1
-    [part] = (await ConversationManager().history(result.id))[0].parts
+    assert len(await a_conversation_manager().history(result.id)) == 1
+    [part] = (await a_conversation_manager().history(result.id))[0].parts
     assert isinstance(part, UserPromptPart)
     assert part.content == "completed"
     assert (
@@ -330,7 +328,7 @@ async def test_fork_failure_publishes_no_target_or_file(
     assert target.external_id is None
     assert target.transcript_file_id is None
     assert target.permission_mode is None
-    assert not (await ConversationManager().history(target.id))
+    assert not (await a_conversation_manager().history(target.id))
     assert not list(case.home.rglob("*.jsonl"))
     assert len(list((tmp_path / "files").glob("users/*/*"))) == 1
     async with async_session() as session:
@@ -521,7 +519,7 @@ async def test_fork_requires_a_matching_terminal_event(
     assert await files.read(result.transcript_file_id, owner_id=case.owner_id) == (
         content if terminal else case.prefix
     )
-    assert len(await ConversationManager().history(result.id)) == int(
+    assert len(await a_conversation_manager().history(result.id)) == int(
         previous_completed
     ) + int(terminal)
     assert result.runs[-1].model_name == ("other-model" if terminal else "gpt-6-luna")

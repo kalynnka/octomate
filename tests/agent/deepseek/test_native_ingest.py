@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.events import RunEndedEvent, TodoSnapshotEvent
-from octomate.managers.conversation import ConversationManager
 from octomate.nerve import Impulse, Nerve, ThreadTopic
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
@@ -23,7 +22,7 @@ from tentacles.deepseek.hooks import DeepseekHookInput
 from tentacles.deepseek.ingest import DeepseekHookIngest
 from tentacles.deepseek.tailer import DeepseekEventTailer, TailState
 from tentacles.deepseek.wire import HistoryEntry
-from tests.support.managers import a_loaded_thread, a_thread
+from tests.support.managers import a_conversation_manager, a_loaded_thread, a_thread
 from tests.support.nerve import held, publish_transcript
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
@@ -545,7 +544,7 @@ async def test_hooks_and_stream_for_an_sdk_session_are_recorded_as_external() ->
     assert all(isinstance(run, ExternalAgentRun) for run in external.runs)
     assert [
         message.message_text
-        for message in (await ConversationManager().history(external.id))
+        for message in (await a_conversation_manager().history(external.id))
     ] == [
         "ingest this",
         "done",
@@ -556,7 +555,7 @@ async def test_hooks_and_stream_for_an_sdk_session_are_recorded_as_external() ->
     assert [run.id for run in sdk.runs] == ["sdk-run"]
     assert [
         message.message_text
-        for message in (await ConversationManager().history(sdk.id))
+        for message in (await a_conversation_manager().history(sdk.id))
     ] == ["SDK prompt"]
 
 
@@ -697,7 +696,7 @@ async def test_steering_keeps_its_transcript_position_despite_its_clock(
     conversation = await native_conversation(octomate)
     assert [
         message.message_text
-        for message in (await ConversationManager().history(conversation.id))
+        for message in (await a_conversation_manager().history(conversation.id))
     ] == [
         "first ask",
         "first reply",
@@ -705,9 +704,11 @@ async def test_steering_keeps_its_transcript_position_despite_its_clock(
         "final reply",
     ]
     assert [
-        message.id for message in (await ConversationManager().history(conversation.id))
+        message.id
+        for message in (await a_conversation_manager().history(conversation.id))
     ] == sorted(
-        message.id for message in (await ConversationManager().history(conversation.id))
+        message.id
+        for message in (await a_conversation_manager().history(conversation.id))
     )
 
 
