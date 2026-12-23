@@ -313,6 +313,7 @@ class CodexInk(AgentInk):
             invocation.habitat,
             home=invocation.home,
             env=invocation.habitat.environment,
+            provider=self.provider,
         )
         async with execution(client, invocation, sandbox) as environment:
             yield environment
@@ -509,8 +510,12 @@ class CodexInk(AgentInk):
             thread_id=thread_id,
             provider=self.provider,
         )
-        if client.habitat is not None and model_provider is not None:
-            # Model discovery uses core; authentication belongs to the guest runtime.
+        if (
+            client.habitat is not None
+            and self.provider is None
+            and model_provider is not None
+        ):
+            # An unassigned managed profile can use a different provider from discovery.
             settings = await client._client.request(
                 "config/read",
                 {"cwd": cwd, "includeLayers": False},

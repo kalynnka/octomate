@@ -404,17 +404,24 @@ def test_codex_rejects_invalid_assignments(entry: dict[str, str], reason: str) -
     assert "private-" not in str(error.value)
 
 
-@pytest.mark.parametrize(
-    "habitat",
-    [
-        {"provider": "srt"},
-        {"provider": "sbx", "image": "example.org/octomate@sha256:" + "a" * 64},
-    ],
-)
-def test_codex_provider_key_stays_out_of_managed_habitats(
-    habitat: dict[str, str],
-) -> None:
-    with pytest.raises(ValidationError, match="native habitat"):
+def test_codex_accepts_a_named_provider_for_workspace_execution() -> None:
+    config = OctomateConfig.model_validate(
+        {
+            "providers": [{"type": "openai", "api_key": "private-key"}],
+            "habitats": {"tools": {"provider": "srt"}},
+            "tentacles": {
+                "codex": {"type": "codex", "provider": "openai", "habitat": "tools"}
+            },
+        }
+    )
+    agent = config.tentacles["codex"]
+    assert isinstance(agent, CodexConfig)
+    assert agent.provider == "openai"
+
+
+def test_codex_provider_key_stays_out_of_hosted_habitats() -> None:
+    habitat = {"provider": "sbx", "image": "example.org/octomate@sha256:" + "a" * 64}
+    with pytest.raises(ValidationError, match="hosted"):
         OctomateConfig.model_validate(
             {
                 "providers": [{"type": "openai", "api_key": "private-key"}],

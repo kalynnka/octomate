@@ -5,7 +5,7 @@ import json
 import os
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
@@ -22,6 +22,7 @@ from openai_codex.generated.v2_all import (
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
+from octomate.config.providers import OpenAIProviderConfig
 from octomate.habitat import NativeHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import Invocation
@@ -59,11 +60,20 @@ async def scenario(
     habitat: SrtHabitat,
     sandbox_tree: SandboxTree,
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> AsyncIterator[tuple[CodexInk, Invocation, ScriptedProvider]]:
     await habitat.stop()
     habitat.host_path = sandbox_tree.workspace.parent
-    await habitat.prepare()
     workspace = sandbox_tree.workspace
+    key = getattr(request, "param", None)
+    if key:
+        workspace = habitat.host_path / "projects/work"
+        habitat.protected_paths = frozenset(
+            PurePosixPath(path) for path in CodexConfig().protected_paths
+        )
+        auth = habitat.host_home / ".codex/auth.json"
+        auth.parent.mkdir(parents=True)
+        auth.write_text('{"OPENAI_API_KEY":"synthetic-existing-login"}')
     home = habitat.host_path / "core-home"
     home.mkdir()
     thread_id = uuid7()
@@ -75,7 +85,10 @@ async def scenario(
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(workspace)),
             home=Volume(
                 owner_id=habitat.user_id,
-                storage=HostDirectory(habitat.host_path / "home"),
+                usage="srt" if key else None,
+                storage=HostDirectory(
+                    habitat.host_home if key else habitat.host_path / "home"
+                ),
             ),
         ),
         conversation=Conversation(thread_id=thread_id, agent_tentacle_id="codex"),
@@ -91,7 +104,7 @@ async def scenario(
         return respond(provider, request)
 
     monkeypatch.setattr(ScriptedProvider, "events", respond_to_probe)
-    with local_provider(state) as url:
+    with local_provider(state, expected_api_key=key) as url:
         runtime = RuntimeConfig(
             cwd=str(home),
             env={"CODEX_HOME": str(home), "OPENAI_API_KEY": ""},
@@ -110,6 +123,11 @@ async def scenario(
         )
         ink = CodexInk(
             CodexConfig(runtime=runtime),
+            provider=OpenAIProviderConfig.model_validate(
+                {"name": "work", "base_url": url + "/v1", "api_key": key}
+            )
+            if key
+            else None,
             agent_id="codex",
             mcp_url=URL("http://127.0.0.1/mcp"),
             handler=AsyncMock(
@@ -222,6 +240,9 @@ async def test_native_and_srt_resume_the_same_user_session(
         assert not (home / "environments.toml").exists()
 
 
+@pytest.mark.parametrize(
+    "scenario", [None, "synthetic-srt-key"], indirect=True, ids=["profile", "assigned"]
+)
 async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider],
 ) -> None:
@@ -229,8 +250,12 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
     thread_id = None
     executor_pids = []
     client = await ink.pool.acquire(
-        invocation.habitat, home=invocation.home, env=invocation.habitat.environment
+        invocation.habitat,
+        home=invocation.home,
+        env=invocation.habitat.environment,
+        provider=ink.provider,
     )
+    model_provider = client.provider_id or "audit"
     assert client.transport.stream is None
     process = client.transport._proc
     assert process is not None
@@ -259,7 +284,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                     cwd=str(invocation.cwd),
                     developer_instructions=None,
                     model="gpt-6-luna",
-                    model_provider="audit",
+                    model_provider=model_provider,
                     personality=None,
                     sandbox=Sandbox.workspace_write,
                     environment=environment,
@@ -278,7 +303,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                 developer_instructions=None,
                 ephemeral=False,
                 model="gpt-6-luna",
-                model_provider="audit",
+                model_provider=model_provider,
                 personality=None,
                 sandbox=Sandbox.workspace_write,
                 environment=environment,
@@ -286,13 +311,16 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             if thread_id is not None:
                 assert thread.id == thread_id
             thread_id = thread.id
+            assert await ink.pool.acquire(thread_id=thread_id) is client
             outcome = await run_probe(
                 ink,
                 invocation,
                 state,
                 thread,
                 environment,
-                "printf inside > proof; cat proof" if turn_number == 0 else "cat proof",
+                'printf inside > proof; test -z "$OPENAI_API_KEY$CODEX_API_KEY" && cat proof'
+                if turn_number == 0
+                else "cat proof",
             )
             assert "inside" in outcome.text
             outcome = await run_probe(
@@ -316,6 +344,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                     invocation.habitat,
                     home=invocation.home,
                     env=invocation.habitat.environment,
+                    provider=ink.provider,
                 )
                 is client
             )
@@ -329,6 +358,11 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                 response_model=ThreadUnsubscribeResponse,
             )
     assert len(set(executor_pids)) == 4
+    if ink.provider is not None:
+        assert invocation.home is not None
+        assert (
+            Path(invocation.home) / ".codex/auth.json"
+        ).read_text() == '{"OPENAI_API_KEY":"synthetic-existing-login"}'
     assert isinstance(invocation.habitat, SrtHabitat)
     assert invocation.habitat.reh.client is not None
     assert invocation.habitat.reh.client.connected

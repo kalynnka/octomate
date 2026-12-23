@@ -25,7 +25,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Annotated, Self
 
-from octomate_protocol.config import CONFIG_FILES, config_home
+from octomate_protocol.config import CONFIG_FILES, HabitatType, config_home
 from octomate_protocol.config import OCTOMATE_HOME_ENV as OCTOMATE_HOME_ENV
 from pydantic import (
     BaseModel,
@@ -214,9 +214,9 @@ class OctomateConfig(BaseSettings):
                 and agent.enabled
                 and agent.provider is not None
             ):
-                if not isinstance(self.habitats[agent.habitat], NativeHabitatConfig):
+                if self.habitats[agent.habitat].type == HabitatType.hosted:
                     raise ValueError(
-                        "Codex provider overrides require a native habitat"
+                        "Codex provider overrides are unavailable in hosted habitats"
                     )
                 if agent.provider not in configured:
                     raise ValueError(f"Unknown Codex provider {agent.provider!r}")

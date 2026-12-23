@@ -2,7 +2,7 @@
 
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -161,13 +161,21 @@ class ScriptedProvider:
 
 
 @contextmanager
-def local_provider(state: ScriptedProvider) -> Iterator[str]:
+def local_provider(
+    state: ScriptedProvider, *, expected_api_key: str | None = None
+) -> Generator[str]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: str) -> None:
             pass
 
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers["Content-Length"]))
+            if (
+                expected_api_key is not None
+                and self.headers.get("Authorization") != f"Bearer {expected_api_key}"
+            ):
+                self.send_error(401)
+                return
             if self.path.endswith("count_tokens"):
                 self.send_response(200)
                 self.end_headers()

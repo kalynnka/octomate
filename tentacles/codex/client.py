@@ -314,12 +314,12 @@ class SharedCodex(AsyncCodex):
         provider: ProviderConfig | None = None,
     ) -> None:
         if provider is not None and (
-            habitat is not None
+            isinstance(habitat, HostedHabitat)
             or not isinstance(provider, OpenAIProviderConfig)
             or provider.api_format not in AgentCodexConfig.api_formats
         ):
             raise ValueError(
-                "Codex provider overrides require a native OpenAI Responses client"
+                "Codex provider overrides require a host-side OpenAI Responses client"
             )
         self.provider = provider
         self.provider_id = None

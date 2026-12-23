@@ -126,7 +126,7 @@ class CodexConfig(AgentConfig):
     api_formats: ClassVar[tuple[ApiFormat, ...]] = ("openai-responses", "responses")
     provider: ProviderName | None = Field(
         default=None,
-        description="Named Responses API provider for native Codex. Omit to keep the CLI's own provider.",
+        description="Named Responses API provider for Codex running on the host with native or workspace execution. Omit to keep the CLI's own provider.",
     )
     protected_paths: ProtectedPaths = (".codex/auth.json", ".codex/auth.lock")
 
