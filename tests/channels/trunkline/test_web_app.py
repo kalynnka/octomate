@@ -1992,6 +1992,7 @@ async def test_providers_list_only_public_fields_without_native_cli_agents(
         {
             "name": "glm",
             "type": "openai-chat",
+            "api_format": "openai-chat",
             "description": "Team gateway",
             "source": "operator",
             "auth_type": "api_key",
@@ -2000,6 +2001,7 @@ async def test_providers_list_only_public_fields_without_native_cli_agents(
         {
             "name": "work",
             "type": "openai-chat",
+            "api_format": "openai-chat",
             "description": None,
             "source": "operator",
             "auth_type": None,
@@ -2008,6 +2010,7 @@ async def test_providers_list_only_public_fields_without_native_cli_agents(
         {
             "name": "subscription",
             "type": "openai",
+            "api_format": "openai-responses",
             "description": None,
             "source": "operator",
             "auth_type": "codex",
@@ -2073,6 +2076,7 @@ async def test_host_providers_are_discovered_once_at_startup(
     host = {
         "name": "octomate-codex",
         "type": "host",
+        "api_format": None,
         "description": "Detected on the server host.",
         "source": "operator",
         "auth_type": None,

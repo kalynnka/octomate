@@ -71,7 +71,8 @@ class TurnStartParams(SdkTurnStartParams):
 class CodexModelCatalog(NamedTuple):
     """Visible native models and the configured provider and defaults."""
 
-    provider: str
+    provider: str  # Public model route prefix.
+    provider_id: str  # Codex's ID for starting and resuming threads.
     models: list[Model]
     default_model: str | None
     configured_effort: ReasoningEffort | None

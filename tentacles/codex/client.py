@@ -1,14 +1,17 @@
 """One Codex process whose reader keeps running while a human answers."""
 
 import asyncio
+import json
 import logging
 import sys
 import threading
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future
 from contextlib import AsyncExitStack, nullcontext
+from dataclasses import replace
 from types import TracebackType
 from typing import NamedTuple, NotRequired, Self, TypedDict
+from urllib.parse import quote
 
 import anyio
 from anyio import from_thread
@@ -20,6 +23,9 @@ from openai_codex._message_router import _TurnSubscription
 from openai_codex.client import CodexClient
 from openai_codex.errors import CodexError, InvalidRequestError, TransportClosedError
 from openai_codex.generated.v2_all import (
+    ApiKeyLoginAccountParams,
+    ConfigReadResponse,
+    LoginAccountParams,
     ReviewDelivery,
     ReviewStartParams,
     ReviewStartResponse,
@@ -29,8 +35,10 @@ from openai_codex.generated.v2_all import (
     ThreadStartResponse,
     TurnStartedNotification,
 )
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, HttpUrl, TypeAdapter, ValidationError
 
+from octomate.config.agents import CodexConfig as AgentCodexConfig
+from octomate.config.providers import ApiKeyAuth, OpenAIProviderConfig, ProviderConfig
 from octomate.habitat import HostedHabitat
 from octomate.habitat.base import ManagedHabitat
 from octomate.telemetry import codex_logfire
@@ -290,6 +298,8 @@ class SharedCodex(AsyncCodex):
     """
 
     transport: ConcurrentCodexClient
+    provider: OpenAIProviderConfig | None
+    provider_id: str | None
     habitat: ManagedHabitat | None
     connection: AsyncExitStack
     lifecycle_lock: asyncio.Lock
@@ -301,13 +311,49 @@ class SharedCodex(AsyncCodex):
         *,
         instrument: bool,
         habitat: ManagedHabitat | None = None,
+        provider: ProviderConfig | None = None,
     ) -> None:
+        if provider is not None and (
+            habitat is not None
+            or not isinstance(provider, OpenAIProviderConfig)
+            or provider.api_format not in AgentCodexConfig.api_formats
+        ):
+            raise ValueError(
+                "Codex provider overrides require a native OpenAI Responses client"
+            )
+        self.provider = provider
+        self.provider_id = None
+        if provider is not None:
+            # Codex reserves built-in IDs and treats dots in override keys as table paths.
+            name = quote(provider.name, safe="").replace(".", "%2E")
+            self.provider_id = f"octomate-{name}"
+            config = replace(
+                config,
+                config_overrides=(
+                    *config.config_overrides,
+                    *self.provider_overrides(provider),
+                ),
+            )
         super().__init__(config=config)
         self.transport = ConcurrentCodexClient(config, handler, instrument=instrument)
         self._client._sync = self.transport
         self.habitat = habitat
         self.connection = AsyncExitStack()
         self.lifecycle_lock = asyncio.Lock()
+
+    def provider_overrides(self, provider: OpenAIProviderConfig) -> tuple[str, ...]:
+        prefix = f"model_providers.{self.provider_id}"
+        base_url = str(
+            HttpUrl(provider.base_url or "https://api.openai.com/v1")
+        ).rstrip("/")
+        return (
+            'cli_auth_credentials_store="ephemeral"',
+            f"model_provider={json.dumps(self.provider_id)}",
+            f"{prefix}.name={json.dumps(provider.name, ensure_ascii=False)}",
+            f"{prefix}.base_url={json.dumps(base_url)}",
+            f"{prefix}.requires_openai_auth=true",
+            f'{prefix}.wire_api="responses"',
+        )
 
     async def __aenter__(self) -> Self:
         await self.start()
@@ -331,11 +377,35 @@ class SharedCodex(AsyncCodex):
                 ):
                     await self.connect()
                     await super()._ensure_initialized()
+                    await self.login()
             except BaseException as error:
                 await self.shutdown(type(error), error, error.__traceback__)
                 raise
             if self.habitat is not None:
                 self.habitat.resources.push_async_callback(self.close)
+
+    async def login(self) -> None:
+        if self.provider is None:
+            return
+        if not isinstance(self.provider.auth, ApiKeyAuth):
+            raise ValueError("Codex provider login requires an API key")
+        # Check the effective store before login so a policy cannot replace the CLI login.
+        settings = await self._client.request(
+            "config/read", {"includeLayers": False}, response_model=ConfigReadResponse
+        )
+        store = (settings.config.model_extra or {}).get("cli_auth_credentials_store")
+        if settings.config.model_provider != self.provider_id or store != "ephemeral":
+            raise RuntimeError(
+                "Codex did not enable the assigned provider with ephemeral credentials"
+            )
+        # login_api_key would re-enter start() while the lifecycle lock is held.
+        await self._client.account_login_start(
+            LoginAccountParams(
+                root=ApiKeyLoginAccountParams(
+                    type="apiKey", api_key=self.provider.auth.key.get_secret_value()
+                )
+            )
+        )
 
     async def connect(self) -> None:
         """Attach guest stdio before the SDK starts its reader and initializes."""

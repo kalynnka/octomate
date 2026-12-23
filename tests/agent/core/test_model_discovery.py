@@ -8,16 +8,20 @@ from octomate_protocol.deepseek import (
     OkResult,
 )
 from openai_codex.generated.v2_all import (
+    ApiKeyLoginAccountParams,
     ConfigReadResponse,
     ModelListResponse,
 )
 from openai_codex.generated.v2_all import (
     Model as CodexModel,
 )
+from openai_codex.models import InitializeResponse
 from pydantic_ai.models.test import TestModel
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
+from octomate.app import build_tentacle
+from octomate.config import OctomateConfig
 from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
 from octomate.config.agents.codex import CodexReasoningEffort
 from octomate.config.channels import FastapiChannelConfig
@@ -27,6 +31,8 @@ from octomate.tentacles.fastapi import FastapiTentacle
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink
 from tentacles.codex import CodexTentacle
+from tentacles.codex import pool as codex_pool
+from tentacles.codex.client import SharedCodex
 from tentacles.deepseek import DeepseekTentacle
 from tentacles.inkling import InklingTentacle
 from tests.agent.deepseek.test_tentacle import (
@@ -183,6 +189,7 @@ def codex_model(
     ("configured_model", "provider"),
     [
         ("future-model", "custom"),
+        (None, "octomate-native"),
         (None, None),
         ("unlisted-model", None),
     ],
@@ -251,6 +258,66 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
         )
     codex_catalog.initialize.assert_awaited_once()
     codex_catalog.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("name", "runtime_id", "store", "allowed"),
+    [
+        ("team.east", "octomate-team%2Eeast", "ephemeral", True),
+        ("openai", "octomate-openai", "ephemeral", True),
+        ("openai", "octomate-openai", "file", False),
+        ("openai", "other", "ephemeral", False),
+    ],
+)
+async def test_codex_logs_in_only_to_the_assigned_ephemeral_provider(
+    codex_catalog: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    runtime_id: str,
+    store: str,
+    allowed: bool,
+) -> None:
+    config = OctomateConfig.model_validate(
+        {
+            "providers": [{"name": name, "type": "openai", "api_key": "test-key"}],
+            "tentacles": {"codex": {"type": "codex", "provider": name}},
+        }
+    )
+    monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
+    agent = build_tentacle("codex", config.tentacles["codex"], Octomate(config=config))
+    assert isinstance(agent, CodexTentacle)
+    monkeypatch.setattr(agent.ink.pool.core_client, "_client", codex_catalog)
+    codex_catalog.initialize.return_value = InitializeResponse(
+        userAgent="codex/0.160.0"
+    )
+    settings = ConfigReadResponse.model_validate(
+        {
+            "config": {
+                "model_provider": runtime_id,
+                "cli_auth_credentials_store": store,
+            },
+            "origins": {},
+        }
+    )
+    codex_catalog.request.side_effect = [
+        settings,
+        settings,
+        ModelListResponse(data=[codex_model("recommended", default=True)]),
+    ]
+    if not allowed:
+        with pytest.raises(RuntimeError, match="ephemeral credentials"):
+            await agent.__aenter__()
+        codex_catalog.account_login_start.assert_not_awaited()
+        codex_catalog.close.assert_awaited_once()
+        return
+    async with agent:
+        codex_catalog.account_login_start.assert_awaited_once()
+        login = codex_catalog.account_login_start.call_args.args[0].root
+        assert isinstance(login, ApiKeyLoginAccountParams)
+        assert login.api_key == "test-key"
+        assert agent.provider == runtime_id
+        assert agent.models == {f"{name}:recommended": "recommended"}
+        assert agent.default_model == f"{name}:recommended"
 
 
 @pytest.mark.parametrize(

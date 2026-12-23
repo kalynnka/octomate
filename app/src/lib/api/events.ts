@@ -596,6 +596,7 @@ export interface ApiAgentRoute {
 export interface ApiProviderInfo {
   name: string
   type: string
+  api_format: 'openai-responses' | 'responses' | 'openai-chat' | 'chat' | 'anthropic-messages' | 'gemini-generate-content' | 'converse' | null
   source: 'operator' | 'personal'
   description?: string | null
   auth_type: 'api_key' | 'chatgpt' | 'codex' | null

@@ -28,7 +28,7 @@ from octomate.config import (
 )
 from octomate.config.agents import AgentConfig
 from octomate.config.agents.common import AgentStatus
-from octomate.config.providers import ProviderConfig
+from octomate.config.providers import ApiFormat, ProviderConfig
 from octomate.utils import require_extra_deps
 
 if TYPE_CHECKING:
@@ -40,6 +40,7 @@ class ProviderOption(BaseModel):
 
     name: str
     type: str
+    api_format: ApiFormat | None = None
     source: Literal["operator", "personal"]
     description: str | None = None
     auth_type: Literal["api_key", "chatgpt", "codex"] | None
@@ -120,11 +121,13 @@ class ProviderRegistry:
         # the allowlist behind `ProviderHttpLogFilter` for httpx's LLM request logs.
         self.provider_hosts: set[str] = set()
 
-    def resolve(self, name: str) -> ProviderConfig:
+    def resolve(self, name: str, *, configured_only: bool = False) -> ProviderConfig:
         """Look up a configured name before interpreting a built-in model prefix."""
         for entry in self.config.root:
             if entry.name == name:
                 return entry
+        if configured_only:
+            raise ValueError(f"Unknown provider {name!r}")
         match name:
             case "openai" | "openai-chat":
                 default = OpenAIProviderConfig()
@@ -175,31 +178,35 @@ class ProviderRegistry:
             else None
         )
         merged = merge_model_settings(defaults, model.settings)
+        api_format = cfg.api_format
+        if provider_name == "openai-chat" and cfg.name != provider_name:
+            # The legacy chat prefix can reuse the default OpenAI connection.
+            api_format = "openai-chat"
         with require_extra_deps("inkling", f"Model provider {provider_name!r}"):
-            match cfg.type if cfg.name == provider_name else provider_name:
-                case "openai":
+            match api_format:
+                case "openai-responses" | "responses":
                     from pydantic_ai.models.openai import OpenAIResponsesModel
 
                     return OpenAIResponsesModel(
                         model_name, provider=provider, settings=merged
                     )
-                case "openai-chat" | "deepseek":
+                case "openai-chat" | "chat":
                     from pydantic_ai.models.openai import OpenAIChatModel
 
                     return OpenAIChatModel(
                         model_name, provider=provider, settings=merged
                     )
-                case "gemini" | "vertex" | "google" | "google-cloud":
+                case "gemini-generate-content":
                     from pydantic_ai.models.google import GoogleModel
 
                     return GoogleModel(model_name, provider=provider, settings=merged)
-                case "anthropic":
+                case "anthropic-messages":
                     from pydantic_ai.models.anthropic import AnthropicModel
 
                     return AnthropicModel(
                         model_name, provider=provider, settings=merged
                     )
-                case "bedrock":
+                case "converse":
                     from pydantic_ai.models.bedrock import BedrockConverseModel
 
                     return BedrockConverseModel(

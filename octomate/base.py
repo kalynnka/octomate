@@ -49,7 +49,7 @@ from octomate.mcp.base import KnownBearers
 from octomate.mcp.dependencies import resolve_session
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME, octomate_mcp
 from octomate.nerve import AgentTopic, Nerves
-from octomate.providers import ProviderOption, discover_host_providers
+from octomate.providers import ProviderOption, ProviderRegistry, discover_host_providers
 from octomate.reflex import ActiveReflex
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.mcp import OAuthMcp
@@ -131,6 +131,7 @@ class Octomate(FastAPI):
     oauth_encryption_key: SecretStr | None = field(default=None, repr=False)
 
     http_client: httpx2.AsyncClient = field(init=False)
+    providers: ProviderRegistry = field(init=False, repr=False)
     auth: AuthManager | None = field(init=False)
     oauth: OAuthManager = field(init=False)
     mcp: McpManager = field(init=False)
@@ -198,6 +199,7 @@ class Octomate(FastAPI):
         self.http_client = httpx2.AsyncClient(
             trust_env=False, follow_redirects=False, timeout=15
         )
+        self.providers = ProviderRegistry(self.config.providers)
         self.users = UserManager(
             authorization_base_uri=(
                 self.config.oauth.callback_base_uri

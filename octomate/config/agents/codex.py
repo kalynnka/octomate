@@ -9,13 +9,20 @@ from pathlib import Path
 from typing import ClassVar, Literal
 
 from octomate_protocol.config import HabitatType
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from octomate.config.agents.common import (
     AgentConfig,
     AgentStatus,
     ProtectedPaths,
     probe_cli,
+)
+from octomate.config.providers import (
+    ApiFormat,
+    ApiKeyAuth,
+    OpenAIProviderConfig,
+    ProviderConfig,
+    ProviderName,
 )
 from octomate.types.permissions import CodexPermissionMode
 
@@ -116,6 +123,11 @@ class CodexConfig(AgentConfig):
     )
 
     type: Literal["codex"] = "codex"  # ty: ignore[incompatible-mutable-override]
+    api_formats: ClassVar[tuple[ApiFormat, ...]] = ("openai-responses", "responses")
+    provider: ProviderName | None = Field(
+        default=None,
+        description="Named Responses API provider for native Codex. Omit to keep the CLI's own provider.",
+    )
     protected_paths: ProtectedPaths = (".codex/auth.json", ".codex/auth.lock")
 
     enabled: bool = Field(
@@ -178,6 +190,32 @@ class CodexConfig(AgentConfig):
             "indefinitely."
         ),
     )
+
+    def validate_provider(self, provider: ProviderConfig) -> None:
+        if self.runtime.launch_args_override is not None:
+            raise ValueError(
+                "Codex provider requires the standard app-server launch arguments"
+            )
+        if provider.api_format not in self.api_formats:
+            raise ValueError(
+                f"Codex provider {self.provider!r} must support OpenAI Responses"
+            )
+        if not isinstance(provider, OpenAIProviderConfig) or not isinstance(
+            provider.auth, ApiKeyAuth
+        ):
+            raise ValueError(f"Codex provider {self.provider!r} requires an API key")
+        if provider.base_url is None:
+            return
+        url = HttpUrl(provider.base_url)
+        if (
+            url.username
+            or url.password
+            or url.query is not None
+            or url.fragment is not None
+        ):
+            raise ValueError(
+                "Codex provider URL cannot contain credentials, query parameters or a fragment"
+            )
 
     def probe_host_provider(self) -> AgentStatus:
         if find_spec("openai_codex") is None:

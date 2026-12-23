@@ -47,7 +47,7 @@ from pydantic_settings import (
 )
 
 from octomate.config.acp import AcpAgentConfig, AcpChannelConfig
-from octomate.config.agents import AgentConfig, InklingConfig
+from octomate.config.agents import AgentConfig, CodexConfig, InklingConfig
 from octomate.config.artifacts import ArtifactConfig
 from octomate.config.auth import AuthConfig
 from octomate.config.channels import (
@@ -207,15 +207,28 @@ class OctomateConfig(BaseSettings):
 
     @model_validator(mode="after")
     def validate_model_providers(self) -> Self:
-        available = supported_providers | {entry.name for entry in self.providers.root}
+        configured = {entry.name: entry for entry in self.providers.root}
         for agent in self.tentacles.values():
+            if (
+                isinstance(agent, CodexConfig)
+                and agent.enabled
+                and agent.provider is not None
+            ):
+                if not isinstance(self.habitats[agent.habitat], NativeHabitatConfig):
+                    raise ValueError(
+                        "Codex provider overrides require a native habitat"
+                    )
+                if agent.provider not in configured:
+                    raise ValueError(f"Unknown Codex provider {agent.provider!r}")
+                agent.validate_provider(configured[agent.provider])
             if not isinstance(agent, InklingConfig):
                 continue
             for model in [*agent.models, agent.naming_model]:
                 if (
                     model
                     and model.provider is not None
-                    and model.provider not in available
+                    and model.provider not in configured
+                    and model.provider not in supported_providers
                 ):
                     raise ValueError(
                         f"unsupported model provider prefix in {model.name!r}"

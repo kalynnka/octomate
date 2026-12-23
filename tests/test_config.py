@@ -327,6 +327,105 @@ def test_channel_config_binds_agents_without_models() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        (None, "https://api.openai.com/v1"),
+        ("https://work.example/v1/", "https://work.example/v1"),
+    ],
+)
+def test_codex_uses_named_provider_for_native_app_server(
+    monkeypatch: pytest.MonkeyPatch,
+    base_url: str | None,
+    expected: str,
+) -> None:
+    application = importlib.import_module("octomate.app")
+    monkeypatch.setenv("OCTOMATE__PROVIDERS__WORK__API_KEY", "private-test-key")
+    config = OctomateConfig.model_validate(
+        {
+            "providers": {
+                "other": {"type": "openai", "api_key": "wrong-key"},
+                "work": {"type": "openai", "base_url": base_url},
+            },
+            "tentacles": {"codex": {"type": "codex", "provider": "work"}},
+        }
+    )
+    monkeypatch.setattr(application, "config", config)
+    with patch("logfire.configure"), patch("logging.basicConfig"):
+        host = application.create_app()
+    agent = host.agents["codex"]
+    assert isinstance(agent, CodexTentacle)
+    runtime = agent.ink.pool.core_client.transport.config
+    assert "private-test-key" not in repr(runtime.env)
+    assert "private-test-key" not in repr(config)
+    assert "private-test-key" not in repr(runtime.config_overrides)
+    assert 'model_provider="octomate-work"' in runtime.config_overrides
+    assert 'model_providers.octomate-work.name="work"' in runtime.config_overrides
+    assert (
+        f'model_providers.octomate-work.base_url="{expected}"'
+        in runtime.config_overrides
+    )
+    assert 'cli_auth_credentials_store="ephemeral"' in runtime.config_overrides
+    assert (
+        "model_providers.octomate-work.requires_openai_auth=true"
+        in runtime.config_overrides
+    )
+    assert (
+        'model_providers.octomate-work.wire_api="responses"' in runtime.config_overrides
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry", "reason"),
+    [
+        ({"type": "openai", "name": "other"}, "Unknown Codex provider"),
+        ({"type": "openai-chat"}, "Responses"),
+        ({"type": "anthropic"}, "Responses"),
+        ({"type": "bedrock"}, "Responses"),
+        ({"type": "openai"}, "requires an API key"),
+        (
+            {
+                "type": "openai",
+                "api_key": "private-key",
+                "base_url": "https://example.org?key=private-token",
+            },
+            "query parameters",
+        ),
+    ],
+)
+def test_codex_rejects_invalid_assignments(entry: dict[str, str], reason: str) -> None:
+    with pytest.raises(ValidationError, match=reason) as error:
+        OctomateConfig.model_validate(
+            {
+                "providers": [{"name": "work", **entry}],
+                "tentacles": {"codex": {"type": "codex", "provider": "work"}},
+            }
+        )
+    assert "private-" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "habitat",
+    [
+        {"provider": "srt"},
+        {"provider": "sbx", "image": "example.org/octomate@sha256:" + "a" * 64},
+    ],
+)
+def test_codex_provider_key_stays_out_of_managed_habitats(
+    habitat: dict[str, str],
+) -> None:
+    with pytest.raises(ValidationError, match="native habitat"):
+        OctomateConfig.model_validate(
+            {
+                "providers": [{"type": "openai", "api_key": "private-key"}],
+                "habitats": {"guest": habitat},
+                "tentacles": {
+                    "codex": {"type": "codex", "provider": "openai", "habitat": "guest"}
+                },
+            }
+        )
+
+
 def test_codex_config_parses_sdk_runtime_config() -> None:
     config = CodexConfig.model_validate(
         {

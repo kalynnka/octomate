@@ -67,6 +67,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config import ChannelConfig, OctomateConfig
 from octomate.config.agents import CodexConfig
+from octomate.config.providers import ProviderConfig
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
 from octomate.habitat import ManagedHabitat
@@ -384,7 +385,9 @@ class FakeCodex:
         *,
         instrument: bool,
         habitat: ManagedHabitat | None = None,
+        provider: ProviderConfig | None = None,
     ) -> None:
+        self.provider = provider
         FakeCodex.last_config = config
         FakeCodex.builds += 1
         FakeCodex.approval_handler = handler

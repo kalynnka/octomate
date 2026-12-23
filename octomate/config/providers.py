@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import (
     AliasChoices,
@@ -15,6 +15,7 @@ from pydantic import (
     SecretStr,
     model_validator,
 )
+from pydantic_ai.providers.gateway import APIFlavor
 
 from octomate.config.models import (
     AnthropicModelSettings,
@@ -77,6 +78,7 @@ type ProviderAuth = Annotated[
     Field(discriminator="type"),
 ]
 type ProviderName = Annotated[str, Field(min_length=1, pattern=r"^[^:\s]+$")]
+type ApiFormat = APIFlavor | Literal["anthropic-messages", "gemini-generate-content"]
 
 
 class ProviderSettings(BaseModel, extra="ignore", hide_input_in_errors=True):
@@ -123,6 +125,10 @@ class OpenAIProviderConfig(ProviderSettings):
         openai_prompt_cache_retention="24h",
     )
 
+    @property
+    def api_format(self) -> ApiFormat:
+        return "openai-chat" if self.type == "openai-chat" else "openai-responses"
+
     @model_validator(mode="after")
     def validate_auth(self) -> Self:
         if (
@@ -137,6 +143,7 @@ class OpenAIProviderConfig(ProviderSettings):
 class DeepSeekProviderConfig(ProviderSettings):
     """DeepSeek credentials."""
 
+    api_format: ClassVar[ApiFormat] = "openai-chat"
     name: ProviderName = "deepseek"
     type: Literal["deepseek"] = "deepseek"
     auth: ApiKeyAuth | None = Field(default=None, repr=False)
@@ -145,6 +152,7 @@ class DeepSeekProviderConfig(ProviderSettings):
 class GeminiProviderConfig(ProviderSettings):
     """Gemini via the Google Developer API (AI Studio)."""
 
+    api_format: ClassVar[ApiFormat] = "gemini-generate-content"
     name: ProviderName = "gemini"
     type: Literal["gemini"] = "gemini"
     auth: ApiKeyAuth | None = Field(default=None, repr=False)
@@ -155,6 +163,7 @@ class VertexProviderConfig(ProviderSettings):
     GoogleProvider(location="global")); `credentials_file` is a service-account
     JSON path, and when omitted Application Default Credentials are used."""
 
+    api_format: ClassVar[ApiFormat] = "gemini-generate-content"
     name: ProviderName = "vertex"
     type: Literal["vertex"] = "vertex"
     auth: None = Field(
@@ -173,6 +182,7 @@ class AnthropicProviderConfig(ProviderSettings):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
+    api_format: ClassVar[ApiFormat] = "anthropic-messages"
     name: ProviderName = "anthropic"
     type: Literal["anthropic"] = "anthropic"
     auth: ApiKeyAuth | None = Field(default=None, repr=False)
@@ -191,6 +201,7 @@ class BedrockProviderConfig(ProviderSettings):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
+    api_format: ClassVar[ApiFormat] = "converse"
     name: ProviderName = "bedrock"
     type: Literal["bedrock"] = "bedrock"
     auth: ApiKeyAuth | None = Field(default=None, repr=False)

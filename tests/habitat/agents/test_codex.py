@@ -29,6 +29,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig as AgentCodexConfig
 from octomate.config.habitat import SbxHabitatConfig
+from octomate.config.providers import OpenAIProviderConfig
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
@@ -164,6 +165,53 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
         await ink.close()
     assert first.transport.closing
     assert other.transport.closing
+
+
+async def test_native_clients_isolate_providers_in_one_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
+    monkeypatch.setattr(SharedCodex, "start", AsyncMock())
+    first = OpenAIProviderConfig.model_validate({"name": "first", "api_key": "one"})
+    second = OpenAIProviderConfig.model_validate({"name": "second", "api_key": "two"})
+    pool = codex_pool.CodexClientPool(
+        CodexConfig(),
+        handler=AsyncMock(),
+        instrument=False,
+        handle_request=AsyncMock(),
+        provider=first,
+    )
+    habitat = NativeHabitat()
+    await pool.start(watch_notifications=AsyncMock())
+    try:
+        a, b, host = await asyncio.gather(
+            pool.acquire(habitat, home=tmp_path, provider=first),
+            pool.acquire(habitat, home=tmp_path, provider=second),
+            pool.acquire(habitat, home=tmp_path),
+        )
+        assert len({a, b, host, pool.core_client}) == 4
+        assert a.provider is first
+        assert b.provider is second
+        assert host.provider is None
+        assert not any(
+            "model_provider" in arg for arg in host.transport.config.config_overrides
+        )
+        assert not any(
+            "octomate-first" in arg for arg in b.transport.config.config_overrides
+        )
+        assert await pool.acquire(habitat, home=tmp_path, provider=second) is b
+        pool.bind_thread(a, "active")
+        with pytest.raises(ValueError, match="another provider"):
+            await pool.acquire(thread_id="active", provider=second)
+        with pytest.raises(ValueError, match="another provider"):
+            await pool.acquire(provider=second)
+        with pytest.raises(ValueError, match="already open"):
+            await pool.acquire(
+                habitat, home=tmp_path, provider=second, thread_id="active"
+            )
+        assert await pool.acquire(thread_id="active") is a
+    finally:
+        await pool.close()
 
 
 @pytest.mark.parametrize("method", ["thread/start", "thread/resume", "thread/fork"])

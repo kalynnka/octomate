@@ -3,15 +3,14 @@ import { Table, type TableColumn } from '@/components/Table'
 import type { ApiAgentInfo, ApiProviderInfo } from '@/lib/api/events'
 import { channelMeta } from '@/lib/api/live'
 
-const providerApis: Record<string, string> = {
-  host: 'CLI-managed',
-  openai: 'OpenAI Responses',
+const apiFormats: Record<NonNullable<ApiProviderInfo['api_format']>, string> = {
+  'openai-responses': 'OpenAI Responses',
+  responses: 'OpenAI Responses',
   'openai-chat': 'OpenAI Chat Completions',
-  deepseek: 'OpenAI Chat Completions',
-  anthropic: 'Anthropic Messages',
-  gemini: 'Gemini API',
-  vertex: 'Vertex AI',
-  bedrock: 'Amazon Bedrock Converse',
+  chat: 'OpenAI Chat Completions',
+  'anthropic-messages': 'Anthropic Messages',
+  'gemini-generate-content': 'Gemini GenerateContent',
+  converse: 'Amazon Bedrock Converse',
 }
 
 const providerAuth = {
@@ -33,8 +32,11 @@ const providerColumns: TableColumn<ApiProviderInfo>[] = [
     render: provider => provider.source === 'personal' ? 'Personal' : 'Operator',
   },
   {
-    key: 'type', label: 'API format', width: '21%', mono: true,
-    render: provider => <span title={provider.type}>{providerApis[provider.type] ?? provider.type}</span>,
+    key: 'api_format', label: 'API format', width: '21%', mono: true,
+    render: provider => {
+      if (provider.type === 'host') return 'CLI-managed'
+      return <span title={provider.type}>{provider.api_format ? apiFormats[provider.api_format] : '—'}</span>
+    },
   },
   {
     key: 'auth_type', label: 'Authentication', width: '16%', mono: true,

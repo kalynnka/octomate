@@ -125,6 +125,15 @@ def test_registry_resolves_configured_names_without_adding_defaults() -> None:
     assert config.root == [first, second]
 
 
+def test_explicit_assignment_cannot_resolve_a_builtin_model_alias() -> None:
+    provider = OpenAIProviderConfig(name="openai")
+    registry = ProviderRegistry(ProvidersConfig([provider]))
+    assert registry.resolve("openai", configured_only=True) is provider
+    assert registry.resolve("openai-chat") is provider
+    with pytest.raises(ValueError, match="Unknown provider 'openai-chat'"):
+        registry.resolve("openai-chat", configured_only=True)
+
+
 async def test_named_providers_can_share_an_api_type(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

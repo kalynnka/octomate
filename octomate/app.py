@@ -30,7 +30,7 @@ from octomate.config.channels import (
 )
 from octomate.config.tentacles import TentacleConfigVariant
 from octomate.database import engine as db_engine
-from octomate.providers import ProviderHttpLogFilter, ProviderRegistry
+from octomate.providers import ProviderHttpLogFilter
 from octomate.tentacles.base import Tentacle, TentacleLogFormatter, TentacleLogHandler
 from octomate.tentacles.mcp import build_mcp
 from octomate.utils import require_extra_deps
@@ -62,8 +62,6 @@ def build_tentacle(
     id: str,
     tentacle_config: TentacleConfigVariant,
     octomate: Octomate,
-    *,
-    registry: ProviderRegistry | None = None,
 ) -> Tentacle:
     """Instantiate one configured tentacle, importing its implementation lazily so
     disabled integrations never load their SDKs."""
@@ -92,7 +90,7 @@ def build_tentacle(
                     octomate,
                     auth=octomate.auth,
                     habitats=octomate.habitats[tentacle_config.habitat],
-                    registry=registry or ProviderRegistry(octomate.config.providers),
+                    registry=octomate.providers,
                 )
         case ClaudeCodeConfig():
             with require_extra_deps("claude", f"Tentacle {id!r}"):
@@ -254,14 +252,13 @@ def create_app() -> Octomate:
     # writes straight to stderr and never reaches Logfire — where a cache collapse is
     # only visible as a cost and latency regression nobody attributes to a busted prefix.
     logging.captureWarnings(True)
-    registry = ProviderRegistry(config.providers)
     # Both HTTP clients log every request at INFO; keep the LLM-provider round-trips and drop
     # the rest (Lark cardkit streaming PUTs especially). Logfire still traces every
     # request regardless. Per-logger overrides from config win.
     for name in ("httpx2", "httpx"):
         http_logger = logging.getLogger(name)
         http_logger.setLevel(logging.INFO)
-        http_logger.addFilter(ProviderHttpLogFilter(registry))
+        http_logger.addFilter(ProviderHttpLogFilter(octomate.providers))
     # watchfiles logs a line per change detected, and the Claude transcript tailer keeps
     # a watch on a directory its client rewrites through every turn — a stream of "1
     # change detected" saying only that a file moved. What came of the change is the
@@ -273,8 +270,6 @@ def create_app() -> Octomate:
     for id, tentacle_config in config.tentacles.items():
         if not tentacle_config.enabled:
             continue
-        octomate.connect(
-            build_tentacle(id, tentacle_config, octomate, registry=registry)
-        )
+        octomate.connect(build_tentacle(id, tentacle_config, octomate))
 
     return octomate

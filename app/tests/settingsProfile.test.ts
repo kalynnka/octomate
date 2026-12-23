@@ -364,14 +364,19 @@ test('Agents start collapsed and show permissions and defaults in the expanded d
   const providers = renderToStaticMarkup(createElement(AgentsPanel, {
     view: 'providers', loading: false, error: false,
     providers: [
-      { name: 'glm', type: 'openai-chat', source: 'operator', auth_type: 'api_key', base_url: 'https://glm.example/v1' },
-      { name: 'subscription', type: 'openai', source: 'personal', auth_type: 'codex', base_url: null },
-      { name: 'octomate-codex', type: 'host', source: 'operator', description: 'Detected on the server host.', auth_type: null, base_url: null },
+      { name: 'glm', type: 'openai-chat', api_format: 'openai-chat', source: 'operator', auth_type: 'api_key', base_url: 'https://glm.example/v1' },
+      { name: 'subscription', type: 'openai', api_format: 'openai-responses', source: 'personal', auth_type: 'codex', base_url: null },
+      { name: 'cloud', type: 'vertex', api_format: 'gemini-generate-content', source: 'operator', auth_type: null, base_url: null },
+      { name: 'aws', type: 'bedrock', api_format: 'converse', source: 'operator', auth_type: null, base_url: null },
+      { name: 'octomate-codex', type: 'host', api_format: null, source: 'operator', description: 'Detected on the server host.', auth_type: null, base_url: null },
     ],
   }))
   assert.match(providers, />API format</)
   assert.match(providers, />glm</)
   assert.match(providers, />OpenAI Chat Completions</)
+  assert.match(providers, />OpenAI Responses</)
+  assert.match(providers, />Gemini GenerateContent</)
+  assert.match(providers, />Amazon Bedrock Converse</)
   assert.match(providers, />Authentication</)
   assert.match(providers, />API key</)
   assert.match(providers, />Codex OAuth</)

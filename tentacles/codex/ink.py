@@ -76,6 +76,7 @@ from pydantic_ai.messages import BinaryContent, TextContent, UserContent
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
+from octomate.config.providers import ProviderConfig
 from octomate.habitat import (
     HabitatError,
     HostedHabitat,
@@ -196,6 +197,7 @@ class CodexInk(AgentInk):
     """
 
     pool: CodexClientPool
+    provider: ProviderConfig | None
     agent_id: str
     mcp_url: URL
     handler: RequestHandler
@@ -225,10 +227,12 @@ class CodexInk(AgentInk):
         agent_id: str,
         mcp_url: URL,
         handler: RequestHandler,
+        provider: ProviderConfig | None = None,
     ) -> None:
         self.handler = handler
         self.agent_id = agent_id
         self.mcp_url = mcp_url
+        self.provider = provider
         self.thread_bindings = {}
         self.releasing = {}
         env = dict(config.runtime.env or {})
@@ -258,6 +262,7 @@ class CodexInk(AgentInk):
             )
         self.pool = CodexClientPool(
             sdk_runtime,
+            provider=provider,
             handler=handler,
             instrument=config.instrument,
             handle_request=self.handle_request,
@@ -442,7 +447,10 @@ class CodexInk(AgentInk):
             {"includeLayers": False},
             response_model=ConfigReadResponse,
         )
-        provider = settings.config.model_provider or "openai"
+        provider_id = settings.config.model_provider or "openai"
+        provider = provider_id
+        if client.provider is not None and provider_id == client.provider_id:
+            provider = client.provider.name
         models: list[Model] = []
         cursor: str | None = None
         while True:
@@ -462,6 +470,7 @@ class CodexInk(AgentInk):
         )
         return CodexModelCatalog(
             provider=provider,
+            provider_id=provider_id,
             models=models,
             default_model=default_model,
             configured_effort=settings.config.model_reasoning_effort,
@@ -494,7 +503,11 @@ class CodexInk(AgentInk):
         if not self.running:
             raise RuntimeError("Codex runtime is not running")
         client = await self.pool.acquire(
-            habitat, home=home, env=env, thread_id=thread_id
+            habitat,
+            home=home,
+            env=env,
+            thread_id=thread_id,
+            provider=self.provider,
         )
         if client.habitat is not None and model_provider is not None:
             # Model discovery uses core; authentication belongs to the guest runtime.
@@ -952,7 +965,9 @@ class CodexInk(AgentInk):
         """Fork stored native history without carrying the source's MCP identity."""
         if not session_id:
             raise ValueError("Cannot fork a Codex conversation without a session id")
-        client = await self.pool.acquire(habitat, home=home, env=env or {})
+        client = await self.pool.acquire(
+            habitat, home=home, env=env or {}, provider=self.provider
+        )
         config = await self.thread_config(str(cwd), None, None, client=client)
         forked = await client._client.thread_fork(
             session_id,

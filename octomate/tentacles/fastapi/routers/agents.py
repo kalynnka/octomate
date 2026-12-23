@@ -84,6 +84,7 @@ def build_agents_router(channel: FastapiTentacle) -> APIRouter:
             ProviderOption(
                 name=provider.name,
                 type=provider.type,
+                api_format=provider.api_format,
                 source="operator",
                 description=provider.description,
                 auth_type=provider.auth.type if provider.auth else None,

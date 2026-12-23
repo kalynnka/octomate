@@ -395,6 +395,9 @@ class CodexTentacle(AgentTentacle[str, None]):
         deployment = self.octomate.config
         self.ink = CodexInk(
             config,
+            provider=octomate.providers.resolve(config.provider, configured_only=True)
+            if config.provider is not None
+            else None,
             agent_id=self.id,
             mcp_url=URL(
                 scheme="http",
@@ -1398,7 +1401,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             if catalog.default_model is not None
             else None
         )
-        self.provider = catalog.provider
+        self.provider = catalog.provider_id
 
     async def __aenter__(self) -> CodexTentacle:
         await self.ink.start(
