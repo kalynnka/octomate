@@ -13,7 +13,7 @@ import hashlib
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
-from functools import cached_property, partial
+from functools import cached_property
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar, overload
@@ -78,7 +78,7 @@ from octomate.events import (
     MessageSentEvent,
     RunReadyEvent,
 )
-from octomate.managers.habitat import HabitatManager, Invocation
+from octomate.managers.habitat import Invocation
 from octomate.mcp.base import OCTOMATE_MCP_PATH
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import octomate_instructions
@@ -235,7 +235,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         *,
         config: DeepseekConfig,
         auth: AuthManager | None,
-        habitats: HabitatManager,
         description: str | None = None,
     ) -> None:
         super().__init__(
@@ -247,7 +246,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             threads=octomate.threads,
             files=octomate.files,
             auth=auth,
-            habitats=habitats,
             config=config,
         )
         self.conversations = octomate.conversations
@@ -257,10 +255,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.bearers = octomate.bearers
         self.description = description or self.description
         self.ink = DeepseekInk(
-            config,
-            native=HabitatManager.resolve(octomate.habitats, self)[1] == "native",
-            answer_interaction=self.answer_interaction,
-            invalidate_commands=partial(self.commands.invalidate, agent_id=self.id),
+            tentacle=self, habitats=octomate.habitats, commands=self.commands
         )
         self.bridge_contexts = {}
         self.pendings = {}

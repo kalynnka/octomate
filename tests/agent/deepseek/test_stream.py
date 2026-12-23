@@ -76,7 +76,6 @@ def stream_client() -> tuple[TestClient, DeepseekTentacle]:
         DeepseekTentacle(
             octomate,
             auth=octomate.auth,
-            habitats=octomate.habitats["native"],
             config=DeepseekConfig(),
         )
     )

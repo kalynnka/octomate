@@ -45,6 +45,7 @@ from tentacles.deepseek import DeepseekTentacle
 from tentacles.inkling import InklingTentacle
 from tests.agent.claude.test_driven_transcript import served
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
+from tests.support.agents import inkling_config
 from tests.support.channels import MainOnlyChannelTentacle
 from tests.support.managers import a_project, a_registry
 from tests.support.nerve import kick_and_wait
@@ -106,7 +107,6 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             )
             agent = CodexTentacle(
                 host,
-                habitats=host.habitats["native"],
                 config=CodexConfig(runtime=runtime, permission_mode="full_access"),
                 commands=host.commands,
                 projects=host.projects,
@@ -143,7 +143,6 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 "codex-acp",
                 host,
                 auth=host.auth,
-                habitats=host.habitats["native"],
                 config=AcpAgentConfig(
                     gateway=False,
                     provider=AcpProvider(
@@ -209,7 +208,6 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             agent = DeepseekTentacle(
                 host,
                 auth=host.auth,
-                habitats=host.habitats["native"],
                 config=DeepseekConfig.model_validate(
                     {
                         "native": {
@@ -246,7 +244,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 "inkling",
                 host,
                 auth=host.auth,
-                habitats=host.habitats["native"],
+                config=inkling_config("test"),
                 models={"test": FunctionModel(stream_function=respond)},
                 permission_mode="bypassPermissions",
             )

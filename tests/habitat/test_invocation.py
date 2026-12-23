@@ -29,7 +29,7 @@ from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.agent import AgentTentacle
 from octomate.types.volumes import HabitatUsage
 from tentacles.inkling import InklingTentacle
-from tests.support.agents import FakeAgent
+from tests.support.agents import FakeAgent, inkling_config
 from tests.support.invocations import prepare_mounts
 from tests.support.managers import a_project, a_registry, a_thread, a_workspace_manager
 from tests.support.users import a_user
@@ -731,8 +731,7 @@ async def test_sandbox_dispatch_refuses_before_preparing_anything(
             channel_thread_id="turn",
         )
     )
-    agent = FakeAgent()
-    agent.habitats = app.habitats["native"]
+    agent = FakeAgent(octomate=app)
     with pytest.raises(HabitatError, match="registered user"):
         async with agent.inhabit(
             thread=thread,
@@ -776,7 +775,6 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             kind,
             app,
             auth=app.auth,
-            habitats=app.habitats["native"],
             config=AcpAgentConfig(provider=AcpProvider(command="unused")),
         )
     elif kind == "inkling":
@@ -784,12 +782,11 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             kind,
             app,
             auth=app.auth,
-            habitats=app.habitats["native"],
+            config=inkling_config("test"),
             models={"test": TestModel()},
         )
     else:
-        agent = FakeAgent()
-        agent.habitats = app.habitats["native"]
+        agent = FakeAgent(octomate=app)
     try:
         async with agent.inhabit(
             thread=thread,
@@ -815,7 +812,6 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
                     "workspace",
                     app,
                     auth=app.auth,
-                    habitats=app.habitats["native"],
                     config=AcpAgentConfig(
                         provider=AcpProvider(command="unused"),
                         habitat=AgentHabitatConfig(mode="workspace"),

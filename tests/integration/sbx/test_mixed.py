@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.config import OctomateConfig
+from octomate.dependencies import agent_habitat_managers
 from octomate.events import HabitatProgressEvent
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
@@ -54,14 +55,14 @@ async def test_named_habitats_share_isolate_and_expire(
     monkeypatch.setattr(application, "config", config)
     with patch("logfire.configure"), patch("logging.basicConfig"):
         app = application.create_app()
-    claude, codex, dsh = (app.agents[name] for name in ("claude", "codex", "deepseek"))
-    assert codex.habitats is dsh.habitats is app.habitats["shared-sbx"]
-    assert claude.habitats is app.habitats["local-srt"]
+    managers = agent_habitat_managers(app)
+    assert managers["codex"] is managers["deepseek"] is app.habitats["shared-sbx"]
+    assert managers["claude"] is app.habitats["local-srt"]
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sibling = owner.model_copy(update={"conversation_id": uuid7()})
     other = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     for scope in (owner, other):
-        sandbox = codex.habitats.residence(scope).habitat
+        sandbox = managers["codex"].residence(scope).habitat
         assert isinstance(sandbox, SbxHabitat)
         sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
     for manager in app.habitats.values():
@@ -72,17 +73,17 @@ async def test_named_habitats_share_isolate_and_expire(
         app.nerves.events.subscribe(HabitatTopic(other.user_id)) as other_events,
     ):
         async with (
-            codex.habitats.enter(
-                owner, uuid7(), a_home_volume(codex.habitats, owner)
+            managers["codex"].enter(
+                owner, uuid7(), a_home_volume(managers["codex"], owner)
             ) as first,
-            dsh.habitats.enter(
-                sibling, uuid7(), a_home_volume(dsh.habitats, sibling)
+            managers["deepseek"].enter(
+                sibling, uuid7(), a_home_volume(managers["deepseek"], sibling)
             ) as shared,
-            dsh.habitats.enter(
-                other, uuid7(), a_home_volume(dsh.habitats, other)
+            managers["deepseek"].enter(
+                other, uuid7(), a_home_volume(managers["deepseek"], other)
             ) as separate,
-            claude.habitats.enter(
-                owner, uuid7(), a_home_volume(claude.habitats, owner)
+            managers["claude"].enter(
+                owner, uuid7(), a_home_volume(managers["claude"], owner)
             ) as srt,
         ):
             assert first is shared

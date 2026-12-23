@@ -164,7 +164,6 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
             app,
             config=AcpAgentConfig(provider=custom_provider),
             auth=app.auth,
-            habitats=app.habitats["native"],
         )
     )
     user = await a_user("alice")

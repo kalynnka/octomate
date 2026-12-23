@@ -15,16 +15,23 @@ import anyio
 import httpx2
 import pytest
 from pydantic import HttpUrl, SecretStr
+from pydantic_ai.exceptions import AgentRunError
 from uuid_utils.compat import uuid7
 from websockets.asyncio.client import ClientConnection
 
+from octomate import Octomate
+from octomate.config import OctomateConfig
 from octomate.config.agents.deepseek import DeepseekConfig
-from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
+from octomate.config.habitat import (
+    NativeHabitatConfig,
+    SbxHabitatConfig,
+    SrtHabitatConfig,
+)
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
+from tentacles.deepseek import DeepseekTentacle
 from tentacles.deepseek import ink as ink_module
 from tentacles.deepseek.client import DeepseekApiClient
-from tentacles.deepseek.ink import DeepseekInk
 from tentacles.deepseek.process import DeepseekProcess
 from tentacles.deepseek.schema import DeepseekMcpConnection
 from tentacles.deepseek.wire import MuxFrame
@@ -157,20 +164,30 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         else (habitat(tmp_path), habitat(tmp_path))
     )
     env = {"UV_CACHE_DIR": str(tmp_path / "cache")}
-    async with DeepseekInk(
-        DeepseekConfig.model_validate(
+    host = Octomate(
+        config=OctomateConfig(
+            habitats={"managed": first.config, "local": NativeHabitatConfig()}
+        )
+    )
+    agent = DeepseekTentacle(
+        host,
+        auth=host.auth,
+        config=DeepseekConfig.model_validate(
             {
+                "habitat": {"name": "managed"},
                 "native": {
                     "executable": "/native/bin/dsh",
                     "port": 4090,
                     "dsh_home": tmp_path / "native-dsh",
-                }
+                },
             }
         ),
-        answer_interaction=AsyncMock(),
-        invalidate_commands=lambda: None,
-        native=False,
-    ) as ink:
+    )
+    async with agent.ink as ink:
+        with pytest.raises(AgentRunError, match="no active habitat connection"):
+            await ink.acquire(session_id="unknown")
+        agent.config.habitat.name = "local"
+        assert await ink.acquire(session_id="unknown") is await ink.acquire()
         connections = await asyncio.gather(
             *(
                 ink.acquire(
@@ -193,6 +210,7 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
             assert process.executable == "dsh"
             assert process.port == 0
             assert process.dsh_home == tmp_path / ".dsh"
+        del host.habitats["local"]
         assert await ink.acquire(session_id="session-1") is connections[0]
         assert await ink.acquire(session_id="other") is other
         assert connections[0].client.base_url == HttpUrl("http://127.0.0.1:4002")
@@ -207,6 +225,8 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         assert not alternate.running
         assert not connections[0].running
         assert other.running
+        with pytest.raises(AgentRunError, match="no active habitat connection"):
+            await ink.acquire(session_id="session-1")
         replacement = await ink.acquire(
             first, home=tmp_path, env=env, session_id="session-1"
         )

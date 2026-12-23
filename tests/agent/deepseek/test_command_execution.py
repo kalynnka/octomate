@@ -67,7 +67,6 @@ async def scenario(
         DeepseekTentacle(
             app,
             auth=app.auth,
-            habitats=app.habitats["native"],
             config=DeepseekConfig(type="deepseek"),
         )
     )

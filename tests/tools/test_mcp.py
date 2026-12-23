@@ -77,6 +77,7 @@ from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.mcp import OctomateTools
 from tests.channels.slack.test_mcp import into
+from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
 from tests.support.managers import (
     FakeConversationManager,
@@ -240,7 +241,7 @@ def an_inkling(
         "inkling",
         octomate,
         auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("test"),
         agent=agent,
         conversation_manager=FakeConversationManager(),
     )

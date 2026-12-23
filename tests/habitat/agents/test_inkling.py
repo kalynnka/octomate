@@ -43,6 +43,7 @@ from tentacles.inkling.react import (
 from tentacles.inkling.workspace import HabitatWorkspace
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
+from tests.support.agents import inkling_config
 from tests.support.managers import a_project, a_registry
 
 
@@ -154,7 +155,7 @@ async def test_approved_project_tools_run_in_the_habitat(
         output_type=[str, DeferredToolRequests],
     )
     tentacle = InklingTentacle(
-        "inkling", app, auth=app.auth, habitats=app.habitats["native"], agent=agent
+        "inkling", app, auth=app.auth, config=inkling_config("scripted"), agent=agent
     )
     address = ChannelAddress(
         channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
@@ -232,7 +233,7 @@ async def test_workspace_scope_closes_when_the_graph_fails(
         TestModel(), deps_type=type(None), output_type=[str, DeferredToolRequests]
     )
     tentacle = InklingTentacle(
-        "inkling", app, auth=app.auth, habitats=app.habitats["native"], agent=agent
+        "inkling", app, auth=app.auth, config=inkling_config("test"), agent=agent
     )
     thread = uuid7()
     invocation = Invocation(

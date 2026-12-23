@@ -124,16 +124,12 @@ async def workspace_client(
         )
         await session.commit()
     agent = FakeAgent(octomate=app)
-    agent.adopt(app.workspaces)
     app.tentacles[agent.id] = agent
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
+    manager = app.habitats["native"]
     if remote:
-        agent.habitats = HabitatManager(
-            SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
-            app.nerves.events,
-            app.workspaces,
-        )
-    residence = agent.habitats.residence(
+        manager.config = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
+    residence = manager.residence(
         InvocationScope(
             user_id=user.id, conversation_id=conversation.id, thread_id=thread.id
         )
@@ -237,10 +233,18 @@ async def workspace_client(
     client = TestClient(app, base_url="http://octomate")
     try:
         yield WorkspaceClient(
-            app, user, thread, project, agent.habitats, root, client, remote, principal
+            app,
+            user,
+            thread,
+            project,
+            manager,
+            root,
+            client,
+            remote,
+            principal,
         )
     finally:
-        await agent.habitats.close()
+        await manager.close()
         client.close()
 
 

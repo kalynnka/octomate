@@ -169,7 +169,6 @@ if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
     from octomate.managers.deferred import DeferredActionManager
     from octomate.managers.files import FileManager
-    from octomate.managers.habitat import HabitatManager
     from octomate.managers.mcp import McpManager
     from octomate.managers.project import ProjectManager
     from octomate.managers.thread import ThreadManager
@@ -262,7 +261,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         *,
         config: ClaudeCodeConfig,
         auth: AuthManager | None,
-        habitats: HabitatManager,
         commands: CommandManager,
         projects: ProjectManager,
         threads: ThreadManager,
@@ -284,7 +282,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             threads=threads,
             files=files,
             auth=auth,
-            habitats=habitats,
             config=config,
         )
         self.conversations = conversations

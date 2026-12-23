@@ -32,6 +32,7 @@ from starlette.websockets import WebSocketDisconnect
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.config.agents import ClaudeCodeConfig
+from octomate.config.agents.common import AgentHabitatConfig
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.database import async_session
 from octomate.events import (
@@ -55,7 +56,7 @@ from tentacles.claude import ink as claude_ink
 from tentacles.inkling.base import InklingTentacle
 from tentacles.inkling.capabilities.ask import AskCapability
 from tests.agent.claude.test_tentacle import FakeClaudeClient
-from tests.support.agents import ScriptedStream, ScriptedTurn
+from tests.support.agents import ScriptedStream, ScriptedTurn, inkling_config
 from tests.support.managers import a_project, a_registry
 from tests.support.mcp import served_inkling_mcp
 from tests.support.nerve import listening
@@ -74,7 +75,7 @@ async def client(
         app.connect(
             InklingTentacle(
                 auth=app.auth,
-                habitats=app.habitats["native"],
+                config=inkling_config("test", "alternate"),
                 id=name,
                 octomate=app,
                 models={
@@ -821,7 +822,7 @@ async def test_questions_resume_or_cancel_through_reflex(
     app.connect(
         InklingTentacle(
             auth=app.auth,
-            habitats=app.habitats["native"],
+            config=inkling_config("test"),
             id="questions",
             octomate=app,
             models={"test": model},
@@ -931,7 +932,7 @@ async def test_agent_permissions_and_cancellation(
     app.connect(
         InklingTentacle(
             auth=app.auth,
-            habitats=app.habitats["native"],
+            config=inkling_config("test"),
             id="tools",
             octomate=app,
             models={"test": model},
@@ -1256,7 +1257,6 @@ async def test_native_live_approval_returns_to_existing_run(
         ClaudeTentacle(
             app,
             auth=app.auth,
-            habitats=app.habitats["native"],
             config=ClaudeCodeConfig(gateway=False),
             commands=app.commands,
             projects=app.projects,
@@ -1426,8 +1426,10 @@ async def test_session_paths_use_the_selected_habitat(
     app = client.app
     assert isinstance(app, Octomate)
     agent = app.agents["first"]
-    agent.habitats = replace(
-        agent.habitats,
+    agent.config.habitat = AgentHabitatConfig(name="selected")
+    app.habitats["selected"] = replace(
+        app.habitats["native"],
+        name="selected",
         config=(
             SrtHabitatConfig()
             if provider == "srt"

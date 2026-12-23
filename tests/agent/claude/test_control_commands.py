@@ -64,7 +64,7 @@ async def test_fixed_command_reaches_the_configured_habitat(
     arguments: str,
 ) -> None:
     agent, context, client, host_options = execution
-    agent.habitats.config = SbxHabitatConfig(image=IMAGE)
+    agent.octomate.habitats["native"].config = SbxHabitatConfig(image=IMAGE)
     monkeypatch.setattr(agent, "retain_transcripts", AsyncMock())
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
@@ -82,7 +82,7 @@ async def test_fixed_command_reaches_the_configured_habitat(
     try:
         outcome = await deliver(agent, context, command, arguments)
     finally:
-        await agent.habitats.close()
+        await agent.octomate.habitats["native"].close()
     transport.assert_called_once()
     habitat, _ = transport.call_args.args
     assert isinstance(habitat, SbxHabitat)

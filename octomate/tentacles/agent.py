@@ -186,9 +186,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     conversations: ConversationManager
     workspaces: WorkspaceManager
     auth: AuthManager | None
-    habitats: HabitatManager
-    # Programmatically assembled agents may have no deployment config.
-    config: AgentConfig | None = None
+    config: AgentConfig
 
     # Capability blurb the triage agent reads when routing to a reception agent.
     # Subclasses refine this default; overridable at init.
@@ -219,8 +217,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         threads: ThreadManager,
         files: FileManager,
         auth: AuthManager | None,
-        habitats: HabitatManager,
-        config: AgentConfig | None = None,
+        config: AgentConfig,
     ) -> None:
         super().__init__(id=id, octomate=octomate)
         self.resources = AsyncExitStack()
@@ -232,7 +229,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self.threads = threads
         self.files = files
         self.auth = auth
-        self.habitats = habitats
         self.config = config
 
     def routers(self) -> tuple[APIRouter, ...]:
@@ -279,7 +275,10 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             # FastAPI binds these router-local dependencies when registering the routes.
             key: ApiKey = Depends(verify_hook_key),  # noqa: B008
         ) -> Conversation:
-            if not self.habitats.residenced(key.user_id, conversation_id):
+            if not any(
+                manager.residenced(key.user_id, conversation_id)
+                for manager in self.octomate.habitats.values()
+            ):
                 raise HTTPException(
                     404, "No active habitat invocation on that conversation"
                 )
@@ -421,7 +420,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
 
     @property
     def icon_url(self) -> URL | None:
-        if self.config is not None and self.config.icon_url is not None:
+        if self.config.icon_url is not None:
             return URL(self.config.icon_url, encoded=True)
         return self.default_icon_url
 

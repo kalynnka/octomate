@@ -76,7 +76,6 @@ def build_tentacle(
             return AcpAgentTentacle(
                 id=id,
                 auth=octomate.auth,
-                habitats=octomate.habitats[tentacle_config.habitat.name],
                 octomate=octomate,
                 config=tentacle_config,
             )
@@ -89,7 +88,6 @@ def build_tentacle(
                     tentacle_config,
                     octomate,
                     auth=octomate.auth,
-                    habitats=octomate.habitats[tentacle_config.habitat.name],
                     registry=octomate.providers,
                 )
         case ClaudeCodeConfig():
@@ -99,7 +97,6 @@ def build_tentacle(
             return ClaudeTentacle(
                 octomate,
                 auth=octomate.auth,
-                habitats=octomate.habitats[tentacle_config.habitat.name],
                 config=tentacle_config,
                 commands=octomate.commands,
                 projects=octomate.projects,
@@ -118,7 +115,6 @@ def build_tentacle(
 
             return CodexTentacle(
                 octomate,
-                habitats=octomate.habitats[tentacle_config.habitat.name],
                 config=tentacle_config,
                 commands=octomate.commands,
                 projects=octomate.projects,
@@ -138,7 +134,6 @@ def build_tentacle(
             return DeepseekTentacle(
                 octomate,
                 auth=octomate.auth,
-                habitats=octomate.habitats[tentacle_config.habitat.name],
                 config=tentacle_config,
             )
         case SlackChannelConfig():

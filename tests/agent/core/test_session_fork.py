@@ -17,6 +17,7 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.agent import AgentInk
 from tentacles.inkling import InklingTentacle
+from tests.support.agents import inkling_config
 from tests.support.managers import a_project, a_registry
 from tests.support.users import a_user
 
@@ -29,7 +30,7 @@ async def test_fork_refuses_another_owners_destination(
         "inkling",
         app,
         auth=app.auth,
-        habitats=app.habitats["native"],
+        config=inkling_config("test"),
         models={"test": TestModel()},
     )
     owner = await a_user("alice", profiles={"trunkline": "alice"})
@@ -80,7 +81,7 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         "inkling",
         app,
         auth=app.auth,
-        habitats=app.habitats["native"],
+        config=inkling_config("test"),
         models={"test": TestModel()},
     )
     owner = await a_user(profiles={"trunkline": "owner"})

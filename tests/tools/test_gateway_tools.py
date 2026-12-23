@@ -212,8 +212,8 @@ async def test_accomplices_run_and_resume_without_harness_specific_metadata(
         id="research",
         models={model: "selected-model"},
         conversations=conversations,
-        workspaces=RecordingWorkspaceManager(),
     )
+    agent.adopt(RecordingWorkspaceManager())
     agent.reception_output = "Three findings"
     session = replace(
         session,

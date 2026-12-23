@@ -29,6 +29,7 @@ from tests.agent.inkling.test_project_context import Scripted
 from tests.managers.test_file_materialization import destination as destination
 from tests.managers.test_file_materialization import files as files
 from tests.managers.test_file_materialization import stored as stored
+from tests.support.agents import inkling_config
 from tests.support.managers import a_thread_manager
 from tests.support.users import a_user
 
@@ -205,7 +206,7 @@ async def test_inkling_file_tools_edit_only_the_owning_threads_attachments(
         "inkling",
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("scripted"),
         agent=Scripted().agent(),
     )
     assert invocation.workspace.attachments is not None

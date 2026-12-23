@@ -29,6 +29,7 @@ from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.integration.sbx import expire_idle, remove_sandbox
+from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project, a_registry
 from tests.support.users import a_user
@@ -114,7 +115,7 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
         output_type=[str, DeferredToolRequests],
     )
     tentacle = InklingTentacle(
-        "inkling", host, auth=host.auth, habitats=host.habitats["native"], agent=agent
+        "inkling", host, auth=host.auth, config=inkling_config("scripted"), agent=agent
     )
     reference = None
     boot = None
@@ -182,7 +183,7 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
     assert not (source / "proof.txt").exists()
 
     peer = InklingTentacle(
-        "peer", host, auth=host.auth, habitats=host.habitats["native"], agent=agent
+        "peer", host, auth=host.auth, config=inkling_config("test"), agent=agent
     )
     async with invocation_for(
         peer, conversation_address=address, thread_id=thread.id, owner_id=owner.id

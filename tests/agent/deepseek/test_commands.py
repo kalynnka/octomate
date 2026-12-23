@@ -15,6 +15,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.agents import DeepseekConfig
+from octomate.config.habitat import SrtHabitatConfig
 from octomate.schemas.commands import CommandContext
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.types.json import JsonObject
@@ -46,7 +47,6 @@ async def agent(client: AsyncMock) -> AsyncGenerator[DeepseekTentacle]:
     agent = DeepseekTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=DeepseekConfig(),
     )
     connection = DeepseekConnection(client)
@@ -81,6 +81,16 @@ def context() -> CommandContext:
             external_id="session-1",
         ),
     )
+
+
+async def test_untracked_session_uses_core_only_for_native_execution(
+    agent: DeepseekTentacle, client: AsyncMock, context: CommandContext
+) -> None:
+    agent.ink.sessions.clear()
+    assert (await agent.probe_commands(context)).status == "ready"
+    agent.octomate.habitats["native"].config = SrtHabitatConfig()
+    assert (await agent.probe_commands(context)).status == "unavailable"
+    client.remote.assert_awaited_once()
 
 
 async def test_catalog_preserves_native_metadata_without_prompting(
@@ -225,7 +235,6 @@ async def test_connection_startup_replaces_unavailable_catalog_and_shutdown_expi
     agent = DeepseekTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=DeepseekConfig(),
     )
     assert (await agent.discover_commands(context)).status == "unavailable"

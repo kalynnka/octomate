@@ -40,6 +40,7 @@ from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
 from tests.integration.native_sandbox.matrix import NativeCall, ToolOutcome
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
+from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
 
 ADDRESS = ChannelAddress(
@@ -107,7 +108,7 @@ async def inkling_runner(
             "inkling",
             octomate,
             auth=octomate.auth,
-            habitats=octomate.habitats["native"],
+            config=inkling_config("test"),
             agent=agent,
             permission_mode="bypassPermissions",
         )
@@ -158,7 +159,6 @@ async def codex_runner(
         )
         tentacle = CodexTentacle(
             octomate,
-            habitats=octomate.habitats["native"],
             config=CodexConfig(runtime=runtime),
             commands=octomate.commands,
             projects=octomate.projects,
@@ -226,7 +226,6 @@ async def claude_runner(
         tentacle = ClaudeTentacle(
             octomate,
             auth=octomate.auth,
-            habitats=octomate.habitats["native"],
             config=ClaudeCodeConfig(permission_mode="bypassPermissions"),
             commands=octomate.commands,
             projects=octomate.projects,
@@ -337,7 +336,6 @@ async def deepseek_runner(
     tentacle = DeepseekTentacle(
         octomate,
         auth=octomate.auth,
-        habitats=octomate.habitats["native"],
         config=DeepseekConfig.model_validate(
             {
                 "native": {

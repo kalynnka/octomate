@@ -19,12 +19,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
-from octomate.config.agents import ClaudeCodeConfig, CodexConfig
+from octomate.config.agents import ClaudeCodeConfig, CodexConfig, InklingConfig
+from octomate.config.agents.common import AgentHabitatConfig
 from octomate.config.habitat import (
     NativeHabitatConfig,
     SbxHabitatConfig,
     SrtHabitatConfig,
 )
+from octomate.config.models import ModelConfig
 from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.habitat import InvocationScope
@@ -124,6 +126,7 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
         monkeypatch.setattr(Habitat, "environment", property(provider_environment))
         for index, habitat_name in enumerate(("native", "srt", "sbx", "native")):
             manager = host.habitats[habitat_name]
+            selection = AgentHabitatConfig(name=habitat_name)
             url = (
                 str(URL(provider_url).copy_with(host="host.docker.internal"))
                 if habitat_name == "sbx"
@@ -137,14 +140,19 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
                     output_type=[str, DeferredToolRequests],
                 )
                 tentacle = InklingTentacle(
-                    "inkling", host, auth=host.auth, habitats=manager, agent=agent
+                    "inkling",
+                    host,
+                    auth=host.auth,
+                    agent=agent,
+                    config=InklingConfig(
+                        habitat=selection, models=[ModelConfig(name="scripted")]
+                    ),
                 )
             elif harness == "claude":
                 tentacle = ClaudeTentacle(
                     host,
                     auth=host.auth,
-                    habitats=manager,
-                    config=ClaudeCodeConfig(max_turns=2),
+                    config=ClaudeCodeConfig(habitat=selection, max_turns=2),
                     commands=host.commands,
                     projects=host.projects,
                     threads=host.threads,
@@ -176,8 +184,7 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
                 tentacle = CodexTentacle(
                     host,
                     auth=host.auth,
-                    habitats=manager,
-                    config=CodexConfig(runtime=runtime),
+                    config=CodexConfig(habitat=selection, runtime=runtime),
                     commands=host.commands,
                     projects=host.projects,
                     threads=host.threads,

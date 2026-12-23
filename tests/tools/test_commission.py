@@ -496,7 +496,7 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
             "inkling": cast(AgentTentacle[Any, Any], FakeAgent(id="inkling")),
             "claude": cast(
                 AgentTentacle[Any, Any],
-                FakeAgent(id="claude", workspaces=app.workspaces),
+                FakeAgent(id="claude", octomate=app),
             ),
         },
     )

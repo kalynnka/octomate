@@ -755,7 +755,6 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     tentacle = ClaudeTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=ClaudeCodeConfig(),
         commands=host.commands,
         projects=host.projects,

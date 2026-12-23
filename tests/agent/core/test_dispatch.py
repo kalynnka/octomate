@@ -74,7 +74,7 @@ from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.capabilities.ask import AskCapability
 from tentacles.slack import SlackTentacle
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel
-from tests.support.agents import FakeAgent
+from tests.support.agents import FakeAgent, inkling_config
 from tests.support.channels import (
     FakeChannelTentacle,
     MainOnlyChannelTentacle,
@@ -1256,7 +1256,7 @@ def _inkling(octomate: Octomate, stream_text: str) -> InklingTentacle:
         "inkling",
         octomate,
         auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("test"),
         agent=cast(
             Agent[None, InklingOutput],
             Agent(

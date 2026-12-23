@@ -40,7 +40,6 @@ async def test_permission_discovery_keeps_custom_names_and_descriptions(
     tentacle = DeepseekTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=DeepseekConfig(permission_mode="audit-only"),
     )
     async with tentacle:
@@ -69,7 +68,6 @@ async def test_permission_discovery_rejects_an_unavailable_default(
     tentacle = DeepseekTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=DeepseekConfig(),
     )
     with pytest.raises(ValueError, match="not one of deepseek's modes"):
@@ -89,7 +87,6 @@ async def test_permission_discovery_failure_is_not_replaced_with_a_fixed_catalog
     tentacle = DeepseekTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=DeepseekConfig(),
     )
     with pytest.raises(RuntimeError, match="No permission service"):

@@ -96,7 +96,12 @@ from tests.agent.codex import test_stream as codex
 from tests.agent.core.test_inbound_run import WaitingAgent
 from tests.agent.deepseek import test_stream as deepseek
 from tests.managers.test_oauth import FakeDeviceFlow
-from tests.support.agents import FakeAgent, build_non_stream_agent, build_scripted_agent
+from tests.support.agents import (
+    FakeAgent,
+    build_non_stream_agent,
+    build_scripted_agent,
+    inkling_config,
+)
 from tests.support.managers import (
     a_loaded_thread,
     a_project,
@@ -144,7 +149,7 @@ async def _register(
             "inkling",
             octomate,
             auth=octomate.auth,
-            habitats=octomate.habitats["native"],
+            config=inkling_config(RECEPTION_MODEL),
             agent=agent,
             models={RECEPTION_MODEL: agent.model},
             permission_mode=permission_mode,
@@ -1261,7 +1266,7 @@ async def _register_routes(
                 agent_id,
                 octomate,
                 auth=octomate.auth,
-                habitats=octomate.habitats["native"],
+                config=inkling_config(RECEPTION_MODEL),
                 agent=agent,
                 models={RECEPTION_MODEL: agent.model},
             )
@@ -1635,7 +1640,6 @@ async def test_an_agent_that_did_not_start_leaves_the_others_listed(
         DeepseekTentacle(
             octomate,
             auth=octomate.auth,
-            habitats=octomate.habitats["native"],
             config=DeepseekConfig(),
         )
     )

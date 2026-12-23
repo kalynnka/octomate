@@ -12,6 +12,7 @@ from octomate.config.base import OctomateConfig
 from octomate.database import async_session
 from octomate.schemas.auth import RuntimeApiKey
 from tentacles.inkling import InklingTentacle
+from tests.support.agents import inkling_config
 from tests.support.users import a_user, auth_config, runtime_api_keys
 
 
@@ -25,7 +26,7 @@ async def test_inkling_reuses_one_scoped_key_per_user_across_exit(
         "inkling",
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         models={"test": TestModel()},
     )
     assert host.auth is not None
@@ -79,7 +80,7 @@ async def test_inkling_refreshes_expired_credentials_once(
         "inkling",
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         models={"test": TestModel()},
     )
     assert host.auth is not None
@@ -117,7 +118,7 @@ async def test_runtime_keys_require_a_registered_identity_and_configured_auth() 
         "inkling",
         host,
         auth=None,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         models={"test": TestModel()},
     )
     assert agent.auth is None

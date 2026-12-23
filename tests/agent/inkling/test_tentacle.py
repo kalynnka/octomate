@@ -82,6 +82,7 @@ from tests.support.agents import (
     ScriptedTurn,
     build_scripted_agent,
     emit_scripted_turn,
+    inkling_config,
 )
 from tests.support.channels import FakeChannelTentacle, MainOnlyChannelTentacle
 from tests.support.invocations import invocation_for
@@ -182,7 +183,7 @@ def _tentacle(
         "inkling",
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         agent=cast(Agent[None, InklingOutput], agent),
         conversation_manager=conversations,
     )
@@ -533,7 +534,7 @@ async def test_a_teleport_follows_the_approval_posture(
         "inkling",
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         agent=cast(Agent[None, InklingOutput], agent),
     )
     suspender = StubSuspender()
@@ -1048,7 +1049,7 @@ async def test_subagent_run_mounts_the_tentacle_capabilities_too() -> None:
         "inkling",
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         agent=cast(Agent[None, InklingOutput], agent),
         conversation_manager=conversations,
         capabilities=[AskCapability()],
@@ -1165,7 +1166,7 @@ async def test_inkling_default_output_is_segments() -> None:
         "inkling",
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         agent=agent,
         conversation_manager=conversations,
     )
@@ -1200,7 +1201,7 @@ async def test_inkling_applies_its_configured_request_limit() -> None:
         "inkling",
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         agent=agent,
         conversation_manager=conversations,
         capabilities=[probe],
@@ -1315,7 +1316,7 @@ async def test_signal_interrupts_the_model_stream(
             "inkling",
             host,
             auth=host.auth,
-            habitats=host.habitats["native"],
+            config=inkling_config("test"),
             models={"test": FunctionModel(stream_function=stream)},
             gateway=False,
         )

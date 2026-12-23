@@ -84,7 +84,6 @@ async def test_resident_attachment_edit_and_reentry(
             )
             tentacle = CodexTentacle(
                 host,
-                habitats=host.habitats["native"],
                 config=CodexConfig(runtime=runtime, permission_mode="user_review"),
                 commands=host.commands,
                 projects=host.projects,
@@ -108,7 +107,6 @@ async def test_resident_attachment_edit_and_reentry(
             tentacle = ClaudeTentacle(
                 host,
                 auth=host.auth,
-                habitats=host.habitats["native"],
                 config=ClaudeCodeConfig(permission_mode="acceptEdits"),
                 commands=host.commands,
                 projects=host.projects,
@@ -231,7 +229,6 @@ async def test_deepseek_attachment_file_read_after_reentry(
     tentacle = DeepseekTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=DeepseekConfig(),
     )
     try:

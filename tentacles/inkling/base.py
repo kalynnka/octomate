@@ -118,7 +118,6 @@ from tentacles.inkling.workspace import (
 if TYPE_CHECKING:
     from octomate.base import Octomate
     from octomate.managers.auth import AuthManager
-    from octomate.managers.habitat import HabitatManager
     from octomate.managers.mcp import McpManager
 
 logger = logging.getLogger(__name__)
@@ -200,7 +199,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace")
     brand_color: ClassVar[Style | None] = Style(color="#C29145", bold=True)
 
-    config: InklingConfig | None = None  # ty: ignore[incompatible-mutable-override]
+    config: InklingConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
 
     ink: AgentInk = field(init=False)
     agent: Agent[None, InklingOutput] = field(init=False)
@@ -353,7 +352,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         octomate: Octomate,
         *,
         auth: AuthManager | None,
-        habitats: HabitatManager,
+        config: InklingConfig,
         agent: Agent[None, InklingOutput] | None = None,
         models: Mapping[AgentRouteModelName, Model | str] | None = None,
         naming_model: Model | str | None = None,
@@ -367,7 +366,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         permission_mode: InklingPermissionMode = "default",
         request_limit: int = 256,
         gateway: bool = True,
-        config: InklingConfig | None = None,
     ) -> None:
         super().__init__(
             id=id,
@@ -378,7 +376,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             threads=octomate.threads,
             files=octomate.files,
             auth=auth,
-            habitats=habitats,
             config=config,
         )
         self.ink = AgentInk()

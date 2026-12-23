@@ -70,7 +70,7 @@ async def discover_host_providers(app: Octomate) -> list[ProviderOption]:
         name = f"octomate-{tentacle_id}"
         if name in configured:
             raise ValueError(f"Provider name {name!r} is reserved for the host")
-        if agent.config is not None and agent.config.host_provider:
+        if agent.config.host_provider:
             candidates[name] = agent.config
 
     statuses = await probe_host_agents(candidates)

@@ -210,9 +210,9 @@ class HabitatManager:
     def resolve(
         cls, managers: dict[str, HabitatManager], agent: AgentTentacle[Any, Any]
     ) -> tuple[HabitatManager, HabitatMode]:
-        selection = agent.config.habitat if agent.config is not None else None
-        manager = managers[selection.name] if selection else agent.habitats
-        requested = selection.mode if selection else None
+        selection = agent.config.habitat
+        manager = managers[selection.name]
+        requested = selection.mode
         modes = manager.config.modes
         for mode in modes:
             if mode in agent.habitable and (requested is None or requested == mode):

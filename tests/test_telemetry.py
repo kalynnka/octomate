@@ -25,6 +25,7 @@ from octomate.types.json import JsonObject
 from tentacles.codex.telemetry import TracedCodexClient
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
+from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
 from tests.support.managers import FakeConversationManager
 
@@ -101,7 +102,7 @@ async def test_inkling_native_model_spans_keep_the_driving_trace(
     agent.instrument = True
     host = Octomate(conversations=FakeConversationManager())
     tentacle = InklingTentacle(
-        "inkling", host, auth=host.auth, habitats=host.habitats["native"], agent=agent
+        "inkling", host, auth=host.auth, config=inkling_config("test"), agent=agent
     )
 
     with use_span(NonRecordingSpan(SpanContext(101, 102, False, TraceFlags(1)))):

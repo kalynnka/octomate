@@ -116,7 +116,7 @@ class VolumeManager(Manager, Locks[UUID7]):
                 paths = {
                     path
                     for agent in self.tentacles.values()
-                    if isinstance(agent, AgentTentacle) and agent.config is not None
+                    if isinstance(agent, AgentTentacle)
                     for path in agent.config.protected_paths
                 }
                 volume.protected_paths = sorted(paths.union(volume.protected_paths))

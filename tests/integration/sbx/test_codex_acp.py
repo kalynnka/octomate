@@ -84,7 +84,6 @@ async def test_codex_acp_tools_and_fresh_process_resume(
                 "codex-acp",
                 host,
                 auth=host.auth,
-                habitats=host.habitats["native"],
                 config=AcpAgentConfig(
                     gateway=False,
                     provider=AcpProvider(

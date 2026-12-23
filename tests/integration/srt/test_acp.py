@@ -116,7 +116,6 @@ async def test_independent_tentacle_negotiates_and_serves_callbacks(
             app,
             config=AcpAgentConfig(provider=custom_provider, gateway=False),
             auth=app.auth,
-            habitats=app.habitats["native"],
         )
     )
     user = await a_user("acp-owner")

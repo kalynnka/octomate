@@ -118,7 +118,6 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     tentacle = DeepseekTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["shared-sbx"],
         config=DeepseekConfig.model_validate(
             {
                 "habitat": {"name": "shared-sbx"},

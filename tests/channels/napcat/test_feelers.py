@@ -38,6 +38,7 @@ from tentacles.inkling import InklingTentacle
 from tentacles.inkling.prompts import SYSTEM_PROMPT
 from tentacles.napcat import NapcatTentacle
 from tentacles.napcat.ink import NapcatInk
+from tests.support.agents import inkling_config
 from tests.support.channels import drive, stored_segment
 from tests.support.scenarios import ChannelScript, checklist, play, streamed_text
 from tests.support.users import a_user
@@ -238,7 +239,7 @@ async def test_inkling_output_reaches_napcat(
         "inkling",
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("scripted"),
         models={
             "scripted": FunctionModel(stream_function=respond, model_name="scripted")
         },

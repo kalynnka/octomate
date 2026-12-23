@@ -213,9 +213,7 @@ async def test_driven_command_compaction_has_summary_without_a_model_run(
         await app.conversations.record_agent_run(
             conversation, str(uuid7()), accumulator.messages, external_id="sess-1"
         )
-    agent = DeepseekTentacle(
-        app, auth=app.auth, habitats=app.habitats["native"], config=DeepseekConfig()
-    )
+    agent = DeepseekTentacle(app, auth=app.auth, config=DeepseekConfig())
     queue: asyncio.Queue[TurnFrame] = asyncio.Queue()
     records = compaction_events()
     for raw in [
@@ -277,9 +275,7 @@ async def test_automatic_driven_compaction_survives_the_enclosing_run(
     app = Octomate()
     owner = await a_user("alice")
     thread = await app.threads.enter(KEY, owner_id=owner.id)
-    agent = DeepseekTentacle(
-        app, auth=app.auth, habitats=app.habitats["native"], config=DeepseekConfig()
-    )
+    agent = DeepseekTentacle(app, auth=app.auth, config=DeepseekConfig())
     async with agent:
         if failed_run:
             with pytest.raises(AgentRunError):
@@ -585,9 +581,7 @@ async def test_consecutive_prompts_keep_distinct_surface_identities(
     app = Octomate()
     owner = await a_user("alice")
     thread = await app.threads.enter(KEY, owner_id=owner.id)
-    agent = DeepseekTentacle(
-        app, auth=app.auth, habitats=app.habitats["native"], config=DeepseekConfig()
-    )
+    agent = DeepseekTentacle(app, auth=app.auth, config=DeepseekConfig())
     async with agent:
         conversation = await agent.resolve_conversation(
             thread.id, conversation_address=KEY

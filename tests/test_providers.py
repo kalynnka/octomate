@@ -175,7 +175,6 @@ async def test_named_providers_can_share_an_api_type(
         agent,
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         registry=registry,
     )
     glm = inkling.models["glm:glm-5"]
@@ -442,7 +441,6 @@ def test_inkling_derives_metadata_without_configured_claims() -> None:
         config,
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         registry=make_registry(),
     )
 
@@ -555,7 +553,6 @@ def test_inkling_build_keeps_configured_icon(icon_url: str | None) -> None:
         config,
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         registry=make_registry(),
     )
     assert tentacle.info.icon_url == icon_url
@@ -622,7 +619,6 @@ def test_inkling_naming_model_uses_registry_settings_without_adding_a_route(
         config,
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         registry=registry,
     )
     assert list(tentacle.models) == ["test"]
@@ -668,7 +664,6 @@ def test_inkling_selects_responses_alongside_other_providers() -> None:
         config,
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         registry=make_registry(),
     )
 

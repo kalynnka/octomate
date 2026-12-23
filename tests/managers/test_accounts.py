@@ -28,7 +28,7 @@ from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.auth import ApiKeyScope
 from tentacles.inkling import InklingTentacle
 from tests.channels.trunkline.test_web_app import ConsoleSocket
-from tests.support.agents import build_scripted_agent
+from tests.support.agents import build_scripted_agent, inkling_config
 from tests.support.mcp import served_inkling_mcp
 from tests.support.nerve import listening, settled
 
@@ -55,7 +55,7 @@ async def app(
             "inkling",
             application,
             auth=application.auth,
-            habitats=application.habitats["native"],
+            config=inkling_config("test"),
             agent=agent,
             models={"test": agent.model},
         )

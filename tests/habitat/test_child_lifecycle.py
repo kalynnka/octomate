@@ -21,7 +21,10 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
+from octomate.config.agents import InklingConfig
+from octomate.config.agents.common import AgentHabitatConfig
 from octomate.config.habitat import HabitatConfig, NativeHabitatConfig, SbxHabitatConfig
+from octomate.config.models import ModelConfig
 from octomate.habitat import ManagedHabitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.gateway import GatewayRefusal, OctomateSession
@@ -128,11 +131,16 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         }
 
     model = FunctionModel(stream_function=respond)
+    child_name = "child" if separate else "parent"
+    child_manager = host.habitats[child_name]
     parent = InklingTentacle(
         "parent",
         host,
         auth=host.auth,
-        habitats=host.habitats["parent"],
+        config=InklingConfig(
+            habitat=AgentHabitatConfig(name="parent"),
+            models=[ModelConfig(name="scripted")],
+        ),
         models={"scripted": model},
         gateway=False,
     )
@@ -140,7 +148,10 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         "child",
         host,
         auth=host.auth,
-        habitats=host.habitats["child" if separate else "parent"],
+        config=InklingConfig(
+            habitat=AgentHabitatConfig(name=child_name),
+            models=[ModelConfig(name="scripted")],
+        ),
         models={"scripted": model},
         permission_mode="bypassPermissions",
         gateway=False,
@@ -151,7 +162,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         invocation_for(
             parent, conversation_address=origin, thread_id=thread.id, owner_id=owner.id
         ) as invocation,
-        child.habitats.enter(scope, peer_id)
+        child_manager.enter(scope, peer_id)
         if commission_config.type != "native"
         else nullcontext(),
     ):
@@ -179,7 +190,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             users=host.users,
         )
         peer = (
-            child.habitats.residence(scope).habitat
+            child_manager.residence(scope).habitat
             if commission_config.type != "native"
             else invocation.habitat
         )
@@ -204,7 +215,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             if isinstance(peer, ManagedHabitat):
                 assert peer.user_id == owner.id
                 assert (peer.reh is invocation.habitat.reh) is not separate
-                assert len(child.habitats.residence(scope).invocations) == (
+                assert len(child_manager.residence(scope).invocations) == (
                     2 if separate else 3
                 )
             if ending in {"complete", "failure"}:
@@ -229,7 +240,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             )
             assert result.exit_code == 0
             if isinstance(peer, ManagedHabitat):
-                assert child.habitats.residence(scope).invocations == (
+                assert child_manager.residence(scope).invocations == (
                     {peer_id} if separate else {peer_id, invocation.id}
                 )
             [saved] = await host.conversations.subagents(invocation.conversation.id)

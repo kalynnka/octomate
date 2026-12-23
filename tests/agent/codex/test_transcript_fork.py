@@ -59,7 +59,6 @@ async def case(
     runtime = RuntimeConfig(env={"CODEX_HOME": str(home)})
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(runtime=runtime),
         commands=octomate.commands,
         projects=octomate.projects,

@@ -141,10 +141,12 @@ async def _run(
     host = FakeOctomate()
     host.gateway = deps.gateway
     host.threads = deps.thread_manager
+    host.workspaces = deps.workspaces
     host.deferred_actions = deps.action_manager
     for agent in deps.agents.values():
         if isinstance(agent, FakeAgent):
             agent.octomate = host
+            agent.adopt(host.workspaces)
             agent.conversations = deps.conversation_manager
     for channel in deps.channels.values():
         channel.octomate = host
@@ -230,7 +232,6 @@ def _deps(
     threads: FakeThreadManager | None = None,
 ) -> ReflexDeps:
     workspaces = workspaces if workspaces is not None else RecordingWorkspaceManager()
-    agent.adopt(workspaces)
     return ReflexDeps(
         workspaces=workspaces,
         tentacles={
@@ -294,8 +295,6 @@ def _summon_deps(
             channel_tentacle_id=far.id, channel_user_id="ou_alice"
         )
     workspaces = RecordingWorkspaceManager()
-    entry.adopt(workspaces)
-    second.adopt(workspaces)
     return ReflexDeps(
         workspaces=workspaces,
         gateway=GatewayManager(),
@@ -1211,8 +1210,6 @@ async def test_a_handoff_row_names_the_turn_it_came_from() -> None:
     target = _source_target(address)
 
     workspaces = RecordingWorkspaceManager()
-    entry.adopt(workspaces)
-    second.adopt(workspaces)
     await _run(
         React(),
         state=ReflexState(
@@ -1546,7 +1543,6 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
         ),
     )
     workspaces = RecordingWorkspaceManager()
-    second.adopt(workspaces)
     deps = ReflexDeps(
         tentacles={"far": far, "second": second, "claude": FakeAgent(id="claude")},
         workspaces=workspaces,
@@ -2202,7 +2198,6 @@ async def test_a_dm_handoff_routes_the_next_kick_to_its_conversation() -> None:
         },
         agent=entry,
     )
-    owner.adopt(deps.workspaces)
     deps.tentacles["second"] = owner
 
     result = await _run(

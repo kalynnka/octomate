@@ -113,7 +113,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         *,
         config: AcpAgentConfig,
         auth: AuthManager | None,
-        habitats: HabitatManager,
     ) -> None:
         super().__init__(
             id=id,
@@ -124,7 +123,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             threads=octomate.threads,
             files=octomate.files,
             auth=auth,
-            habitats=habitats,
             config=config,
         )
         self.ink = AcpInk()

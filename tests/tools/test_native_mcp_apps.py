@@ -75,7 +75,6 @@ async def test_codex_app_capture_survives_upload_and_replay(
     agent = CodexTentacle(
         t.host,
         config=CodexConfig(),
-        habitats=t.host.habitats["native"],
         commands=t.host.commands,
         projects=t.host.projects,
         threads=t.host.threads,
@@ -247,7 +246,6 @@ async def test_claude_only_links_an_owned_matching_tool_result(
     agent = ClaudeTentacle(
         t.host,
         config=ClaudeCodeConfig(),
-        habitats=t.host.habitats["native"],
         commands=t.host.commands,
         projects=t.host.projects,
         threads=t.host.threads,

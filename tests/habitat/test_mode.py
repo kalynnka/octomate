@@ -23,6 +23,7 @@ from octomate.config.habitat import (
     SbxHabitatConfig,
     SrtHabitatConfig,
 )
+from octomate.dependencies import agent_habitat_managers
 from octomate.habitat import (
     HabitatError,
     HostedHabitat,
@@ -107,7 +108,7 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
     assert OctomateConfig.model_validate_json(config.model_dump_json()) == config
     assert app.habitats["native"].config == config.habitats["native"]
     for agent in app.agents.values():
-        assert agent.habitats is app.habitats["native"]
+        assert HabitatManager.resolve(app.habitats, agent)[0] is app.habitats["native"]
     assert app.habitats["native"].residences == {}
     cli.assert_not_called()
 
@@ -334,21 +335,19 @@ async def test_agents_share_selected_pool_per_user_and_shutdown_all_pools(
     monkeypatch.setattr(SrtHabitat, "stop", srt_stop)
     with patch("logfire.configure"), patch("logging.basicConfig"):
         app = application.create_app()
-    claude, codex, deepseek = (
-        app.agents[name] for name in ("claude", "codex", "deepseek")
-    )
-    assert codex.habitats is deepseek.habitats is app.habitats["shared-sbx"]
-    assert codex.habitats.name == "shared-sbx"
-    assert claude.habitats is app.habitats["local-srt"]
+    managers = agent_habitat_managers(app)
+    assert managers["codex"] is managers["deepseek"] is app.habitats["shared-sbx"]
+    assert managers["codex"].name == "shared-sbx"
+    assert managers["claude"] is app.habitats["local-srt"]
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sibling = owner.model_copy(update={"conversation_id": uuid7()})
     other_user = owner.model_copy(update={"user_id": uuid7()})
     async with app.lifespan(app):
         async with (
-            codex.habitats.enter(owner, uuid7()) as first,
-            deepseek.habitats.enter(sibling, uuid7()) as shared,
-            deepseek.habitats.enter(other_user, uuid7()) as separate_user,
-            claude.habitats.enter(owner, uuid7()) as srt,
+            managers["codex"].enter(owner, uuid7()) as first,
+            managers["deepseek"].enter(sibling, uuid7()) as shared,
+            managers["deepseek"].enter(other_user, uuid7()) as separate_user,
+            managers["claude"].enter(owner, uuid7()) as srt,
             app.habitats["other-sbx"].enter(owner, uuid7()) as separate_pool,
         ):
             assert first is shared
@@ -523,7 +522,7 @@ def test_first_configured_mode_selects_agent_mode(
     app = Octomate(config=config)
     agent = application.build_tentacle("external", config.tentacles["external"], app)
     assert isinstance(agent, AgentTentacle)
-    assert agent.habitats.create_habitat(uuid7()).mode == expected
+    assert app.habitats["execution"].create_habitat(uuid7()).mode == expected
     assert HabitatManager.resolve(app.habitats, agent) == (
         app.habitats["execution"],
         expected,

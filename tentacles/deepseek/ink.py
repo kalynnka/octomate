@@ -1,13 +1,16 @@
 """DSH Remote operations, connection lifecycle and session event routing."""
 
+from __future__ import annotations
+
 import asyncio
 import contextlib
 import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePosixPath
 from types import TracebackType
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 import anyio
 import httpx2
@@ -18,13 +21,14 @@ from pydantic_ai.messages import BinaryContent
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 
-from octomate.config.agents.deepseek import DeepseekConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
 )
 from octomate.habitat import ManagedHabitat
 from octomate.habitat.base import Habitat
+from octomate.managers.commands import CommandManager
+from octomate.managers.habitat import HabitatManager
 from octomate.tentacles.agent import AgentInk
 from octomate.types.json import JsonObject
 from tentacles.deepseek.catalog import (
@@ -45,6 +49,9 @@ from tentacles.deepseek.wire import (
     StreamErrorFrame,
     UploadReceipt,
 )
+
+if TYPE_CHECKING:
+    from tentacles.deepseek.base import DeepseekTentacle
 
 logger = logging.getLogger(__name__)
 upload_result_adapter = TypeAdapter(RpcResult)
@@ -312,13 +319,12 @@ class DeepseekConnection:
 class DeepseekInk(AgentInk):
     """Pool of owned DSH Web connections, one per habitat plus core discovery."""
 
-    config: DeepseekConfig
-    answer_interaction: InteractionHandler
-    invalidate_commands: Callable[[], None]
+    tentacle: DeepseekTentacle = field(repr=False)
+    habitats: dict[str, HabitatManager] = field(repr=False)
+    commands: CommandManager = field(repr=False)
     connections: dict[str, DeepseekConnection] = field(default_factory=dict, init=False)
     processes: dict[str, DeepseekProcess] = field(default_factory=dict, init=False)
     sessions: dict[str, DeepseekConnection] = field(default_factory=dict, init=False)
-    native: bool = True
     started: bool = field(default=False, init=False)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
 
@@ -407,8 +413,10 @@ class DeepseekInk(AgentInk):
             )
         if habitat is None and session_id is not None:
             connection = self.sessions.get(session_id)
-            if connection is None and self.native:
-                connection = self.connections.get("core")
+            if connection is None:
+                _, mode = HabitatManager.resolve(self.habitats, self.tentacle)
+                if mode == "native":
+                    connection = self.connections.get("core")
             if connection is None or not connection.running:
                 raise AgentRunError("DSH session has no active habitat connection")
             return connection
@@ -478,22 +486,21 @@ class DeepseekInk(AgentInk):
         if isinstance(habitat, ManagedHabitat):
             if env is None:
                 raise ValueError("A DSH habitat connection requires its environment")
+        config = self.tentacle.config
         process = DeepseekProcess(
             executable="dsh"
             if isinstance(habitat, ManagedHabitat)
-            else self.config.native.executable,
-            port=0
-            if env is not None and "DSH_HOME" in env
-            else self.config.native.port,
-            extra_args=list(self.config.extra_args),
+            else config.native.executable,
+            port=0 if env is not None and "DSH_HOME" in env else config.native.port,
+            extra_args=list(config.extra_args),
             dsh_home=Path(env["DSH_HOME"])
             if env is not None and "DSH_HOME" in env
-            else self.config.native.dsh_home,
-            settings_home=self.config.native.dsh_home
+            else config.native.dsh_home,
+            settings_home=config.native.dsh_home
             if not isinstance(habitat, ManagedHabitat)
             else None,
-            ready_timeout=self.config.ready_timeout,
-            browser_url=self.config.browser_url,
+            ready_timeout=config.ready_timeout,
+            browser_url=config.browser_url,
             habitat=habitat if isinstance(habitat, ManagedHabitat) else None,
             env=env or {},
             mcp=mcp,
@@ -517,11 +524,13 @@ class DeepseekInk(AgentInk):
             ) -> RpcResult | None:
                 if self.sessions.get(frame.session_id) is not connection:
                     return None
-                return await self.answer_interaction(frame)
+                return await self.tentacle.answer_interaction(frame)
 
             await connection.start(
                 answer_interaction=answer,
-                invalidate_commands=self.invalidate_commands,
+                invalidate_commands=partial(
+                    self.commands.invalidate, agent_id=self.tentacle.id
+                ),
             )
         except BaseException:
             await connection.__aexit__()

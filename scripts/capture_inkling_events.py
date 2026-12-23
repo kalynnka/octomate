@@ -219,7 +219,7 @@ async def capture(
     conversations = ConversationManager()
     # The host owns the ledger manager, built around its one identity registry —
     # every recorded row references a sender's profile from it.
-    host = Octomate(conversations=conversations)
+    host = Octomate(config=config, conversations=conversations)
     threads = host.threads
     registry = ProviderRegistry(config.providers)
     inkling = config.tentacles.get("inkling")
@@ -248,7 +248,7 @@ async def capture(
             "capture-accomplice",
             host,
             auth=host.auth,
-            habitats=host.habitats[inkling.habitat.name],
+            config=inkling,
             models={model_config.name: registry.build_model(model_config)},
             conversation_manager=conversations,
         )

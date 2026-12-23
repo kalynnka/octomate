@@ -157,7 +157,6 @@ async def test_turns_stream_resume_and_use_guest_paths(
             "custom",
             host,
             auth=host.auth,
-            habitats=host.habitats["native"],
             config=AcpAgentConfig(provider=provider),
         )
     )

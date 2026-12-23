@@ -60,12 +60,15 @@ from typing_extensions import TypedDict
 
 from octomate import Octomate
 from octomate.config.agents import (
+    AgentConfig,
     AgentRouteModelName,
+    InklingConfig,
 )
 from octomate.config.habitat import HabitatMode
+from octomate.config.models import ModelConfig
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.habitat import HabitatManager, Invocation
+from octomate.managers.habitat import Invocation
 from octomate.managers.project import ProjectManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
@@ -87,15 +90,15 @@ from octomate.types.json import JsonObject
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.capabilities.ask import AskCapability
 from tentacles.inkling.prompts import SYSTEM_PROMPT
-from tests.support.managers import (
-    FakeVolumeManager,
-    a_habitat_manager,
-    a_workspace_manager,
-)
+from tests.support.managers import FakeVolumeManager
 
 FakeRunOutput = ChannelOutput
 FAKE_CONTEXT = cast(RunContext[None], None)
 ScriptedOutput = str | DeferredToolRequests
+
+
+def inkling_config(*models: str) -> InklingConfig:
+    return InklingConfig(models=[ModelConfig(name=name) for name in models])
 
 
 def _teleport_requests(
@@ -214,6 +217,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
 
     ink: AgentInk = field(default_factory=AgentInk)
     id: str = "inkling"
+    config: AgentConfig = field(default_factory=lambda: AgentConfig(type="fake"))
     description: str = "fake agent"
     octomate: Octomate = field(default_factory=Octomate)
     nerves: Nerves = field(default_factory=Nerves)
@@ -221,8 +225,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     projects: ProjectManager = field(
         default_factory=lambda: ProjectManager(volumes=FakeVolumeManager())
     )
-    workspaces: WorkspaceManager = field(default_factory=a_workspace_manager)
-    habitats: HabitatManager = field(init=False)
+    workspaces: WorkspaceManager = field(init=False)
     reception_output: ChannelOutput = "handled"
     reception_summon: SummonDecision | None = None
     reception_scheme: SchemeDecision | None = None
@@ -276,13 +279,12 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
         self.reflexes = {}
         self.invocations = {}
         self.nerves = self.octomate.nerves
-        self.habitats = a_habitat_manager(self.workspaces)
+        self.workspaces = self.octomate.workspaces
 
     def adopt(self, workspaces: WorkspaceManager) -> None:
-        """Take the host's workspace manager, as an agent the app builds is given
-        its own, so a run this agent prepares lands where the graph looks."""
+        """Use the graph's workspace manager when preparing test invocations."""
         self.workspaces = workspaces
-        self.habitats = a_habitat_manager(workspaces)
+        self.octomate.habitats["native"].workspaces = workspaces
 
     def resolve_model(
         self, model: AgentRouteModelName | None = None

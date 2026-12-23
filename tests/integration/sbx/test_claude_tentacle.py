@@ -49,7 +49,6 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
     tentacle = ClaudeTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         # Edits inside the working directory need no approval, so no user is asked.
         config=ClaudeCodeConfig(permission_mode="acceptEdits", max_turns=4),
         commands=host.commands,

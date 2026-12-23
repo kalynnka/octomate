@@ -41,6 +41,7 @@ from tests.agent.deepseek.test_tentacle import (
     patch_gateway,
     turn_events,
 )
+from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
 from tests.support.managers import FakeConversationManager
 
@@ -70,7 +71,6 @@ async def test_claude_uses_native_model_metadata(
     tentacle = ClaudeTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=ClaudeCodeConfig(),
         commands=host.commands,
         projects=host.projects,
@@ -110,7 +110,6 @@ async def test_claude_discovery_claims_its_session_through_client_cleanup(
     tentacle = ClaudeTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=ClaudeCodeConfig(),
         commands=host.commands,
         projects=host.projects,
@@ -217,7 +216,6 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
     host = Octomate()
     tentacle = CodexTentacle(
         host,
-        habitats=host.habitats["native"],
         config=CodexConfig(),
         commands=host.commands,
         projects=host.projects,
@@ -355,7 +353,6 @@ async def test_codex_reports_the_effort_a_turn_runs_at_by_default(
     host = Octomate()
     tentacle = CodexTentacle(
         host,
-        habitats=host.habitats["native"],
         config=CodexConfig(effort=ours),
         commands=Octomate().commands,
         projects=Octomate().projects,
@@ -385,7 +382,6 @@ async def test_codex_empty_catalog_fails_without_fabricating_models(
     host = Octomate()
     tentacle = CodexTentacle(
         host,
-        habitats=host.habitats["native"],
         config=CodexConfig(),
         commands=host.commands,
         projects=host.projects,
@@ -446,7 +442,6 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
     tentacle = DeepseekTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=DeepseekConfig(),
     )
     async with tentacle:
@@ -504,7 +499,6 @@ async def test_deepseek_reports_catalog_failure_without_inventing_models(
     tentacle = DeepseekTentacle(
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
         config=DeepseekConfig(),
     )
     with pytest.raises(ValueError, match="no available models"):
@@ -537,7 +531,6 @@ def harness(
         return ClaudeTentacle(
             octomate,
             auth=octomate.auth,
-            habitats=octomate.habitats["native"],
             config=ClaudeCodeConfig(),
             commands=octomate.commands,
             projects=octomate.projects,
@@ -564,7 +557,6 @@ def harness(
         ]
         return CodexTentacle(
             octomate,
-            habitats=octomate.habitats["native"],
             config=CodexConfig(),
             commands=octomate.commands,
             projects=octomate.projects,
@@ -598,7 +590,6 @@ def harness(
     return DeepseekTentacle(
         octomate,
         auth=octomate.auth,
-        habitats=octomate.habitats["native"],
         config=DeepseekConfig(),
     )
 
@@ -642,7 +633,7 @@ async def test_inkling_uses_the_shared_agent_lifecycle() -> None:
         "inkling",
         host,
         auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         models={"test": TestModel()},
     )
     async with tentacle as entered:

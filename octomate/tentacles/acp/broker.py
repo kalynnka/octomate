@@ -27,6 +27,7 @@ from pydantic import UUID7, JsonValue, TypeAdapter
 from uuid_utils.compat import uuid7
 
 from octomate.events import ActionBatchEvent, ReflexAsleepEvent, RunErrorEvent
+from octomate.managers.habitat import HabitatManager
 from octomate.nerve import AgentTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest, ModelResponse
@@ -324,7 +325,9 @@ class AcpBroker:
             raise ValueError("Workspace directories must be absolute")
         if len(set(paths)) != len(paths):
             raise ValueError("Workspace directories contain duplicates")
-        habitats = app.agents[selection.agent_id].habitats
+        manager, _ = HabitatManager.resolve(
+            app.habitats, app.agents[selection.agent_id]
+        )
         available: dict[Path | PurePosixPath, Project] = {}
         cursor: str | None = None
         while True:
@@ -334,7 +337,7 @@ class AcpBroker:
             for project in page.items:
                 volume = project.volume.value
                 if not volume.ephemeral:
-                    available[habitats.path(volume)] = project
+                    available[manager.path(volume)] = project
             if not page.has_more:
                 break
             cursor = page.next_cursor
@@ -360,12 +363,17 @@ class AcpBroker:
                 if session.thread.owner_id is not None
                 else []
             )
-            if previous is not None and any(
-                app.agents[previous].habitats.path(project.volume.value)
-                != agent.habitats.path(project.volume.value)
-                for project in projects
-            ):
-                raise ValueError("The selected model uses different workspace paths")
+            if previous is not None and projects:
+                current, _ = HabitatManager.resolve(app.habitats, app.agents[previous])
+                selected, _ = HabitatManager.resolve(app.habitats, agent)
+                if any(
+                    current.path(project.volume.value)
+                    != selected.path(project.volume.value)
+                    for project in projects
+                ):
+                    raise ValueError(
+                        "The selected model uses different workspace paths"
+                    )
             conversation = await agent.resolve_conversation(
                 session.thread.id,
                 conversation_address=session.thread.key.address(
@@ -527,7 +535,8 @@ class AcpBroker:
         project = await app.projects.get(thread.owner_id, thread=thread)
         if project is None:
             return None
-        return agent.habitats.path(project.volume.value)
+        manager, _ = HabitatManager.resolve(app.habitats, agent)
+        return manager.path(project.volume.value)
 
     async def list_sessions(
         self, request: schema.ListSessionsRequest
