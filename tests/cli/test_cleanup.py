@@ -265,7 +265,7 @@ async def test_cleanup_streams_all_partitions(
 
 
 async def test_cleanup_preserves_resumable_transcript(files: FileManager) -> None:
-    files.config = FileConfig(retention=timedelta(days=7))
+    files.config = FileConfig(unreferenced_retention=timedelta(days=7))
     manager = ConversationManager(files=files)
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="codex")
     old = await manager.store_transcript(
@@ -290,18 +290,121 @@ async def test_cleanup_preserves_resumable_transcript(files: FileManager) -> Non
         <= displaced.expires_at
         <= datetime.now(UTC) + timedelta(days=7)
     )
-    assert current.expires_at is None
+    assert current.expires_at is not None
+    assert current.expires_at >= current.created_at + timedelta(days=30)
     assert "0 candidates" in await cleanup()
-    await expire(old.id)
+    await expire(old.id, current.id)
     assert old.compressed_size == (await files.storage.stat(old.key)).content_length
     assert f"1 candidates, {old.compressed_size} bytes" in await cleanup()
     assert "Deleted 1" in await cleanup("--apply")
     assert not await files.storage.exists(old.key)
     conversation = await manager.get(conversation.id)
-    await manager.store_transcript(
+    unchanged = await manager.store_transcript(
+        UploadFile(BytesIO(), filename="new.jsonl"),
+        current.size,
+        conversation=conversation,
+        owner_id=THREAD_OWNER_ID,
+    )
+    assert unchanged.expires_at is not None
+    assert unchanged.expires_at < datetime.now(UTC)
+    appended_at = datetime.now(UTC)
+    updated = await manager.store_transcript(
         UploadFile(BytesIO(b"more\n"), filename="new.jsonl"),
         current.size,
         conversation=conversation,
         owner_id=THREAD_OWNER_ID,
     )
+    assert updated.expires_at is not None
+    assert updated.expires_at >= appended_at + timedelta(days=30)
+    assert "0 candidates" in await cleanup("--include-transcripts")
     assert await files.read(current.id, owner_id=THREAD_OWNER_ID) == b"new\nmore\n"
+
+
+async def test_cleanup_keeps_undated_or_attached_transcripts(
+    files: FileManager,
+) -> None:
+    manager = ConversationManager(files=files)
+    conversation = await manager.ensure(await a_thread(), agent_tentacle_id="codex")
+    transcript = await manager.store_transcript(
+        UploadFile(BytesIO(b"old\n"), filename="session.jsonl"),
+        0,
+        conversation=conversation,
+        owner_id=THREAD_OWNER_ID,
+    )
+    async with async_session() as session:
+        stored = await session.get(File, transcript.id)
+        assert stored is not None
+        stored.expires_at = None
+        await session.commit()
+    assert "0 candidates" in await cleanup("--include-transcripts", "--apply")
+
+    await manager.store_transcript(
+        UploadFile(BytesIO(b"more\n"), filename="session.jsonl"),
+        transcript.size,
+        conversation=conversation,
+        owner_id=THREAD_OWNER_ID,
+    )
+    await expire(transcript.id)
+    await manager.record_agent_run(
+        conversation,
+        run_id="attached",
+        messages=[
+            ModelRequest(
+                parts=[UserPromptPart(content="attached transcript")],
+                run_id="attached",
+                metadata={"attachment_ids": [str(transcript.id)]},
+            )
+        ],
+    )
+    assert "0 candidates" in await cleanup("--include-transcripts", "--apply")
+    assert await files.storage.exists(transcript.key)
+
+
+async def test_cleanup_can_expire_a_transcript_without_losing_history(
+    files: FileManager,
+) -> None:
+    files.config = FileConfig(transcript_retention=timedelta(days=3))
+    manager = ConversationManager(files=files)
+    conversation = await manager.ensure(await a_thread(), agent_tentacle_id="codex")
+    await manager.record_external_run(
+        conversation,
+        run_id="turn",
+        native_session_id="session",
+        messages=[
+            ModelRequest(
+                parts=[UserPromptPart(content="searchable")],
+                conversation_id=str(conversation.id),
+                run_id="turn",
+            )
+        ],
+        end_offset=4,
+    )
+    [original] = await manager.search_messages(conversation.id, "searchable")
+    transcript = await manager.store_transcript(
+        UploadFile(BytesIO(b"old\n"), filename="session.jsonl"),
+        0,
+        conversation=conversation,
+        owner_id=THREAD_OWNER_ID,
+    )
+    assert transcript.expires_at is not None
+    assert (
+        transcript.created_at + timedelta(days=3)
+        <= transcript.expires_at
+        <= datetime.now(UTC) + timedelta(days=3)
+    )
+    await expire(transcript.id)
+    assert "0 candidates" in await cleanup("--apply")
+    assert str(transcript.id) in await cleanup("--include-transcripts")
+    assert await files.storage.exists(transcript.key)
+    assert "Deleted 1" in await cleanup("--include-transcripts", "--apply")
+    assert not await files.storage.exists(transcript.key)
+    restored = await manager.get(conversation.id)
+    assert restored.transcript_file_id is None
+    assert restored.external_id == "session"
+    assert restored.native_run_ids == {"turn"}
+    [hit] = await manager.search_messages(restored.id, "searchable")
+    assert hit.id == original.id
+    offsets = await manager.transcript_offsets(
+        restored, owner_id=THREAD_OWNER_ID, provider=files.provider
+    )
+    assert offsets.offsets == {restored.id: 0}

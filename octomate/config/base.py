@@ -28,12 +28,8 @@ from typing import Annotated, Self
 from octomate_protocol.config import CONFIG_FILES, config_home
 from octomate_protocol.config import OCTOMATE_HOME_ENV as OCTOMATE_HOME_ENV
 from pydantic import (
-    BaseModel,
-    ByteSize,
-    ConfigDict,
     Field,
     IPvAnyAddress,
-    PositiveInt,
     ValidationError,
     field_validator,
     model_validator,
@@ -84,36 +80,6 @@ def config_files() -> tuple[Path, ...]:
     )
 
 
-class AttachmentConfig(BaseModel):
-    """File transfer limits for this deployment."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    max_http_body_size: ByteSize = Field(
-        default=ByteSize(210_000_000),
-        gt=0,
-        description="Maximum upload request size including multipart framing, in bytes.",
-    )
-    max_file_size: ByteSize = Field(
-        default=ByteSize(100_000_000),
-        gt=0,
-        description="Maximum size in bytes of an incoming attachment or supplied thumbnail. Transcripts and generated files are excluded.",
-    )
-    max_message_size: ByteSize = Field(
-        default=ByteSize(200_000_000),
-        gt=0,
-        description="Maximum size in bytes of one Base64 payload embedded in a message. Raw files and pre-uploaded references are excluded.",
-    )
-    max_files_per_message: PositiveInt = Field(
-        default=16,
-        description="Maximum number of distinct attachments referenced by one message.",
-    )
-    generate_thumbnails: bool = Field(
-        default=True,
-        description="Generate thumbnails from original images, videos and PDFs. Chat channels still use platform-provided thumbnails when disabled.",
-    )
-
-
 class OctomateConfig(BaseSettings):
     """The deployment's settings: what the config home's files and the `OCTOMATE__`
     environment validate into."""
@@ -131,7 +97,6 @@ class OctomateConfig(BaseSettings):
     port: Annotated[int, Field(ge=1, le=65535)] = 8000
 
     files: FileConfig = Field(default_factory=FileConfig)
-    attachments: AttachmentConfig = Field(default_factory=AttachmentConfig)
     artifacts: ArtifactConfig = Field(
         default_factory=ArtifactConfig,
         description="Shared artifact viewer path and isolated browser sandbox origin.",

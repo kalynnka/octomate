@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from operator import attrgetter
 from pathlib import Path
 from typing import ClassVar, Literal, TypeVar, cast
@@ -1996,6 +1997,9 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             stored_target.effort = origin.effort
             stored_target.allowed_tools = list(origin.allowed_tools)
             if transcript is not None:
+                transcript.expires_at = (
+                    datetime.now(UTC) + self.files.config.transcript_retention
+                )
                 session.add(transcript)
                 await session.flush()
                 stored_target.transcript_file_id = transcript.id
@@ -2067,7 +2071,11 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 raise ConversationConflict(str(conversation.id))
             if previous_id is not None and not replace:
                 return await self.files.append(
-                    previous_id, uploaded.file, offset=start, owner_id=owner_id
+                    previous_id,
+                    uploaded.file,
+                    offset=start,
+                    owner_id=owner_id,
+                    transcript=True,
                 )
             if start != 0:
                 raise FileOffsetConflict(0)
@@ -2079,6 +2087,9 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 ) as transcript,
                 async_session() as session,
             ):
+                transcript.expires_at = (
+                    datetime.now(UTC) + self.files.config.transcript_retention
+                )
                 await self.files.persist(session, transcript)
                 stored = await self.load_metadata(session, conversation.id)
                 if stored.transcript_file_id is not None:

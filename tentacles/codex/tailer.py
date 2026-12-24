@@ -646,7 +646,7 @@ class CodexTranscriptTailer:
         if line.type == "response_item" and turn.native is not None:
             turn.has_response_items = True
             if visualizations:
-                limits = self.files.attachments
+                limits = self.files.config
                 if len(visualizations) > limits.max_files_per_message:
                     visualizations = None
                 else:

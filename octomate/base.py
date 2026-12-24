@@ -223,10 +223,7 @@ class Octomate(FastAPI):
             projects=ProjectManager(volumes=volumes),
             volumes=volumes,
         )
-        self.files = FileManager(
-            config=self.config.files,
-            attachments=self.config.attachments,
-        )
+        self.files = FileManager(config=self.config.files)
         self.conversations = ConversationManager(files=self.files)
         self.threads = ThreadManager(
             users=self.users,
@@ -468,7 +465,7 @@ class Octomate(FastAPI):
         self.include_router(command_router)
         self.include_router(
             file_router,
-            max_body_size=self.files.attachments.max_http_body_size,
+            max_body_size=self.files.config.max_http_body_size,
         )
         self.include_router(habitat_router)
         self.include_router(mcp_router)

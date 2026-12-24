@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,7 @@ from octomate.nerve import Impulse
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
+from octomate.types.json import JsonObject
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude.transcript import (
     CompactBoundary,
@@ -210,6 +212,51 @@ def test_lines_over_the_socket_are_kept_for_their_owner() -> None:
             "": WHOLE,
             AGENT_ID: b"".join(map(line_bytes, SUB_TURN_ONE)),
         }
+
+
+def test_reconnect_restores_an_expired_transcript_without_repeating_turns() -> None:
+    client, tentacle = a_stream_client()
+    app = tentacle.octomate
+
+    def upload(records: list[JsonObject]) -> uuid.UUID:
+        with client.websocket_connect(CLAUDE_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(hello_json())
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            assert welcome.offsets[welcome.conversation_id] == 0
+            for _, start, end, line in frames(records):
+                websocket.send_text(
+                    StreamLine(
+                        conversation_id=welcome.conversation_id,
+                        start=start,
+                        end=end,
+                        line=line,
+                    ).model_dump_json()
+                )
+            websocket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect):
+                websocket.receive_text()
+            return welcome.conversation_id
+
+    with client:
+        assert client.portal is not None
+        conversation_id = upload(TURN_ONE)
+        owner = client.portal.call(app.users.native_profile, "claude", "lu")
+        assert owner is not None
+        assert owner.user_id is not None
+        conversation = client.portal.call(app.conversations.get, conversation_id)
+        assert conversation.transcript_file_id is not None
+        assert conversation.native_run_ids == {"p1"}
+        client.portal.call(
+            partial(
+                app.files.delete,
+                conversation.transcript_file_id,
+                owner_id=owner.user_id,
+            )
+        )
+        assert upload(TURN_ONE + TURN_TWO) == conversation_id
+        restored = client.portal.call(app.conversations.get, conversation_id)
+        assert [run.id for run in restored.runs] == ["p1", "p2"]
+        assert client.portal.call(kept_bytes, app, restored, owner.user_id) == WHOLE
 
 
 async def test_a_native_session_forks_into_a_session_this_tentacle_drives(

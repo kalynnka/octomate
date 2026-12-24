@@ -518,6 +518,13 @@ def cleanup(
         bool,
         typer.Option("--apply", help="Delete eligible files as each batch is scanned."),
     ] = False,
+    include_transcripts: Annotated[
+        bool,
+        typer.Option(
+            "--include-transcripts",
+            help="Include expired current transcripts. This can prevent native resume or teleport until the client uploads the transcript again.",
+        ),
+    ] = False,
 ) -> None:
     """Preview abandoned uploads and superseded transcripts with the service stopped.
 
@@ -563,7 +570,9 @@ def cleanup(
             return True
 
         count = total = deleted = 0
-        async with aclosing(files.cleanup_candidates()) as candidates:
+        async with aclosing(
+            files.cleanup_candidates(include_transcripts=include_transcripts)
+        ) as candidates:
             async for batch in candidates:
                 count += len(batch)
                 for file in batch:
@@ -585,7 +594,10 @@ def cleanup(
             if deleted < count:
                 typer.echo(f"Left {count - deleted} for the next cleanup.", err=True)
         else:
-            typer.echo("Preview only. Use --apply to delete these files.")
+            flags = (
+                "--include-transcripts --apply" if include_transcripts else "--apply"
+            )
+            typer.echo(f"Preview only. Use {flags} to delete these files.")
 
     # Exclude the service and other cleanup commands from selection through commit.
     with single_replica(), sqlalchemy_materia():

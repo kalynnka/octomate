@@ -534,9 +534,9 @@ async def test_excess_html_snapshots_leave_the_assistant_message_intact(
 ) -> None:
     host, tailer = remote_tailer()
     if limit == "count":
-        host.config.attachments.max_files_per_message = 1
+        host.config.files.max_files_per_message = 1
     else:
-        host.config.attachments.max_file_size = ByteSize(9)
+        host.config.files.max_file_size = ByteSize(9)
     store = Mock(side_effect=AssertionError("unexpected snapshot write"))
     monkeypatch.setattr(host.files, "store_native_html", store)
     sender = an_owned_profile("codex", "lu", user=await a_user())
@@ -598,7 +598,7 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
     transcript.write_bytes(data)
     client, tentacle = stream_client(storage=tmp_path / "storage")
     host = tentacle.octomate
-    host.config.attachments.max_files_per_message = 1
+    host.config.files.max_files_per_message = 1
     host.config.artifacts.sandbox_origin = AnyHttpUrl("https://sandbox.example")
 
     async def inspect_capture() -> tuple[HtmlArtifact, ThreadArtifact]:

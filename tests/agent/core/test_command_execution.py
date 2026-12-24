@@ -471,7 +471,7 @@ async def test_execution_requires_declared_attachment_support(
 async def test_command_attachment_limit_applies_without_a_ledger(
     app: Octomate, agent: ExecutingAgent, context: CommandContext
 ) -> None:
-    app.files.attachments.max_files_per_message = 1
+    app.files.config.max_files_per_message = 1
     agent.descriptors = {
         CommandDescriptor(
             id="skill",

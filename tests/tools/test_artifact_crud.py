@@ -15,7 +15,7 @@ from pydantic import AnyHttpUrl, JsonValue
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import AttachmentConfig
+from octomate.config import FileConfig
 from octomate.database import async_session
 from octomate.managers.files import CHUNK_SIZE, FileLimitExceeded
 from octomate.mcp.artifacts import ArtifactResult, ArtifactUpload, artifact_upload
@@ -340,9 +340,7 @@ async def test_invalid_uploads_do_not_persist(
 
 @pytest.mark.parametrize("content", ["MTIzNDU=", "MTIzNDU2Nw=="])
 def test_oversized_base64_is_refused_before_decoding(content: str) -> None:
-    limits = AttachmentConfig.model_validate(
-        {"max_file_size": 4, "max_message_size": 8}
-    )
+    limits = FileConfig.model_validate({"max_file_size": 4, "max_message_size": 8})
     file = ArtifactUpload(filename="data.bin", encoding="base64", content=content)
     with (
         patch("octomate.mcp.artifacts.base64.b64decode") as decode,
@@ -354,7 +352,7 @@ def test_oversized_base64_is_refused_before_decoding(content: str) -> None:
 
 
 def test_utf8_upload_counts_bytes_across_chunks() -> None:
-    limits = AttachmentConfig.model_validate({"max_file_size": CHUNK_SIZE + 3})
+    limits = FileConfig.model_validate({"max_file_size": CHUNK_SIZE + 3})
     file = ArtifactUpload(filename="data.txt", content="a" * CHUNK_SIZE + "✓")
     with artifact_upload(file, limits) as upload:
         assert upload.file.read() == file["content"].encode()

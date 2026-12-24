@@ -42,7 +42,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.auth import current_user
-from octomate.config import AttachmentConfig, OctomateConfig
+from octomate.config import FileConfig, OctomateConfig
 from octomate.config.agents import DeepseekConfig, InklingConfig
 from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
@@ -1069,7 +1069,7 @@ async def test_uploaded_attachments_survive_directive_dispatch_and_history(
 async def test_directive_counts_distinct_preuploaded_files_without_summing_bytes(
     octomate: Octomate, max_files: int
 ) -> None:
-    octomate.files.attachments = AttachmentConfig.model_validate(
+    octomate.files.config = FileConfig.model_validate(
         {"max_files_per_message": max_files, "max_message_size": 6}
     )
     agent, _ = build_scripted_agent(["done"])

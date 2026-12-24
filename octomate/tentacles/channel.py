@@ -778,7 +778,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         attachments = AttachmentReader(
             ink=self.ink,
             message_id=str(event.message_id),
-            max_file_size=self.files.attachments.max_file_size,
+            max_file_size=self.files.config.max_file_size,
         )
 
         async def store_segment(segment: FileSegment, resource: FileData) -> None:

@@ -871,7 +871,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         if prompt is None or not attachment_ids:
             return prompt
         ids = dict.fromkeys(attachment_ids)
-        if len(ids) > self.files.attachments.max_files_per_message:
+        if len(ids) > self.files.config.max_files_per_message:
             return prompt
         attachments = invocation.workspace.attachments
         if attachments is None:
@@ -1458,7 +1458,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             else None
         )
         attachments = attachments or []
-        if len(attachments) > self.files.attachments.max_files_per_message:
+        if len(attachments) > self.files.config.max_files_per_message:
             annotations = annotations or MessageAnnotations.from_channel(
                 address.channel_tentacle_id, body
             )

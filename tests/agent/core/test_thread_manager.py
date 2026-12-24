@@ -360,7 +360,7 @@ async def test_inbound_profiles_progress_independently_and_keep_sender_order(
 
 async def test_inbound_attachment_limit_is_per_message_even_without_a_channel() -> None:
     manager = a_thread_manager(nerve=Nerve(), users=UserManager())
-    manager.files.attachments.max_files_per_message = 1
+    manager.files.config.max_files_per_message = 1
     first = event("one", "alice", "first")
     second = event("two", "alice", "second")
     stored = StoredFileData(file_id=uuid7())
@@ -374,7 +374,7 @@ async def test_inbound_batch_keeps_messages_and_skips_only_the_excess_batch(
     remote: bool,
 ) -> None:
     manager = a_thread_manager(nerve=Nerve(), users=UserManager())
-    manager.files.attachments.max_files_per_message = 1
+    manager.files.config.max_files_per_message = 1
     first = event("one", "alice", "first")
     allowed = FileSegment(data=StoredFileData(file_id=uuid7()))
     first.segments.append(allowed)
@@ -405,7 +405,7 @@ async def test_native_prompt_skips_excess_attachments_without_a_tailer(
     provider: str, source: str
 ) -> None:
     manager = a_thread_manager(nerve=Nerve(), users=UserManager())
-    manager.files.attachments.max_files_per_message = 1
+    manager.files.config.max_files_per_message = 1
     owner = await a_user("alice")
     sender = await manager.users.native_profile(provider, owner.username)
     assert sender is not None

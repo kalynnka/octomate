@@ -708,9 +708,9 @@ async def test_native_prompt_checks_count_before_individual_sizes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = Octomate()
-    app.config.attachments.max_file_size = ByteSize(file_limit)
-    app.config.attachments.max_message_size = ByteSize(encoded_limit)
-    app.config.attachments.max_files_per_message = count_limit
+    app.config.files.max_file_size = ByteSize(file_limit)
+    app.config.files.max_message_size = ByteSize(encoded_limit)
+    app.config.files.max_files_per_message = count_limit
     decode = Mock(wraps=base64.b64decode)
     monkeypatch.setattr(base64, "b64decode", decode)
     sender = an_owned_profile("claude", "lu", user=await a_user())

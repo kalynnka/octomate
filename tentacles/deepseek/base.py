@@ -403,8 +403,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             StreamWelcome(
                 conversation_id=conversation_id,
                 offsets=offsets,
-                max_file_size=self.files.attachments.max_file_size,
-                max_files_per_message=self.files.attachments.max_files_per_message,
+                max_file_size=self.files.config.max_file_size,
+                max_files_per_message=self.files.config.max_files_per_message,
             ).model_dump_json()
         )
 
@@ -464,7 +464,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     isinstance(ref, InlineMedia)
                     for ref in entry.event.prompt_attachments
                 )
-                over_limit = count > self.files.attachments.max_files_per_message
+                over_limit = count > self.files.config.max_files_per_message
                 files: dict[str, bytes] = {}
                 for key, size in sizes.items():
                     data = await self.receive_attachment(
@@ -503,7 +503,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self, websocket: WebSocket, key: str, size: int, *, discard: bool
     ) -> bytes | None:
         """Drain skipped files without buffering them so the next frame stays aligned."""
-        discard = discard or size > self.files.attachments.max_file_size
+        discard = discard or size > self.files.config.max_file_size
         data = None if discard else bytearray()
         digest = hashlib.sha256()
         remaining = size

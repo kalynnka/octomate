@@ -36,7 +36,6 @@ from sqlalchemy import (
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
-from octomate.config.base import AttachmentConfig
 from octomate.config.file import FileConfig
 from octomate.database import async_session
 from octomate.habitat import Habitat, ManagedHabitat
@@ -87,8 +86,8 @@ compress_frame = partial(zstd.compress, options=frame_options)
 
 
 @cache
-def unreferenced_file() -> ColumnElement[bool]:
-    """Match uploads whose contents and thumbnail are free of retained references."""
+def unreferenced_file(*, include_transcripts: bool) -> ColumnElement[bool]:
+    """Protect retained references, optionally releasing current transcript links."""
     message_segments = func.json_each(ThreadMessage["segments"]).table_valued("value")
     message_attachments = func.json_each(
         ModelMessage["metadata"], "$.attachment_ids"
@@ -106,9 +105,11 @@ def unreferenced_file() -> ColumnElement[bool]:
     thumbnail_ids = select(File["thumbnail_id"]).where(
         File["thumbnail_id"].is_not(None)
     )
+    transcript_ids = select(Conversation["transcript_file_id"]).where(
+        Conversation["transcript_file_id"].is_not(None)
+    )
     retained = union(
-        select(Conversation["transcript_file_id"].label("id")),
-        select(FileArtifact["file_id"]),
+        select(FileArtifact["file_id"].label("id")),
         select(HtmlArtifact["file_id"]),
         select(File["id"]).select_from(Skill).join(skill_links).join(skill_files),
         # SQLite stores UUID columns as hex, while JSON includes hyphens.
@@ -117,11 +118,15 @@ def unreferenced_file() -> ColumnElement[bool]:
     ).cte("retained")
     retained_file_ids = select(retained.c.id).where(retained.c.id.is_not(None))
     return and_(
+        true() if include_transcripts else File["id"].not_in(transcript_ids),
         File["id"].not_in(thumbnail_ids),
         File["id"].not_in(retained_file_ids),
         or_(
             File["thumbnail_id"].is_(None),
-            File["thumbnail_id"].not_in(retained_file_ids),
+            and_(
+                File["thumbnail_id"].not_in(retained_file_ids),
+                File["thumbnail_id"].not_in(transcript_ids),
+            ),
         ),
     )
 
@@ -266,7 +271,6 @@ class FileManager(Manager, Locks[uuid.UUID]):
             "fs", root=str((data_root() / "files").absolute())
         )
     )
-    attachments: AttachmentConfig = field(default_factory=AttachmentConfig)
     config: FileConfig = field(default_factory=FileConfig)
 
     def __post_init__(self) -> None:
@@ -275,7 +279,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
 
     def too_many_attachments(self, segments: Sequence[MessageSegment]) -> bool:
         """Count each pending upload and each distinct stored or workspace file."""
-        limit = self.attachments.max_files_per_message
+        limit = self.config.max_files_per_message
         if len(segments) <= limit:
             return False
         stored: set[uuid.UUID] = set()
@@ -326,7 +330,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         self, snapshots: list[HtmlSnapshot], *, owner_id: uuid.UUID
     ) -> AsyncIterator[tuple[HtmlReference, FileVariant]]:
         """Check one response's snapshots before storing each in display order."""
-        if len(snapshots) > self.attachments.max_files_per_message:
+        if len(snapshots) > self.config.max_files_per_message:
             raise FileLimitExceeded("Too many attachments")
         for snapshot in snapshots.copy():
             with BytesIO(snapshot.html.encode("utf-8")) as source:
@@ -347,7 +351,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if owner_id is None:
             raise ValueError("Native attachments require a registered owner")
 
-        if len(attachments) > self.attachments.max_files_per_message:
+        if len(attachments) > self.config.max_files_per_message:
             raise FileLimitExceeded("Too many attachments")
 
         async def store(attachment: InlineAttachment[bytes]) -> FileVariant:
@@ -386,7 +390,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 headers=Headers({"content-type": media_type}),
             )
         original = None
-        if detected and self.attachments.generate_thumbnails:
+        if detected and self.config.generate_thumbnails:
             await attachment.seek(0)
             original = attachment.file
         if original is None and not preview:
@@ -427,7 +431,9 @@ class FileManager(Manager, Locks[uuid.UUID]):
                     preview.sha256 = None
                 stored.thumbnail_id = preview.id
             if owner_id is not None:
-                stored.expires_at = stored.created_at + self.config.retention
+                stored.expires_at = (
+                    stored.created_at + self.config.unreferenced_retention
+                )
             await self.persist(session, preview, stored)
             await session.commit()
         return stored
@@ -719,6 +725,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         *,
         offset: int,
         owner_id: uuid.UUID | None = None,
+        transcript: bool = False,
     ) -> FileVariant:
         """Append at the expected size, publishing metadata only after storage succeeds.
 
@@ -728,6 +735,11 @@ class FileManager(Manager, Locks[uuid.UUID]):
         """
         if not self.storage.capability().write_can_append:
             raise ValueError("File storage does not support append")
+        retention = (
+            self.config.transcript_retention
+            if transcript
+            else self.config.unreferenced_retention
+        )
 
         async def append_and_commit() -> FileVariant:
             async with async_session() as session, AsyncExitStack() as copies:
@@ -751,6 +763,8 @@ class FileManager(Manager, Locks[uuid.UUID]):
                     await self.write_content(
                         stored, writer, upload_chunks(UploadFile(file))
                     )
+                    if stored.size > offset:
+                        stored.expires_at = datetime.now(UTC) + retention
                     await session.commit()
                     return FileVariantAdapter.validate_python(stored)
                 await to_thread.run_sync(file.seek, 0)
@@ -766,6 +780,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                         stored.key = key
                 await self.storage.write(stored.key, data, append=True)
                 stored.size += len(data)
+                stored.expires_at = datetime.now(UTC) + retention
                 await session.commit()
                 return FileVariantAdapter.validate_python(stored)
 
@@ -1036,10 +1051,12 @@ class FileManager(Manager, Locks[uuid.UUID]):
         stored = await session.get(File, file_id)
         if stored is None:
             raise FileNotFoundError(str(file_id))
-        stored.expires_at = datetime.now(UTC) + self.config.retention
+        stored.expires_at = datetime.now(UTC) + self.config.unreferenced_retention
 
-    async def cleanup_candidates(self) -> AsyncGenerator[Sequence[File]]:
-        """Stream batches of expired, unreferenced uploads with their thumbnails."""
+    async def cleanup_candidates(
+        self, *, include_transcripts: bool = False
+    ) -> AsyncGenerator[Sequence[File]]:
+        """Stream expired files and their thumbnails, protecting current transcripts by default."""
         async with async_session() as session:
             async for uploads in session.partitions(
                 File,
@@ -1047,7 +1064,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                     File["provider"] == self.provider,
                     File["expires_at"] <= datetime.now(UTC),
                     File["owner_id"].is_not(None),
-                    unreferenced_file(),
+                    unreferenced_file(include_transcripts=include_transcripts),
                 ],
                 options=[joinedload(File["thumbnail"])],
                 size=100,
