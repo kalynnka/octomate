@@ -1,5 +1,7 @@
 """What the host reports about a registered agent."""
 
+from typing import NotRequired
+
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
@@ -14,6 +16,10 @@ class AgentOptions(TypedDict):
 
     default: AgentPreferences
     choices: list[AgentPreferences]
+    # The detected provider's display name, never a credential override.
+    agent_provider: NotRequired[str]
+    # Providers chosen by the model, in catalog order, separate from user overrides.
+    model_providers: NotRequired[list[str]]
 
 
 class AgentInfo(BaseModel):

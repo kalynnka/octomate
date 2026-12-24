@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from arcanus.base import TransmuterProxiedMixin
@@ -20,7 +20,7 @@ from sqlalchemy import (
     Uuid,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs
@@ -263,4 +263,6 @@ class Conversation(Base, TransmuterProxiedMixin):
             raise ValueError("conversation_id must identify the existing conversation")
         self.id = UUID(value)
 
-    __mapper_args__: ClassVar[MapperArgs] = {"version_id_col": version}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"version_id_col": cls.version}

@@ -65,15 +65,23 @@ async def probe_host_agents(agents: dict[str, AgentConfig]) -> dict[str, AgentSt
 
 async def discover_host_providers(app: Octomate) -> list[ProviderOption]:
     configured = {entry.name for entry in app.config.providers.root}
-    candidates: dict[str, AgentConfig] = {}
-    for tentacle_id, agent in app.agents.items():
-        name = f"octomate-{tentacle_id}"
+    agents = {f"octomate-{key}": agent for key, agent in app.agents.items()}
+    for name in agents:
         if name in configured:
             raise ValueError(f"Provider name {name!r} is reserved for the host")
-        if agent.config.host_provider:
-            candidates[name] = agent.config
-
-    statuses = await probe_host_agents(candidates)
+    statuses = await probe_host_agents(
+        {
+            name: agent.config
+            for name, agent in agents.items()
+            if agent.config.host_provider
+        }
+    )
+    discovered = app.providers.discovered
+    for name, agent in agents.items():
+        if statuses.get(name) == "credentials detected":
+            discovered[agent.id] = name
+        elif discovered.get(agent.id) == name:
+            del discovered[agent.id]
     return [
         ProviderOption(
             name=name,
@@ -83,8 +91,8 @@ async def discover_host_providers(app: Octomate) -> list[ProviderOption]:
             auth_type=None,
             base_url=None,
         )
-        for name, status in statuses.items()
-        if status == "credentials detected"
+        for name, agent in agents.items()
+        if discovered.get(agent.id) == name
     ]
 
 
@@ -116,6 +124,8 @@ class ProviderRegistry:
 
     def __init__(self, config: ProvidersConfig) -> None:
         self.config = config
+        # Agent ID to display name reported by a host probe or ACP initialization.
+        self.discovered: dict[str, str] = {}
         self.providers: dict[str, Provider[Any]] = {}
         # Hosts of the built providers' base URLs, kept in step with `providers`;
         # the allowlist behind `ProviderHttpLogFilter` for httpx's LLM request logs.

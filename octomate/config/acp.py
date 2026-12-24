@@ -1,11 +1,18 @@
 """Configuration for serving ACP and connecting installed ACP harnesses."""
 
-from typing import Literal
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Literal
 
 from anyio import Path as AsyncPath
 from pydantic import BaseModel, Field, SecretStr
 
 from octomate.config.agents.common import AgentConfig
+from octomate.config.habitat import HabitatMode
+from octomate.config.providers import ProviderConfig, validate_api_key_provider
+
+if TYPE_CHECKING:
+    from octomate.tentacles.acp.client import AcpProviderRoute
 
 
 class AcpProvider(BaseModel):
@@ -89,3 +96,19 @@ class AcpAgentConfig(AgentConfig):
         description="Seconds to wait for an ACP permission or form answer before "
         "expiring its batch and cancelling the request. None waits indefinitely.",
     )
+
+    @staticmethod
+    def validate_provider(
+        provider: ProviderConfig, mode: HabitatMode, routes: list[AcpProviderRoute]
+    ) -> AcpProviderRoute:
+        if mode != "native":
+            raise ValueError("ACP provider overrides require native execution")
+        matches = [route for route in routes if route.api_format == provider.api_format]
+        if not matches:
+            raise ValueError(f"ACP adapter does not support {provider.api_format}")
+        if len(matches) > 1:
+            raise ValueError(
+                f"ACP adapter has multiple routes for {provider.api_format}. Use the adapter's own credentials."
+            )
+        validate_api_key_provider(provider, "ACP")
+        return matches[0]

@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import UUID7
 
+from octomate.config.acp import AcpAgentConfig
 from octomate.config.agents.codex import CodexConfig
+from octomate.config.agents.inkling import InklingConfig
 from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.user import UserManager
@@ -48,11 +50,11 @@ class InvocationManager(Manager):
         """Offer only combinations accepted by the same checks used at dispatch."""
         default = self.users.defaults["agents"][agent.id]
         providers = [default.get("provider")]
-        if isinstance(agent.config, CodexConfig):
+        if isinstance(agent.config, (CodexConfig, AcpAgentConfig)):
             providers.extend(
                 entry.name
                 for entry in self.providers.config.root
-                if entry.name != agent.config.provider
+                if entry.name != default.get("provider")
             )
         choices: list[AgentPreferences] = []
         for (name, manager), provider in product(self.habitats.items(), providers):
@@ -67,7 +69,18 @@ class InvocationManager(Manager):
                 except ValueError:
                     continue
                 choices.append(choice)
-        return AgentOptions(default=default, choices=choices)
+        options = AgentOptions(default=default, choices=choices)
+        if name := self.providers.discovered.get(agent.id):
+            options["agent_provider"] = name
+        if isinstance(agent.config, InklingConfig):
+            options["model_providers"] = list(
+                dict.fromkeys(
+                    self.providers.resolve(model.provider).name
+                    for model in agent.config.models
+                    if model.provider is not None
+                )
+            )
+        return options
 
     async def resolve(
         self, agent: AgentTentacle[Any, Any], owner_id: UUID7 | None
@@ -128,13 +141,24 @@ class InvocationManager(Manager):
                 self.habitats, agent, preferences["habitat"]
             )
             provider = preferences.get("provider")
-            if provider is not None:
-                configured = self.providers.resolve(provider, configured_only=True)
-                if not isinstance(agent.config, CodexConfig) or mode == "hosted":
+            if provider is None:
+                return manager
+            configured = self.providers.resolve(provider, configured_only=True)
+            if isinstance(agent.config, CodexConfig):
+                agent.config.validate_provider(configured, mode)
+            elif isinstance(agent.config, AcpAgentConfig):
+                # Keep the ACP SDK out of deployments without an ACP agent.
+                from octomate.tentacles.acp.base import AcpAgentTentacle
+
+                if not isinstance(agent, AcpAgentTentacle):
                     raise ValueError(
-                        f"Agent {agent.id!r} cannot use provider {provider!r} in {mode} mode."
+                        f"Agent {agent.id!r} cannot negotiate ACP providers"
                     )
-                agent.config.validate_provider(configured)
+                agent.config.validate_provider(configured, mode, agent.provider_routes)
+            else:
+                raise ValueError(
+                    f"Agent {agent.id!r} cannot use provider {provider!r} in {mode} mode."
+                )
         except ValueError as error:
             if not saved:
                 raise

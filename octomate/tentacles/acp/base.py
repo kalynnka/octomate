@@ -60,6 +60,7 @@ from octomate.mcp.server import (
     OCTOMATE_SERVER_NAME,
     octomate_instructions,
 )
+from octomate.providers import ProviderRegistry
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, DeferredActionBatch
 from octomate.schemas.model import ModelMeta
@@ -67,7 +68,11 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.acp.adapter import json_value_adapter
-from octomate.tentacles.acp.client import NativeAcpClient, NativeAcpSession
+from octomate.tentacles.acp.client import (
+    AcpProviderRoute,
+    NativeAcpClient,
+    NativeAcpSession,
+)
 from octomate.tentacles.acp.elicitation import AcpForm, AcpFormValidationError
 from octomate.tentacles.acp.history import AcpHistory
 from octomate.tentacles.acp.ink import AcpInk
@@ -104,6 +109,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     config: AcpAgentConfig  # ty: ignore[incompatible-mutable-override]
     ink: AcpInk  # ty: ignore[incompatible-mutable-override]
+    providers: ProviderRegistry
+    provider_routes: list[AcpProviderRoute]
     provider_permission_mode: str | None = None
 
     def __init__(
@@ -126,6 +133,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             config=config,
         )
         self.ink = AcpInk()
+        self.providers = octomate.providers
+        self.provider_routes = []
         self.gateway = config.gateway
         self.pendings = {}
         self.conversations = octomate.conversations
@@ -151,6 +160,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     client_capabilities=schema.ClientCapabilities(),
                 ),
             ) as client:
+                identity = client.initialization.agent_info
+                if identity:
+                    self.providers.discovered[self.id] = identity.name
+                else:
+                    self.providers.discovered.pop(self.id, None)
+                self.provider_routes = await client.provider_routes()
                 session = await client.new_session(
                     schema.NewSessionRequest(cwd=cwd, mcp_servers=[])
                 )
@@ -335,7 +350,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         model: str | None,
         effort: str | None,
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
-        provider = self.config.provider
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         effort = await self.resolve_effort(conversation, model=model, effort=effort)
@@ -403,7 +417,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             ) as client_workspace,
             AsyncExitStack() as credentials,
             NativeAcpClient.connect(
-                provider,
+                self.config.provider,
                 handle,
                 schema.InitializeRequest(
                     protocol_version=acp.PROTOCOL_VERSION,
@@ -429,6 +443,14 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 env=env,
             ) as client,
         ):
+            if provider_name := (invocation.preferences or {}).get("provider"):
+                configured = self.providers.resolve(provider_name, configured_only=True)
+                route = self.config.validate_provider(
+                    configured, invocation.habitat.mode, self.provider_routes
+                )
+                await client.set_provider(
+                    route, self.providers.build_provider(configured)
+                )
             additional_directories = client.additional_directories(
                 list(map(str, invocation.writable_dirs)) or None,
                 required=bool(invocation.additional_dirs),
@@ -483,7 +505,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 else:
                     raise ValueError("The ACP provider cannot reopen this conversation")
                 native = NativeAcpSession(
-                    provider, str(invocation.cwd), session_id, response
+                    self.config.provider, str(invocation.cwd), session_id, response
                 )
             if client_workspace is not None:
                 client_workspace.session_id = session_id

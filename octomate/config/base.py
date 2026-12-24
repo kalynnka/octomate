@@ -212,14 +212,12 @@ class OctomateConfig(BaseSettings):
                 and agent.enabled
                 and agent.provider is not None
             ):
-                habitat = self.habitats[agent.habitat.name]
-                if (agent.habitat.mode or habitat.modes[0]) == "hosted":
-                    raise ValueError(
-                        "Codex provider overrides are unavailable in hosted mode"
-                    )
                 if agent.provider not in configured:
                     raise ValueError(f"Unknown Codex provider {agent.provider!r}")
-                agent.validate_provider(configured[agent.provider])
+                habitat = self.habitats[agent.habitat.name]
+                agent.validate_provider(
+                    configured[agent.provider], agent.habitat.mode or habitat.modes[0]
+                )
             if not isinstance(agent, InklingConfig):
                 continue
             for model in [*agent.models, agent.naming_model]:

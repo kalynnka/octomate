@@ -38,6 +38,7 @@ def main() -> None:
     stored = Path(os.environ["ACP_TEST_LOG"]).with_suffix(".sessions.json")
     sessions: dict[str, str] = json.loads(stored.read_text()) if stored.exists() else {}
     session_count = len(sessions)
+    providers = os.getenv("ACP_TEST_PROVIDERS")
     boolean_options = False
     configurations: dict[str, list[dict[str, JsonValue]]] = {}
     mode_option: dict[str, JsonValue] = {
@@ -109,6 +110,7 @@ def main() -> None:
                                     os.getenv("ACP_TEST_VERSION", "1")
                                 ),
                                 "agentCapabilities": {
+                                    **({"providers": {}} if providers else {}),
                                     "loadSession": not disabled
                                     and os.getenv("ACP_TEST_LOAD") != "0",
                                     "sessionCapabilities": {}
@@ -147,6 +149,15 @@ def main() -> None:
                         }
                     )
                 case "authenticate":
+                    send({"id": message["id"], "result": {}})
+                case "providers/list" if providers:
+                    send(
+                        {
+                            "id": message["id"],
+                            "result": {"providers": json.loads(providers)},
+                        }
+                    )
+                case "providers/set" if providers:
                     send({"id": message["id"], "result": {}})
                 case "session/close" if os.getenv("ACP_TEST_CLOSE") == "1":
                     send({"id": message["id"], "result": {}})

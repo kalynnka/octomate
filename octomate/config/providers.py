@@ -10,6 +10,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    HttpUrl,
     JsonValue,
     RootModel,
     SecretStr,
@@ -226,6 +227,26 @@ type ProviderConfig = Annotated[
     | BedrockProviderConfig,
     Field(discriminator="type"),
 ]
+
+
+def validate_api_key_provider(provider: ProviderConfig, agent: str) -> None:
+    if not isinstance(provider.auth, ApiKeyAuth):
+        raise ValueError(f"{agent} provider {provider.name!r} requires an API key")
+    if (
+        not isinstance(provider, (OpenAIProviderConfig, AnthropicProviderConfig))
+        or provider.base_url is None
+    ):
+        return
+    url = HttpUrl(provider.base_url)
+    if (
+        url.username
+        or url.password
+        or url.query is not None
+        or url.fragment is not None
+    ):
+        raise ValueError(
+            f"{agent} provider URL cannot contain credentials, query parameters or a fragment"
+        )
 
 
 class ProvidersConfig(RootModel[list[ProviderConfig]], hide_input_in_errors=True):

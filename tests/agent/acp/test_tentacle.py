@@ -108,6 +108,7 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
     async with agent:
         assert "ACP cannot verify delegation" not in caplog.text
         assert set(agent.models) == {"fast", "careful"}
+        assert host.invocations.options(agent).get("agent_provider") == "scripted"
         messages = [
             json.loads(line)["message"]
             for line in (tmp_path / "custom-requests.jsonl").read_text().splitlines()
@@ -117,6 +118,228 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
         if supports_close:
             assert messages[-1] == closing[0]
             assert closing[0]["params"] == {"sessionId": "native-1"}
+
+
+@pytest.mark.parametrize(
+    ("field", "reopen", "protocol", "kind"),
+    [
+        ("id", "resume", "openai-responses", "openai"),
+        ("providerId", "load", "openai-chat", "openai-chat"),
+        ("id", "load", "anthropic", "anthropic"),
+    ],
+)
+async def test_native_acp_reopens_the_same_session_with_the_current_provider(
+    custom_provider: AcpProvider,
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+    field: str,
+    reopen: str,
+    protocol: str,
+    kind: str,
+) -> None:
+    slot = {field: "primary", "supported": [protocol], "required": True}
+    custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(json.dumps([slot]))
+    custom_provider.env["ACP_TEST_LOAD"] = SecretStr("1" if reopen == "load" else "0")
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "auth": auth_config(),
+                "habitats": {
+                    "native": {"type": "native"},
+                    "sbx": {"type": "sbx", "image": "test@sha256:" + "a" * 64},
+                },
+                "providers": [
+                    {
+                        "name": "one",
+                        "type": kind,
+                        "api_key": "key-one",
+                        "base_url": "https://one.invalid/v1",
+                    },
+                    {
+                        "name": "two",
+                        "type": kind,
+                        "api_key": "key-two",
+                        "base_url": "https://two.invalid/v1",
+                    },
+                    {"name": "unknown", "type": "gemini", "api_key": "unused"},
+                    {"name": "missing", "type": kind},
+                ],
+            }
+        )
+    )
+    agent = app.connect(
+        AcpAgentTentacle(
+            "custom",
+            app,
+            auth=app.auth,
+            config=AcpAgentConfig(provider=custom_provider),
+        )
+    )
+    assert all(
+        "provider" not in choice for choice in app.invocations.options(agent)["choices"]
+    )
+
+    async def run(thread: Thread, sender: UserProfile) -> None:
+        address = thread.key.address(sender.channel_user_id)
+        async with invocation_for(
+            agent,
+            conversation_address=address,
+            thread_id=thread.id,
+            owner_id=sender.user_id,
+        ) as invocation:
+            await agent.run(
+                "hello",
+                conversation_address=address,
+                invocation=invocation,
+                interactive=False,
+            )
+
+    async with agent:
+        choices = app.invocations.options(agent)["choices"]
+        assert {(c.get("provider"), c["habitat"].mode) for c in choices} == {
+            (None, "native"),
+            (None, "hosted"),
+            ("one", "native"),
+            ("two", "native"),
+        }
+        for name in ("one", "two"):
+            user = await a_user(name)
+            sender = await app.users.link_verified_profile(agent.id, name, user)
+            thread = await app.threads.ensure(
+                ThreadKey(
+                    channel_tentacle_id=agent.id,
+                    chat_type="thread",
+                    chat_id=str(user.id),
+                    channel_thread_id=uuid7().hex,
+                ),
+                owner_id=user.id,
+            )
+            session_id = None
+            for method, selected in [
+                ("new", name),
+                (reopen, "two" if name == "one" else "one"),
+            ]:
+                await app.users.update_preferences(
+                    user.id, {"agents": {agent.id: {"provider": selected}}}
+                )
+                await run(thread, sender)
+                requests = [
+                    json.loads(line)["message"]
+                    for line in (tmp_path / "custom-requests.jsonl")
+                    .read_text()
+                    .splitlines()
+                ]
+                assert [item["method"] for item in requests[:4]] == [
+                    "initialize",
+                    "providers/list",
+                    "providers/set",
+                    f"session/{method}",
+                ]
+                assert requests[2]["params"] == {
+                    field: "primary",
+                    "apiType": protocol,
+                    "baseUrl": f"https://{selected}.invalid/v1",
+                    "headers": {"x-api-key": f"key-{selected}"}
+                    if kind == "anthropic"
+                    else {"Authorization": f"Bearer key-{selected}"},
+                }
+                prompt = next(
+                    item for item in requests if item["method"] == "session/prompt"
+                )
+                if method == "new":
+                    session_id = prompt["params"]["sessionId"]
+                else:
+                    assert requests[3]["params"]["sessionId"] == session_id
+                    assert prompt["params"]["sessionId"] == session_id
+
+        custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
+            json.dumps([slot, {**slot, field: "secondary"}])
+        )
+        with pytest.raises(ValueError, match="no longer offers"):
+            await run(thread, sender)
+        requests = (tmp_path / "custom-requests.jsonl").read_text().splitlines()
+        assert [json.loads(line)["message"]["method"] for line in requests] == [
+            "initialize",
+            "providers/list",
+        ]
+        custom_provider.env.pop("ACP_TEST_PROVIDERS")
+        with pytest.raises(ValueError, match="no longer offers"):
+            await run(thread, sender)
+        requests = (tmp_path / "custom-requests.jsonl").read_text().splitlines()
+        assert [json.loads(line)["message"]["method"] for line in requests] == [
+            "initialize"
+        ]
+        app.config.providers.root.pop(0)
+        with pytest.raises(ValueError, match="Unknown provider 'one'"):
+            await run(thread, sender)
+        await app.users.update_preferences(user.id, {})
+        await run(thread, sender)
+        requests = (tmp_path / "custom-requests.jsonl").read_text().splitlines()
+        assert [json.loads(line)["message"]["method"] for line in requests[:2]] == [
+            "initialize",
+            f"session/{reopen}",
+        ]
+        assert json.loads(requests[1])["message"]["params"]["sessionId"] == session_id
+
+
+async def test_acp_requires_unambiguous_format_and_slot(
+    custom_provider: AcpProvider,
+) -> None:
+    primary = {"id": "primary", "supported": ["openai-chat"], "required": True}
+    secondary = {**primary, "id": "secondary"}
+    unknown = {"id": "other", "supported": ["openai", "_custom"], "required": False}
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "auth": auth_config(),
+                "habitats": {"native": {"type": "native"}},
+                "providers": [
+                    {"name": "responses", "type": "openai", "api_key": "unused"},
+                    {"name": "chat", "type": "openai-chat", "api_key": "unused"},
+                    {"name": "deepseek", "type": "deepseek", "api_key": "unused"},
+                ],
+            }
+        )
+    )
+    agent = app.connect(
+        AcpAgentTentacle(
+            "custom",
+            app,
+            auth=app.auth,
+            config=AcpAgentConfig(provider=custom_provider),
+        )
+    )
+    saved = app.invocations.options(agent)["default"].copy()
+    saved["provider"] = "chat"
+    custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(json.dumps([unknown]))
+    async with agent:
+        with pytest.raises(
+            ValueError, match=r"does not support openai-chat.*Update or clear"
+        ):
+            app.invocations.validate(agent, saved)
+    custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
+        json.dumps([primary, secondary])
+    )
+    async with agent:
+        with pytest.raises(ValueError, match=r"multiple routes.*Update or clear"):
+            app.invocations.validate(agent, saved)
+        assert all(
+            "provider" not in choice
+            for choice in app.invocations.options(agent)["choices"]
+        )
+    custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
+        json.dumps([unknown, secondary])
+    )
+    async with agent:
+        assert app.invocations.validate(agent, saved) is app.habitats["native"]
+        route = agent.config.validate_provider(
+            app.providers.resolve("chat"), "native", agent.provider_routes
+        )
+        assert route.slot == "secondary"
+        assert {
+            choice.get("provider")
+            for choice in app.invocations.options(agent)["choices"]
+        } == {None, "chat", "deepseek"}
 
 
 @pytest.mark.parametrize("catalog", ["grouped", "flat", "none"])

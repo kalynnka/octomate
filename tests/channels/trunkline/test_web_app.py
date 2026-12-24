@@ -2126,6 +2126,9 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
         app.connect(build_tentacle(name, settings, app))
     agent, _ = build_scripted_agent(["done"])
     await _register(app, agent)
+    app.agents["inkling"].config = inkling_config(
+        "team:first", "team:second", RECEPTION_MODEL, "openai-chat:third"
+    )
     stale = AgentPreferences(provider="removed")
     await app.users.update_preferences(CONSOLE_USER_ID, {"agents": {"codex": stale}})
     async with httpx2.AsyncClient(
@@ -2149,7 +2152,11 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
             ],
         },
         "external": {"default": hosted, "choices": [native, hosted, isolated]},
-        "inkling": {"default": native, "choices": [native, workspace]},
+        "inkling": {
+            "default": native,
+            "choices": [native, workspace],
+            "model_providers": ["team", "deepseek", "openai"],
+        },
     }
     assert await app.users.saved_preferences(CONSOLE_USER_ID) == {
         "agents": {"codex": stale}
@@ -2275,6 +2282,12 @@ async def test_host_providers_are_discovered_once_at_startup(
         assert sorted(calls) == probed
         first = await client.get("/api/agents/providers")
         second = await client.get("/api/agents/providers")
+        options = (await client.get("/api/agents/options")).json()
+    assert options["codex"].get("agent_provider") == (
+        "octomate-codex" if "codex" in probed else None
+    )
+    assert "agent_provider" not in options["claude"]
+    assert "provider" not in options["codex"]["default"]
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json()
     assert len(calls) == len(probed)

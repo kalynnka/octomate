@@ -317,6 +317,11 @@ async def test_host_provider_name_uses_the_connected_tentacle_id(
     )
     providers = await discover_host_providers(app)
     assert [provider.name for provider in providers] == ["octomate-local-cli"]
+    assert app.invocations.options(agent)["agent_provider"] == "octomate-local-cli"
+
+    monkeypatch.setattr(CodexConfig, "probe_host_provider", lambda _: "signed out")
+    assert await discover_host_providers(app) == []
+    assert "agent_provider" not in app.invocations.options(agent)
 
     app.connect(FakeAgent(id="codex", octomate=app))
     with pytest.raises(ValueError, match=r"octomate-codex.*reserved for the host"):

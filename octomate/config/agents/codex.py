@@ -8,7 +8,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field
 
 from octomate.config.agents.common import (
     AgentConfig,
@@ -16,12 +16,12 @@ from octomate.config.agents.common import (
     ProtectedPaths,
     probe_cli,
 )
+from octomate.config.habitat import HabitatMode
 from octomate.config.providers import (
     ApiFormat,
-    ApiKeyAuth,
-    OpenAIProviderConfig,
     ProviderConfig,
     ProviderName,
+    validate_api_key_provider,
 )
 from octomate.types.permissions import CodexPermissionMode
 
@@ -184,7 +184,9 @@ class CodexConfig(AgentConfig):
         ),
     )
 
-    def validate_provider(self, provider: ProviderConfig) -> None:
+    def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None:
+        if mode == "hosted":
+            raise ValueError("Codex provider overrides are unavailable in hosted mode")
         if self.runtime.launch_args_override is not None:
             raise ValueError(
                 "Codex provider requires the standard app-server launch arguments"
@@ -193,22 +195,7 @@ class CodexConfig(AgentConfig):
             raise ValueError(
                 f"Codex provider {provider.name!r} must support OpenAI Responses"
             )
-        if not isinstance(provider, OpenAIProviderConfig) or not isinstance(
-            provider.auth, ApiKeyAuth
-        ):
-            raise ValueError(f"Codex provider {provider.name!r} requires an API key")
-        if provider.base_url is None:
-            return
-        url = HttpUrl(provider.base_url)
-        if (
-            url.username
-            or url.password
-            or url.query is not None
-            or url.fragment is not None
-        ):
-            raise ValueError(
-                "Codex provider URL cannot contain credentials, query parameters or a fragment"
-            )
+        validate_api_key_provider(provider, "Codex")
 
     def probe_host_provider(self) -> AgentStatus:
         if find_spec("openai_codex") is None:
