@@ -857,7 +857,9 @@ async def test_record_handoff_updates_the_active_owner() -> None:
     ]
 
 
-async def test_chat_history_search_paging_and_message_bindings() -> None:
+async def test_chat_history_search_paging_and_message_bindings(
+    in_memory_engine: AsyncEngine,
+) -> None:
     manager = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await manager.ensure(address())
     [first] = await manager.record_inbounds([event("m1", "alice", "alpha first")])
@@ -865,14 +867,6 @@ async def test_chat_history_search_paging_and_message_bindings() -> None:
     [third] = await manager.record_inbounds([event("m3", "alice", "alpha third")])
     alice = await manager.users.profile("slack", "alice")
     assert alice is not None
-
-    hits = await manager.search_chat_messages(alice, "alpha")
-    before = await manager.chat_messages_before(thread.id, third.id, limit=1)
-    after = await manager.chat_messages_after(thread.id, first.id, limit=1)
-
-    assert [message.id for message in hits] == [third.id, first.id]
-    assert [message.id for message in before] == [second.id]
-    assert [message.id for message in after] == [second.id]
 
     conversation_manager = a_conversation_manager()
     conversation = await conversation_manager.ensure(
@@ -902,6 +896,25 @@ async def test_chat_history_search_paging_and_message_bindings() -> None:
         kind="request_source",
         run_id=run_id,
     )
+
+    queries = Mock()
+    sqlalchemy_event.listen(
+        in_memory_engine.sync_engine, "before_cursor_execute", queries
+    )
+    try:
+        hits = await manager.search_chat_messages(alice, "alpha")
+        anchor = await manager.chat_message(alice, "#msg:m1")
+        before = await manager.chat_messages_before(thread.id, third.id, limit=1)
+        after = await manager.chat_messages_after(thread.id, anchor.id, limit=1)
+    finally:
+        sqlalchemy_event.remove(
+            in_memory_engine.sync_engine, "before_cursor_execute", queries
+        )
+    assert all("model_messages" not in call.args[2] for call in queries.call_args_list)
+    assert [message.id for message in hits] == [third.id, first.id]
+    assert anchor.id == first.id
+    assert [message.id for message in before] == [second.id]
+    assert [message.id for message in after] == [second.id]
 
     async with async_session() as session:
         stored_message = await session.one_or_none(

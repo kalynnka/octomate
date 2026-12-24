@@ -1311,6 +1311,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             rows = await session.list(
                 ThreadMessage,
                 limit=2,
+                options=[noload(ThreadMessage["model_messages"])],
                 expressions=[named, in_history_of(senders)],
             )
         if not rows:
@@ -1944,14 +1945,17 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         first. Neighbours in the conversation, which is what the ledger's order means —
         so the anchor is compared on the same key the rows are sorted by."""
         async with async_session() as session:
-            anchor = await session.one_or_none(
-                ThreadMessage, expressions=[ThreadMessage["id"] == anchor_id]
+            anchor_time = await session.scalar(
+                select(ThreadMessage["happened_at"]).where(
+                    ThreadMessage["id"] == anchor_id
+                )
             )
-            if anchor is None:
+            if anchor_time is None:
                 raise ValueError(f"thread message {anchor_id} does not exist")
             rows = await session.list(
                 ThreadMessage,
                 limit=limit,
+                options=[noload(ThreadMessage["model_messages"])],
                 order_bys=[
                     ThreadMessage["happened_at"].desc(),
                     ThreadMessage["id"].desc(),
@@ -1964,10 +1968,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                         else []
                     ),
                     or_(
-                        ThreadMessage["happened_at"] < anchor.happened_at,
+                        ThreadMessage["happened_at"] < anchor_time,
                         and_(
-                            ThreadMessage["happened_at"] == anchor.happened_at,
-                            ThreadMessage["id"] < anchor.id,
+                            ThreadMessage["happened_at"] == anchor_time,
+                            ThreadMessage["id"] < anchor_id,
                         ),
                     ),
                 ],
@@ -1984,22 +1988,25 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         """The rows standing after `anchor_id` in the thread, oldest first — the mirror
         of `chat_messages_before`, and anchored on the same key."""
         async with async_session() as session:
-            anchor = await session.one_or_none(
-                ThreadMessage, expressions=[ThreadMessage["id"] == anchor_id]
+            anchor_time = await session.scalar(
+                select(ThreadMessage["happened_at"]).where(
+                    ThreadMessage["id"] == anchor_id
+                )
             )
-            if anchor is None:
+            if anchor_time is None:
                 raise ValueError(f"thread message {anchor_id} does not exist")
             rows = await session.list(
                 ThreadMessage,
                 limit=limit,
+                options=[noload(ThreadMessage["model_messages"])],
                 order_bys=[ThreadMessage["happened_at"], ThreadMessage["id"]],
                 expressions=[
                     in_ledger(thread_id),
                     or_(
-                        ThreadMessage["happened_at"] > anchor.happened_at,
+                        ThreadMessage["happened_at"] > anchor_time,
                         and_(
-                            ThreadMessage["happened_at"] == anchor.happened_at,
-                            ThreadMessage["id"] > anchor.id,
+                            ThreadMessage["happened_at"] == anchor_time,
+                            ThreadMessage["id"] > anchor_id,
                         ),
                     ),
                 ],
