@@ -11,7 +11,7 @@ from octomate.config.agents import AgentRouteModelName
 from octomate.config.providers import AnthropicProviderConfig, OpenAIProviderConfig
 from octomate.dependencies import application
 from octomate.providers import ProviderOption
-from octomate.schemas.agent import AgentInfo
+from octomate.schemas.agent import AgentInfo, AgentOptions
 from octomate.tentacles.fastapi.base import ROUTE_SEP, FastapiTentacle
 from octomate.types.permissions import AgentPermissionMode, PermissionMode
 
@@ -73,6 +73,15 @@ def build_agents_router(channel: FastapiTentacle) -> APIRouter:
                 modes=agent.permission_modes, default=configured
             )
         return postures
+
+    @router.get("/options", dependencies=[Security(current_user, scopes=["api:read"])])
+    async def options(
+        app: Annotated[Octomate, Depends(application)],
+    ) -> dict[str, AgentOptions]:
+        """List deployment choices before applying the user's saved preferences."""
+        return {
+            name: app.invocations.options(agent) for name, agent in app.agents.items()
+        }
 
     @router.get(
         "/providers", dependencies=[Security(current_user, scopes=["api:read"])]

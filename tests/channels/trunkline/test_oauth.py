@@ -691,6 +691,7 @@ async def test_catalog_reads_remain_protected_without_router_wide_scope(
         "/api/agents",
         "/api/agents/routes",
         "/api/agents/permissions",
+        "/api/agents/options",
         "/api/agents/providers",
     ):
         assert (await connected.browser.get(path)).status_code == 401

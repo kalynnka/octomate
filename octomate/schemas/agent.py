@@ -1,10 +1,19 @@
 """What the host reports about a registered agent."""
 
 from pydantic import BaseModel, Field
+from typing_extensions import TypedDict
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.schemas.triage import AgentRoute
+from octomate.schemas.user import AgentPreferences
 from octomate.types.permissions import PermissionMode
+
+
+class AgentOptions(TypedDict):
+    """Deployment default and valid execution choices for one registered agent."""
+
+    default: AgentPreferences
+    choices: list[AgentPreferences]
 
 
 class AgentInfo(BaseModel):

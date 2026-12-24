@@ -41,6 +41,7 @@ from starlette.types import Message, Scope
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
+from octomate.app import build_tentacle
 from octomate.auth import current_user
 from octomate.config import AttachmentConfig, OctomateConfig
 from octomate.config.agents import (
@@ -2089,6 +2090,68 @@ async def test_the_agents_endpoint_keeps_the_models_routes_drops(
     assert all(agent["default_model"] == RECEPTION_MODEL for agent in listed)
     assert all(agent["driven_sessions"] == 0 for agent in listed)
     assert all(agent["native_sessions"] == 0 for agent in listed)
+
+
+async def test_agent_options_list_deployment_choices_independently_of_saved_preferences(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    config = OctomateConfig.model_validate(
+        {
+            "habitats": {
+                "native": {"type": "native"},
+                "tools": {"type": "srt"},
+                "isolated": {"type": "srt", "modes": ["hosted"]},
+            },
+            "providers": [
+                {
+                    "name": name,
+                    "type": "openai",
+                    "auth": {"type": "api_key", "key": "secret"},
+                }
+                for name in ("team", "other")
+            ],
+            "tentacles": {
+                "codex": {"type": "codex", "provider": "team"},
+                "external": {
+                    "type": "acp_agent",
+                    "provider": {"command": "unused-agent"},
+                    "habitat": {"name": "tools"},
+                },
+            },
+        }
+    )
+    app = Octomate(config=config)
+    for name, settings in config.tentacles.items():
+        app.connect(build_tentacle(name, settings, app))
+    agent, _ = build_scripted_agent(["done"])
+    await _register(app, agent)
+    stale = AgentPreferences(provider="removed")
+    await app.users.update_preferences(CONSOLE_USER_ID, {"agents": {"codex": stale}})
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get("/api/agents/options")
+
+    assert response.status_code == 200
+    native = {"habitat": {"name": "native", "mode": "native"}}
+    workspace = {"habitat": {"name": "tools", "mode": "workspace"}}
+    hosted = {"habitat": {"name": "tools", "mode": "hosted"}}
+    isolated = {"habitat": {"name": "isolated", "mode": "hosted"}}
+    assert response.json() == {
+        "codex": {
+            "default": {**native, "provider": "team"},
+            "choices": [
+                {**native, "provider": "team"},
+                {**workspace, "provider": "team"},
+            ],
+        },
+        "external": {"default": hosted, "choices": [native, hosted, isolated]},
+        "inkling": {"default": native, "choices": [native, workspace]},
+    }
+    assert await app.users.saved_preferences(CONSOLE_USER_ID) == {
+        "agents": {"codex": stale}
+    }
+    assert all(not manager.residences for manager in app.habitats.values())
 
 
 async def test_providers_list_only_public_fields_without_native_cli_agents(

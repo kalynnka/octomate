@@ -12,6 +12,7 @@ from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.user import UserManager
 from octomate.providers import ProviderRegistry
+from octomate.schemas.agent import AgentOptions
 from octomate.schemas.user import (
     AgentPreferenceMap,
     AgentPreferences,
@@ -41,6 +42,23 @@ class InvocationManager(Manager):
         if isinstance(agent.config, CodexConfig) and agent.config.provider:
             defaults["provider"] = agent.config.provider
         self.users.defaults["agents"][agent.id] = defaults
+
+    def options(self, agent: AgentTentacle[Any, Any]) -> AgentOptions:
+        """Offer only combinations accepted by the same checks used at dispatch."""
+        default = self.users.defaults["agents"][agent.id]
+        choices: list[AgentPreferences] = []
+        for name, manager in self.habitats.items():
+            for mode in dict.fromkeys(manager.config.modes):
+                choice: AgentPreferences = {
+                    **default,
+                    "habitat": HabitatPreferences(name=name, mode=mode),
+                }
+                try:
+                    self.validate(agent, choice, saved=False)
+                except ValueError:
+                    continue
+                choices.append(choice)
+        return AgentOptions(default=default, choices=choices)
 
     async def resolve(
         self, agent: AgentTentacle[Any, Any], owner_id: UUID7 | None
