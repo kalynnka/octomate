@@ -2,14 +2,22 @@
 
 import os
 import platform
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.srt import SrtHabitat
+
+
+@pytest.fixture
+def storage_root() -> Iterator[Path]:
+    # Keep SRT's per-owner Unix socket below the macOS path limit.
+    with TemporaryDirectory(dir="/tmp") as root:
+        yield Path(root).resolve()
 
 
 @pytest.fixture

@@ -97,17 +97,14 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
         "claude": claude,
         "deepseek": codex,
         "assistant": inkling,
-        "external": codex,
+        "external": claude,
     }
     assert AgentTentacle.habitable == ("native",)
     assert app.agents["codex"].habitable == ("native", "workspace", "hosted")
     assert app.agents["claude"].habitable == ("native", "hosted")
     assert app.agents["assistant"].habitable == ("native", "workspace")
-    assert (
-        app.agents["deepseek"].habitable
-        == app.agents["external"].habitable
-        == app.agents["codex"].habitable
-    )
+    assert app.agents["external"].habitable == ("native", "hosted")
+    assert app.agents["deepseek"].habitable == app.agents["codex"].habitable
     assert OctomateConfig.model_validate_json(config.model_dump_json()) == config
     assert app.habitats["native"].config == config.habitats["native"]
     for agent in app.agents.values():
@@ -602,16 +599,15 @@ def test_first_configured_mode_selects_agent_mode(
         {
             "habitats": {"execution": settings},
             "tentacles": {
-                "external": {
-                    "type": "acp_agent",
+                "codex": {
+                    "type": "codex",
                     "habitat": {"name": "execution"},
-                    "provider": {"command": "unused-agent"},
                 }
             },
         }
     )
     app = Octomate(config=config)
-    agent = application.build_tentacle("external", config.tentacles["external"], app)
+    agent = application.build_tentacle("codex", config.tentacles["codex"], app)
     assert isinstance(agent, AgentTentacle)
     assert app.habitats["execution"].create_habitat(uuid7()).mode == expected
     assert HabitatManager.resolve(app.habitats, agent, agent.config.habitat) == (

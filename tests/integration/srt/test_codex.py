@@ -64,10 +64,12 @@ async def scenario(
 ) -> AsyncIterator[tuple[CodexInk, Invocation, ScriptedProvider]]:
     await habitat.stop()
     habitat.host_path = sandbox_tree.workspace.parent
+    projects = habitat.host_path / "projects"
+    projects.mkdir()
+    sandbox_tree.workspace = sandbox_tree.workspace.rename(projects / "work")
     workspace = sandbox_tree.workspace
     key = getattr(request, "param", None)
     if key:
-        workspace = habitat.host_path / "projects/work"
         habitat.protected_paths = frozenset(
             PurePosixPath(path) for path in CodexConfig().protected_paths
         )
@@ -85,10 +87,8 @@ async def scenario(
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(workspace)),
             home=Volume(
                 owner_id=habitat.user_id,
-                usage="srt" if key else None,
-                storage=HostDirectory(
-                    habitat.host_home if key else habitat.host_path / "home"
-                ),
+                usage="srt",
+                storage=HostDirectory(habitat.host_home),
             ),
         ),
         conversation=Conversation(thread_id=thread_id, agent_tentacle_id="codex"),
@@ -178,7 +178,7 @@ async def run_probe(
     return state.outcome
 
 
-async def test_native_and_srt_resume_the_same_user_session(
+async def test_native_and_srt_resume_separate_sessions_in_the_same_project(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider],
 ) -> None:
     ink, invocation, state = scenario
@@ -191,17 +191,26 @@ async def test_native_and_srt_resume_the_same_user_session(
     memory = home / "memories/MEMORY.md"
     memory.parent.mkdir()
     memory.write_text("persistent-user-memory")
-    session_id = None
-    for habitat in (
-        NativeHabitat(mode="native"),
-        invocation.habitat,
-        NativeHabitat(mode="native"),
-    ):
-        if isinstance(habitat, NativeHabitat):
-            await habitat.prepare(*invocation.workspace.volumes)
-        current = replace(invocation, habitat=habitat)
-        assert current.home is not None
-        assert Path(current.home) / ".codex" == home
+    native_home = Path(invocation.home).with_name("native")
+    native_home.mkdir()
+    native = replace(
+        invocation,
+        habitat=NativeHabitat(mode="native"),
+        workspace=replace(
+            invocation.workspace,
+            home=Volume(
+                owner_id=invocation.owner_id,
+                usage="native",
+                storage=HostDirectory(native_home),
+            ),
+        ),
+    )
+    await native.habitat.prepare(*native.workspace.volumes)
+    assert native.home is not None
+    assert native.home != invocation.home
+    sessions: dict[str, str] = {}
+    for current in (invocation, native, invocation, native):
+        session_id = sessions.get(current.habitat.type)
         async with ink.workspace(current, Sandbox.workspace_write) as environment:
             thread, _ = await ink.open_thread(
                 habitat=current.habitat,
@@ -231,17 +240,18 @@ async def test_native_and_srt_resume_the_same_user_session(
                 thread,
                 environment,
                 "printf retained > continuity; cat continuity"
-                if session_id is None
+                if not sessions
                 else "cat continuity",
             )
             assert "retained" in outcome.text, outcome.text
-            session_id = thread.id
-        client = await ink.pool.acquire(thread_id=session_id)
+            sessions[current.habitat.type] = thread.id
+        client = await ink.pool.acquire(thread_id=thread.id)
         await client.close()
         await ink.pool.notification_readers[client]
         assert config.read_text() == 'model="gpt-6-luna"\n'
         assert memory.read_text() == "persistent-user-memory"
         assert not (home / "environments.toml").exists()
+    assert sessions["native"] != sessions["srt"]
 
 
 @pytest.mark.parametrize(
@@ -552,12 +562,13 @@ async def test_two_workspaces_share_host_without_sharing_execution(
 @pytest.mark.parametrize("target", ["workspace", "outside", "symlink", "read-only"])
 async def test_native_patch_uses_workspace_executor(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider],
+    sandbox_tree: SandboxTree,
     target: str,
 ) -> None:
     ink, invocation, state = scenario
     root = Path(invocation.cwd)
     path = (
-        root.parent / "outside/patched.txt"
+        sandbox_tree.outside / "patched.txt"
         if target == "outside"
         else root / "outside-link/patched.txt"
         if target == "symlink"

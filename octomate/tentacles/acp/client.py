@@ -313,17 +313,22 @@ class NativeAcpClient:
                 )
             yield cls(provider, connection, response, habitat)
 
-    def check_additional_directories(self, directories: list[str] | None) -> None:
-        """Reject required roots that the provider has not agreed to accept."""
+    def additional_directories(
+        self, directories: list[str] | None, *, required: bool = True
+    ) -> list[str] | None:
+        """Omit optional storage roots when unsupported, never selected projects."""
         capabilities = self.initialization.agent_capabilities
         if directories and (
             capabilities is None
             or capabilities.session_capabilities is None
             or capabilities.session_capabilities.additional_directories is None
         ):
-            raise ValueError(
-                "The ACP provider does not support additional workspace directories"
-            )
+            if required:
+                raise ValueError(
+                    "The ACP provider does not support additional workspace directories"
+                )
+            return None
+        return directories
 
     async def new_session(
         self, request: schema.NewSessionRequest
@@ -339,7 +344,7 @@ class NativeAcpClient:
             for server in request.mcp_servers
         ):
             raise ValueError("Only HTTP MCP servers are supported")
-        self.check_additional_directories(request.additional_directories)
+        self.additional_directories(request.additional_directories)
         if self.habitat is not None:
             if any(
                 not PurePosixPath(path).is_absolute()

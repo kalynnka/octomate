@@ -99,7 +99,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "acp"
-    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "hosted")
     in_process: ClassVar[bool] = True
 
     config: AcpAgentConfig  # ty: ignore[incompatible-mutable-override]
@@ -385,6 +385,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             )
 
         if invocation.habitat.mode == "workspace":
+            # The ACP adapter runs on the host. Only delegated tools use the sandbox PATH.
+            env.pop("PATH", None)
             logger.warning(
                 "ACP agent %s uses a workspace habitat: only filesystem and terminal "
                 "operations delegated to the client are confined. The provider and "
@@ -427,8 +429,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 env=env,
             ) as client,
         ):
-            additional_directories = list(map(str, invocation.writable_dirs)) or None
-            client.check_additional_directories(additional_directories)
+            additional_directories = client.additional_directories(
+                list(map(str, invocation.writable_dirs)) or None,
+                required=bool(invocation.additional_dirs),
+            )
             if client_workspace is not None:
                 client_workspace.session_id = conversation.external_id
             mcp_servers = await credentials.enter_async_context(

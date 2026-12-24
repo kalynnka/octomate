@@ -120,7 +120,10 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
 
 
 @pytest.mark.parametrize("catalog", ["grouped", "flat", "none"])
-@pytest.mark.parametrize("reopen", ["load", "resume"])
+@pytest.mark.parametrize(
+    ("reopen", "supports_directories"),
+    [("load", True), ("resume", True), ("resume", False)],
+)
 @pytest.mark.parametrize("with_image", [False, True])
 async def test_custom_harness_discovers_selects_and_reopens(
     custom_provider: AcpProvider,
@@ -128,6 +131,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
     tmp_path: Path,
     catalog: str,
     reopen: str,
+    supports_directories: bool,
     with_image: bool,
 ) -> None:
     provider = AcpProvider.model_validate(
@@ -138,6 +142,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
                 "ACP_TEST_MODELS": "" if catalog == "none" else catalog,
                 "ACP_TEST_USAGE": "1",
                 "ACP_TEST_LOAD": "1" if reopen == "load" else "0",
+                "ACP_TEST_DIRECTORIES": "1" if supports_directories else "0",
             },
         }
     )
@@ -167,7 +172,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
             channel_thread_id=uuid7().hex,
         ),
         project=projects[0],
-        additional_projects=projects[1:],
+        additional_projects=projects[1:] if supports_directories else [],
         owner_id=user.id,
     )
     async with agent:
@@ -223,9 +228,13 @@ async def test_custom_harness_discovers_selects_and_reopens(
                 if item["method"] in {"session/new", "session/load", "session/resume"}
             )
             assert session_request["params"]["cwd"] == str(invocation.cwd)
-            assert session_request["params"]["additionalDirectories"] == list(
-                map(str, invocation.writable_dirs)
-            )
+            if supports_directories:
+                assert session_request["params"]["additionalDirectories"] == list(
+                    map(str, invocation.writable_dirs)
+                )
+            else:
+                assert invocation.writable_dirs
+                assert "additionalDirectories" not in session_request["params"]
             assert "replayed history" not in result.output
         with pytest.raises(ValueError, match="does not serve model"):
             agent.resolve_model("unknown")

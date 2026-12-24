@@ -99,16 +99,24 @@ async def test_terminal_cannot_read_sibling_storage(client: AcpWorkspace) -> Non
 )
 @pytest.mark.parametrize("cold", [False, True], ids=["retained", "cold"])
 async def test_independent_tentacle_negotiates_and_serves_callbacks(
+    monkeypatch: pytest.MonkeyPatch,
     habitat: SrtHabitat,
+    storage_root: Path,
     custom_provider: AcpProvider,
     tmp_path: Path,
     in_memory_engine: AsyncEngine,
     callback: str,
     cold: bool,
 ) -> None:
+    monkeypatch.setattr(AcpAgentTentacle, "habitable", ("workspace",))
     app = Octomate(config=OctomateConfig(auth=auth_config()))
-    app.volumes.host_storage.root = tmp_path / "volumes"
+    app.volumes.host_storage.root = storage_root
     app.habitats["native"].config = habitat.config
+    # Make the adapter discoverable only on its configured host PATH.
+    (tmp_path / "acp-host").symlink_to("/usr/bin/env")
+    custom_provider.args.insert(0, custom_provider.command)
+    custom_provider.command = "acp-host"
+    custom_provider.env["PATH"] = SecretStr(str(tmp_path))
     custom_provider.env["ACP_TEST_CALLBACK"] = SecretStr(callback)
     agent = app.connect(
         AcpAgentTentacle(

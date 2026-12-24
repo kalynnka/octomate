@@ -13,7 +13,6 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.acp import AcpAgentConfig, AcpProvider
-from octomate.config.agents.common import AgentHabitatConfig
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.habitat import HabitatError, NativeHabitat
 from octomate.habitat.base import Habitat
@@ -816,15 +815,8 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             residence = app.habitats["native"].residences[owner.id]
             assert residence.invocations == {invocation.id}
             if kind == "acp":
-                other = AcpAgentTentacle(
-                    "workspace",
-                    app,
-                    auth=app.auth,
-                    config=AcpAgentConfig(
-                        provider=AcpProvider(command="unused"),
-                        habitat=AgentHabitatConfig(mode="workspace"),
-                    ),
-                )
+                other = FakeAgent(id="workspace", octomate=app)
+                other.config.habitat.mode = "workspace"
                 app.connect(other)
                 async with other.inhabit(
                     preferences=await app.invocations.resolve(other, owner.id),
