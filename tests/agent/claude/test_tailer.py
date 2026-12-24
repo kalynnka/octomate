@@ -23,6 +23,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     UserPromptPart,
 )
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -1626,7 +1627,9 @@ async def test_a_restreamed_turn_announces_the_subagents_it_already_knows() -> N
     assert await connect() == [("subagent_started", AGENT_ID)]
 
 
-async def test_restreaming_a_session_reproduces_the_same_subagent_tree() -> None:
+async def test_restreaming_a_session_reproduces_the_same_subagent_tree(
+    in_memory_engine: AsyncEngine,
+) -> None:
     turn_one = [TURN_ONE[0], *agent_spawn_records("p1", 2), TURN_ONE[3]]
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
@@ -1636,8 +1639,14 @@ async def test_restreaming_a_session_reproduces_the_same_subagent_tree() -> None
     await stream_in(tailer, octomate.nerves.events, turn_one, sub=SUB_TURN_ONE)
     before = [(run.id, run.end_offset) for run in await subagent_runs_of(octomate)]
 
-    # Re-stream the same bytes: idempotent, no duplicate child runs.
-    await stream_in(tailer, octomate.nerves.events, turn_one, sub=SUB_TURN_ONE)
+    # The committed ranges suffice to skip both transcripts on reconnect.
+    queries = Mock()
+    event.listen(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    try:
+        await stream_in(tailer, octomate.nerves.events, turn_one, sub=SUB_TURN_ONE)
+    finally:
+        event.remove(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    assert all("model_messages" not in call.args[2] for call in queries.call_args_list)
     after = [(run.id, run.end_offset) for run in await subagent_runs_of(octomate)]
     assert before == after
     assert len(after) == 1

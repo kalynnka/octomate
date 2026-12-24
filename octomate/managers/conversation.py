@@ -1048,6 +1048,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         name: str | None = None,
         parent_conversation_id: UUID7 | None = None,
         with_runs: bool = True,
+        with_run_messages: bool = True,
         native: bool = False,
     ) -> Conversation:
         """Resolve the conversation owned by `agent_tentacle_id` in `thread_id`,
@@ -1056,9 +1057,9 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         supply it. `subagent_id` narrows to one subagent's own context; empty is
         the agent's long-lived conversation in the thread. A subagent context
         names the conversation that spawned it, and only a subagent context may.
-        `with_runs` loads the run relationship, including each run's messages.
-        Disable it when only identity, permissions, or the native resume id is
-        needed. Effective context is loaded through get(..., with_messages=True).
+        Disable `with_runs` for identity or permissions alone. Tailers disable
+        `with_run_messages` to read run IDs and offsets without decoding history.
+        Effective context is loaded through get(..., with_messages=True).
 
         Native ingest sets `native=True` to resolve its uploaded thread's context.
         A native context belongs to one configured agent; another owner is refused.
@@ -1094,7 +1095,11 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 conversation = await session.one_or_none(
                     Conversation,
                     options=[
-                        lazyload(Conversation["runs"]),
+                        selectinload(Conversation["runs"]).raiseload(
+                            AgentRun["messages"]
+                        )
+                        if with_runs and not with_run_messages
+                        else lazyload(Conversation["runs"]),
                     ],
                     expressions=expressions,
                 )
@@ -1143,14 +1148,19 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             run.parent_tool_call_id = parent_tool_call_id
             await session.commit()
 
-    async def subagents(self, parent_conversation_id: UUID7) -> list[Conversation]:
-        """The subagent conversations spawned from `parent_conversation_id` — the
-        live accomplices a `whisper` can reach. Rows only; callers resolve a
-        chosen one through `ensure`."""
+    async def subagents(
+        self, parent_conversation_id: UUID7, *, with_run_messages: bool = True
+    ) -> list[Conversation]:
+        """Child conversations and runs, optionally omitting the runs' messages."""
         async with async_session() as session:
             rows = await session.list(
                 Conversation,
                 limit=None,
+                options=[]
+                if with_run_messages
+                else [
+                    selectinload(Conversation["runs"]).raiseload(AgentRun["messages"])
+                ],
                 expressions=[
                     Conversation["parent_conversation_id"] == parent_conversation_id
                 ],

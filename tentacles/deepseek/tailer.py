@@ -265,7 +265,10 @@ class DeepseekEventTailer:
         )
         thread = await self.session_thread(session_id)
         state.conversation = await self.conversation_manager.ensure(
-            thread.id, agent_tentacle_id=self.agent_tentacle_id, native=True
+            thread.id,
+            agent_tentacle_id=self.agent_tentacle_id,
+            native=True,
+            with_run_messages=False,
         )
         state.recorded = state.conversation.native_run_ids
         state.compactions = DeepseekCompactions(
@@ -325,7 +328,7 @@ class DeepseekEventTailer:
         *,
         files: dict[str, bytes] | None = None,
         over_limit: bool = False,
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
         """Fold one history entry; the route validates the sequence framing."""
         event = entry.event
         assert state.compactions is not None
