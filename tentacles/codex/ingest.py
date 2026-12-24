@@ -87,6 +87,7 @@ class CodexHookIngest:
                     thread.id,
                     agent_tentacle_id=self.tailer.agent_tentacle_id,
                     native=True,
+                    with_runs=False,
                 )
                 await self.conversations.set_name(conversation, event.session_name)
                 await self.threads.rename(thread, event.session_name)
@@ -132,7 +133,10 @@ class CodexHookIngest:
     async def start_session(self, event: CodexHookInput) -> None:
         thread = await self.session_thread(event)
         conversation = await self.conversations.ensure(
-            thread.id, agent_tentacle_id=self.tailer.agent_tentacle_id, native=True
+            thread.id,
+            agent_tentacle_id=self.tailer.agent_tentacle_id,
+            native=True,
+            with_runs=False,
         )
         if conversation.external_id != event.session_id:
             await self.conversations.set_external_id(conversation, event.session_id)

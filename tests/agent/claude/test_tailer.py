@@ -1097,6 +1097,26 @@ async def test_full_lifecycle_records_runs_and_binds_the_ledger() -> None:
     assert {binding.run_id for binding in bindings} == {"p1", "p2"}
 
 
+async def test_late_hooks_skip_the_recorded_turn_messages(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    octomate = Octomate()
+    ingest, tailer = wired(octomate)
+    await stream_in(tailer, octomate.nerves.events, TURN_ONE)
+
+    queries = Mock()
+    event.listen(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    try:
+        await ingest.handle(hook_event("UserPromptSubmit", "p1", CLIENT_PATH))
+        await ingest.handle(hook_event("Stop", "p1"))
+    finally:
+        event.remove(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    assert all("model_messages" not in call.args[2] for call in queries.call_args_list)
+    [run] = await runs_of(octomate)
+    assert run.id == "p1"
+    assert len(run.messages) == 4
+
+
 async def test_the_tailer_fills_the_hooks_empty_run() -> None:
     """The transcript fills the reserved run without a competing hook message."""
     octomate = Octomate()

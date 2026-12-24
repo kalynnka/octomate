@@ -96,7 +96,6 @@ class ClaudeHookIngest:
     async def on_user_prompt_submit(self, event: ClaudeHookInput) -> None:
         self.tailer.ended.discard(event.session_id)
         async with self.locks.hold(event.session_id):
-            await self.start_session(event)
             await self.ensure_run(event)
 
     @claude_logfire.instrument(
@@ -104,7 +103,6 @@ class ClaudeHookIngest:
     )
     async def on_stop(self, event: ClaudeHookInput) -> None:
         async with self.locks.hold(event.session_id):
-            await self.start_session(event)
             await self.ensure_run(event)
         # The turn is over and its transcript flushed: let the tail commit it now
         # rather than at the next prompt — a remote one drains out and exits. Outside
@@ -136,9 +134,7 @@ class ClaudeHookIngest:
         if not event.agent_id:
             return
         async with self.locks.hold(event.session_id):
-            await self.start_session(event)
-            if event.prompt_id:
-                await self.ensure_subagent_run(event)
+            await self.ensure_run(event)
         logger.info("session %s: subagent %s started", event.session_id, event.agent_id)
 
     @claude_logfire.instrument(
@@ -162,45 +158,6 @@ class ClaudeHookIngest:
             event.last_assistant_message = answer
         logger.info("session %s: subagent %s stopped", event.session_id, event.agent_id)
 
-    async def ensure_subagent_run(self, event: ClaudeHookInput) -> None:
-        """Ensure the child's empty run without copying its hook prompt."""
-        # Both guarded by the caller.
-        assert event.agent_id
-        assert event.prompt_id
-        thread = await self.session_thread(event)
-        parent = await self.conversations.ensure(
-            thread.id,
-            agent_tentacle_id=self.tailer.agent_tentacle_id,
-            native=True,
-        )
-        child = await self.conversations.ensure(
-            thread.id,
-            agent_tentacle_id=self.tailer.agent_tentacle_id,
-            native=True,
-            subagent_id=event.agent_id,
-            parent_conversation_id=parent.id,
-        )
-        await self.conversations.record_external_run(
-            child,
-            run_id=f"{event.agent_id}:{event.prompt_id}",
-            name=self.tailer.agent_tentacle_id,
-            cwd=Path(event.cwd) if event.cwd else None,
-            native_session_id=event.agent_id,
-            parent_run_id=event.prompt_id,
-        )
-
-    async def start_session(self, event: ClaudeHookInput) -> None:
-        """Ensure the session's skeleton (thread + conversation), under the session
-        lock so the write can't race the hooks' first-sighting create. The transcript
-        itself arrives only through the stream; nothing here follows the path a hook
-        claims."""
-        thread = await self.session_thread(event)
-        await self.conversations.ensure(
-            thread.id,
-            agent_tentacle_id=self.tailer.agent_tentacle_id,
-            native=True,
-        )
-
     async def session_thread(self, event: ClaudeHookInput) -> Thread:
         """Reuse the session thread attributed at authenticated entry."""
         return await self.threads.ensure(
@@ -214,19 +171,32 @@ class ClaudeHookIngest:
         )
 
     async def ensure_run(self, event: ClaudeHookInput) -> None:
-        """Reserve the turn's foreign-key target; repeated or late hooks change nothing."""
-        if not event.prompt_id:
-            return
+        """Ensure the session and reserve a parent or child turn when keyed."""
         thread = await self.session_thread(event)
         conversation = await self.conversations.ensure(
             thread.id,
             agent_tentacle_id=self.tailer.agent_tentacle_id,
             native=True,
+            with_runs=False,
         )
+        if not event.prompt_id:
+            return
+        run_id = event.prompt_id
+        if event.agent_id:
+            conversation = await self.conversations.ensure(
+                thread.id,
+                agent_tentacle_id=self.tailer.agent_tentacle_id,
+                native=True,
+                with_runs=False,
+                subagent_id=event.agent_id,
+                parent_conversation_id=conversation.id,
+            )
+            run_id = f"{event.agent_id}:{event.prompt_id}"
         await self.conversations.record_external_run(
             conversation,
-            run_id=event.prompt_id,
+            run_id=run_id,
             name=self.tailer.agent_tentacle_id,
             cwd=Path(event.cwd) if event.cwd else None,
-            native_session_id=event.session_id,
+            native_session_id=event.agent_id or event.session_id,
+            parent_run_id=event.prompt_id if event.agent_id else None,
         )

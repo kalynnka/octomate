@@ -400,7 +400,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         where its runtime supports them. Pending approval cards stay separate.
         """
         try:
-            conversation = await conversations.get(conversation_id)
+            conversation = await conversations.get(conversation_id, with_runs=False)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         thread = await controlled_thread(conversation.thread_id, threads, user)
@@ -513,7 +513,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
             batch = await deferred_actions.get_batch(batch_id)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        conversation = await conversations.get(batch.conversation_id)
+        conversation = await conversations.get(batch.conversation_id, with_runs=False)
         thread = await controlled_thread(conversation.thread_id, threads, user)
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
