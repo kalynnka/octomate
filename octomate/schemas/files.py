@@ -60,6 +60,11 @@ class File(BaseTransmuter):
         description="File MIME type, fixed with its metadata subtype at creation.",
     )
     size: int = Field(ge=0, description="Original content size in bytes.")
+    sha256: str | None = Field(
+        default=None,
+        exclude=True,
+        description="Content digest for sharing an upload within its owner's storage.",
+    )
     compressed_size: int | None = Field(
         default=None,
         ge=0,

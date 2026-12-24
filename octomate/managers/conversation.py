@@ -2057,8 +2057,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 ) as transcript,
                 async_session() as session,
             ):
-                session.add(transcript)
-                await session.flush()
+                await self.files.persist(session, transcript)
                 stored = await session.get(
                     Conversation,
                     conversation.id,

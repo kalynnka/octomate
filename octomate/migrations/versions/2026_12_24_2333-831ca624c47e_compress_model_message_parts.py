@@ -1,4 +1,4 @@
-"""Compress the original message JSON and track stored transcript sizes separately.
+"""Compress message history and share identical uploads within each owner.
 
 Revision ID: 831ca624c47e
 Revises: 9e9ec631c887
@@ -26,11 +26,28 @@ def upgrade() -> None:
     with op.batch_alter_table("files", schema=None) as batch_op:
         batch_op.add_column(
             sa.Column(
+                "sha256",
+                sa.String(length=64),
+                nullable=True,
+                comment="Content digest for sharing an upload within its owner's storage.",
+            )
+        )
+        batch_op.add_column(
+            sa.Column(
                 "compressed_size",
                 sa.BigInteger(),
                 nullable=True,
                 comment="Byte length of the Zstandard frames in storage. NULL for uncompressed files.",
             )
+        )
+        batch_op.drop_constraint(batch_op.f("uq_files_provider_key"), type_="unique")
+        batch_op.create_index(
+            "ix_files_owner_provider_sha256",
+            ["owner_id", "provider", "sha256"],
+            unique=False,
+        )
+        batch_op.create_index(
+            "ix_files_provider_key", ["provider", "key"], unique=False
         )
 
     # Shrink rows before SQLite copies the table. The function processes one row at a time.
@@ -53,6 +70,12 @@ def downgrade() -> None:
         raise RuntimeError(
             "Restore uncompressed files before dropping their compressed sizes"
         )
+    if op.get_bind().scalar(
+        sa.text(
+            "SELECT 1 FROM files GROUP BY provider, key HAVING count(*) > 1 LIMIT 1"
+        )
+    ):
+        raise RuntimeError("Separate shared file contents before restoring unique keys")
     with op.batch_alter_table("model_messages", schema=None) as batch_op:
         batch_op.alter_column(
             "parts",
@@ -65,4 +88,10 @@ def downgrade() -> None:
     op.execute("UPDATE model_messages SET parts = CAST(decode_parts(parts) AS TEXT)")
 
     with op.batch_alter_table("files", schema=None) as batch_op:
+        batch_op.drop_index("ix_files_provider_key")
+        batch_op.drop_index("ix_files_owner_provider_sha256")
+        batch_op.create_unique_constraint(
+            batch_op.f("uq_files_provider_key"), ["provider", "key"]
+        )
         batch_op.drop_column("compressed_size")
+        batch_op.drop_column("sha256")

@@ -11,8 +11,8 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     ForeignKey,
+    Index,
     String,
-    UniqueConstraint,
     Uuid,
     case,
 )
@@ -37,7 +37,8 @@ class File(Base, TransmuterProxiedMixin):
 
     __tablename__ = "files"
     __table_args__ = (
-        UniqueConstraint("provider", "key", name="uq_files_provider_key"),
+        Index("ix_files_provider_key", "provider", "key"),
+        Index("ix_files_owner_provider_sha256", "owner_id", "provider", "sha256"),
         CheckConstraint("size >= 0", name="ck_files_size_nonnegative"),
     )
 
@@ -66,6 +67,10 @@ class File(Base, TransmuterProxiedMixin):
     )
     size: Mapped[int] = mapped_column(
         BigInteger, nullable=False, comment="Size of the stored content in bytes."
+    )
+    sha256: Mapped[str | None] = mapped_column(
+        String(64),
+        comment="Content digest for sharing an upload within its owner's storage.",
     )
     compressed_size: Mapped[int | None] = mapped_column(
         BigInteger,

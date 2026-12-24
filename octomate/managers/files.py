@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import mimetypes
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
@@ -21,7 +22,17 @@ from arcanus.materia.sqlalchemy import AsyncSession, joinedload
 from fastapi import UploadFile
 from octomate_protocol.config import data_root
 from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
-from sqlalchemy import ColumnElement, and_, func, or_, select, true, union, union_all
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    func,
+    or_,
+    select,
+    text,
+    true,
+    union,
+    union_all,
+)
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
@@ -234,8 +245,8 @@ class FileOffsetConflict(ValueError):
 class FileManager(Manager, Locks[uuid.UUID]):
     """Keep file metadata in the database and contents in the injected OpenDAL operator.
 
-    Every write gets a fresh ID and key; append extends an existing file. `get` returns
-    metadata; `read` returns bytes. All lookups are scoped to the provider and owner.
+    Every write gets a fresh ID. Identical uploads can share content within one
+    owner and provider. Append separates shared content before changing it.
     Callers supply the authenticated owner's ID, never an unverified client claim.
     Omitting the owner accesses only unowned service files, not every user's files.
 
@@ -411,14 +422,44 @@ class FileManager(Manager, Locks[uuid.UUID]):
             if preview is not None:
                 if not isinstance(preview, Webp):
                     raise ValueError("A file thumbnail must be a WebP image")
-                session.add(preview)
-                await session.flush()
+                # A small WebP can be its own preview. Keep it readable without the original.
+                if preview.sha256 == stored.sha256:
+                    preview.sha256 = None
                 stored.thumbnail_id = preview.id
             if owner_id is not None:
                 stored.expires_at = stored.created_at + self.config.retention
-            session.add(stored)
+            await self.persist(session, preview, stored)
             await session.commit()
         return stored
+
+    async def persist(self, session: AsyncSession, *uploads: File | None) -> None:
+        """Insert a batch of uploads at the start of the caller's transaction."""
+        files = [file for file in uploads if file is not None]
+        owned = [file for file in files if file.sha256 is not None]
+        if owned:
+            if session.get_bind().dialect.name == "sqlite":
+                # Reserve the writer before another upload or deletion can change the keys.
+                await session.execute(text("BEGIN IMMEDIATE"))
+            rows = await session.execute(
+                select(File["owner_id"], File["sha256"], func.min(File["key"]))
+                .where(
+                    File["provider"] == self.provider,
+                    File["owner_id"].in_({file.owner_id for file in owned}),
+                    File["sha256"].in_({file.sha256 for file in owned}),
+                )
+                .group_by(File["owner_id"], File["sha256"])
+            )
+            keys = {(owner, digest): key for owner, digest, key in rows}
+            for file in owned:
+                key = keys.setdefault((file.owner_id, file.sha256), file.key)
+                if key == file.key:
+                    continue
+                if (await self.storage.stat(key)).content_length != file.size:
+                    raise ValueError("Stored content size differs from file metadata")
+                await self.storage.delete(file.key)
+                file.key = key
+        session.add_all(files)
+        await session.flush()
 
     @asynccontextmanager
     async def upload(
@@ -430,8 +471,8 @@ class FileManager(Manager, Locks[uuid.UUID]):
     ) -> AsyncGenerator[FileVariant]:
         """Upload content for metadata committed in the caller's transaction.
 
-        The caller must add the yielded metadata and commit before leaving this
-        context. If the block raises, delete the uploaded content.
+        Call `persist` with the uploaded files and commit before leaving this
+        context. Rollback removes only the new object.
 
         Filename comes from the upload; size is measured from its complete contents.
         An explicit MIME type takes precedence over filename-extension detection.
@@ -467,22 +508,24 @@ class FileManager(Manager, Locks[uuid.UUID]):
     ) -> AsyncGenerator[None]:
         """Publish a new object only if the caller commits its metadata."""
         writer = None
+        key = stored.key
         try:
-            writer = await self.storage.open(stored.key, "wb", if_not_exists=True)
+            writer = await self.storage.open(key, "wb", if_not_exists=True)
             await self.write_content(stored, writer, chunks)
         except (
             opendal.exceptions.AlreadyExists,
             opendal.exceptions.ConditionNotMatch,
         ) as exc:
-            raise FileExistsError(stored.key) from exc
+            raise FileExistsError(key) from exc
         except BaseException:
             if writer is not None:
-                await complete_on_cancel(self.storage.delete(stored.key))
+                await complete_on_cancel(self.storage.delete(key))
             raise
         try:
             yield
         except BaseException:
-            await complete_on_cancel(self.storage.delete(stored.key))
+            if stored.key == key:
+                await complete_on_cancel(self.storage.delete(key))
             raise
 
     async def write_content(
@@ -491,11 +534,18 @@ class FileManager(Manager, Locks[uuid.UUID]):
         """Count the bytes written and close the writer before cleanup or publication."""
         size = stored.size
         compressed_size = stored.compressed_size
+        digest = (
+            hashlib.sha256()
+            if stored.owner_id is not None and compressed_size is None
+            else None
+        )
         if compressed_size is not None:
             chunks = transcript_frames(chunks)
         try:
             async for chunk in chunks:
                 size += len(chunk)
+                if digest is not None:
+                    digest.update(chunk)
                 if compressed_size is not None:
                     chunk = await to_thread.run_sync(compress_frame, chunk)
                     compressed_size += len(chunk)
@@ -505,6 +555,8 @@ class FileManager(Manager, Locks[uuid.UUID]):
             await complete_on_cancel(writer.close())
         stored.size = size
         stored.compressed_size = compressed_size
+        if digest is not None:
+            stored.sha256 = digest.hexdigest()
 
     async def get(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None
@@ -571,20 +623,22 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 ),
             }
         )
-        if await self.storage.exists(copied.key):
-            raise FileExistsError(copied.key)
+        async with self.copy_content(source, copied.key):
+            yield copied
+
+    @asynccontextmanager
+    async def copy_content(self, source: File, key: str) -> AsyncGenerator[None]:
+        """Keep a private copy only if the caller commits its new key."""
+        if await self.storage.exists(key):
+            raise FileExistsError(key)
         try:
-            await self.storage.copy(source.key, copied.key)
-            metadata = await self.storage.stat(copied.key)
+            await self.storage.copy(source.key, key)
+            metadata = await self.storage.stat(key)
             if metadata.content_length != source.storage_size:
                 raise ValueError("Copied content size differs from the requested size")
+            yield
         except BaseException:
-            await self.storage.delete(copied.key)
-            raise
-        try:
-            yield copied
-        except BaseException:
-            await self.storage.delete(copied.key)
+            await self.storage.delete(key)
             raise
 
     @asynccontextmanager
@@ -649,6 +703,15 @@ class FileManager(Manager, Locks[uuid.UUID]):
             await self.storage.delete(copied.key)
             raise
 
+    async def shared(self, session: AsyncSession, file: File) -> bool:
+        """Check for another reference while holding the database write transaction."""
+        reference = select(File["id"]).where(
+            File["provider"] == self.provider,
+            File["key"] == file.key,
+            File["id"] != file.id,
+        )
+        return await session.scalar(select(reference.exists())) is True
+
     async def append(
         self,
         file_id: uuid.UUID,
@@ -667,7 +730,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
             raise ValueError("File storage does not support append")
 
         async def append_and_commit() -> FileVariant:
-            async with async_session() as session:
+            async with async_session() as session, AsyncExitStack() as copies:
                 stored = await session.one_or_none(
                     File,
                     expressions=[
@@ -692,10 +755,18 @@ class FileManager(Manager, Locks[uuid.UUID]):
                     return FileVariantAdapter.validate_python(stored)
                 await to_thread.run_sync(file.seek, 0)
                 data = await to_thread.run_sync(file.read)
-                if data:
-                    await self.storage.write(stored.key, data, append=True)
-                    stored.size += len(data)
-                    await session.commit()
+                if not data:
+                    return FileVariantAdapter.validate_python(stored)
+                if stored.sha256 is not None and owner_id is not None:
+                    stored.sha256 = None
+                    await session.flush()
+                    if await self.shared(session, stored):
+                        key = f"users/{owner_id.hex}/{uuid7().hex}"
+                        await copies.enter_async_context(self.copy_content(stored, key))
+                        stored.key = key
+                await self.storage.write(stored.key, data, append=True)
+                stored.size += len(data)
+                await session.commit()
                 return FileVariantAdapter.validate_python(stored)
 
         async with self.lock(file_id):
@@ -1017,6 +1088,8 @@ class FileManager(Manager, Locks[uuid.UUID]):
             if derivative is not None:
                 await session.delete(derivative)
                 await session.flush()
-                await self.storage.delete(derivative.key)
-            await self.storage.delete(stored.key)
+                if not await self.shared(session, derivative):
+                    await self.storage.delete(derivative.key)
+            if not await self.shared(session, stored):
+                await self.storage.delete(stored.key)
             await session.commit()
