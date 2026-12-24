@@ -5,7 +5,7 @@ description = "Shared stream and deployment contracts for Octomate and its CLI."
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = ["pydantic>=2.12.5"]
 
 [project.urls]

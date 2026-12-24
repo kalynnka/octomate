@@ -568,7 +568,7 @@ def cleanup(
                 count += len(batch)
                 for file in batch:
                     preview = file.thumbnail.value
-                    size = file.size + (preview.size if preview else 0)
+                    size = file.storage_size + (preview.storage_size if preview else 0)
                     typer.echo(f"{file.id}  {size} bytes")
                     total += size
                 if not apply:

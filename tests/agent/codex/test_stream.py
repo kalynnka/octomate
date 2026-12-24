@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncGenerator
+from compression import zstd
 from contextlib import ExitStack, aclosing, asynccontextmanager
 from io import BytesIO
 from pathlib import Path
@@ -753,9 +754,8 @@ def test_transcript_is_persisted_during_a_turn_and_appended_on_the_same_socket(
                 websocket, welcome.conversation_id, delta, start=len(content)
             )
             content += delta
-            assert [path.read_bytes() for path in tmp_path.glob("users/*/*")] == [
-                content
-            ]
+            [path] = tmp_path.glob("users/*/*")
+            assert zstd.decompress(path.read_bytes()) == content
         websocket.send_text(StreamEof().model_dump_json())
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_text()
@@ -850,7 +850,9 @@ def test_edited_rollout_resumes_in_its_own_file_after_an_interruption(
             tentacle.session_tailer.ensure_session, SESSION_ID
         )
         assert [run.id for run in conversation.runs] == ["turn-a", "turn-b"]
-        assert {path.read_bytes() for path in tmp_path.glob("users/*/*")} == {
+        assert {
+            zstd.decompress(path.read_bytes()) for path in tmp_path.glob("users/*/*")
+        } == {
             original,
             current,
         }
@@ -955,7 +957,8 @@ def test_lines_flow_over_the_socket_and_eof_closes_it_cleanly(tmp_path: Path) ->
         stored_contents = [
             path.read_bytes() for path in tmp_path.glob("users/*/*") if path.is_file()
         ]
-        assert stored_contents == [prefix + suffix]
+        [stored] = stored_contents
+        assert zstd.decompress(stored) == prefix + suffix
         with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
             websocket.send_text(hello_json())
             welcome = server_message_adapter.validate_json(websocket.receive_text())

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import sys
+from compression import zstd
 from datetime import datetime
 from typing import TYPE_CHECKING, ClassVar, Literal
 
@@ -24,11 +24,6 @@ from sqlalchemy.types import TypeDecorator
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs, UTCDateTime
-
-if sys.version_info >= (3, 14):
-    from compression import zstd
-else:
-    from backports import zstd
 
 if TYPE_CHECKING:
     from octomate.models.compactions import Compaction

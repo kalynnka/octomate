@@ -2050,7 +2050,11 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             if start != 0:
                 raise FileOffsetConflict(0)
             async with (
-                self.files.upload(uploaded, owner_id=owner_id) as transcript,
+                self.files.upload(
+                    uploaded,
+                    owner_id=owner_id,
+                    compress=True,
+                ) as transcript,
                 async_session() as session,
             ):
                 session.add(transcript)

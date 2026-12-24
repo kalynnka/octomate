@@ -6,6 +6,7 @@ import asyncio
 import mimetypes
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from compression import zstd
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -121,6 +122,40 @@ def thumbnail_media_type(file: UploadFile) -> str | None:
     if media_type.startswith(("image/", "video/")) or media_type == "application/pdf":
         return media_type
     return None
+
+
+async def upload_chunks(file: UploadFile) -> AsyncGenerator[bytes]:
+    await file.seek(0)
+    while chunk := await file.read(CHUNK_SIZE):
+        yield chunk
+
+
+async def decompress_frames(
+    chunks: AsyncIterator[bytes], *, expected_size: int, end: int | None = None
+) -> AsyncGenerator[bytes]:
+    """Decode concatenated frames across arbitrary storage read boundaries."""
+    if end == 0 and expected_size:
+        return
+    decoder = None
+    received = 0
+    async for data in chunks:
+        while data or (decoder is not None and not decoder.needs_input):
+            if decoder is None:
+                decoder = zstd.ZstdDecompressor()
+            chunk = decoder.decompress(data, CHUNK_SIZE)
+            if received + len(chunk) > expected_size:
+                raise ValueError("Decompressed content exceeds file size")
+            if end is not None and end < expected_size and received + len(chunk) >= end:
+                yield chunk[: end - received]
+                return
+            if chunk:
+                yield chunk
+                received += len(chunk)
+            data = decoder.unused_data
+            if decoder.eof:
+                decoder = None
+    if received != expected_size or decoder is not None:
+        raise ValueError("Decompressed content size differs from file metadata")
 
 
 async def prefetch(
@@ -365,7 +400,11 @@ class FileManager(Manager, Locks[uuid.UUID]):
 
     @asynccontextmanager
     async def upload(
-        self, file: UploadFile, *, owner_id: uuid.UUID | None = None
+        self,
+        file: UploadFile,
+        *,
+        owner_id: uuid.UUID | None = None,
+        compress: bool = False,
     ) -> AsyncGenerator[FileVariant]:
         """Upload content for metadata committed in the caller's transaction.
 
@@ -387,6 +426,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 "name": file.filename,
                 "media_type": upload_media_type(file),
                 "size": 0,
+                "compressed_size": 0 if compress else None,
                 "provider": self.provider,
                 "key": (
                     f"users/{owner_id.hex}/{file_id.hex}"
@@ -396,11 +436,18 @@ class FileManager(Manager, Locks[uuid.UUID]):
             }
         )
         validate_writable_filename(stored.name)
-        await file.seek(0)
+        async with self.create_content(stored, upload_chunks(file)):
+            yield stored
+
+    @asynccontextmanager
+    async def create_content(
+        self, stored: FileVariant, chunks: AsyncIterator[bytes]
+    ) -> AsyncGenerator[None]:
+        """Publish a new object only if the caller commits its metadata."""
         writer = None
         try:
             writer = await self.storage.open(stored.key, "wb", if_not_exists=True)
-            stored.size = await self.write_content(file, writer)
+            await self.write_content(stored, writer, chunks)
         except (
             opendal.exceptions.AlreadyExists,
             opendal.exceptions.ConditionNotMatch,
@@ -411,24 +458,29 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 await complete_on_cancel(self.storage.delete(stored.key))
             raise
         try:
-            yield stored
+            yield
         except BaseException:
             await complete_on_cancel(self.storage.delete(stored.key))
             raise
 
     async def write_content(
-        self, file: UploadFile, writer: opendal.file.AsyncFile
-    ) -> int:
+        self, stored: File, writer: opendal.file.AsyncFile, chunks: AsyncIterator[bytes]
+    ) -> None:
         """Count the bytes written and close the writer before cleanup or publication."""
-        size = 0
+        size = stored.size
+        compressed_size = stored.compressed_size
         try:
-            while chunk := await file.read(CHUNK_SIZE):
+            async for chunk in chunks:
+                size += len(chunk)
+                if compressed_size is not None:
+                    chunk = await to_thread.run_sync(zstd.compress, chunk, 3)
+                    compressed_size += len(chunk)
                 if await writer.write(chunk) != len(chunk):
                     raise OSError("Incomplete file write")
-                size += len(chunk)
-            return size
         finally:
             await complete_on_cancel(writer.close())
+        stored.size = size
+        stored.compressed_size = compressed_size
 
     async def get(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None
@@ -456,9 +508,9 @@ class FileManager(Manager, Locks[uuid.UUID]):
             metadata = await self.storage.stat(stored.key)
         except opendal.exceptions.NotFound as exc:
             raise FileNotFoundError(stored.key) from exc
-        if metadata.content_length > stored.size:
+        if metadata.content_length > stored.storage_size:
             stored = await self.get(file_id, owner_id=owner_id)
-        if metadata.content_length != stored.size:
+        if metadata.content_length != stored.storage_size:
             raise ValueError("Stored content size differs from file metadata")
         return stored
 
@@ -485,6 +537,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 "owner_id": source.owner_id,
                 "name": source.name,
                 "size": source.size,
+                "compressed_size": source.compressed_size,
                 "provider": source.provider,
                 "media_type": source.media_type if media_type is None else media_type,
                 "key": (
@@ -499,7 +552,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         try:
             await self.storage.copy(source.key, copied.key)
             metadata = await self.storage.stat(copied.key)
-            if metadata.content_length != source.size:
+            if metadata.content_length != source.storage_size:
                 raise ValueError("Copied content size differs from the requested size")
         except BaseException:
             await self.storage.delete(copied.key)
@@ -528,12 +581,6 @@ class FileManager(Manager, Locks[uuid.UUID]):
         source = await self.verified(file_id, owner_id=owner_id)
         if not 0 <= end <= source.size:
             raise ValueError("Copy end must be within the stored file size")
-        try:
-            data = await self.storage.read(source.key, size=end) if end else b""
-        except opendal.exceptions.NotFound as exc:
-            raise FileNotFoundError(source.key) from exc
-        if len(data) != end:
-            raise ValueError("Copied content size differs from the requested size")
         copied_id = uuid7()
         copied = FileVariantAdapter.validate_python(
             {
@@ -541,7 +588,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 "owner_id": source.owner_id,
                 "name": source.name,
                 "provider": source.provider,
-                "size": end,
+                "size": 0,
                 "media_type": source.media_type if media_type is None else media_type,
                 "key": (
                     f"users/{owner_id.hex}/{copied_id.hex}"
@@ -550,6 +597,21 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 ),
             }
         )
+        if source.compressed_size is not None:
+            copied.compressed_size = 0
+            async with (
+                self.content(source, end=end) as chunks,
+                self.create_content(copied, chunks),
+            ):
+                yield copied
+            return
+        try:
+            data = await self.storage.read(source.key, size=end) if end else b""
+        except opendal.exceptions.NotFound as exc:
+            raise FileNotFoundError(source.key) from exc
+        if len(data) != end:
+            raise ValueError("Copied content size differs from the requested size")
+        copied.size = end
         try:
             await self.storage.write(copied.key, data, if_not_exists=True)
         except (
@@ -595,8 +657,15 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 if stored.size != offset:
                     raise FileOffsetConflict(stored.size)
                 metadata = await self.storage.stat(stored.key)
-                if metadata.content_length != stored.size:
+                if metadata.content_length != stored.storage_size:
                     raise ValueError("Stored content size differs from file metadata")
+                if stored.compressed_size is not None:
+                    writer = await self.storage.open(stored.key, "wb", append=True)
+                    await self.write_content(
+                        stored, writer, upload_chunks(UploadFile(file))
+                    )
+                    await session.commit()
+                    return FileVariantAdapter.validate_python(stored)
                 await to_thread.run_sync(file.seek, 0)
                 data = await to_thread.run_sync(file.read)
                 if data:
@@ -613,6 +682,12 @@ class FileManager(Manager, Locks[uuid.UUID]):
     ) -> bytes:
         """Read the content addressed by persisted metadata."""
         stored = await self.verified(file_id, owner_id=owner_id)
+        if stored.compressed_size is not None:
+            with BytesIO() as data:
+                async with self.content(stored) as chunks:
+                    async for chunk in chunks:
+                        data.write(chunk)
+                return data.getvalue()
         try:
             data = await self.storage.read(stored.key, size=stored.size)
         except opendal.exceptions.NotFound as exc:
@@ -627,15 +702,31 @@ class FileManager(Manager, Locks[uuid.UUID]):
     ) -> AsyncGenerator[tuple[FileVariant, AsyncIterator[bytes]]]:
         """Stream the committed prefix even if another caller appends during delivery."""
         stored = await self.verified(file_id, owner_id=owner_id)
+        async with self.content(stored) as chunks:
+            yield stored, chunks
+
+    @asynccontextmanager
+    async def content(
+        self, stored: File, *, end: int | None = None
+    ) -> AsyncGenerator[AsyncIterator[bytes]]:
+        """Stream a verified object up to an exclusive logical byte offset."""
+        size = stored.storage_size
+        if stored.compressed_size is None and end is not None:
+            size = end
         # OpenDAL retries temporary reads from the failed offset, without replaying writes.
         storage = self.storage.layer(opendal.layers.RetryLayer(max_times=1))
         try:
-            reader = await storage.open(stored.key, "rb", size=stored.size)
+            reader = await storage.open(stored.key, "rb", size=size)
         except opendal.exceptions.NotFound as exc:
             raise FileNotFoundError(stored.key) from exc
         try:
-            async with aclosing(prefetch(reader, expected_size=stored.size)) as chunks:
-                yield stored, chunks
+            async with (
+                aclosing(prefetch(reader, expected_size=size)) as chunks,
+                aclosing(decompress_frames(chunks, expected_size=stored.size, end=end))
+                if stored.compressed_size is not None
+                else nullcontext(chunks) as decoded,
+            ):
+                yield decoded
         except opendal.exceptions.NotFound as exc:
             raise FileNotFoundError(stored.key) from exc
         finally:

@@ -67,6 +67,10 @@ class File(Base, TransmuterProxiedMixin):
     size: Mapped[int] = mapped_column(
         BigInteger, nullable=False, comment="Size of the stored content in bytes."
     )
+    compressed_size: Mapped[int | None] = mapped_column(
+        BigInteger,
+        comment="Byte length of the Zstandard frames in storage. NULL for uncompressed files.",
+    )
     provider: Mapped[FileProviderName] = mapped_column(
         String,
         nullable=False,

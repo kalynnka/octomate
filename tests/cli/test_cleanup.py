@@ -293,6 +293,8 @@ async def test_cleanup_preserves_resumable_transcript(files: FileManager) -> Non
     assert current.expires_at is None
     assert "0 candidates" in await cleanup()
     await expire(old.id)
+    assert old.compressed_size == (await files.storage.stat(old.key)).content_length
+    assert f"1 candidates, {old.compressed_size} bytes" in await cleanup()
     assert "Deleted 1" in await cleanup("--apply")
     assert not await files.storage.exists(old.key)
     conversation = await manager.get(conversation.id)

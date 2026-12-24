@@ -59,7 +59,13 @@ class File(BaseTransmuter):
         frozen=True,
         description="File MIME type, fixed with its metadata subtype at creation.",
     )
-    size: int = Field(ge=0, description="Stored content size in bytes.")
+    size: int = Field(ge=0, description="Original content size in bytes.")
+    compressed_size: int | None = Field(
+        default=None,
+        ge=0,
+        exclude=True,
+        description="Stored Zstandard byte count, or None for uncompressed content.",
+    )
     provider: FileProviderName = Field(
         exclude=True, description="Stable deployment name of the storage provider."
     )
@@ -79,6 +85,10 @@ class File(BaseTransmuter):
     thumbnail: Relation[Webp | None] = Field(
         default_factory=Relation, frozen=True, exclude=True
     )
+
+    @property
+    def storage_size(self) -> int:
+        return self.size if self.compressed_size is None else self.compressed_size
 
     @field_validator("name")
     @classmethod

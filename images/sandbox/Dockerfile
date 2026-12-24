@@ -1,5 +1,5 @@
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
-FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca AS python
+FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim@sha256:7cf77f594be8042dab6daa9fe326f90962252268b4f120a7f5dccce4d947e6c1 AS python
 
 FROM python
 
@@ -29,8 +29,8 @@ COPY cli /opt/octomate/cli
 COPY protocol /opt/octomate/protocol
 RUN --mount=type=cache,target=/root/.cache/uv \
     UV_LINK_MODE=copy uv sync --locked --no-editable
-RUN ln -s /usr/local/share/octomate/lib/python3.13/site-packages/claude_agent_sdk/_bundled/claude /usr/local/bin/claude \
-    && ln -s /usr/local/share/octomate/lib/python3.13/site-packages/codex_cli_bin/bin/codex /usr/local/bin/codex \
+RUN ln -s /usr/local/share/octomate/lib/python3.14/site-packages/claude_agent_sdk/_bundled/claude /usr/local/bin/claude \
+    && ln -s /usr/local/share/octomate/lib/python3.14/site-packages/codex_cli_bin/bin/codex /usr/local/bin/codex \
     && /usr/local/share/octomate/bin/python -VV > /opt/octomate/python-version.txt \
     && uv pip freeze --python /usr/local/share/octomate/bin/python > /opt/octomate/python-packages.txt \
     && dpkg-query -W > /opt/octomate/system-packages.txt \
