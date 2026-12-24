@@ -235,7 +235,6 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
             f"{prefix}:future-model": "future-model",
         }
         assert tentacle.default_model == f"{prefix}:{configured_model or 'recommended'}"
-        assert tentacle.provider == prefix
         assert (
             tentacle.info.default_model
             == f"{prefix}:{configured_model or 'recommended'}"
@@ -313,7 +312,7 @@ async def test_codex_logs_in_only_to_the_assigned_ephemeral_provider(
         login = codex_catalog.account_login_start.call_args.args[0].root
         assert isinstance(login, ApiKeyLoginAccountParams)
         assert login.api_key == "test-key"
-        assert agent.provider == runtime_id
+        assert agent.ink.pool.core_client.provider_id == runtime_id
         assert agent.models == {f"{name}:recommended": "recommended"}
         assert agent.default_model == f"{name}:recommended"
 

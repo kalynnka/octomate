@@ -1134,13 +1134,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 owner_id=owner_id,
                 preferences=preferences,
             ) as invocation:
-                external_id = await self.ink.fork_session(
-                    source.external_id,
-                    cwd=invocation.cwd,
-                    habitat=invocation.habitat,
-                    home=invocation.home,
-                    env=invocation.habitat.environment,
-                )
+                external_id = await self.fork_session(source.external_id, invocation)
             if source.external_id is not None and (
                 external_id is None or external_id == source.external_id
             ):
@@ -1191,6 +1185,18 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         turn — what a fork of it carries."""
         raise NotImplementedError(
             f"Agent {self.id!r} does not support conversation forking"
+        )
+
+    async def fork_session(
+        self, session_id: str | None, invocation: Invocation
+    ) -> str | None:
+        """Fork the runtime session using the destination invocation's resources."""
+        return await self.ink.fork_session(
+            session_id,
+            cwd=invocation.cwd,
+            habitat=invocation.habitat,
+            home=invocation.home,
+            env=invocation.habitat.environment,
         )
 
     async def fork_transcript(

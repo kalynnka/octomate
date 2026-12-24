@@ -854,7 +854,7 @@ async def test_invalid_agent_preferences_are_refused_before_dispatch(
     ("saved", "reason"),
     [
         ({"provider": "openai"}, "Unknown provider 'openai'"),
-        ({"provider": "other"}, "cannot use provider 'other'"),
+        ({"provider": "other"}, "provider 'other' must support OpenAI Responses"),
         (
             {"habitat": HabitatPreferences(name="gone", mode="hosted")},
             "unknown habitat 'gone'",
@@ -872,8 +872,8 @@ async def test_stale_preferences_block_every_turn_until_the_owner_clears_them(
         config=OctomateConfig.model_validate(
             {
                 "providers": [
-                    {"name": name, "type": "openai", "api_key": "test"}
-                    for name in ("work", "other")
+                    {"name": "work", "type": "openai", "api_key": "test"},
+                    {"name": "other", "type": "openai-chat", "api_key": "test"},
                 ]
             }
         )
@@ -2109,7 +2109,8 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
                     "auth": {"type": "api_key", "key": "secret"},
                 }
                 for name in ("team", "other")
-            ],
+            ]
+            + [{"name": "unconfigured", "type": "openai"}],
             "tentacles": {
                 "codex": {"type": "codex", "provider": "team"},
                 "external": {
@@ -2142,7 +2143,9 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
             "default": {**native, "provider": "team"},
             "choices": [
                 {**native, "provider": "team"},
+                {**native, "provider": "other"},
                 {**workspace, "provider": "team"},
+                {**workspace, "provider": "other"},
             ],
         },
         "external": {"default": hosted, "choices": [native, hosted, isolated]},

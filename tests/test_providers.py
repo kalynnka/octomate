@@ -30,6 +30,7 @@ from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.profiles import ModelProfile
+from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
 from octomate import Octomate
@@ -185,6 +186,7 @@ async def test_named_providers_can_share_an_api_type(
     assert isinstance(naming, OpenAIChatModel)
     assert naming.client is glm.client
     assert work.client is not glm.client
+    assert registry.get("work") is work.provider
     assert naming.model_name == "small"
     assert dict(naming.settings or {})["temperature"] == 0.1
     assert dict(glm.settings or {})["temperature"] == 0.3
@@ -797,6 +799,61 @@ def test_providers_are_built_once_and_cached() -> None:
     provider = registry.providers["openai"]
     registry.build_model(ModelConfig(name="openai:gpt-5.2"))
     assert registry.providers["openai"] is provider
+
+
+@pytest.mark.parametrize("codex_first", [False, True])
+def test_codex_and_inkling_share_the_named_responses_provider(
+    codex_first: bool,
+) -> None:
+    registry = ProviderRegistry(
+        ProvidersConfig.model_validate(
+            [{"name": "work", "type": "openai", "api_key": "work-key"}]
+        )
+    )
+    model = ModelConfig(name="work:gpt-5.2")
+    if codex_first:
+        provider = registry.get("work")
+        assert registry.provider_hosts == {"api.openai.com"}
+        responses = registry.build_model(model)
+    else:
+        responses = registry.build_model(model)
+        provider = registry.get("work")
+    assert provider is not None
+    assert isinstance(responses, OpenAIResponsesModel)
+    assert responses.provider is provider
+    assert responses.client is provider.client
+    assert responses.system == provider.name == "work"
+    assert (
+        responses.profile
+        == OpenAIResponsesModel(
+            responses.model_name, provider=OpenAIProvider(openai_client=provider.client)
+        ).profile
+    )
+
+
+def test_chat_alias_reuses_the_client_without_becoming_a_configured_provider() -> None:
+    registry = make_registry()
+    chat = registry.build_model(ModelConfig(name="openai-chat:gpt-5.2"))
+    assert isinstance(chat, OpenAIChatModel)
+    assert chat.provider is registry.get("openai")
+    with pytest.raises(ValueError, match="Unknown provider"):
+        registry.get("openai-chat")
+
+
+def test_chat_alias_cannot_reuse_an_unrelated_configured_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "chat-key")
+    registry = ProviderRegistry(
+        ProvidersConfig.model_validate(
+            [{"name": "openai", "type": "anthropic", "api_key": "other-key"}]
+        )
+    )
+    other = registry.build_provider("openai")
+    chat = registry.build_model(ModelConfig(name="openai-chat:gpt-5.2"))
+    assert isinstance(chat, OpenAIChatModel)
+    assert chat.provider is not other
+    assert chat.client.api_key == "chat-key"
 
 
 def test_vertex_config_defaults_to_global_location() -> None:

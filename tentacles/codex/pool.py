@@ -1,17 +1,19 @@
 """Retained Codex connections, notification readers, and thread routing."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from functools import partial
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 import anyio
 from openai_codex import CodexConfig
 
 from octomate.config.habitat import HabitatMode
-from octomate.config.providers import ProviderConfig
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
@@ -20,6 +22,10 @@ from octomate.habitat.base import Habitat
 from octomate.telemetry import codex_logfire
 from octomate.types.json import JsonObject
 from tentacles.codex.client import RequestHandler, SharedCodex
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+    from pydantic_ai.providers import Provider
 
 
 class CodexClientPool:
@@ -46,7 +52,7 @@ class CodexClientPool:
         handler: RequestHandler,
         instrument: bool,
         handle_request: RequestHandler,
-        provider: ProviderConfig | None = None,
+        provider: Provider[AsyncOpenAI] | None = None,
     ) -> None:
         self.config = config
         self.core_client = SharedCodex(
@@ -125,7 +131,7 @@ class CodexClientPool:
         home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         thread_id: str | None = None,
-        provider: ProviderConfig | None = None,
+        provider: Provider[AsyncOpenAI] | None = None,
     ) -> SharedCodex:
         """Select an existing thread's client, a habitat client, or core discovery."""
         if home is not None:
@@ -141,7 +147,9 @@ class CodexClientPool:
             client = self.core_client
             if habitat is None and thread_id is not None:
                 client = self.thread_routes.get(thread_id, client)
-            if provider is not None and provider != client.provider:
+            if (
+                habitat is not None or provider is not None
+            ) and provider != client.provider:
                 raise ValueError("Codex client belongs to another provider")
             if habitat is not None and thread_id is not None:
                 self.bind_thread(client, thread_id)

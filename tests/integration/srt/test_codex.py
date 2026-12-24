@@ -19,10 +19,10 @@ from openai_codex.generated.v2_all import (
     ThreadUnsubscribeResponse,
     TurnEnvironmentParams,
 )
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
-from octomate.config.providers import OpenAIProviderConfig
 from octomate.habitat import NativeHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import Invocation
@@ -123,9 +123,7 @@ async def scenario(
         )
         ink = CodexInk(
             CodexConfig(runtime=runtime),
-            provider=OpenAIProviderConfig.model_validate(
-                {"name": "work", "base_url": url + "/v1", "api_key": key}
-            )
+            provider=OpenAICompatibleProvider("work", base_url=url + "/v1", api_key=key)
             if key
             else None,
             agent_id="codex",
@@ -226,7 +224,6 @@ async def test_native_and_srt_resume_separate_sessions_in_the_same_project(
                 developer_instructions=None,
                 ephemeral=False,
                 model="gpt-6-luna",
-                model_provider="audit",
                 personality=None,
                 sandbox=Sandbox.workspace_write,
                 environment=environment,
@@ -261,13 +258,14 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider],
 ) -> None:
     ink, invocation, state = scenario
+    provider = ink.pool.core_client.provider
     thread_id = None
     executor_pids = []
     client = await ink.pool.acquire(
         invocation.habitat,
         home=invocation.home,
         env=invocation.habitat.environment,
-        provider=ink.provider,
+        provider=provider,
     )
     model_provider = client.provider_id or "audit"
     assert client.transport.stream is None
@@ -280,13 +278,16 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             fork_id = await ink.fork_session(
                 thread_id,
                 cwd=invocation.cwd,
+                provider=provider,
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.habitat.environment,
             )
             assert fork_id != thread_id
             thread_id = fork_id
-        async with ink.workspace(invocation, Sandbox.workspace_write) as environment:
+        async with ink.workspace(
+            invocation, Sandbox.workspace_write, provider=provider
+        ) as environment:
             if turn_number == 1:
                 assert thread_id is not None
                 await ink.resume_thread(
@@ -304,6 +305,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                     environment=environment,
                 )
             thread, _ = await ink.open_thread(
+                provider=provider,
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.habitat.environment,
@@ -317,7 +319,6 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                 developer_instructions=None,
                 ephemeral=False,
                 model="gpt-6-luna",
-                model_provider=model_provider,
                 personality=None,
                 sandbox=Sandbox.workspace_write,
                 environment=environment,
@@ -358,7 +359,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                     invocation.habitat,
                     home=invocation.home,
                     env=invocation.habitat.environment,
-                    provider=ink.provider,
+                    provider=provider,
                 )
                 is client
             )
@@ -372,7 +373,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                 response_model=ThreadUnsubscribeResponse,
             )
     assert len(set(executor_pids)) == 4
-    if ink.provider is not None:
+    if provider is not None:
         assert invocation.home is not None
         assert (
             Path(invocation.home) / ".codex/auth.json"

@@ -26,11 +26,12 @@ from openai_codex.generated.v2_all import (
 )
 from opentelemetry import trace
 from pydantic import BaseModel
+from pydantic_ai.providers.openai import OpenAIProvider
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig as AgentCodexConfig
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
-from octomate.config.providers import OpenAIProviderConfig
+from octomate.config.providers import ProvidersConfig
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
@@ -40,6 +41,7 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
+from octomate.providers import ProviderRegistry
 from octomate.schemas.habitat import InvocationScope
 from octomate.types.json import JsonObject
 from tentacles.codex import pool as codex_pool
@@ -204,13 +206,37 @@ async def test_one_habitat_keeps_workspace_and_hosted_clients_separate(
         await pool.close()
 
 
+def test_codex_requires_a_provider_that_preserves_the_configured_name() -> None:
+    with pytest.raises(TypeError, match="named OpenAI-compatible provider"):
+        SharedCodex(
+            CodexConfig(),
+            handler=AsyncMock(),
+            instrument=False,
+            provider=OpenAIProvider(api_key="synthetic"),
+        )
+
+
 async def test_native_clients_isolate_providers_in_one_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
     monkeypatch.setattr(SharedCodex, "start", AsyncMock())
-    first = OpenAIProviderConfig.model_validate({"name": "first", "api_key": "one"})
-    second = OpenAIProviderConfig.model_validate({"name": "second", "api_key": "two"})
+    registry = ProviderRegistry(
+        ProvidersConfig.model_validate(
+            [
+                {"name": "first", "type": "openai", "api_key": "one"},
+                {"name": "second", "type": "openai", "api_key": "two"},
+            ]
+        )
+    )
+    first = registry.get("first")
+    second = registry.get("second")
+    assert first is not None
+    assert second is not None
+    assert registry.get("first") is first
+    assert first.base_url == second.base_url == "https://api.openai.com/v1/"
+    assert first.client.api_key == "one"
+    assert second.client.api_key == "two"
     pool = codex_pool.CodexClientPool(
         CodexConfig(),
         handler=AsyncMock(),
@@ -237,6 +263,9 @@ async def test_native_clients_isolate_providers_in_one_home(
             "octomate-first" in arg for arg in b.transport.config.config_overrides
         )
         assert await pool.acquire(habitat, home=tmp_path, provider=second) is b
+        assert await pool.acquire() is pool.core_client
+        with pytest.raises(ValueError, match="another provider"):
+            await pool.acquire(habitat)
         pool.bind_thread(a, "active")
         with pytest.raises(ValueError, match="another provider"):
             await pool.acquire(thread_id="active", provider=second)

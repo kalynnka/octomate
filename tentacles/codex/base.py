@@ -122,6 +122,7 @@ from octomate.managers.habitat import Invocation
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import OCTOMATE_MCP_PATH, octomate_instructions
 from octomate.nerve import Impulse
+from octomate.providers import ProviderRegistry
 from octomate.schemas.artifacts import (
     CapturedMcpAppSource,
     HtmlArtifact,
@@ -271,7 +272,7 @@ class CodexTentacle(AgentTentacle[str, None]):
 
     id: str = field(default=type, init=False)
     config: CodexConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
-    provider: str = field(init=False)
+    providers: ProviderRegistry = field(init=False, repr=False)
     ink: CodexInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
     conversations: ConversationManager = field(init=False, repr=False)
     deferred_actions: DeferredActionManager = field(init=False, repr=False)
@@ -376,7 +377,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         self.pendings = {}
         self.gateway = config.gateway
         self.models = {}
-        self.provider = "openai"
+        self.providers = octomate.providers
         self.session_locks = SessionLocks()
         self.session_tailer = CodexTranscriptTailer(
             self.conversations,
@@ -394,9 +395,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         deployment = self.octomate.config
         self.ink = CodexInk(
             config,
-            provider=octomate.providers.resolve(config.provider, configured_only=True)
-            if config.provider is not None
-            else None,
+            provider=self.providers.get(config.provider),
             agent_id=self.id,
             mcp_url=URL(
                 scheme="http",
@@ -763,6 +762,16 @@ class CodexTentacle(AgentTentacle[str, None]):
         self.ink.import_metadata(data, external_id=source.external_id)
         return data, completed_run
 
+    async def fork_session(self, session_id: str | None, invocation: Invocation) -> str:
+        return await self.ink.fork_session(
+            session_id,
+            cwd=invocation.cwd,
+            habitat=invocation.habitat,
+            home=invocation.home,
+            env=invocation.habitat.environment,
+            provider=self.providers.get((invocation.preferences or {}).get("provider")),
+        )
+
     async def fork_transcript(
         self,
         source: Conversation,
@@ -797,6 +806,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             thread = await self.threads.get(target.thread_id, with_messages=False)
             if thread is None:
                 raise FileNotFoundError("No destination thread")
+            provider = self.providers.get(preferences.get("provider"))
             async with (
                 self.inhabit(
                     thread=thread,
@@ -812,6 +822,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 ) as snapshot,
                 self.ink.import_transcript(
                     data,
+                    provider=provider,
                     external_id=source.external_id,
                     owner_id=owner_id,
                     habitat=invocation.habitat,
@@ -821,6 +832,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             ):
                 external_id = await self.ink.fork_session(
                     imported_id,
+                    provider=provider,
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
                     home=invocation.home,
@@ -1119,6 +1131,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         self.check_permission_mode(permission_mode)
         if invocation is None:
             raise ValueError("This command requires a prepared invocation")
+        provider = self.providers.get((invocation.preferences or {}).get("provider"))
         async with (
             self.conversation_locks.hold(str(conversation.id)),
             contextlib.AsyncExitStack() as resources,
@@ -1129,10 +1142,12 @@ class CodexTentacle(AgentTentacle[str, None]):
                     Sandbox.full_access
                     if permission_mode == "full_access"
                     else Sandbox.workspace_write,
+                    provider=provider,
                 )
             )
             gateway_url, api_key = await self.driven_mcp(invocation)
             codex_thread, _ = await self.ink.open_thread(
+                provider=provider,
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.habitat.environment,
@@ -1164,7 +1179,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 or None,
                 ephemeral=self.config.ephemeral,
                 model=model.model_name if isinstance(model, Model) else model,
-                model_provider=self.provider if model is not None else None,
                 personality=Personality(self.config.personality)
                 if self.config.personality is not None
                 else None,
@@ -1383,7 +1397,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         models: dict[str, Model | str] = {}
         model_meta: dict[str, ModelMeta] = {}
         for model in catalog.models:
-            key = f"{catalog.provider}:{model.model}"
+            key = f"{catalog.namespace}:{model.model}"
             efforts = tuple(
                 option.reasoning_effort.value
                 for option in model.supported_reasoning_efforts
@@ -1401,11 +1415,10 @@ class CodexTentacle(AgentTentacle[str, None]):
             )
         self.set_model_catalog(models, model_meta)
         self.default_model = (
-            f"{catalog.provider}:{catalog.default_model}"
+            f"{catalog.namespace}:{catalog.default_model}"
             if catalog.default_model is not None
             else None
         )
-        self.provider = catalog.provider_id
 
     async def __aenter__(self) -> CodexTentacle:
         await self.ink.start(
@@ -1979,11 +1992,15 @@ class CodexTentacle(AgentTentacle[str, None]):
             )
             self.commands.invalidate(agent_id=self.id, conversation_id=conversation.id)
             session = self.gateway_manager.get(conversation.id)
+            provider = self.providers.get(
+                (invocation.preferences or {}).get("provider")
+            )
             environment = await resources.enter_async_context(
-                self.ink.workspace(invocation, sandbox)
+                self.ink.workspace(invocation, sandbox, provider=provider)
             )
             gateway_url, api_key = await self.driven_mcp(invocation)
             codex_thread, opened = await self.ink.open_thread(
+                provider=provider,
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.habitat.environment,
@@ -1999,7 +2016,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 developer_instructions=developer_instructions,
                 ephemeral=self.config.ephemeral,
                 model=sdk_model,
-                model_provider=self.provider if sdk_model is not None else None,
                 personality=personality,
                 sandbox=sandbox,
                 environment=environment,

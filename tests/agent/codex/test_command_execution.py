@@ -25,6 +25,7 @@ from openai_codex.errors import CodexError, InvalidRequestError
 from openai_codex.generated.v2_all import (
     Account,
     ApiKeyAccount,
+    ConfigReadResponse,
     GetAccountRateLimitsResponse,
     GetAccountResponse,
     ItemCompletedNotification,
@@ -949,7 +950,11 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
             )
         ]
     assert isinstance(events[0], CommandResult)
-    request.assert_awaited_once_with(
+    assert [call.args[0] for call in request.await_args_list] == [
+        "config/read",
+        "thread/settings/update",
+    ]
+    request.assert_awaited_with(
         "thread/settings/update",
         {
             "threadId": "existing",
@@ -1318,6 +1323,14 @@ async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     request.side_effect = [
+        ConfigReadResponse.model_validate(
+            {
+                "config": {
+                    "permissions": {"octomate-workspace": codex_ink.WORKSPACE_PROFILE}
+                },
+                "origins": {},
+            }
+        ),
         ListMcpServerStatusResponse.model_validate(
             {
                 "data": [
@@ -1368,6 +1381,7 @@ async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
         assert "state failed" in events[0].model_dump_json()
         assert "redirect to a different origin" in events[0].model_dump_json()
     assert [call.args[1] for call in request.await_args_list] == [
+        {"cwd": str(prepared.cwd), "includeLayers": False},
         {"threadId": "existing", "cursor": None},
         {"threadId": "existing", "cursor": "page-2"},
     ]

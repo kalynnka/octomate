@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import product
 from typing import TYPE_CHECKING, Any
 
 from pydantic import UUID7
@@ -46,13 +47,21 @@ class InvocationManager(Manager):
     def options(self, agent: AgentTentacle[Any, Any]) -> AgentOptions:
         """Offer only combinations accepted by the same checks used at dispatch."""
         default = self.users.defaults["agents"][agent.id]
+        providers = [default.get("provider")]
+        if isinstance(agent.config, CodexConfig):
+            providers.extend(
+                entry.name
+                for entry in self.providers.config.root
+                if entry.name != agent.config.provider
+            )
         choices: list[AgentPreferences] = []
-        for name, manager in self.habitats.items():
+        for (name, manager), provider in product(self.habitats.items(), providers):
             for mode in dict.fromkeys(manager.config.modes):
-                choice: AgentPreferences = {
-                    **default,
-                    "habitat": HabitatPreferences(name=name, mode=mode),
-                }
+                choice = AgentPreferences(
+                    habitat=HabitatPreferences(name=name, mode=mode)
+                )
+                if provider is not None:
+                    choice["provider"] = provider
                 try:
                     self.validate(agent, choice, saved=False)
                 except ValueError:
@@ -120,13 +129,12 @@ class InvocationManager(Manager):
             )
             provider = preferences.get("provider")
             if provider is not None:
-                self.providers.resolve(provider, configured_only=True)
-                # The running client still uses the provider bound at startup.
-                assigned = self.users.defaults["agents"][agent.id].get("provider")
-                if provider != assigned or mode == "hosted":
+                configured = self.providers.resolve(provider, configured_only=True)
+                if not isinstance(agent.config, CodexConfig) or mode == "hosted":
                     raise ValueError(
                         f"Agent {agent.id!r} cannot use provider {provider!r} in {mode} mode."
                     )
+                agent.config.validate_provider(configured)
         except ValueError as error:
             if not saved:
                 raise

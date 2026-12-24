@@ -184,13 +184,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             owner_id=state.owner_id,
             interruption=state.interruption,
         ) as invocation:
-            external_id = await agent.ink.fork_session(
-                source_session_id,
-                cwd=invocation.cwd,
-                habitat=invocation.habitat,
-                home=invocation.home,
-                env=invocation.habitat.environment,
-            )
+            external_id = await agent.fork_session(source_session_id, invocation)
             if source_conversation is not None:
                 carry = (
                     external_id is not None

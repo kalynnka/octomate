@@ -54,6 +54,7 @@ dependencies = [
 [project.optional-dependencies]
 codex = [
     "openai-codex>=0.179.0",
+    "pydantic-ai-slim[openai]>=2.77.0,<3",
 ]
 claude = [
     "claude-agent-sdk>=0.2.200",

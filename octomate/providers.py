@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from httpx2 import URL
-from pydantic import BaseModel, SecretStr, field_validator
+from pydantic import BaseModel, HttpUrl, SecretStr, field_validator
 from pydantic_ai.models import Model, parse_model_id
 from pydantic_ai.providers import Provider
 from pydantic_ai.settings import merge_model_settings
@@ -146,9 +146,21 @@ class ProviderRegistry:
 
         # Legacy model prefixes can share an endpoint with another provider name.
         for entry in self.config.root:
-            if entry.name == default.name and isinstance(entry, type(default)):
+            if entry.name != default.name:
+                continue
+            if isinstance(entry, type(default)):
                 return entry
+            # Another API owns the canonical cache key. Keep the alias independent.
+            if name == "openai-chat":
+                return OpenAIProviderConfig(name=name, type="openai-chat")
+            return default.model_copy(update={"name": name})
         return default
+
+    def get(self, name: str | None) -> Provider[Any] | None:
+        """Return a configured provider, leaving unassigned credentials to the agent."""
+        if name is None:
+            return None
+        return self.build_provider(self.resolve(name, configured_only=True))
 
     def build_model(self, model: ModelConfig) -> Model:
         provider_name = model.provider
@@ -161,12 +173,7 @@ class ProviderRegistry:
                 f"unsupported model without provider prefix {model.name!r}"
             )
         cfg = self.resolve(provider_name)
-        provider = self.providers.get(provider_name)
-        if provider is None:
-            provider = self.build_provider(cfg)
-            self.providers[provider_name] = provider
-            if host := urlsplit(provider.base_url).hostname:
-                self.provider_hosts.add(host)
+        provider = self.build_provider(cfg)
         _, model_name = parse_model_id(model.name)
         # Provider defaults are the base; the per-model `settings` overrides them.
         defaults = (
@@ -216,11 +223,33 @@ class ProviderRegistry:
 
     def build_provider(self, provider: str | ProviderConfig) -> Provider[Any]:
         cfg = self.resolve(provider) if isinstance(provider, str) else provider
+        if cfg.name in self.providers:
+            return self.providers[cfg.name]
+        instance = self.create_provider(cfg)
+        self.providers[cfg.name] = instance
+        if host := urlsplit(instance.base_url).hostname:
+            self.provider_hosts.add(host)
+        return instance
+
+    def create_provider(self, cfg: ProviderConfig) -> Provider[Any]:
         with require_extra_deps("inkling", f"Model provider {cfg.name!r}"):
             match cfg:
                 case OpenAIProviderConfig():
                     from pydantic_ai.providers.openai import OpenAIProvider
 
+                    if isinstance(cfg.auth, ApiKeyAuth):
+                        from pydantic_ai.providers.openai_compatible import (
+                            OpenAICompatibleProvider,
+                        )
+
+                        return OpenAICompatibleProvider(
+                            name=cfg.name,
+                            base_url=str(
+                                HttpUrl(cfg.base_url or "https://api.openai.com/v1")
+                            ),
+                            api_key=cfg.auth.key.get_secret_value(),
+                            profile=OpenAIProvider.model_profile,
+                        )
                     return OpenAIProvider(
                         **present(
                             api_key=provider_api_key(cfg.auth), base_url=cfg.base_url

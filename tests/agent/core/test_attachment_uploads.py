@@ -19,6 +19,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
 from octomate.tentacles.acp.ink import AcpInk
 from tentacles.deepseek.client import DeepseekApiClient
@@ -156,6 +157,22 @@ async def test_openai_only_uploads_images_for_responses(
             )
         else:
             upload.assert_not_called()
+    finally:
+        await provider.client.close()
+
+
+async def test_named_responses_provider_keeps_images_inline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = OpenAICompatibleProvider(
+        "work", base_url="https://gateway.example/v1", api_key="synthetic"
+    )
+    model = OpenAIResponsesModel("gpt-5", provider=provider)
+    upload = AsyncMock()
+    monkeypatch.setattr(provider.client.files, "create", upload)
+    try:
+        assert await InklingInk.upload(IMAGE, model) is IMAGE
+        upload.assert_not_called()
     finally:
         await provider.client.close()
 

@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 import anyio
 from fastmcp.apps.config import UI_MIME_TYPE
@@ -76,7 +77,6 @@ from pydantic_ai.messages import BinaryContent, TextContent, UserContent
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
-from octomate.config.providers import ProviderConfig
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
@@ -113,6 +113,10 @@ from tentacles.codex.transcript import (
     rollout_line_adapter,
 )
 from tentacles.codex.workspace import execution
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+    from pydantic_ai.providers import Provider
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +199,6 @@ class CodexInk(AgentInk):
     """
 
     pool: CodexClientPool
-    provider: ProviderConfig | None
     agent_id: str
     mcp_url: URL
     handler: RequestHandler
@@ -225,12 +228,11 @@ class CodexInk(AgentInk):
         agent_id: str,
         mcp_url: URL,
         handler: RequestHandler,
-        provider: ProviderConfig | None = None,
+        provider: Provider[AsyncOpenAI] | None = None,
     ) -> None:
         self.handler = handler
         self.agent_id = agent_id
         self.mcp_url = mcp_url
-        self.provider = provider
         self.thread_bindings = {}
         self.releasing = {}
         env = dict(config.runtime.env or {})
@@ -301,7 +303,11 @@ class CodexInk(AgentInk):
 
     @contextlib.asynccontextmanager
     async def workspace(
-        self, invocation: Invocation, sandbox: Sandbox
+        self,
+        invocation: Invocation,
+        sandbox: Sandbox,
+        *,
+        provider: Provider[AsyncOpenAI] | None = None,
     ) -> AsyncGenerator[TurnEnvironmentParams | None]:
         """Retain the harness while a run owns its workspace execution boundary."""
         if invocation.habitat.mode != "workspace":
@@ -311,7 +317,7 @@ class CodexInk(AgentInk):
             invocation.habitat,
             home=invocation.home,
             env=invocation.habitat.environment,
-            provider=self.provider,
+            provider=provider,
         )
         async with execution(client, invocation, sandbox) as environment:
             yield environment
@@ -447,9 +453,9 @@ class CodexInk(AgentInk):
             response_model=ConfigReadResponse,
         )
         provider_id = settings.config.model_provider or "openai"
-        provider = provider_id
+        namespace = provider_id
         if client.provider is not None and provider_id == client.provider_id:
-            provider = client.provider.name
+            namespace = client.provider.name
         models: list[Model] = []
         cursor: str | None = None
         while True:
@@ -468,8 +474,7 @@ class CodexInk(AgentInk):
             (model.model for model in models if model.is_default), None
         )
         return CodexModelCatalog(
-            provider=provider,
-            provider_id=provider_id,
+            namespace=namespace,
             models=models,
             default_model=default_model,
             configured_effort=settings.config.model_reasoning_effort,
@@ -479,6 +484,7 @@ class CodexInk(AgentInk):
         self,
         *,
         thread_id: str | None,
+        provider: Provider[AsyncOpenAI] | None = None,
         habitat: Habitat | None = None,
         home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
@@ -492,7 +498,6 @@ class CodexInk(AgentInk):
         developer_instructions: str | None,
         ephemeral: bool | None,
         model: str | None,
-        model_provider: str | None,
         personality: Personality | None,
         sandbox: Sandbox,
         environment: TurnEnvironmentParams | None = None,
@@ -506,20 +511,13 @@ class CodexInk(AgentInk):
             home=home,
             env=env,
             thread_id=thread_id,
-            provider=self.provider,
+            provider=provider,
         )
-        if (
-            client.habitat is not None
-            and self.provider is None
-            and model_provider is not None
-        ):
-            # An unassigned managed profile can use a different provider from discovery.
-            settings = await client._client.request(
-                "config/read",
-                {"cwd": cwd, "includeLayers": False},
-                response_model=ConfigReadResponse,
-            )
-            model_provider = settings.config.model_provider or "openai"
+        model_provider = client.provider_id
+        local_servers = None
+        if model_provider is None and model is not None:
+            # The invocation's CLI profile can differ from the discovery profile.
+            model_provider, local_servers = await self.workspace_config(client, cwd)
         binding = ThreadBinding(
             conversation_id=conversation_id,
             mcp_identity=gateway_url or api_key_id,
@@ -572,7 +570,12 @@ class CodexInk(AgentInk):
                     response_model=ThreadUnsubscribeResponse,
                 )
         thread_config = await self.thread_config(
-            cwd, mcp_bearer, conversation_id, client=client, gateway_url=gateway_url
+            cwd,
+            mcp_bearer,
+            conversation_id,
+            client=client,
+            gateway_url=gateway_url,
+            local_servers=local_servers,
         )
         if client is self.pool.core_client and not ephemeral and self.shared_home:
             thread_config["thread_unload_delay_secs"] = 0
@@ -691,9 +694,9 @@ class CodexInk(AgentInk):
         finally:
             del self.releasing[thread_id]
 
-    async def local_mcp_servers(
+    async def workspace_config(
         self, client: SharedCodex, cwd: str
-    ) -> dict[str, JsonObject]:
+    ) -> tuple[str, dict[str, JsonObject]]:
         settings = await client._client.request(
             "config/read",
             {"cwd": cwd, "includeLayers": False},
@@ -714,9 +717,10 @@ class CodexInk(AgentInk):
                 }
         if profile != WORKSPACE_PROFILE:
             raise ValueError("The native workspace permission profile was overridden")
-        return config_tables_adapter.validate_python(
+        servers = config_tables_adapter.validate_python(
             (settings.config.model_extra or {}).get("mcp_servers", {})
         )
+        return settings.config.model_provider or "openai", servers
 
     async def thread_config(
         self,
@@ -726,9 +730,11 @@ class CodexInk(AgentInk):
         *,
         client: SharedCodex | None = None,
         gateway_url: str | None = None,
+        local_servers: dict[str, JsonObject] | None = None,
     ) -> JsonObject:
         client = await self.pool.acquire() if client is None else client
-        local_servers = await self.local_mcp_servers(client, cwd)
+        if local_servers is None:
+            _, local_servers = await self.workspace_config(client, cwd)
         servers: JsonObject = {}
         if client.habitat is None:
             # Retain transports so removing a host entry cannot invalidate a warm thread.
@@ -887,6 +893,7 @@ class CodexInk(AgentInk):
         owner_id: UUID7,
         habitat: Habitat,
         env: dict[str, str],
+        provider: Provider[AsyncOpenAI] | None = None,
         home: Path | PurePosixPath | None = None,
     ) -> AsyncGenerator[str]:
         """Keep a private Codex import on success; remove it if the fork fails."""
@@ -901,7 +908,7 @@ class CodexInk(AgentInk):
         imported = metadata.model_dump_json().encode() + b"\n" + remainder
         name = f"rollout-{metadata.timestamp:%Y-%m-%dT%H-%M-%S}-{imported_id}.jsonl"
         if isinstance(habitat, ManagedHabitat):
-            client = await self.pool.acquire(habitat, env=env, provider=self.provider)
+            client = await self.pool.acquire(habitat, env=env, provider=provider)
             home = PurePosixPath(env["CODEX_HOME"])
             path = home / "sessions" / "users" / owner_id.hex / name
             result = await habitat.run(
@@ -964,6 +971,7 @@ class CodexInk(AgentInk):
         session_id: str | None,
         *,
         cwd: Path | PurePosixPath,
+        provider: Provider[AsyncOpenAI] | None = None,
         habitat: Habitat | None = None,
         home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
@@ -973,7 +981,7 @@ class CodexInk(AgentInk):
         if not session_id:
             raise ValueError("Cannot fork a Codex conversation without a session id")
         client = await self.pool.acquire(
-            habitat, home=home, env=env or {}, provider=self.provider
+            habitat, home=home, env=env or {}, provider=provider
         )
         config = await self.thread_config(str(cwd), None, None, client=client)
         forked = await client._client.thread_fork(
@@ -1390,7 +1398,7 @@ class CodexInk(AgentInk):
     async def generate_thread_title(self, thread: Thread, prompt: str) -> str:
         """Use the foreground runtime without adding a turn to its history."""
         client = await self.pool.acquire(thread_id=thread.id)
-        servers = await self.local_mcp_servers(client, thread.cwd.root)
+        _, servers = await self.workspace_config(client, thread.cwd.root)
         started = await client._client.thread_start(
             ThreadStartParams(
                 thread_source=ThreadSource("thread_title"),

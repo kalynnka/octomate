@@ -191,12 +191,12 @@ class CodexConfig(AgentConfig):
             )
         if provider.api_format not in self.api_formats:
             raise ValueError(
-                f"Codex provider {self.provider!r} must support OpenAI Responses"
+                f"Codex provider {provider.name!r} must support OpenAI Responses"
             )
         if not isinstance(provider, OpenAIProviderConfig) or not isinstance(
             provider.auth, ApiKeyAuth
         ):
-            raise ValueError(f"Codex provider {self.provider!r} requires an API key")
+            raise ValueError(f"Codex provider {provider.name!r} requires an API key")
         if provider.base_url is None:
             return
         url = HttpUrl(provider.base_url)

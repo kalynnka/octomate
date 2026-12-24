@@ -59,6 +59,7 @@ from openai_codex.models import Notification, NotificationPayload
 from pydantic import UUID7, BaseModel, SecretStr, TypeAdapter
 from pydantic_ai import AgentRunResultEvent, BinaryContent
 from pydantic_ai.messages import PartStartEvent, TextPart
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_graph import GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -67,7 +68,6 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config import ChannelConfig, OctomateConfig
 from octomate.config.agents import CodexConfig
-from octomate.config.providers import ProviderConfig
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
 from octomate.habitat import ManagedHabitat
@@ -364,6 +364,8 @@ class FakeCodex:
     loaded_threads: ClassVar[set[str]] = set()
     thread_models: ClassVar[dict[str, str]] = {}
     thread_providers: ClassVar[dict[str, str]] = {}
+    workspace_provider: ClassVar[str | None] = None
+    provider_id: str | None = None
     script: ClassVar[list[Notification]] = []
     thread_name: ClassVar[str | None] = None
     model_name: ClassVar[str] = "runtime-model"
@@ -387,7 +389,7 @@ class FakeCodex:
         *,
         instrument: bool,
         habitat: ManagedHabitat | None = None,
-        provider: ProviderConfig | None = None,
+        provider: OpenAICompatibleProvider | None = None,
     ) -> None:
         self.provider = provider
         FakeCodex.last_config = config
@@ -452,6 +454,9 @@ class FakeCodex:
         else:
             payload = {
                 "config": {
+                    "model_provider": self.workspace_provider
+                    if params and "cwd" in params
+                    else None,
                     "mcp_servers": self.local_mcp_servers,
                     "permissions": {"octomate-workspace": codex_ink.WORKSPACE_PROFILE},
                 },
@@ -2492,7 +2497,8 @@ async def test_provider_change_forks_history_and_only_persists_a_successful_fork
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     reset_fake_codex(text_script("done", thread_id="thread-fork"))
-    FakeCodex.thread_providers["source"] = "other-provider"
+    monkeypatch.setattr(FakeCodex, "workspace_provider", "project-provider")
+    FakeCodex.thread_providers["source"] = "openai"
     if loaded:
         FakeCodex.loaded_threads.add("source")
     fork = AsyncMock(
@@ -2537,7 +2543,7 @@ async def test_provider_change_forks_history_and_only_persists_a_successful_fork
     source, params = fork.call_args.args
     assert source == "source"
     assert isinstance(params, codex_ink.ThreadForkParams)
-    assert params.model_provider == "openai"
+    assert params.model_provider == "project-provider"
     assert params.permissions == "octomate-workspace"
     assert params.exclude_turns is True
 

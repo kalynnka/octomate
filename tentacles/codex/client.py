@@ -1,5 +1,7 @@
 """One Codex process whose reader keeps running while a human answers."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import logging
@@ -10,7 +12,7 @@ from concurrent.futures import Future
 from contextlib import AsyncExitStack, nullcontext
 from dataclasses import replace
 from types import TracebackType
-from typing import NamedTuple, NotRequired, Self, TypedDict
+from typing import TYPE_CHECKING, NamedTuple, NotRequired, Self, TypedDict
 from urllib.parse import quote
 
 import anyio
@@ -35,15 +37,18 @@ from openai_codex.generated.v2_all import (
     ThreadStartResponse,
     TurnStartedNotification,
 )
-from pydantic import BaseModel, HttpUrl, TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from octomate.config.agents import CodexConfig as AgentCodexConfig
-from octomate.config.providers import ApiKeyAuth, OpenAIProviderConfig, ProviderConfig
 from octomate.habitat.base import ManagedHabitat
 from octomate.telemetry import codex_logfire
 from octomate.types.json import JsonObject
 from tentacles.codex.adapter import json_object_adapter
 from tentacles.codex.telemetry import TracedCodexClient
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+    from pydantic_ai.providers import Provider
+    from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
 logger = logging.getLogger(__name__)
 
@@ -297,7 +302,7 @@ class SharedCodex(AsyncCodex):
     """
 
     transport: ConcurrentCodexClient
-    provider: OpenAIProviderConfig | None
+    provider: OpenAICompatibleProvider | None
     provider_id: str | None
     habitat: ManagedHabitat | None
     connection: AsyncExitStack
@@ -310,19 +315,20 @@ class SharedCodex(AsyncCodex):
         *,
         instrument: bool,
         habitat: ManagedHabitat | None = None,
-        provider: ProviderConfig | None = None,
+        provider: Provider[AsyncOpenAI] | None = None,
     ) -> None:
-        if provider is not None and (
-            (habitat is not None and habitat.mode == "hosted")
-            or not isinstance(provider, OpenAIProviderConfig)
-            or provider.api_format not in AgentCodexConfig.api_formats
-        ):
+        if provider is not None and habitat is not None and habitat.mode == "hosted":
             raise ValueError(
                 "Codex provider overrides require a host-side OpenAI Responses client"
             )
-        self.provider = provider
         self.provider_id = None
         if provider is not None:
+            from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
+
+            if not isinstance(provider, OpenAICompatibleProvider):
+                raise TypeError(
+                    f"Expected a named OpenAI-compatible provider for {provider.name!r}"
+                )
             # Codex reserves built-in IDs and treats dots in override keys as table paths.
             name = quote(provider.name, safe="").replace(".", "%2E")
             self.provider_id = f"octomate-{name}"
@@ -333,6 +339,7 @@ class SharedCodex(AsyncCodex):
                     *self.provider_overrides(provider),
                 ),
             )
+        self.provider = provider
         super().__init__(config=config)
         self.transport = ConcurrentCodexClient(config, handler, instrument=instrument)
         self._client._sync = self.transport
@@ -340,11 +347,9 @@ class SharedCodex(AsyncCodex):
         self.connection = AsyncExitStack()
         self.lifecycle_lock = asyncio.Lock()
 
-    def provider_overrides(self, provider: OpenAIProviderConfig) -> tuple[str, ...]:
+    def provider_overrides(self, provider: OpenAICompatibleProvider) -> tuple[str, ...]:
         prefix = f"model_providers.{self.provider_id}"
-        base_url = str(
-            HttpUrl(provider.base_url or "https://api.openai.com/v1")
-        ).rstrip("/")
+        base_url = provider.base_url.rstrip("/")
         return (
             'cli_auth_credentials_store="ephemeral"',
             f"model_provider={json.dumps(self.provider_id)}",
@@ -386,8 +391,6 @@ class SharedCodex(AsyncCodex):
     async def login(self) -> None:
         if self.provider is None:
             return
-        if not isinstance(self.provider.auth, ApiKeyAuth):
-            raise ValueError("Codex provider login requires an API key")
         # Check the effective store before login so a policy cannot replace the CLI login.
         settings = await self._client.request(
             "config/read", {"includeLayers": False}, response_model=ConfigReadResponse
@@ -401,7 +404,7 @@ class SharedCodex(AsyncCodex):
         await self._client.account_login_start(
             LoginAccountParams(
                 root=ApiKeyLoginAccountParams(
-                    type="apiKey", api_key=self.provider.auth.key.get_secret_value()
+                    type="apiKey", api_key=self.provider.client.api_key
                 )
             )
         )
