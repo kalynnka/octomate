@@ -1,5 +1,6 @@
 """Independent, owner-scoped file snapshots with caller-owned metadata commits."""
 
+from compression import zstd
 from io import BytesIO
 from pathlib import Path
 from random import Random
@@ -108,13 +109,33 @@ async def test_copy_can_classify_validated_binary_content(
     assert (await files.get(source.id)).media_type == "application/octet-stream"
 
 
+async def test_transcript_matches_distant_repeats_across_storage_chunks(
+    in_memory_engine: AsyncEngine, files: FileManager
+) -> None:
+    block = Random(42).randbytes(CHUNK_SIZE)
+    frame = block + bytes(7 * 1024 * 1024) + block
+    original = frame + b"tail"
+    upload = UploadFile(BytesIO(original), filename="rollout.jsonl")
+    async with (
+        files.upload(upload, compress=True) as stored,
+        async_session() as session,
+    ):
+        session.add(stored)
+        await session.commit()
+
+    raw = await files.storage.read(stored.key)
+    assert zstd.get_frame_info(raw).decompressed_size == len(frame)
+    assert stored.compressed_size == len(raw) < len(block) * 2
+    assert await files.read(stored.id) == original
+
+
 @pytest.mark.parametrize("end", [None, 0, CHUNK_SIZE, CHUNK_SIZE + 7])
 async def test_compressed_transcript_snapshots_use_original_byte_offsets(
     in_memory_engine: AsyncEngine, files: FileManager, end: int | None
 ) -> None:
     manager = ConversationManager(files=files)
     conversation = await manager.ensure(await a_thread(), agent_tentacle_id="codex")
-    # The first frame crosses an OpenDAL read boundary. The second is highly compressible.
+    # The compressed frame crosses an OpenDAL read boundary.
     original = Random(42).randbytes(CHUNK_SIZE) + b'{"text":"example"}\n' * 32000
     owner = THREAD_OWNER_ID
     source = await manager.store_transcript(

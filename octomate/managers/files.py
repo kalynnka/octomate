@@ -10,7 +10,7 @@ from compression import zstd
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from functools import cache
+from functools import cache, partial
 from io import BytesIO
 from pathlib import PurePosixPath
 from typing import BinaryIO
@@ -65,6 +65,14 @@ from octomate.types.files import (
 from octomate.utils import complete_on_cancel
 
 CHUNK_SIZE = 512 * 1024
+FRAME_WINDOW_LOG = 23  # 8 MiB for repeated images in transcript history.
+FRAME_SIZE = 1 << FRAME_WINDOW_LOG
+frame_options: dict[int, int] = {
+    zstd.CompressionParameter.compression_level: 3,
+    zstd.CompressionParameter.window_log: FRAME_WINDOW_LOG,
+    zstd.CompressionParameter.enable_long_distance_matching: 1,
+}
+compress_frame = partial(zstd.compress, options=frame_options)
 
 
 @cache
@@ -128,6 +136,20 @@ async def upload_chunks(file: UploadFile) -> AsyncGenerator[bytes]:
     await file.seek(0)
     while chunk := await file.read(CHUNK_SIZE):
         yield chunk
+
+
+async def transcript_frames(chunks: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:
+    """Group upload or snapshot chunks into independently decodable frames."""
+    frame = BytesIO()
+    async for chunk in chunks:
+        remaining = FRAME_SIZE - frame.tell()
+        frame.write(chunk[:remaining])
+        if frame.tell() == FRAME_SIZE:
+            yield frame.getvalue()
+            frame = BytesIO()
+            frame.write(chunk[remaining:])
+    if frame.tell():
+        yield frame.getvalue()
 
 
 async def decompress_frames(
@@ -469,11 +491,13 @@ class FileManager(Manager, Locks[uuid.UUID]):
         """Count the bytes written and close the writer before cleanup or publication."""
         size = stored.size
         compressed_size = stored.compressed_size
+        if compressed_size is not None:
+            chunks = transcript_frames(chunks)
         try:
             async for chunk in chunks:
                 size += len(chunk)
                 if compressed_size is not None:
-                    chunk = await to_thread.run_sync(zstd.compress, chunk, 3)
+                    chunk = await to_thread.run_sync(compress_frame, chunk)
                     compressed_size += len(chunk)
                 if await writer.write(chunk) != len(chunk):
                     raise OSError("Incomplete file write")
