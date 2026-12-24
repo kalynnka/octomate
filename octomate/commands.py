@@ -1,6 +1,7 @@
 """Authenticated command discovery and execution for browser clients."""
 
 import uuid
+from dataclasses import replace
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -108,7 +109,7 @@ async def command_context(
         model = surface.active_model
         permission_mode = conversation.permission_mode or agent.default_permission_mode
         project = await thread.project
-        volume = await workspaces.volumes.find(
+        volume = await workspaces.volumes.find_workspace(
             user.id, thread.id, project.id if project is not None else None
         )
         cwd = volume.path if volume is not None else None
@@ -158,6 +159,14 @@ async def discover_commands(
 ) -> CommandCatalog:
     """Discover or complete commands without creating a conversation or model turn."""
     agent = app.agents[context.agent_id]
+    if context.conversation is not None and context.conversation.external_id:
+        try:
+            preferences = await app.invocations.resolve(agent, context.user_id)
+        except ValueError as error:
+            return CommandCatalog(
+                context=context, status="unavailable", message=str(error)
+            )
+        context = replace(context, preferences=preferences)
     return await agent.discover_commands(context, refresh=refresh, prefix=prefix)
 
 

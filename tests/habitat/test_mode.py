@@ -328,7 +328,10 @@ def test_habitat_types_are_class_metadata_and_native_instances_have_distinct_ids
 
 
 async def test_native_invocation_shares_runtime_identity_and_cleanup() -> None:
-    manager = HabitatManager(NativeHabitatConfig(), Nerve(), a_workspace_manager())
+    workspaces = a_workspace_manager()
+    manager = HabitatManager(
+        NativeHabitatConfig(), Nerve(), workspaces, volumes=workspaces.volumes
+    )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     retained = manager.residence(scope).habitat
     invocation = copy(retained)
@@ -543,12 +546,14 @@ async def test_each_user_gets_one_habitat_shared_by_their_invocations(
     monkeypatch: pytest.MonkeyPatch,
     provider: type[SbxHabitat] | type[SrtHabitat],
 ) -> None:
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
         SbxHabitatConfig(image=IMAGE, idle_timeout=60)
         if provider is SbxHabitat
         else SrtHabitatConfig(),
         Nerve(),
-        a_workspace_manager(),
+        workspaces,
+        volumes=workspaces.volumes,
     )
     monkeypatch.setattr(provider, "prepare", AsyncMock())
     stop = AsyncMock()

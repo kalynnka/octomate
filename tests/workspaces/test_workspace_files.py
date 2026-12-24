@@ -559,7 +559,7 @@ async def test_attachment_rechecks_ownership_and_habitat_without_closing_socket(
     target.owner_id = uuid7()
     managers = agent_habitat_managers(c.app)
     managers["other"] = HabitatManager(
-        c.manager.config, c.app.nerves.events, c.app.workspaces
+        c.manager.config, c.app.nerves.events, c.app.workspaces, volumes=c.app.volumes
     )
     c.app.dependency_overrides[agent_habitat_managers] = lambda: managers
     with c.http.websocket_connect(c.url) as socket:
@@ -776,7 +776,7 @@ async def test_startup_failure_releases_storage(
             pytest.fail("Failed habitat must not connect")
     assert not residence.connections
     assert residence.status.phase == "failed"
-    volume = await c.app.volumes.find(c.user.id, c.thread.id, c.project.id)
+    volume = await c.app.volumes.find_workspace(c.user.id, c.thread.id, c.project.id)
     assert volume is not None
     assert volume.storage.uses == 0
 
@@ -900,7 +900,7 @@ async def test_disconnect_during_cold_start_releases_connection(
     assert not residence.connections
     assert not residence.invocations
     assert not residence.needs_cleanup
-    volume = await c.app.volumes.find(c.user.id, c.thread.id, c.project.id)
+    volume = await c.app.volumes.find_workspace(c.user.id, c.thread.id, c.project.id)
     assert volume is not None
     assert volume.storage.uses == 0
 

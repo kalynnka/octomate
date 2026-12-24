@@ -65,6 +65,7 @@ async def test_workspace_ssh(
         ),
         c.app.nerves.events,
         c.app.workspaces,
+        volumes=c.app.volumes,
     )
     residence = manager.residence(
         HabitatScope(user_id=c.user.id, thread_id=c.thread.id)

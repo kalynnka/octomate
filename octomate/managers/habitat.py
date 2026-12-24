@@ -34,6 +34,7 @@ from octomate.habitat import (
 from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
+from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import (
     HabitatTopic,
@@ -205,6 +206,7 @@ class HabitatManager:
     config: HabitatConfig
     nerve: Nerve
     workspaces: WorkspaceManager
+    volumes: VolumeManager
     name: str = "default"  # Separates named habitats for the same user.
     residences: dict[UUID7, Residence] = field(default_factory=dict, init=False)
     closed: bool = field(default=False, init=False)
@@ -375,6 +377,20 @@ class HabitatManager:
                         self.workspaces.worktree(habitat, volume, thread.id)
                     )
             yield workspace, habitat
+
+    @asynccontextmanager
+    async def connect_profile(
+        self, scope: HabitatScope, mode: HabitatMode
+    ) -> AsyncGenerator[Habitat | None]:
+        """Open an existing owner profile for discovery without preparing a worktree."""
+        profile = await self.volumes.find_profile(scope.user_id, self.config.type)
+        if profile is None:
+            yield None
+            return
+        async with profile(), self.enter(scope, uuid7(), profile) as residence:
+            habitat = copy(residence.habitat)
+            habitat.mode = mode
+            yield habitat
 
     @asynccontextmanager
     async def connect_stdio(

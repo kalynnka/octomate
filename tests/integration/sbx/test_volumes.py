@@ -43,7 +43,11 @@ async def test_memory_is_shared_by_sbx_names_and_survives_restart(
     workspaces = a_workspace_manager()
     managers = {
         name: HabitatManager(
-            SbxHabitatConfig(image=image), Nerve(), workspaces, name=name
+            SbxHabitatConfig(image=image),
+            Nerve(),
+            workspaces,
+            volumes=workspaces.volumes,
+            name=name,
         )
         for name in ("first", "second")
     }
@@ -112,10 +116,12 @@ async def test_host_credentials_stay_private_during_install_use_and_restart(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
         SbxHabitatConfig(image=image, internet_access=False),
         Nerve(),
-        a_workspace_manager(),
+        workspaces,
+        volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     residence = manager.residence(scope)
@@ -181,7 +187,9 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     owner, other = await a_user("owner"), await a_user("other")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(SbxHabitatConfig(image=image), Nerve(), workspaces)
+    manager = HabitatManager(
+        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
+    )
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
     sandbox = manager.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)

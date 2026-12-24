@@ -21,8 +21,12 @@ from tests.support.nerve import held
 
 @pytest.fixture
 async def manager(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[HabitatManager]:
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=IMAGE, idle_timeout=60), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=IMAGE, idle_timeout=60),
+        Nerve(),
+        workspaces,
+        volumes=workspaces.volumes,
     )
 
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())

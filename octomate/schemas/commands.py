@@ -78,6 +78,7 @@ class CommandContext:
             and self.cwd == other.cwd
             and self.model == other.model
             and self.permission_mode == other.permission_mode
+            and self.preferences == other.preferences
             and (
                 (conversation is None and other_conversation is None)
                 or (

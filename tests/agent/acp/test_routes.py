@@ -1376,7 +1376,7 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
         client.portal.call(use_workspace)
         assert (Path(cwd) / "relative.txt").read_text() == "primary"
         assert (extra_workspaces[0].path / "extra.txt").read_text() == "additional"
-        assert await app.volumes.find(thread.owner_id, thread.id, None) is None
+        assert await app.volumes.find_workspace(thread.owner_id, thread.id) is None
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         wrong = rpc(

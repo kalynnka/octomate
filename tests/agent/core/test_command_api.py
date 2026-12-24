@@ -258,7 +258,7 @@ async def test_participant_cannot_control_another_owners_conversation(
     assert await app.threads.get(conversation.thread_id, user_id=bob.id) is not None
     app.dependency_overrides[current_user] = lambda: bob
     find_volume = AsyncMock()
-    monkeypatch.setattr(app.workspaces.volumes, "find", find_volume)
+    monkeypatch.setattr(app.workspaces.volumes, "find_workspace", find_volume)
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://test"
     ) as client:

@@ -59,8 +59,9 @@ async def test_installed_package_survives_fresh_sessions_and_is_owner_scoped(
     alice, bob = await a_user("alice"), await a_user("bob")
     roots: list[PurePosixPath] = []
     for turn, owner in enumerate((alice, alice, bob)):
+        workspaces = a_workspace_manager(root=tmp_path)
         manager = HabitatManager(
-            environment_config, Nerve(), a_workspace_manager(root=tmp_path)
+            environment_config, Nerve(), workspaces, volumes=workspaces.volumes
         )
         environment_cleanup.push_async_callback(manager.close)
         thread_id = await a_thread(str(turn))

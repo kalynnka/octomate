@@ -275,7 +275,7 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
         preferences=await octomate.invocations.resolve(tentacle, sender.user_id),
     )
 
-    volume = await octomate.volumes.find(sender.user_id, landed.id, None)
+    volume = await octomate.volumes.find_workspace(sender.user_id, landed.id)
     assert volume is not None
     home = await octomate.volumes.slot(sender.user_id, "native")
     project = (

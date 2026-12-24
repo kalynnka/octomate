@@ -35,6 +35,7 @@ async def test_workspace_stdio_round_trip(workspace_client: WorkspaceClient) -> 
         ),
         c.app.nerves.events,
         c.app.workspaces,
+        volumes=c.app.volumes,
     )
     residence = manager.residence(
         HabitatScope(user_id=c.user.id, thread_id=c.thread.id)
@@ -72,6 +73,7 @@ async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> Non
         ),
         c.app.nerves.events,
         c.app.workspaces,
+        volumes=c.app.volumes,
     )
     c.app.dependency_overrides[agent_habitat_managers] = lambda: dict.fromkeys(
         c.app.agents, manager

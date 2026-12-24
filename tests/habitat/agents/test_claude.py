@@ -360,10 +360,12 @@ async def test_driven_teleport_forks_the_guest_session(
 
 @pytest.fixture
 def manager(executable: Path) -> HabitatManager:
+    workspaces = a_workspace_manager()
     return HabitatManager(
         SbxHabitatConfig(executable=str(executable), image=IMAGE),
         Nerve(),
-        a_workspace_manager(),
+        workspaces,
+        volumes=workspaces.volumes,
     )
 
 

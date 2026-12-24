@@ -347,7 +347,8 @@ class DeepseekProcess:
             stderr=asyncio.subprocess.PIPE,
             env={
                 **self.child_environment(),
-                **self.env,
+                # Workspace mode runs DSH and Node on the host. Only tools use the sandbox PATH.
+                **{key: value for key, value in self.env.items() if key != "PATH"},
                 "DSH_HOME": self.runtime_home.name,
             },
         )

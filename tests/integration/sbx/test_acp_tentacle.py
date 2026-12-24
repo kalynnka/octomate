@@ -43,8 +43,9 @@ async def test_terminal_callbacks_share_rpc_and_reap_children(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     habitat = manager.residence(scope).habitat
@@ -255,8 +256,9 @@ async def test_permission_and_cancellation_cross_guest_stdio(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sandbox = manager.residence(scope).habitat

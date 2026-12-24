@@ -575,7 +575,10 @@ async def test_context_exit_preserves_request_failure_but_reports_failed_close(
 async def test_invocations_reuse_clients_until_their_own_habitat_stops(
     sandbox: SbxHabitat, config: CodexConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    manager = HabitatManager(sandbox.config, Nerve(), a_workspace_manager())
+    workspaces = a_workspace_manager()
+    manager = HabitatManager(
+        sandbox.config, Nerve(), workspaces, volumes=workspaces.volumes
+    )
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     peer = owner.model_copy(update={"conversation_id": uuid7()})

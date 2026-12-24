@@ -33,6 +33,7 @@ async def test_host_reh_lifecycle(workspace_client: WorkspaceClient) -> None:
         NativeHabitatConfig(reh_dir=Path(directory), idle_timeout=0.2),
         c.app.nerves.events,
         c.app.workspaces,
+        volumes=c.app.volumes,
     )
     c.app.dependency_overrides[agent_habitat_managers] = lambda: dict.fromkeys(
         c.app.agents, manager

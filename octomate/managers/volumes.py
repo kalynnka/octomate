@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pydantic import UUID7
+from sqlalchemy import select
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
@@ -11,7 +12,7 @@ from octomate.managers.storages import HostStorageManager
 from octomate.schemas.project import Project
 from octomate.schemas.volumes import Volume
 from octomate.tentacles.base import Tentacle
-from octomate.types.volumes import VolumeUsage
+from octomate.types.volumes import HabitatUsage, VolumeUsage
 
 
 class VolumeManager(Manager, Locks[UUID7]):
@@ -31,30 +32,34 @@ class VolumeManager(Manager, Locks[UUID7]):
         volume.storage = self.host_storage.get(volume.storage.path)
         return volume
 
-    async def find(
-        self, owner_id: UUID7, thread_id: UUID7, project_id: UUID7 | None
+    async def find_workspace(
+        self, owner_id: UUID7, thread_id: UUID7, project_id: UUID7 | None = None
     ) -> Volume | None:
         """Read the selected project volume or an existing temporary chat volume."""
-        volume: Volume | None
+        expressions = [Volume["owner_id"] == owner_id]
+        if project_id is not None:
+            project_volume = select(Project["volume_id"]).where(
+                Project["id"] == project_id, Project["owner_id"] == owner_id
+            )
+            expressions.append(Volume["id"] == project_volume.scalar_subquery())
+        else:
+            expressions.append(Volume["thread_id"] == thread_id)
+            expressions.append(Volume["usage"] == "tree")
+
         async with async_session() as session:
-            if project_id is not None:
-                project = await session.one_or_none(
-                    Project,
-                    expressions=[
-                        Project["id"] == project_id,
-                        Project["owner_id"] == owner_id,
-                    ],
-                )
-                volume = project.volume.value if project is not None else None
-            else:
-                volume = await session.one_or_none(
-                    Volume,
-                    expressions=[
-                        Volume["owner_id"] == owner_id,
-                        Volume["thread_id"] == thread_id,
-                        Volume["usage"] == "tree",
-                    ],
-                )
+            volume = await session.one_or_none(Volume, expressions=expressions)
+        return await self.resolve(volume) if volume is not None else None
+
+    async def find_profile(self, owner_id: UUID7, usage: HabitatUsage) -> Volume | None:
+        """Read an existing habitat profile without registering or touching it."""
+        async with async_session() as session:
+            volume = await session.one_or_none(
+                Volume,
+                expressions=[
+                    Volume["owner_id"] == owner_id,
+                    Volume["usage"] == usage,
+                ],
+            )
         return await self.resolve(volume) if volume is not None else None
 
     async def tree(self, owner_id: UUID7, thread_id: UUID7) -> Volume:

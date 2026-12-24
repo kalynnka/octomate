@@ -150,6 +150,7 @@ class Octomate(FastAPI):
     commands: CommandManager = field(init=False)
     deferred_actions: DeferredActionManager = field(init=False)
     gateway: GatewayManager = field(default_factory=GatewayManager)
+    volumes: VolumeManager = field(init=False)
     workspaces: WorkspaceManager = field(init=False)
     nerves: Nerves = field(default_factory=Nerves)
     habitats: dict[str, HabitatManager] = field(init=False)
@@ -223,13 +224,13 @@ class Octomate(FastAPI):
             cipher=self.oauth.cipher,
             oauth=self.oauth,
         )
-        volumes = VolumeManager(
+        self.volumes = VolumeManager(
             host_storage=HostStorageManager(),
             tentacles=self.tentacles,
         )
         self.workspaces = WorkspaceManager(
-            projects=ProjectManager(volumes=volumes),
-            volumes=volumes,
+            projects=ProjectManager(volumes=self.volumes),
+            volumes=self.volumes,
         )
         self.files = FileManager(
             config=self.config.files,
@@ -248,6 +249,7 @@ class Octomate(FastAPI):
                 config,
                 self.nerves.events,
                 self.workspaces,
+                volumes=self.volumes,
                 name=name,
             )
             for name, config in self.config.habitats.items()
@@ -299,11 +301,6 @@ class Octomate(FastAPI):
     def projects(self) -> ProjectManager:
         """The project registry owned by the workspace manager."""
         return self.workspaces.projects
-
-    @property
-    def volumes(self) -> VolumeManager:
-        """The volume registry shared with workspace preparation."""
-        return self.workspaces.volumes
 
     @property
     def agents(self) -> dict[str, AgentTentacle[Any, Any]]:

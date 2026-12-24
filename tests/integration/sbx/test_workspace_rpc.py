@@ -36,6 +36,7 @@ async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> Non
         SbxHabitatConfig(image=image, idle_timeout=0.2),
         c.app.nerves.events,
         c.app.workspaces,
+        volumes=c.app.volumes,
     )
     c.app.dependency_overrides[agent_habitat_managers] = lambda: dict.fromkeys(
         c.app.agents, manager

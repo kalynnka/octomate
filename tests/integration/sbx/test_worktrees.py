@@ -55,13 +55,18 @@ async def test_worktree_continues_across_habitats(
                 return result
 
             monkeypatch.setattr(SrtHabitat, "environment", property(test_environment))
-        manager = HabitatManager(config, app.nerves.events, app.workspaces)
+        manager = HabitatManager(
+            config, app.nerves.events, app.workspaces, volumes=app.volumes
+        )
     else:
         image = os.environ.get("SBX_TEST_IMAGE")
         if not image:
             pytest.fail("Set SBX_TEST_IMAGE for habitat switching")
         manager = HabitatManager(
-            SbxHabitatConfig(image=image), app.nerves.events, app.workspaces
+            SbxHabitatConfig(image=image),
+            app.nerves.events,
+            app.workspaces,
+            volumes=app.volumes,
         )
         sandbox = manager.residence(
             InvocationScope(user_id=owner, conversation_id=conversation.id)

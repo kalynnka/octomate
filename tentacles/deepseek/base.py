@@ -95,6 +95,7 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
+from octomate.schemas.habitat import HabitatScope
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
@@ -528,18 +529,41 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 status="unavailable",
                 message="DSH command discovery requires an existing native session.",
             )
-        try:
-            connection = await self.ink.acquire(session_id=conversation.external_id)
-        except (AgentRunError, RuntimeError):
-            return CommandCatalog(
-                context=context,
-                status="unavailable",
-                message="The DSH Remote connection is not running.",
-            )
-        descriptors = {
-            entry.id: entry
-            for entry in await connection.list_commands(conversation.external_id)
-        }
+        async with contextlib.AsyncExitStack() as resources:
+            if context.preferences is None:
+                try:
+                    connection = await self.ink.acquire(
+                        session_id=conversation.external_id
+                    )
+                except (AgentRunError, RuntimeError):
+                    return CommandCatalog(
+                        context=context,
+                        status="unavailable",
+                        message="The DSH Remote connection is not running.",
+                    )
+            else:
+                selection = context.preferences["habitat"]
+                manager = self.octomate.habitats[selection.name]
+                scope = HabitatScope(
+                    user_id=context.user_id, thread_id=conversation.thread_id
+                )
+                habitat = await resources.enter_async_context(
+                    manager.connect_profile(scope, selection.mode)
+                )
+                if habitat is None or habitat.mounts["home"] is None:
+                    return CommandCatalog(
+                        context=context,
+                        status="unavailable",
+                        message="No DSH profile exists in the selected habitat.",
+                    )
+                connection = await self.ink.acquire(
+                    habitat,
+                    home=habitat.mounts["home"],
+                    env=habitat.environment,
+                    conversation_id=conversation.id,
+                )
+            entries = await connection.list_commands(conversation.external_id)
+        descriptors = {entry.id: entry for entry in entries}
         descriptors["fork"] = descriptors.get("fork", FORK_COMMAND).model_copy(
             update={
                 "unavailable_reason": FORK_COMMAND.unavailable_reason,

@@ -231,7 +231,18 @@ class CommandManager(Manager):
             )
             return
         async with self.gateway.driving(session, conversation_id=conversation_id):
-            catalog = await self.discover(agent, context, refresh=True)
+            if preferences is None:
+                try:
+                    preferences = await self.invocations.resolve(agent, context.user_id)
+                except ValueError as error:
+                    preferences = str(error)
+            catalog = await self.discover(
+                agent,
+                context
+                if isinstance(preferences, str)
+                else replace(context, preferences=preferences),
+                refresh=True,
+            )
             channel = self.tentacles.get(context.address.channel_tentacle_id)
             if (
                 not isinstance(channel, ChannelTentacle)
@@ -304,7 +315,7 @@ class CommandManager(Manager):
                     and surface.active_agent_tentacle_id == agent.id
                 )
                 project = await thread.project
-                volume = await self.workspaces.volumes.find(
+                volume = await self.workspaces.volumes.find_workspace(
                     context.user_id,
                     thread.id,
                     project.id if project is not None else None,
@@ -394,16 +405,7 @@ class CommandManager(Manager):
                     yield ValidatedCommand(surface, profile, descriptor, None)
                 case _ if isinstance(preferences, str):
                     yield CommandError(status="failed", message=preferences)
-                case descriptor if preferences is not None:
-                    yield ValidatedCommand(surface, profile, descriptor, preferences)
                 case descriptor:
-                    try:
-                        preferences = await self.invocations.resolve(
-                            agent, context.user_id
-                        )
-                    except ValueError as error:
-                        yield CommandError(status="failed", message=str(error))
-                        return
                     yield ValidatedCommand(surface, profile, descriptor, preferences)
 
     @asynccontextmanager

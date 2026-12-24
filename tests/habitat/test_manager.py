@@ -40,8 +40,12 @@ def scope() -> InvocationScope:
 
 @pytest.fixture
 def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatManager:
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=IMAGE, idle_timeout=0.01), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=IMAGE, idle_timeout=0.01),
+        Nerve(),
+        workspaces,
+        volumes=workspaces.volumes,
     )
     manager.residence(scope).habitat.mounts["home"] = PurePosixPath(
         "/volumes/profiles/sbx"

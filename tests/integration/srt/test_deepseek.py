@@ -3,8 +3,9 @@
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from pydantic import HttpUrl
@@ -72,7 +73,7 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
         str(Path(__file__).with_name("fixtures") / "deepseek_workspace.mjs"),
         json.dumps(config),
         str(workspace),
-        str(Path(__file__).parents[3] / "octomate/tentacles/deepseek/workspace.mjs"),
+        str(Path(__file__).parents[3] / "tentacles/deepseek/workspace.mjs"),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -87,7 +88,15 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
 
 
 @pytest.fixture
+def storage_root() -> Iterator[Path]:
+    # Keep SRT's per-owner Unix socket below the macOS path limit.
+    with TemporaryDirectory(dir="/tmp") as root:
+        yield Path(root).resolve()
+
+
+@pytest.fixture
 async def native_call(
+    storage_root: Path,
     dsh_habitat: SrtHabitat,
     sandbox_tree: SandboxTree,
     tmp_path: Path,
@@ -103,13 +112,14 @@ async def native_call(
     monkeypatch.setenv("PATH", f"{binary}:{os.environ['PATH']}")
     monkeypatch.setenv(SERVER_CANARY, "synthetic-server-only")
     owner = await a_user("sandbox-owner")
-    project = a_project(sandbox_tree.workspace, name="sandbox-audit", owner_id=owner.id)
     octomate = Octomate()
     octomate.habitats["native"].config = dsh_habitat.config
+    octomate.volumes.host_storage.root = storage_root
+    projects = octomate.workspaces.root(owner.id) / "projects"
+    projects.mkdir(parents=True)
+    sandbox_tree.workspace = sandbox_tree.workspace.rename(projects / "sandbox-audit")
+    project = a_project(sandbox_tree.workspace, owner_id=owner.id)
     octomate.workspaces.projects = await a_registry(project)
-    octomate.volumes.host_storage.root = (
-        sandbox_tree.workspace.parent / "runs"
-    ).resolve()
     thread = await octomate.threads.ensure(
         ThreadKey(
             channel_tentacle_id="sandbox-audit",
