@@ -150,8 +150,9 @@ class StartTurn[ReactOutputT, ReactDepsT](
             deferred_results=DeferredToolResults(
                 approvals={
                     tool_call_id: ToolDenied(
-                        "Not carried out: a new message arrived before this call "
-                        "was answered."
+                        "A new message arrived before a result was recorded. "
+                        "Check the current state before repeating an action "
+                        "with side effects."
                     )
                     for tool_call_id in abandoned
                 }

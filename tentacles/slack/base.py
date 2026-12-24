@@ -86,10 +86,9 @@ SLACK_MCP_INSTRUCTIONS = """\
 Slack's own tools, in the workspace the person linked, acting as them — never as
 the bot, and from whichever channel the turn is on. They take Slack's own ids: a
 channel id (`C…`, or a user id for their direct messages), a message `ts`, a user
-id, a canvas id. Find them with `slack_search_channels`, `slack_search_users`,
-`slack_read_channel` and the searches, and read only what the person could have
-read themselves. Do not post as the person: to say something in the conversation,
-use `gateway_send`.
+id, a canvas id. Look up channels, users and messages with the names exposed
+for this installation. Read only what the person can access. Do not post as
+the person. Use the gateway's send tool to speak as the bot.
 """
 
 

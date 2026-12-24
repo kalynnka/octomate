@@ -503,7 +503,7 @@ async def test_partial_send_reports_and_records_only_confirmed_segments(
             "gateway_send",
             {
                 "segments": [
-                    {"type": "reply", "data": {"id": "42"}},
+                    {"type": "reply", "data": {"id": "#msg:42"}},
                     file,
                     {"type": "markdown", "data": {"text": "report"}},
                     file,
@@ -535,6 +535,7 @@ async def test_partial_send_reports_and_records_only_confirmed_segments(
     [recorded] = threads.outbounds
     assert str(recorded.id) == report["thread_message_id"]
     assert recorded.platform_message_id == "F1"
+    assert recorded.segments[0] == ReplySegment(data={"id": "42"})
     assert recorded.segments == sent.segments
     assert len(recorded.segments) == failed_index
     assert upload.await_count == (1 if failure == "message" else 2)

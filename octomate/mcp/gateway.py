@@ -38,6 +38,7 @@ from octomate.schemas.triage import (
     DIRECT_TARGET,
     HERE_TARGET,
     DeliveryResult,
+    HandoffBrief,
     InspectFacet,
     SchemeTarget,
     SendResult,
@@ -71,62 +72,58 @@ CLIENT_HEADER = "X-Octomate-Client"
 GATEWAY_INSTRUCTION_TEMPLATE = """\
 ## Gateway — decide where this conversation goes and who handles it
 
-These tools route the conversation. Default to handling it yourself: if you can answer
-well or do the work, do it and call none of them. Routing is the exception — reach for a
-tool only when one of the signals below clearly fires.
+These tools route the conversation. Handle the request yourself when you can.
+Bring in another agent only if you lack a required capability or a specialist
+would do the work substantially better. Length or technical language alone
+doesn't justify delegation. If no route clearly fits, handle the request
+yourself or ask the user to clarify.
+
+### Who should reply to the user?
+- **Another agent here.** Call `{summon}` without `destination` or with
+  `destination=null`. The call confirms the handoff. When your turn ends, the
+  other agent answers this request and handles follow-ups here. This handoff
+  is unavailable in a group's main chat and in native sessions.
+- **Another agent in a new thread.** Call `{summon}` with a parent address in
+  `destination`. The call returns the new thread's address immediately. You
+  keep this conversation and its history. Tell the user where to follow the
+  work. The other agent starts from your `brief`, posts results and answers
+  follow-ups in the new thread. Each call starts new work, so never repeat
+  a successful call to check progress.
+- **You, with a subagent's report.** Call `{commission}` in an active conversation.
+  The call waits for the report and returns it to you. You answer the user and
+  handle follow-ups here. No new user-facing thread opens.
+
+Before calling either tool, use `{inspect}` with `reveal="routes"`. Omit `channel`
+for a handoff here or a subagent report. For a new thread, set `channel` to the
+destination's `channel_tentacle_id`. Choose another agent and copy its `agent_id`
+and `model` exactly from the same route. Set `effort` only if the user explicitly
+requested a level the model supports. Write a self-contained `brief`.
+
+For either form of `{summon}`, give a short user-facing `hint` and explain your
+choice in `reason`. With `destination`, the `hint` opens the new thread and
+`project` optionally selects its workspace. Omit `project` for a handoff here.
+Native sessions can start a new thread without uploading history.
 
 ### Addresses and discovery
 For `{teleport}`, `destination=null` uses the current address.
-For `{summon}`, null hands over here; a supplied address starts independent work.
-A destination is a `ChannelAddress` object carrying
+For `{teleport}` and `{summon}`, an explicit destination is a `ChannelAddress` carrying
 `channel_tentacle_id`, `chat_type`, `chat_id`, `user_id`, and optional
 `channel_thread_id` and `shared` visibility. Use known identifiers and preserve
-visibility; `user_id` must match the requesting user's linked identity on that
+visibility. `user_id` must match the requesting user's linked identity on that
 channel. When no current conversation is attached, supply an explicit address.
 
 `{inspect}` with `reveal="destinations"` suggests addresses without creating anything.
-To look further, add `channel` to browse one connected channel a level at a time:
-an address with `metadata.inside` is a place to open by passing that value as
-`inside`, and one without it can host a new thread unless `metadata.barred` says
-why not. A channel that cannot be browsed says so.
-You can also supply a known address directly; discovery is optional, and each
-operation validates the address independently. Suggestions are not an exhaustive
-list or a guarantee that every spell can use each address.
-For `{teleport}`, `new_thread=true` is the default. For creation,
-use `channel_thread_id=null`; an existing thread cannot contain another thread.
+For Trunkline destinations, omit `channel` and `inside`. Use the suggested address
+with `chat_type="thread"` and `channel_thread_id=null`. Trunkline accepts `channel`
+for `reveal="routes"` only.
 
-### `{summon}` — hand off to another agent
-Without a destination, summon transfers the conversation to a specialist who takes
-over this turn *and its follow-ups*: a real, sticky handoff. With a destination,
-the specialist starts independent work in a new thread. Summon only when:
-- The request needs a capability you lack — e.g. running or editing code in a real
-  repository or environment, or a domain another agent is described for.
-- It is substantial specialist work another agent would do markedly better, not
-  something you can handle from what you already know.
-
-Do NOT summon when:
-- You can already answer or do it — length or a technical-sounding topic is not a reason.
-- You are only mildly unsure — ask the user a clarifying question instead.
-- No route clearly fits — handle it yourself or ask; never summon on a guess.
-
-When one fires, call `{inspect}` with `reveal="routes"` first to see the agents and what
-each is for. Each route includes model metadata: its description and accepted effort levels.
-Use that metadata to choose a model suited to the work. Set
-`effort` only when the user explicitly asked for a level; otherwise leave it unset so
-the agent's own default applies. Then `{summon}` — copying its `agent_id` and `model`
-exactly from that route, and writing a self-contained brief since the other agent may
-not see this chat. Omit `destination` to hand over here; this is refused on a
-group's main conversation and in native sessions. Supply a parent address to start
-independent work there while continuing here, inspecting that channel's routes first.
-The call returns the new thread's address without waiting for its result. A `project`
-selects its workspace. Native sessions may use this mode without
-uploading history. You yourself are not a valid summon target.
-
-The `hint` visibly opens the thread; `brief` is the receiver's self-contained task.
-Tell the user where to follow the work. Results and follow-ups belong in that thread;
-your current conversation keeps its owner and history. Unsupported or already nested
-destinations are refused. Each summon with a destination starts new work;
-do not repeat a successful call to check its progress.
+On channels that support browsing, add `channel` to list one level at a time.
+Pass an address's `metadata.inside` as `inside` to open it. An address without
+`metadata.inside` can host a new thread unless `metadata.barred` says otherwise.
+You can also supply a known address directly. Address discovery is optional.
+Each operation validates the address independently.
+For `{teleport}`, `new_thread=true` is the default. To create a thread, use
+`channel_thread_id=null`. An existing thread cannot contain another thread.
 
 ### `{teleport}` — relocate yourself
 Move this conversation into a new thread that *you* keep handling, carrying
@@ -152,7 +149,7 @@ a different thread. Native sessions must move into a new thread.
 Continue one-to-one with the person who asked, in their direct messages: for work that
 is theirs alone, or that does not belong in front of the group. Whoever already handles
 their direct messages picks it up, so write `brief` self-contained — it may not be you,
-and they cannot see this chat. `hint` opens the conversation over there and is the
+and they may lack this context. `hint` opens the conversation over there and is the
 first thing they read; nothing is posted here, so close out your own reply by saying
 the work is moving, not what it is. Its destination is a target object with
 `kind="dm"`, optionally naming a connected `channel` ID for the user's linked
@@ -165,15 +162,12 @@ from a private source. The tool refuses unsupported or unlinked destinations.
 HANDOFF_INSTRUCTION = """
 
 ### Writing a brief
-A handoff brief is the receiver's whole opening prompt, and it is budgeted.
-Follow any applicable handoff skill or runtime instructions; this is the common
-baseline. Say, in this order and only where it changes what they do next: the goal
-in the user's own words; the constraints they set; the decisions made and why; what
-is done; what was tried and failed, so it is not tried again; what is left, first
-item first; and what a finished result looks like. Leave the rest to the ledger:
-the receiver reads every thread this person has spoken in, so cite a message by
-its `#msg:<id>` handle and name what to search for instead of repeating it. Do
-not restate the project — the workspace's own instructions carry that.
+Follow any applicable handoff skill or runtime instructions. A handoff or move
+to direct messages requires a self-contained brief of at most 8,000 characters.
+Include the user's goal and constraints, relevant project details, decisions and
+reasons, progress, failed attempts, the next step and what counts as done.
+For optional background, cite a history row ID or `#msg:<id>` handle and give
+search terms. History previews may be incomplete.
 """
 
 
@@ -184,16 +178,17 @@ def handoff_instructions() -> str:
 SEND_INSTRUCTION_TEMPLATE = """\
 
 ### `{send}` — deliver something now, without ending your turn
-For a progress update, an intermediate result, or an image/file you produced along
-the way. Anything sent this way is already delivered: your final reply continues from
-there — summarize or extend it, never restate it. If everything worth saying went out
-already, close with a short wrap-up rather than re-sending it.
+Use this for a separate update, intermediate result or file. Check `status` before
+reporting success. `published` means the thread recorded the message. `delivered`
+means the channel confirmed delivery. On a `partial` error, check `deliveries` and
+`failure.segment_index` for the first unconfirmed input segment. Check the
+destination before retrying. Never resend confirmed segments or repeat the update
+in your final reply.
 
-`destination` defaults to a target object with `kind="here"`. A target with
-`kind="dm"` delivers to the person who asked, privately —
-for something that is *for them*, like a summary sent over; say in your reply that you
-sent it. `dm` hands nothing over: you keep this conversation and nobody picks the work
-up there, so use `{scheme}` when the work itself should continue privately. Asking for
+`destination` defaults to a target object with `kind="here"`. Use `kind="dm"`
+to send a private message to the person who asked. Report the DM's actual status.
+You keep this conversation.
+Use `{scheme}` when the work itself should continue privately. Asking for
 `dm` while already in that person's direct messages is fine — it lands here.
 A DM target can name a connected `channel` ID to reach their linked account there.
 If no current conversation is attached, that channel must be explicit. Use the
@@ -201,9 +196,12 @@ selected address's `channel_tentacle_id` as `channel`; the recipient is resolved
 from the user's linked profile.
 If the requested DM cannot be opened, the call fails without delivering the message.
 
-To thread onto a specific message in a busy chat, lead with a reply segment whose id
-is that message's `#msg:<id>` handle — it must be the first segment. To ping someone,
-use an `at` segment with their user id.
+To quote a message in the destination conversation, look for `#msg:<id>` on
+the target message itself. If absent, explain in plain text that you cannot
+quote it. Never substitute a history row ID or another message's handle.
+Otherwise, put a `reply` segment first and copy the full handle into `data.id`,
+including the `#msg:` prefix.
+To mention someone, use an `at` segment with their user ID.
 """
 
 
@@ -229,19 +227,15 @@ def gateway_instructions(tool_name: Callable[[GatewayTool], str]) -> str:
 
 COMMISSION_INSTRUCTION_TEMPLATE = """\
 
-### `{commission}` — put another agent to work in the background (you keep the conversation)
-Where `{summon}` hands the conversation away, `{commission}` does not: another agent works a
-self-contained task and the tool returns its report — the user sees only your reply.
-Call `{inspect}` with `reveal="routes"` and no `channel` to choose a route from this
-conversation's channel; the same model and effort rules as `{summon}` apply.
-Give the accomplice a short mnemonic `name`. The brief must stand alone: the
-accomplice cannot see this chat and has no user to ask, so include the goal, the
-relevant context, and what a finished result looks like. Several commissions in one
-reply run concurrently.
+### `{commission}` — get a report for your reply
+Give each subagent a short, distinct `name`. It cannot see this chat or ask the
+user questions. Include the goal, relevant context and expected result in `brief`.
+Several `{commission}` calls in one reply can run concurrently. Some clients let
+the user inspect subagent activity and conversations.
 
-### `{whisper}` — a quiet word to an accomplice
-Continue an accomplice's work by `name`: it remembers everything it did. Use it to
-refine or extend that work instead of commissioning a new accomplice.
+### `{whisper}` — follow up with a subagent
+Use the existing `name` to continue a subagent's work in this conversation.
+Include essential updates and any context it needs to act.
 """
 
 
@@ -316,17 +310,15 @@ def gateway_mcp(
         """Reveal one facet of what this conversation can reach.
 
         Args:
-            reveal: `routes` — agent/model choices on the current or selected channel.
-                In-place summon and commission use the current channel's routes;
-                summon with a destination uses that channel's routes.
-                `destinations` — optional address suggestions, validated independently
-                when used; known addresses need not appear in this list. With
-                `channel`, one level of that channel's addresses instead.
-            channel: A connected channel ID from an address. For `routes`, omit it
-                to inspect the current conversation's routes. For `destinations`,
-                name it to browse that channel as the requesting user: an address
-                whose `metadata.inside` is set is a place to open, one without it
-                can host a new thread unless `metadata.barred` says why not.
+            reveal: `routes` lists agents and models. `destinations` suggests addresses.
+                Each operation validates its destination independently.
+            channel: For `routes`, omit this to use the current channel's agents.
+                To start a new thread, inspect routes with the destination's
+                `channel_tentacle_id`, including for Trunkline.
+                For Trunkline destinations, omit `channel` and `inside`. On channels
+                that support browsing, pass the channel ID to list one level.
+                An address without `metadata.inside` can host a new thread unless
+                `metadata.barred` says otherwise.
             inside: For `destinations` with `channel`, the `metadata.inside` of a
                 listed address, to list what that place holds. Omit it for the
                 channel's top level.
@@ -353,7 +345,7 @@ def gateway_mcp(
         model: str,
         hint: str,
         reason: str,
-        brief: Annotated[str, Field(max_length=8_000)],
+        brief: HandoffBrief,
         effort: str | None = None,
         destination: ChannelAddress | None = None,
         project: str | None = None,
@@ -361,33 +353,24 @@ def gateway_mcp(
     ) -> str | ChannelAddress:
         """Hand over here, or start another agent in a new independent thread.
 
-        Omit destination to hand over this conversation when the turn ends.
-        Supply a parent address to open independent work immediately and return
-        its thread address without waiting for a result. The current conversation
-        keeps its agent, history and pending decision. Native sessions may use
-        a destination without uploading history.
+        Omit `destination` to let the other agent answer this request and future
+        messages here when your turn ends. Supply a parent address to keep this
+        conversation and start independent work in a new thread. The call returns
+        the address immediately. Results and follow-ups go to the new thread.
+        Native sessions can supply a destination without uploading history.
 
         Args:
-            agent_id: The target agent, copied exactly from an `inspect` route
-                (`reveal="routes"`).
+            agent_id: Copy the target agent ID exactly from a route returned
+                with `reveal="routes"`.
             model: That route's model, copied exactly.
             hint: A short, user-facing note announcing the handoff, recorded with it.
             reason: One line on why this agent fits — recorded with the handoff, not
                 shown to the user as the reply.
-            brief: The self-contained brief the other agent starts from. It becomes
-                their opening prompt and they cannot see this conversation, so give
-                the goal, the relevant context and decisions, what's been tried, and
-                what a finished result looks like. If anything you carry says how to
-                hand off — a handoff skill, a plugin, your own harness's instructions
-                — follow it; this is the floor. Reference rather than repeat: the
-                receiver reads every thread this person has spoken in, so cite a
-                message by its `#msg:<id>` handle and say what to search for instead
-                of pasting it. A brief over the size budget is refused, never trimmed.
             effort: How hard the agent should think, from the effort levels the
                 model metadata offers. Set it only when the user explicitly asked
                 for a level; omitted, the agent's own default applies.
-            destination: A parent address at which to create a new thread. Use
-                this channel's inspected routes and the requester's linked identity.
+            destination: A parent address at which to create a new thread. Use the
+                destination channel's routes and the requester's linked identity.
                 Omit for an in-place handoff. Existing threads cannot be parents.
             project: A project for the new thread; requires a destination
                 and a registered user. Omit for a throwaway workspace.
@@ -469,7 +452,7 @@ def gateway_mcp(
     @spoken
     async def scheme(
         hint: str,
-        brief: Annotated[str, Field(max_length=8_000)],
+        brief: HandoffBrief,
         destination: SchemeTarget = DIRECT_TARGET,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
@@ -483,15 +466,6 @@ def gateway_mcp(
             hint: The short, user-facing line that opens the conversation over there,
                 where they will read it before anything else. Say that the work is
                 being picked up — not the brief, which is written for whoever answers.
-            brief: The self-contained brief whoever answers there starts from. They
-                cannot see this conversation, so give the goal, the relevant context and
-                decisions, what's been tried, and what a finished result looks like. If
-                anything you carry says how to hand off — a handoff skill, a plugin,
-                your own harness's instructions — follow it; this is the floor.
-                Reference rather than repeat: the receiver reads every thread this
-                person has spoken in, so cite a message by its `#msg:<id>` handle and
-                say what to search for instead of pasting it. A brief over the size
-                budget is refused, never trimmed.
             destination: A target object with `kind="dm"`. Omit `channel` for this
                 channel's DM when moving from a shared source, or name another
                 connected channel ID, including from a private source. The user's
@@ -511,10 +485,10 @@ def gateway_mcp(
         destination: SendTarget = HERE_TARGET,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> ToolResult:
-        """Deliver these segments immediately, without ending your turn — a progress
-        update, an intermediate result, an image or a file. Once sent,
-        do NOT repeat it in your final reply. Published means the thread recorded the message.
-        A partial error lists confirmed deliveries. Do not resend those segments.
+        """Send an update or file without ending your turn. Check the result.
+        `published` records the message in the thread. `delivered` confirms channel
+        delivery. For `partial`, check `deliveries` and `failure.segment_index` before
+        retrying. Never resend confirmed segments or repeat the update in your final reply.
 
         Args:
             segments: What to deliver. A file segment takes an owned `file_id` or a
@@ -525,7 +499,7 @@ def gateway_mcp(
                 it for this channel. With no current conversation, name a channel
                 explicitly. When choosing from an inspected address, use its
                 `channel_tentacle_id` as `channel`; the linked profile supplies the
-                recipient. Say in your reply when you sent it elsewhere.
+                recipient. Report the actual status for a separate destination.
                 If the requested DM cannot be opened, nothing is delivered;
                 the message is never redirected to the current conversation.
         """
@@ -606,14 +580,14 @@ def gateway_mcp(
         effort: str | None = None,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
-        """Draw another Octomate agent into working a task and get its report
-        back — the user sees none of it.
+        """Wait for a subagent's report, then reply to the user yourself.
+        Requires an active conversation. You keep the conversation and handle
+        follow-ups here. Clients may show subagent activity and conversations.
 
         Args:
-            name: Your name for this accomplice — short and mnemonic, e.g.
-                `repo-audit`. `whisper` to it later to follow up.
-            agent_id: The agent to draw in, copied exactly from an
-                `inspect` route for this conversation's channel (omit `channel`).
+            name: A short, distinctive name, e.g. `repo-audit`. Reuse it for follow-ups.
+            agent_id: Copy the agent ID exactly from a route for this conversation
+                (`reveal="routes"`, omit `channel`).
             model: That route's model, copied exactly.
             brief: The self-contained work order. The accomplice cannot see
                 this conversation and has no user to ask, so give the
@@ -644,14 +618,12 @@ def gateway_mcp(
         message: str,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
-        """A quiet word to an accomplice you commissioned. It keeps
-        everything it did — your whisper continues its work, not a fresh
-        start.
+        """Continue a subagent's work by name in this conversation.
 
         Args:
             name: The name you gave the accomplice when you commissioned it.
-            message: The follow-up work order — self-contained, like a
-                brief; the accomplice still cannot see this conversation.
+            message: Include the follow-up task, essential context and updates.
+                The subagent does not see this conversation.
         """
         tool_call_id = parent_call(session)
         assert session.conversation_id is not None

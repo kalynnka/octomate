@@ -265,7 +265,8 @@ async def test_stream_edits_are_single_flight_and_coalesce() -> None:
     assert [edit.content for edit in ink.edits] == ["a", "abc"]
 
 
-async def test_stream_rolls_at_2000_chars_and_replies_only_once() -> None:
+@pytest.mark.parametrize("reply_id", ["700", "#msg:700"])
+async def test_stream_rolls_at_2000_chars_and_replies_only_once(reply_id: str) -> None:
     ink = RecordingDiscordInk()
     channel = discord_channel(
         ink,
@@ -278,7 +279,7 @@ async def test_stream_rolls_at_2000_chars_and_replies_only_once() -> None:
     )
     text = "x" * 2500
     events = [
-        ResultSegmentEvent(segment=ReplySegment(data={"id": "700"})),
+        ResultSegmentEvent(segment=ReplySegment(data={"id": reply_id})),
         ResultTextDeltaEvent(delta=text),
     ]
 

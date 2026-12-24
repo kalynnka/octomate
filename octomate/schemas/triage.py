@@ -128,6 +128,19 @@ class SendResult(BaseModel):
     failure: DeliveryFailure | None = None
 
 
+HandoffBrief = Annotated[
+    str,
+    Field(
+        max_length=8_000,
+        description=(
+            "Include the goal, constraints, essential project context, decisions, "
+            "progress, next step and completion criteria. Cite history only for "
+            "optional background. Briefs over 8,000 characters are refused."
+        ),
+    ),
+]
+
+
 class SummonDecision(BaseModel):
     """The selected agent and self-contained brief for a run or handoff."""
 
@@ -139,13 +152,7 @@ class SummonDecision(BaseModel):
     )
     effort: str | None = None
     hint: str
-    brief: str = Field(
-        max_length=8_000,
-        description="The receiver's whole opening prompt, refused over the cap rather "
-        "than trimmed: what it leaves out, the receiver reads back through the "
-        "handoff. Eight thousand characters is roughly two thousand tokens — the "
-        "size a distilled handoff runs to, and well short of a pasted transcript.",
-    )
+    brief: HandoffBrief
 
     @property
     def key(self) -> AgentRouteKey:
@@ -166,7 +173,7 @@ class SchemeDecision(BaseModel):
         description="The line that opens the conversation over there. Nothing is "
         "posted where the request came from — the run's own reply closes that out."
     )
-    brief: str = Field(max_length=8_000)
+    brief: HandoffBrief
     destination: ChannelAddress = Field(
         description="Which direct messages, resolved by the gateway using the "
         "requesting user's linked identity, never a model-supplied user ID."

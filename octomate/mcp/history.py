@@ -62,8 +62,15 @@ linked accounts. Messages that did not wake you are there too.
   elsewhere. It ranks the best lexical matches first and accepts an optional actor
   kind. {query_description}
 - `{read_thread_history_before}` and `{read_thread_history_after}` page a thread
-  around a search hit, or around a `#msg:<id>` handle a brief cited. Copy a hit's
-  message id to read the surrounding context.
+  around a search hit or a cited message. For paging, copy the leading row ID
+  into `message_id` or pass the full `#msg:<id>` handle, including the prefix.
+
+For quotes, match the text first. A handle belongs only to its own line.
+`<row_id> #msg:123 <timestamp> human Sam: Plan A`
+`<row_id> <timestamp> human Sam: Plan B`
+Only Plan A can be quoted with `#msg:123`. Plan B has no handle.
+Never substitute a history row ID or another message's handle, even if the
+author is the same.
 
 Each call accepts a limit from 1 to {page_limit} (default 10). Previews are
 clipped after {line_chars} characters, including identifiers and header.

@@ -99,7 +99,7 @@ class ChannelAddress:
     metadata: Annotated[
         AddressMetadata,
         Field(
-            description="Discovery hints, not address identity: inside is passed to inspect to browse a container; barred explains why landing is unavailable. Preserve channel-specific extras."
+            description="Discovery hints do not affect address identity. Pass inside when browsing a container. The barred field explains why landing is unavailable. Preserve channel-specific extras."
         ),
     ] = field(default_factory=AddressMetadata, compare=False)
 

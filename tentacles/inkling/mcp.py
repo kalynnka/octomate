@@ -7,7 +7,13 @@ from typing import cast
 
 from octomate_protocol.gateway import GatewayTool, gateway_tool
 from pydantic import JsonValue, TypeAdapter
-from pydantic_ai import AgentCapability, AgentStreamEvent, CallDeferred, RunContext
+from pydantic_ai import (
+    AgentCapability,
+    AgentStreamEvent,
+    CallDeferred,
+    ModelRetry,
+    RunContext,
+)
 from pydantic_ai.capabilities import Toolset
 from pydantic_ai.mcp import CallToolFunc, MCPToolset
 from pydantic_ai.mcp import ToolResult as McpToolResult
@@ -28,11 +34,18 @@ from octomate.mcp.gateway import (
 )
 from octomate.mcp.history import HISTORY_TOOLS, history_instructions
 from octomate.mcp.projects import project_instructions
+from octomate.mcp.proxy import SEARCH_MCP_TOOLS
 from octomate.mcp.server import history_tool, tentacle_instructions
 from octomate.schemas.triage import TELEPORT_DEFER_KIND
 from octomate.types.json import JsonObject
 
 json_object_adapter = TypeAdapter(JsonObject)
+
+MCP_NAMES = {
+    **{name: gateway_tool(name) for name in GatewayTool},
+    **{name: history_tool(name) for name in HISTORY_TOOLS},
+}
+INKLING_NAMES = {served: local for local, served in MCP_NAMES.items()}
 
 
 @dataclass
@@ -117,6 +130,10 @@ class OctomateTools(Toolset[None]):
                 handoff_instructions(),
                 history_instructions(lambda name: name),
                 tentacle_instructions(),
+                f"`{SEARCH_MCP_TOOLS}` matches MCP names and returns Inkling names. "
+                f"For example, `{MCP_NAMES[GatewayTool.SEND]}` is `{GatewayTool.SEND}` here "
+                f"and `{MCP_NAMES['search_thread_history']}` is `search_thread_history`. "
+                "Load the relevant capability before calling a deferred tool.",
             )
         )
 
@@ -136,14 +153,26 @@ class OctomateTools(Toolset[None]):
         name: str,
         arguments: dict[str, JsonValue],
     ) -> McpToolResult:
-        result = await call_tool(
-            name,
-            arguments,
-            metadata={
-                "tool_call_id": ctx.tool_call_id,
-                "defer_teleport": name == gateway_tool(GatewayTool.TELEPORT),
-            },
-        )
+        try:
+            result = await call_tool(
+                name,
+                arguments,
+                metadata={
+                    "tool_call_id": ctx.tool_call_id,
+                    "defer_teleport": name == gateway_tool(GatewayTool.TELEPORT),
+                },
+            )
+        except ModelRetry as refusal:
+            if INKLING_NAMES.get(name) not in GatewayTool:
+                raise
+            message = refusal.message
+            for served, local in INKLING_NAMES.items():
+                message = message.replace(f"`{served}`", f"`{local}`")
+            raise ModelRetry(message) from refusal
+        if name == SEARCH_MCP_TOOLS and isinstance(result, list):
+            for tool in result:
+                if isinstance(tool, dict) and tool.get("name") in INKLING_NAMES:
+                    tool["name"] = INKLING_NAMES[tool["name"]]
         if name == gateway_tool(GatewayTool.TELEPORT):
             metadata = json_object_adapter.validate_python(result)
             if metadata.get("kind") != TELEPORT_DEFER_KIND:
@@ -154,11 +183,7 @@ class OctomateTools(Toolset[None]):
     @classmethod
     def capabilities(cls, client: MCPToolset[None]) -> list[AgentCapability[None]]:
         """Keep the existing tool names and deferred discovery groups."""
-        names = {
-            **{name: gateway_tool(name) for name in GatewayTool},
-            **{name: history_tool(name) for name in HISTORY_TOOLS},
-        }
-        tools = client.renamed(names)
+        tools = client.renamed(MCP_NAMES)
         gateway = tools.filtered(lambda ctx, tool: tool.name in GatewayTool)
         return [
             cls(
@@ -185,11 +210,15 @@ class OctomateTools(Toolset[None]):
             Toolset(
                 tools.filtered(
                     lambda ctx, tool: (
-                        tool.name not in names and not tool.name.startswith("projects_")
+                        tool.name not in MCP_NAMES
+                        and not tool.name.startswith("projects_")
                     )
                 ),
                 id="tentacles",
-                description="The user's installed MCP tools and account linking.",
+                description=(
+                    "Discover and manage MCP tools, link accounts, install or remove "
+                    "skills, and manage artifacts."
+                ),
                 defer_loading=True,
             ),
         ]

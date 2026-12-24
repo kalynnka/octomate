@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
-from octomate_protocol.gateway import gateway_tool
+from octomate_protocol.gateway import GatewayTool, gateway_tool
 from pydantic import JsonValue
-from pydantic_ai import RunContext
+from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
@@ -37,6 +37,7 @@ from octomate.mcp.history import (
     HISTORY_QUERY_DESCRIPTION,
     history_instructions,
 )
+from octomate.mcp.proxy import SEARCH_MCP_TOOLS
 from octomate.mcp.server import octomate_instructions, octomate_mcp
 from octomate.nerve import Nerve, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, ChatType
@@ -54,6 +55,7 @@ from octomate.schemas.user import UserProfile
 from octomate.signals import NativeGatewaySignal, Signal
 from octomate.tentacles.fastapi import FastapiTentacle
 from tentacles.claude.mcp import sdk_tool
+from tentacles.inkling.mcp import OctomateTools
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle, RecordingSignals
 from tests.support.managers import (
@@ -315,13 +317,21 @@ async def test_history_contracts_include_mcp_preview_limits() -> None:
                 == (tools[name].parameters["properties"]["limit"])
             )
     # And the contract is the model-facing one, not a paraphrase.
-    assert (
-        "copied exactly from an `inspect` route"
-        in (tools["gateway_summon"].parameters["properties"]["agent_id"]["description"])
-    )
-    assert "do NOT repeat it in your final reply" in (
-        tools["gateway_send"].description or ""
-    )
+    for name in ("gateway_summon", "gateway_commission"):
+        agent_id = tools[name].parameters["properties"]["agent_id"]["description"]
+        assert 'reveal="routes"' in agent_id
+        assert "`inspect`" not in agent_id
+    for name in ("gateway_summon", "gateway_scheme"):
+        brief = tools[name].parameters["properties"]["brief"]
+        assert brief["maxLength"] == 8_000
+        assert "essential project context" in brief["description"]
+        assert "optional background" in brief["description"]
+    send = tools["gateway_send"].description or ""
+    assert "`published`" in send
+    assert "`delivered`" in send
+    assert "`partial`" in send
+    assert "`failure.segment_index`" in send
+    assert "Never resend confirmed segments" in send
 
 
 async def test_history_keyword_contract_reaches_agents() -> None:
@@ -383,6 +393,12 @@ def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
     assert "Follow any applicable handoff skill" in octomate_instructions()
 
     for instructions in (inkling, mcp):
+        text = " ".join(instructions.split())
+        assert "answers this request and handles follow-ups here" in text
+        assert "returns the new thread's address immediately" in text
+        assert "waits for the report and returns it to you" in text
+        assert "For Trunkline destinations, omit `channel` and `inside`" in text
+        assert 'Trunkline accepts `channel` for `reveal="routes"` only' in text
         for argument in (
             "ChannelAddress",
             "destination=null",
@@ -405,6 +421,53 @@ def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
             assert obsolete not in instructions
 
 
+async def test_tool_search_uses_the_callers_names() -> None:
+    server, _, _, _ = a_turn()
+
+    @server.tool(name="personal_demo_gateway_send")
+    def installed() -> str:
+        """A third-party tool mentioning `gateway_send`."""
+        return "ok"
+
+    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+    async with MCPToolset[None](Client(server)) as client:
+        for served, local in (
+            *((gateway_tool(tool), tool.value) for tool in GatewayTool),
+            ("history_search", "search_thread_history"),
+            ("history_read_before", "read_thread_history_before"),
+            ("history_read_after", "read_thread_history_after"),
+            ("mcp_list_tools", "mcp_list_tools"),
+            ("personal_demo_gateway_send", "personal_demo_gateway_send"),
+        ):
+            arguments: dict[str, JsonValue] = {"pattern": f"^{served} "}
+            original = await client.direct_call_tool(SEARCH_MCP_TOOLS, arguments)
+            renamed = await OctomateTools.call(
+                ctx, client.direct_call_tool, SEARCH_MCP_TOOLS, arguments
+            )
+            assert isinstance(original, list)
+            [definition] = original
+            assert definition["name"] == served
+            assert renamed == [{**definition, "name": local}]
+
+
+async def test_gateway_refusals_recommend_the_callers_inspect_tool() -> None:
+    server, session, _, _ = a_turn(in_thread=True)
+    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+    arguments: dict[str, JsonValue] = {
+        **SUMMON_ARGUMENTS,
+        "agent_id": session.current_agent_id,
+    }
+    async with MCPToolset[None](Client(server)) as client:
+        with pytest.raises(
+            ModelRetry, match='Call `gateway_inspect` with `reveal="routes"`'
+        ):
+            await client.direct_call_tool("gateway_summon", arguments)
+        with pytest.raises(ModelRetry, match='Call `inspect` with `reveal="routes"`'):
+            await OctomateTools.call(
+                ctx, client.direct_call_tool, "gateway_summon", arguments
+            )
+
+
 async def test_schemas_carry_no_runtime_state() -> None:
     # The same discipline as the Inkling toolset: tool definitions are cached
     # prompt segments, so nothing from any particular run may reach them — not
@@ -421,6 +484,11 @@ async def test_schemas_carry_no_runtime_state() -> None:
 async def test_address_field_guidance_reaches_served_tool_schemas() -> None:
     server, _session, _channel, _threads = a_turn()
     tools = {tool.name: tool for tool in await server.list_tools()}
+    channel = tools["gateway_inspect"].parameters["properties"]["channel"][
+        "description"
+    ]
+    assert "For Trunkline destinations, omit `channel` and `inside`" in channel
+    assert "`channel_tentacle_id`, including for Trunkline" in channel
     for name in ("gateway_summon", "gateway_teleport"):
         fields = tools[name].parameters["properties"]["destination"]["anyOf"][0][
             "properties"

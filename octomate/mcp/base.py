@@ -13,6 +13,7 @@ from octomate.types.auth import ApiKeyScope
 # tools `mcp__<server>__<tool>`, Codex namespaces them `mcp__<server>`.
 OCTOMATE_SERVER_NAME = "octomate"
 OCTOMATE_MCP_PATH = "/mcp"
+REFRESH_MCP_CATALOG = "mcp_refresh_catalog"
 
 
 class KnownBearers(TokenVerifier):

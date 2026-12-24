@@ -173,13 +173,18 @@ class MarkdownSegment(Segment):
 
 
 class ReplySegment(Segment):
-    """Reply to a previous message so the answer threads onto it. Set data.id
-    to the target's message id — the `#msg:<id>` handle shown beside each message in
-    the conversation. Put it first. The first reply sets the platform thread target.
-    Delivery removes all reply segments from the body, including any quoted text."""
+    """Quote a message only if its own header contains `#msg:<id>`. Put this
+    segment first and copy the entire handle, including `#msg:`, into data.id.
+    A history row ID or another message's handle cannot identify the target.
+    Only the first reply sets the target. Reply segments are omitted from the body."""
 
     type: Literal["reply"] = "reply"
     data: ReplyData
+
+    @field_validator("data")
+    @classmethod
+    def resolve_handle(cls, data: ReplyData) -> ReplyData:
+        return {**data, "id": data["id"].removeprefix("#msg:")}
 
     def __str__(self) -> str:
         content = self.data.get("content")

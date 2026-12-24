@@ -361,7 +361,9 @@ async def test_inkling_mounts_the_tentacles_deferred_for_the_person_of_its_turn(
     # the provider's, under the served contract.
     assert capability.defer_loading
     assert capability.id == "tentacles"
-    assert "user's installed MCP tools" in str(capability.description)
+    assert "Discover and manage MCP tools" in str(capability.description)
+    assert "skills" in str(capability.description)
+    assert "artifacts" in str(capability.description)
     assert isinstance(instructions, list)
     [instruction] = instructions
     assert isinstance(instruction, InstructionPart)
@@ -486,7 +488,7 @@ async def test_a_run_mounts_the_tentacles_for_its_octomate_session(
     assert CONNECT_TOOL in loaded_tools
     assert CONFIRM_TOOL in loaded_tools
     assert instructions is not None
-    assert "- tentacles: The user's installed MCP tools" in instructions
+    assert "- tentacles: Discover and manage MCP tools" in instructions
 
 
 class SpyToolset(FunctionToolset[None]):
