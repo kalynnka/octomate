@@ -82,6 +82,8 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         else:
             reason = "Entry agent."
 
+        if agent_id is None:
+            agent_id = state.preferences.agent
         resolved = ctx.deps.resolve_agent(source_address.channel_tentacle_id, agent_id)
         await ctx.deps.load_pending_prompt(
             state, resolved.agent, include_recap=previous is None
@@ -102,7 +104,7 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         if not starts_task:
             return React()
         agent = ctx.deps.agent(resolved.agent)
-        preferences = state.resolved_preferences[agent.id]
+        preferences = state.preferences.agents[agent.id]
         if isinstance(preferences, str):
             raise ValueError(preferences)
         opened = self.destination

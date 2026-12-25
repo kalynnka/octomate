@@ -26,6 +26,12 @@ if TYPE_CHECKING:
     from octomate.tentacles.agent import AgentTentacle
 
 
+@dataclass
+class ResolvedPreferences:
+    agent: str | None
+    agents: dict[str, AgentPreferences | str]  # Settings or a per-agent error.
+
+
 @dataclass(kw_only=True)
 class InvocationManager(Manager):
     """Prepare execution choices before dispatch and reject stale selections per agent."""
@@ -107,7 +113,7 @@ class InvocationManager(Manager):
         owner_id: UUID7 | None,
         agents: dict[str, AgentTentacle[Any, Any]],
         overrides: AgentPreferenceMap,
-    ) -> dict[str, AgentPreferences | str]:
+    ) -> ResolvedPreferences:
         """Prepare each possible route, retaining a rejection only for the agent it affects."""
         saved = await self.users.saved_preferences(owner_id)
         baseline = self.users.preference(saved)["agents"]
@@ -118,17 +124,17 @@ class InvocationManager(Manager):
             if overrides
             else baseline
         )
-        results: dict[str, AgentPreferences | str] = {}
+        resolved = ResolvedPreferences(agent=saved.get("agent"), agents={})
         for agent in agents.values():
             try:
                 self.validate(agent, baseline[agent.id])
                 if agent.id in overrides:
                     self.validate(agent, effective[agent.id], saved=False)
             except ValueError as error:
-                results[agent.id] = str(error)
+                resolved.agents[agent.id] = str(error)
             else:
-                results[agent.id] = effective[agent.id]
-        return results
+                resolved.agents[agent.id] = effective[agent.id]
+        return resolved
 
     async def resolve_habitats(
         self, owner_id: UUID7 | None, *agents: AgentTentacle[Any, Any]

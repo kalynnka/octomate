@@ -152,7 +152,7 @@ async def run_reflex(
                     state.thread = await entry.admit(deps, state)
                 if isinstance(signal, DrivenAwakeSignal | ContinueSignal):
                     state.agent_preferences = signal.agent_preferences
-                state.resolved_preferences = await deps.invocations.prepare(
+                state.preferences = await deps.invocations.prepare(
                     state.user_profile.user_id, deps.agents, state.agent_preferences
                 )
                 result = await driven_reflex_graph.run(

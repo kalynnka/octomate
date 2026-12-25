@@ -103,6 +103,7 @@ type AgentPreferenceMap = dict[str, AgentPreferences]
 
 @with_config(ConfigDict(extra="allow"))
 class UserPreferences(TypedDict, total=False):
+    agent: Annotated[str, Field(min_length=1)]
     agents: AgentPreferenceMap
 
 

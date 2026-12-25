@@ -1430,6 +1430,33 @@ async def _register_routes(
     return channel
 
 
+async def test_preferred_agent_only_sets_the_initial_implicit_route(
+    octomate: Octomate,
+) -> None:
+    channel = await _register_routes(
+        octomate,
+        {"inkling": build_non_stream_agent(), "claude": build_non_stream_agent()},
+    )
+    await octomate.users.update_preferences(CONSOLE_USER_ID, {"agent": "claude"})
+    await _post(channel, "one")
+    await _post(
+        channel,
+        "explicit",
+        thread_id="explicit",
+        model=f"inkling{ROUTE_SEP}{RECEPTION_MODEL}",
+    )
+    await octomate.users.update_preferences(CONSOLE_USER_ID, {})
+    await _post(channel, "two")
+    await _post(channel, "default", thread_id="default")
+
+    existing = await octomate.threads.ensure(_console_address())
+    assert existing.active_agent_tentacle_id == "claude"
+    assert len(existing.handoffs) == 1
+    for key in ("explicit", "default"):
+        thread = await octomate.threads.ensure(_console_address(key))
+        assert thread.active_agent_tentacle_id == "inkling"
+
+
 async def test_selected_route_routes_to_and_owns_the_chosen_agent(
     octomate: Octomate,
 ) -> None:

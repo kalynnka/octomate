@@ -192,6 +192,19 @@ class NativeAcpSession[
             else ()
         )
 
+    @property
+    def recommended_effort(self) -> str | None:
+        """A session's current effort can carry over from the previous model."""
+        option = self.effort_option
+        if option is None:
+            return None
+        match option.field_meta:
+            case {
+                "jetbrains": {"air": {"version": 1, "recommendedValue": str(value)}}
+            } if value in self.efforts:
+                return value
+        return None
+
     async def select_model(
         self, connection: Connection, model: str | None
     ) -> str | None:

@@ -33,7 +33,7 @@ from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.habitat import Interruption, RunInterrupted
-from octomate.managers.invocation import InvocationManager
+from octomate.managers.invocation import InvocationManager, ResolvedPreferences
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -51,7 +51,7 @@ from octomate.schemas.triage import (
     SchemeDecision,
     SummonDecision,
 )
-from octomate.schemas.user import AgentPreferenceMap, AgentPreferences, UserProfile
+from octomate.schemas.user import AgentPreferenceMap, UserProfile
 from octomate.signals import ContinueSignal, NativeGatewaySignal
 from octomate.telemetry import reflex_logfire
 from octomate.tentacles.acp.channel import AcpChannelTentacle
@@ -226,9 +226,7 @@ class ReflexState:
     agent_preferences: AgentPreferenceMap = field(
         default_factory=dict, repr=False, kw_only=True
     )
-    resolved_preferences: dict[str, AgentPreferences | str] = field(
-        default_factory=dict, init=False, repr=False
-    )
+    preferences: ResolvedPreferences = field(init=False, repr=False)
     conversation_id: uuid.UUID | None = None  # Current invocation's conversation.
     targets: dict[str, ResponseTarget] = field(default_factory=dict)
     summon_routes: list[AgentRoute] = field(default_factory=list)
@@ -387,7 +385,7 @@ class ReflexDeps:
         state = ReflexState(user_profile=signal.user_profile)
         entry = Awake(signal)
         state.thread = await entry.admit(self, state)
-        state.resolved_preferences = await self.invocations.prepare(
+        state.preferences = await self.invocations.prepare(
             signal.user_profile.user_id, self.agents, state.agent_preferences
         )
         await driven_reflex_graph.run(inputs=entry, state=state, deps=self)

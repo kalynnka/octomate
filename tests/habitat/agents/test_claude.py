@@ -39,6 +39,7 @@ from octomate.habitat import HabitatError, ManagedHabitat
 from octomate.habitat.reh.client import RehClient
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
+from octomate.managers.invocation import ResolvedPreferences
 from octomate.nerve import Nerve
 from octomate.reflex.nodes.teleport import Teleport
 from octomate.reflex.state import ReflexDeps, ReflexState, ResponseTarget
@@ -297,7 +298,9 @@ async def test_driven_teleport_forks_the_guest_session(
         thread=thread, source_target=origin, target=origin, user_profile=sender
     )
     state.owner_id = sender.user_id
-    state.resolved_preferences = dict(core.users.defaults["agents"])
+    state.preferences = ResolvedPreferences(
+        agent=None, agents=dict(core.users.defaults["agents"])
+    )
     node = Teleport(
         TeleportRequest(
             hint="move",

@@ -74,6 +74,7 @@ from octomate.habitat import ManagedHabitat
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.gateway import OctomateSession
+from octomate.managers.invocation import ResolvedPreferences
 from octomate.nerve import Nerves
 from octomate.reflex.nodes.teleport import Teleport
 from octomate.reflex.state import ReflexDeps, ReflexState, ResponseTarget
@@ -1192,7 +1193,9 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
         source = await octomate.conversations.ensure(
             thread.id, agent_tentacle_id="codex"
         )
-        state.resolved_preferences = dict(octomate.users.defaults["agents"])
+        state.preferences = ResolvedPreferences(
+            agent=None, agents=dict(octomate.users.defaults["agents"])
+        )
         node = Teleport(
             request=TeleportRequest(
                 hint="continue",

@@ -37,6 +37,7 @@ from octomate.habitat import NativeHabitat
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
+from octomate.managers.invocation import ResolvedPreferences
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -150,7 +151,9 @@ async def _run(
             agent.adopt(host.workspaces)
             deps.invocations.register(agent)
             agent.conversations = deps.conversation_manager
-    state.resolved_preferences = dict(deps.users.defaults["agents"])
+    state.preferences = ResolvedPreferences(
+        agent=None, agents=dict(deps.users.defaults["agents"])
+    )
     for channel in deps.channels.values():
         channel.octomate = host
     origin = state.source_target.address if state.source_target else None

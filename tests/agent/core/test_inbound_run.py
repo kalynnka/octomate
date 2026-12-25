@@ -724,6 +724,19 @@ async def test_message_after_final_read_wakes_after_sleep(
     assert next_run.prompt == "Alice (alice, user:alice):\nLater"
 
 
+async def test_linked_sender_can_choose_the_entry_agent(
+    host: Octomate, signal: DrivenAwakeSignal
+) -> None:
+    owner_id = signal.messages[0].sender.user_id
+    assert owner_id is not None
+    await host.users.update_preferences(owner_id, {"agent": "second"})
+    async with running_turn(host, signal) as receiver:
+        first = host.agents["first"]
+        assert isinstance(first, FakeAgent)
+        assert not first.turns
+        assert len(receiver.turns) == 1
+
+
 async def test_handoff_uses_the_linked_senders_preferences_for_the_receiver(
     host: Octomate, signal: DrivenAwakeSignal
 ) -> None:

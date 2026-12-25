@@ -227,6 +227,7 @@ async def test_preferences_are_a_private_replaceable_backup(
     assert (await browser.get(path)).json() == {}
 
     backup = {
+        "agent": "claude",
         "agents": {
             "codex": {"provider": "shared"},
             "claude": {
@@ -251,6 +252,8 @@ async def test_preferences_are_a_private_replaceable_backup(
 
     for payload in (
         ["invalid"],
+        {"agent": ""},
+        {"agent": 1},
         {"agents": {"codex": {"provider": 1}}},
         {"agents": {"codex": {"habitat": {"name": "tools"}}}},
         {"agents": {"codex": {"habitat": {"mode": "hosted"}}}},

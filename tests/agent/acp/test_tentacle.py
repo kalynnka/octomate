@@ -613,6 +613,12 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
             "careful": ("high", "max"),
         }
         assert agent.default_model == "fast"
+        assert {
+            route.model: route.meta.default_effort for route in agent.info.routes
+        } == {
+            "fast": "low" if catalog == "grouped" else None,
+            "careful": None,
+        }
         for model, explicit, stored, expected in [
             ("careful", "max", "high", "max"),
             ("fast", None, "low", "low"),

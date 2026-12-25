@@ -113,7 +113,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             target.channel_id, decision.agent_id, decision.model
         )
         agent = deps.agent(resolved.agent)
-        preferences = state.resolved_preferences[agent.id]
+        preferences = state.preferences.agents[agent.id]
         if isinstance(preferences, str):
             raise ValueError(preferences)
         state.conversation_id = None

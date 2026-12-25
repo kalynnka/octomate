@@ -50,7 +50,7 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                         self.signal.intent,
                         delivery_id=self.signal.delivery_id,
                         session=session,
-                        preferences=state.resolved_preferences[agent.id],
+                        preferences=state.preferences.agents[agent.id],
                     )
                 )
                 if isinstance(validated, CommandResult | CommandError):

@@ -32,6 +32,7 @@ from octomate.events import (
     RunStartedEvent,
 )
 from octomate.managers.habitat import Interruption
+from octomate.managers.invocation import ResolvedPreferences
 from octomate.nerve import ThreadTopic
 from octomate.reflex.graph import driven_reflex_graph
 from octomate.reflex.nodes.awake import Awake
@@ -229,7 +230,9 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
         if signal.context.conversation is not None
         else None,
     )
-    state.resolved_preferences = dict(app.users.defaults["agents"])
+    state.preferences = ResolvedPreferences(
+        agent=None, agents=dict(app.users.defaults["agents"])
+    )
     async with (
         drawing(channel),
         app.nerves.events.publish(signal.context.address) as impulses,

@@ -152,13 +152,21 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 return None
             raise acp.RequestError.method_not_found(method)
 
+        # Request per-model recommendations only during discovery.
+        discovery = schema.ClientCapabilities(
+            field_meta={
+                "jetbrains": {
+                    "air": {"version": 1, "capabilities": ["recommendedValue"]}
+                }
+            }
+        )
         with TemporaryDirectory(prefix="octomate-acp-") as cwd:
             async with NativeAcpClient.connect(
                 self.config.provider,
                 handle,
                 schema.InitializeRequest(
                     protocol_version=acp.PROTOCOL_VERSION,
-                    client_capabilities=schema.ClientCapabilities(),
+                    client_capabilities=discovery,
                 ),
             ) as client:
                 identity = client.initialization.agent_info
@@ -192,7 +200,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 for model in self.models:
                     await session.select_model(client.connection, model)
                     self.model_meta[model] = ModelMeta(
-                        abilities.get(model, self.description), efforts=session.efforts
+                        abilities.get(model, self.description),
+                        efforts=session.efforts,
+                        default_effort=session.recommended_effort,
                     )
                 capabilities = client.initialization.agent_capabilities
                 if (

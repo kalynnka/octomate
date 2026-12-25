@@ -49,7 +49,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         if origin.address is None or state.thread is None:
             raise ValueError("Teleport requires a resolved origin and thread")
         agent = ctx.deps.agent(self.agent_id)
-        preferences = state.resolved_preferences[agent.id]
+        preferences = state.preferences.agents[agent.id]
         if isinstance(preferences, str):
             raise ValueError(preferences)
         origin_address = origin.address
