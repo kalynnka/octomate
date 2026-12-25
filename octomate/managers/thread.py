@@ -9,6 +9,7 @@ from asyncio import TaskGroup
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from itertools import groupby
+from typing import TypedDict
 
 from arcanus import Cursor, Page, Relation
 from arcanus.criteria import Ordering, with_identity_tiebreak
@@ -23,6 +24,7 @@ from pydantic_ai.messages import (
     TextPart,
     UserContent,
 )
+from pydantic_ai.usage import RequestUsage
 from sqlalchemy import (
     ColumnElement,
     and_,
@@ -37,7 +39,7 @@ from sqlalchemy import update as sql_update
 from uuid_utils.compat import NIL
 
 from octomate.config.agents import AgentRouteModelName
-from octomate.database import async_session
+from octomate.database import AsyncSession, async_session
 from octomate.events import (
     SubagentActivityKind,
     SubagentActivityStatus,
@@ -53,7 +55,12 @@ from octomate.events import (
     ThreadTitleChangedEvent,
 )
 from octomate.managers.base import Locks, Manager
-from octomate.managers.conversation import own_runs
+from octomate.managers.conversation import (
+    ConversationManager,
+    ConversationNotFound,
+    own_runs,
+)
+from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.managers.project import ProjectManager
@@ -64,6 +71,7 @@ from octomate.schemas.annotations import MessageAnnotations
 from octomate.schemas.artifacts import Artifact, McpAppArtifact
 from octomate.schemas.commands import CommandOutcome
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.deferred import DeferredActionBatch
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.files import InlineAttachment
 from octomate.schemas.mcp import NativeAppCall
@@ -210,12 +218,24 @@ def thread_title(text: str | None) -> str | None:
     return line if len(line) <= TITLE_MAX else f"{line[:TITLE_MAX].rstrip()}…"
 
 
+class ThreadDetail(TypedDict):
+    thread: Thread
+    conversations: list[Conversation]
+    projects: list[Project]
+    batches: list[DeferredActionBatch]
+    usage: RequestUsage
+    model: Page[ModelRequest | ModelResponse]
+    unbound: Page[ThreadMessage | ThreadCommand | ThreadArtifact] | None
+
+
 class ThreadManager(Manager, Locks[ThreadKey]):
     """Owns durable thread chat ledger persistence."""
 
     users: UserManager
     files: FileManager
     projects: ProjectManager
+    conversations: ConversationManager
+    deferred_actions: DeferredActionManager
     nerve: Nerve
 
     def __init__(
@@ -224,6 +244,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         users: UserManager,
         files: FileManager,
         projects: ProjectManager,
+        conversations: ConversationManager,
+        deferred_actions: DeferredActionManager,
         nerve: Nerve,
     ) -> None:
         # Every ledger row references its sender's registry profile — the host
@@ -231,6 +253,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         self.users = users
         self.files = files
         self.projects = projects
+        self.conversations = conversations
+        self.deferred_actions = deferred_actions
         self.nerve = nerve
 
     async def ensure(
@@ -639,6 +663,72 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if thread is None:
                 return None
         return thread
+
+    async def detail(
+        self,
+        thread_id: UUID7,
+        user_id: UUID7,
+        *,
+        conversation_id: UUID7 | None = None,
+        limit: int = DEFAULT_MESSAGE_PAGE_SIZE,
+    ) -> ThreadDetail | None:
+        """Read the owner's thread metadata and first ledger pages in one transaction."""
+        async with async_session() as session:
+            result = await session.execute(
+                select(Thread)
+                .where(Thread["id"] == thread_id, participated_in(user_id))
+                .options(
+                    joinedload(Thread["project"]),
+                    joinedload(Thread["additional_projects"]),
+                    selectinload(Thread["conversations"])
+                    .selectinload(Conversation["runs"])
+                    .noload(AgentRun["messages"]),
+                )
+            )
+            thread = result.unique().scalar_one_or_none()
+            if thread is None:
+                return None
+            if thread.owner_id is None or thread.owner_id != user_id:
+                raise PermissionError("Only the thread owner may control this task")
+            conversations = list(await thread.conversations)
+            if conversation_id is not None and not any(
+                row.id == conversation_id for row in conversations
+            ):
+                raise ConversationNotFound("no conversation in this thread")
+            for conversation in conversations:
+                await conversation.runs
+
+            model = await self.conversations.load_messages_page(
+                session, thread_id, limit=limit, conversation_id=conversation_id
+            )
+            if model.has_more:
+                usage = await self.conversations.load_usage(
+                    session, thread_id, conversation_id=conversation_id
+                )
+            else:
+                usage = sum(
+                    (
+                        row.usage
+                        for row in model.items
+                        if isinstance(row, ModelResponse)
+                    ),
+                    RequestUsage(),
+                )
+            return ThreadDetail(
+                thread=thread,
+                conversations=conversations,
+                projects=thread.selected_projects,
+                batches=await self.deferred_actions.load_for_thread(
+                    session, thread_id, include_decisions=True
+                ),
+                usage=usage,
+                model=model,
+                unbound=await self.load_messages_page(
+                    session, thread_id, limit=limit, unbound=True
+                )
+                if conversation_id is None
+                else None,
+            )
 
     async def archived_in_chat(
         self,
@@ -2064,6 +2154,21 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         or a chat room's talk, whose work runs in sub-threads. Everything else is
         read through those model messages, which carry the rows bound to them.
         """
+        async with async_session() as session:
+            return await self.load_messages_page(
+                session, thread_id, cursor, unbound=unbound, limit=limit, query=query
+            )
+
+    async def load_messages_page(
+        self,
+        session: AsyncSession,
+        thread_id: UUID7,
+        cursor: str | None = None,
+        *,
+        unbound: bool = False,
+        limit: int | None,
+        query: PagedCriteria[ThreadMessage] | None = None,
+    ) -> Page[ThreadMessage]:
         scope: list[Expression[bool] | ColumnElement[bool]]
         scope = [in_ledger(thread_id)]
         if unbound:
@@ -2077,16 +2182,24 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         scope.extend(query.filters)
         bookmark = query.bookmark
         orders = query.orders(Ordering[ThreadMessage])
-        async with async_session() as session:
-            rows = await session.list(
-                ThreadMessage,
-                limit=None if limit is None else limit + 1,
-                offset=query.offset if query.cursor is None else None,
-                order_bys=orders,
-                options=[noload(ThreadMessage["model_messages"])],
-                expressions=scope if bookmark is None else [*scope, bookmark],
-            )
-            total = await session.count(ThreadMessage, expressions=scope)
+        rows = await session.list(
+            ThreadMessage,
+            limit=None if limit is None else limit + 1,
+            offset=query.offset if query.cursor is None else None,
+            order_bys=orders,
+            options=[
+                noload(ThreadMessage["model_messages"]),
+                joinedload(ThreadMessage["sender"]).noload(UserProfile["user"]),
+            ],
+            expressions=scope if bookmark is None else [*scope, bookmark],
+        )
+        total = (
+            len(rows)
+            if query.cursor is None
+            and not query.offset
+            and (limit is None or len(rows) <= limit)
+            else await session.count(ThreadMessage, expressions=scope)
+        )
         items = tuple(rows[:limit])
         return Page(
             items=items,

@@ -477,6 +477,11 @@ class Thread(BaseTransmuter):
         )
 
     @property
+    def selected_projects(self) -> list[Project]:
+        primary = self.project.value
+        return [primary, *self.additional_projects] if primary is not None else []
+
+    @property
     def latest_handoff(self) -> Handoff | None:
         return self.handoffs[-1] if self.handoffs else None
 

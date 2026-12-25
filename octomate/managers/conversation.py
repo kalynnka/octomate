@@ -86,6 +86,7 @@ from octomate.schemas.thread import (
     ThreadLedger,
     ThreadMessage,
 )
+from octomate.schemas.user import UserProfile
 from octomate.types.compactions import (
     CompactionRewrite,
     CompactionSessionKey,
@@ -1212,6 +1213,26 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         without the prompt's dressing. Without `conversation_id`, subagents stay
         out; selecting a conversation reads only its own messages.
         """
+        async with async_session() as session:
+            return await self.load_messages_page(
+                session,
+                thread_id,
+                cursor,
+                conversation_id=conversation_id,
+                limit=limit,
+                query=query,
+            )
+
+    async def load_messages_page(
+        self,
+        session: AsyncSession,
+        thread_id: UUID7,
+        cursor: str | None = None,
+        *,
+        limit: int | None,
+        conversation_id: UUID7 | None = None,
+        query: PagedCriteria[ModelMessage] | None = None,
+    ) -> Page[ModelRequest | ModelResponse]:
         if query is None:
             query = PagedCriteria[ModelMessage].model_validate({"cursor": cursor})
         scope = [
@@ -1220,29 +1241,35 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         ]
         bookmark = query.bookmark
         orders = query.orders(Ordering[ModelMessage])
-        async with async_session() as session:
-            rows = await session.list(
-                ModelMessage,
-                limit=None if limit is None else limit + 1,
-                offset=query.offset if query.cursor is None else None,
-                order_bys=orders,
-                options=[
-                    selectinload(ModelMessage["thread_messages"]).noload(
-                        ThreadMessage["model_messages"]
-                    )
-                ],
-                expressions=scope if bookmark is None else [*scope, bookmark],
-            )
-            total = await session.count(ModelMessage, expressions=scope)
-            # The polymorphic read materializes every row as one of the two.
-            page_rows = rows[:limit]
-            items = tuple(
-                row
-                for row in page_rows
-                if isinstance(row, ModelRequest | ModelResponse)
-            )
-            for item in items:
-                await item.thread_messages
+        rows = await session.list(
+            ModelMessage,
+            limit=None if limit is None else limit + 1,
+            offset=query.offset if query.cursor is None else None,
+            order_bys=orders,
+            options=[
+                selectinload(ModelMessage["thread_messages"]).noload(
+                    ThreadMessage["model_messages"]
+                ),
+                selectinload(ModelMessage["thread_messages"])
+                .joinedload(ThreadMessage["sender"])
+                .noload(UserProfile["user"]),
+            ],
+            expressions=scope if bookmark is None else [*scope, bookmark],
+        )
+        total = (
+            len(rows)
+            if query.cursor is None
+            and not query.offset
+            and (limit is None or len(rows) <= limit)
+            else await session.count(ModelMessage, expressions=scope)
+        )
+        # The polymorphic read materializes every row as one of the two.
+        page_rows = rows[:limit]
+        items = tuple(
+            row for row in page_rows if isinstance(row, ModelRequest | ModelResponse)
+        )
+        for item in items:
+            await item.thread_messages
         return Page(
             items=items,
             total=total,
@@ -1262,16 +1289,27 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         summed, or just the selected conversation's, including a subagent's.
         Only the usage column is read: summing a thread must not load its parts."""
         async with async_session() as session:
-            usages = await session.scalars(
-                select(ModelResponse["usage"]).where(
-                    ModelResponse["run_id"].in_(own_runs(thread_id, conversation_id)),
-                    ModelResponse["usage"].is_not(None),
-                )
+            return await self.load_usage(
+                session, thread_id, conversation_id=conversation_id
             )
-            return sum(
-                map(request_usage_adapter.validate_python, usages),
-                RequestUsage(),
+
+    async def load_usage(
+        self,
+        session: AsyncSession,
+        thread_id: UUID7,
+        *,
+        conversation_id: UUID7 | None = None,
+    ) -> RequestUsage:
+        usages = await session.scalars(
+            select(ModelResponse["usage"]).where(
+                ModelResponse["run_id"].in_(own_runs(thread_id, conversation_id)),
+                ModelResponse["usage"].is_not(None),
             )
+        )
+        return sum(
+            map(request_usage_adapter.validate_python, usages),
+            RequestUsage(),
+        )
 
     async def run_briefs(
         self,

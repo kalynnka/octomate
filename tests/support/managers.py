@@ -33,6 +33,7 @@ from octomate.config.habitat import NativeHabitatConfig
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.habitat import HabitatManager
@@ -125,13 +126,21 @@ def host_with_conversations(
 
 
 def a_thread_manager(
-    *, users: UserManager, nerve: Nerve, files: FileManager | None = None
+    *,
+    users: UserManager,
+    nerve: Nerve,
+    files: FileManager | None = None,
+    projects: ProjectManager | None = None,
 ) -> ThreadManager:
     """Compose a real thread manager with its project registry for ledger tests."""
+    if files is None:
+        files = FileManager()
     return ThreadManager(
         users=users,
-        files=files if files is not None else FileManager(),
-        projects=a_workspace_manager().projects,
+        files=files,
+        projects=projects if projects is not None else a_workspace_manager().projects,
+        conversations=ConversationManager(files=files),
+        deferred_actions=DeferredActionManager(nerve=nerve),
         nerve=nerve,
     )
 
@@ -543,6 +552,10 @@ class FakeThreadManager(ThreadManager):
     assistant_reply_bindings: list[tuple[list[UUID7], str]] = field(
         default_factory=list
     )
+
+    def __post_init__(self) -> None:
+        self.conversations = ConversationManager(files=self.files)
+        self.deferred_actions = DeferredActionManager(nerve=self.nerve)
 
     async def ensure(
         self,

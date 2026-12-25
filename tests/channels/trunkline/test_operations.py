@@ -1170,10 +1170,14 @@ async def test_execution_details_require_the_owner(
         cwd=tmp_path / "private-workspace-canary",
     )
     project = a_project(tmp_path / "private-project-canary", owner_id=case.owner.id)
+    additional = [
+        a_project(tmp_path / name, owner_id=case.owner.id) for name in ("one", "two")
+    ]
     async with async_session() as session:
         session.add(project)
+        session.add_all(additional)
         await session.commit()
-    await case.app.threads.bind(case.thread.id, project)
+    await case.app.threads.bind(case.thread.id, project, additional_projects=additional)
     await case.app.deferred_actions.create_batch(
         conversation=conversation,
         agent_tentacle_id=case.agent.id,
@@ -1212,6 +1216,7 @@ async def test_execution_details_require_the_owner(
     case.app.dependency_overrides[current_user] = lambda: user
     path = f"/api/trunkline/threads/{case.thread.id}"
     for suffix, canary in (
+        ("detail", "private-transcript-canary"),
         ("conversations/messages", "private-transcript-canary"),
         (f"conversations/{conversation.id}/messages", "private-transcript-canary"),
         ("conversations", "private-workspace-canary"),
@@ -1223,6 +1228,13 @@ async def test_execution_details_require_the_owner(
         response = await client.get(f"{path}/{suffix}")
         assert response.status_code == expected, (suffix, response.text)
         assert (canary in response.text) is (viewer == "owner")
+        if suffix == "detail" and viewer == "owner":
+            assert (
+                response.json()["projects"]
+                == (await client.get(f"{path}/projects")).json()
+            )
+            [batch] = response.json()["batches"]
+            assert "requests" not in batch
     ledger = await client.get(f"{path}/messages")
     assert ledger.status_code == (404 if viewer == "stranger" else 200)
     if viewer != "stranger":
