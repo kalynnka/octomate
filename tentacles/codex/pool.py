@@ -40,7 +40,6 @@ class CodexClientPool:
     ]  # References to clients, including closed ones.
     notification_readers: dict[SharedCodex, asyncio.Task[None]]
     creation_lock: asyncio.Lock
-    guest_binary: str
     instrument: bool
     handle_request: RequestHandler
     watch_notifications: Callable[[SharedCodex], Coroutine[None, None, None]] | None
@@ -62,7 +61,6 @@ class CodexClientPool:
         self.thread_routes = {}
         self.notification_readers = {}
         self.creation_lock = asyncio.Lock()
-        self.guest_binary = config.codex_bin or "codex"
         self.instrument = instrument
         self.handle_request = handle_request
         self.watch_notifications = None
@@ -210,7 +208,6 @@ class CodexClientPool:
                     )
             config = replace(
                 self.config,
-                codex_bin=self.guest_binary if guest else self.config.codex_bin,
                 cwd=cwd,
                 env={
                     **(self.config.env or {}),

@@ -149,7 +149,7 @@ async def test_agent_defaults_follow_the_deployment_without_changing_saved_prefe
     native = HabitatPreferences(name="native", mode="native")
     assert first.users.preference(await first.users.saved_preferences(owner.id))[
         "agents"
-    ]["assistant"] == {"habitat": native}
+    ]["assistant"] == {"habitat": native, "model": "test"}
     assert await first.users.saved_preferences(owner.id) == {}
     await first.users.update_preferences(
         owner.id, {"agents": {"assistant": {"provider": "saved"}}}
@@ -165,11 +165,15 @@ async def test_agent_defaults_follow_the_deployment_without_changing_saved_prefe
         )
     )
     tools = HabitatPreferences(name="tools", mode="workspace")
-    assert second.users.preference()["agents"]["assistant"] == {"habitat": tools}
+    assert second.users.preference()["agents"]["assistant"] == {
+        "habitat": tools,
+        "model": "test",
+    }
     assert second.users.preference(await second.users.saved_preferences(owner.id))[
         "agents"
     ]["assistant"] == {
         "habitat": tools,
+        "model": "test",
         "provider": "saved",
     }
     assert await second.users.saved_preferences(owner.id) == {
@@ -182,9 +186,13 @@ async def test_agent_defaults_follow_the_deployment_without_changing_saved_prefe
         "agents"
     ]["assistant"] == {
         "habitat": native,
+        "model": "test",
         "provider": "saved",
     }
-    assert second.users.preference()["agents"]["assistant"] == {"habitat": tools}
+    assert second.users.preference()["agents"]["assistant"] == {
+        "habitat": tools,
+        "model": "test",
+    }
 
 
 def test_habitat_allows_explicit_mode_on_a_named_backend() -> None:

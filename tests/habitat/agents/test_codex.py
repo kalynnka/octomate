@@ -25,7 +25,7 @@ from openai_codex.generated.v2_all import (
     ThreadStartResponse,
 )
 from opentelemetry import trace
-from pydantic import BaseModel
+from pydantic import BaseModel, HttpUrl
 from pydantic_ai.providers.openai import OpenAIProvider
 from uuid_utils.compat import uuid7
 
@@ -214,6 +214,49 @@ def test_codex_requires_a_provider_that_preserves_the_configured_name() -> None:
             instrument=False,
             provider=OpenAIProvider(api_key="synthetic"),
         )
+
+
+async def test_hosted_codex_logs_in_with_only_the_proxy_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = ProviderRegistry(
+        ProvidersConfig.model_validate(
+            [{"type": "openai", "api_key": "synthetic-private-key"}]
+        )
+    )
+    habitat = SrtHabitat(
+        mode="hosted", config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path
+    )
+    client = SharedCodex(
+        CodexConfig(cwd=str(tmp_path)),
+        handler=AsyncMock(),
+        instrument=False,
+        habitat=habitat,
+        provider=registry.get("openai"),
+    )
+    resident = Mock(return_value=AsyncMock())
+    monkeypatch.setattr(habitat, "resident", resident)
+    config = Mock(
+        model_provider=client.provider_id,
+        model_extra={"cli_auth_credentials_store": "ephemeral"},
+    )
+    monkeypatch.setattr(
+        client._client, "request", AsyncMock(return_value=Mock(config=config))
+    )
+    login = AsyncMock()
+    monkeypatch.setattr(client._client, "account_login_start", login)
+    async with client.connection:
+        await client.connect()
+        await client.login()
+    credential = resident.call_args.kwargs["credential"]
+    assert credential.key.get_secret_value() == "synthetic-private-key"
+    assert credential.endpoints == (
+        HttpUrl("https://api.openai.com/v1/responses"),
+        HttpUrl("https://api.openai.com/v1/responses/compact"),
+    )
+    assert login.call_args.args[0].root.api_key == credential.placeholder
+    assert "synthetic-private-key" not in repr(resident.call_args)
+    assert "synthetic-private-key" not in repr(login.call_args)
 
 
 async def test_native_clients_isolate_providers_in_one_home(

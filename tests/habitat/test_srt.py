@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import json
+import shutil
 import signal
 from contextlib import AsyncExitStack
 from pathlib import Path, PurePosixPath
@@ -11,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import anyio
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions
-from pydantic import ValidationError
+from pydantic import HttpUrl, SecretStr, ValidationError
 from pydantic_ai.workspaces import CommandResult
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -21,6 +22,7 @@ from octomate.config import AcpAgentConfig, CodexConfig, OctomateConfig
 from octomate.config.acp import AcpProvider
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat import Habitat, HabitatError
+from octomate.habitat.base import ProxidCredential
 from octomate.habitat.reh.client import RehClient
 from octomate.habitat.srt import SrtHabitat
 from octomate.schemas.habitat import HabitatScope, InvocationScope
@@ -284,6 +286,62 @@ async def test_resident_rejects_unprepared_and_external_cwd(
         with pytest.raises(HabitatError, match="working directory"):
             async with habitat.resident("true", workdir=str(tmp_path)):
                 pytest.fail("External directory was accepted")
+    finally:
+        await habitat.stop()
+
+
+async def test_srt_proxy_injects_only_the_assigned_https_request(
+    tmp_path: Path,
+) -> None:
+    if shutil.which("node") is None:
+        pytest.skip("Node.js is required to exercise the SRT launcher")
+    (tmp_path / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "index.js").write_text(
+        """
+        import assert from 'node:assert/strict';
+        export const SandboxRuntimeConfigSchema = { parse: policy => policy };
+        export const SandboxManager = {
+          async initialize({ network }) {
+            assert.ok(network.tlsTerminate && network.requireHostMatch);
+            const send = (url, token, method = 'POST') => network.filterRequest(
+              new Request(url, { method, headers: { authorization: 'Bearer ' + token } })
+            );
+            const endpoint = 'https://test.example/v1/responses';
+            const token = process.argv[3].split(' ').at(-1);
+            assert.ok(!JSON.stringify([process.argv, process.env]).includes('synthetic-private-key'));
+            assert.deepEqual(send(endpoint, token), {
+              action: 'allow', setHeaders: [['Authorization', 'Bearer synthetic-private-key']]
+            });
+            assert.deepEqual(send(endpoint, 'other'), { action: 'allow' });
+            assert.equal(send(endpoint, token, 'GET').action, 'deny');
+            assert.equal(send(endpoint + '/other', token).action, 'deny');
+            assert.equal(send(endpoint.replace('https:', 'http:'), token).action, 'deny');
+            assert.equal(send(endpoint.replace('test.', 'other.'), token).action, 'deny');
+          },
+          wrapWithSandbox() { return '/bin/cat'; },
+          reset() {},
+        };
+        """
+    )
+    habitat = SrtHabitat(
+        mode="hosted",
+        config=SrtHabitatConfig(),
+        user_id=uuid7(),
+        host_path=tmp_path / "owner",
+    )
+    credential = ProxidCredential(
+        endpoints=(HttpUrl("https://test.example/v1/responses"),),
+        key=SecretStr("synthetic-private-key"),
+    )
+    habitat.configure(str(tmp_path / "cli.js"))
+    try:
+        async with habitat.resident(
+            credential.placeholder,
+            workdir=str(habitat.host_path),
+            credential=credential,
+        ) as stream:
+            await stream.send(b"first RPC\n")
+            assert await stream.receive() == b"first RPC\n"
     finally:
         await habitat.stop()
 

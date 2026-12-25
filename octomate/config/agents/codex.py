@@ -8,15 +8,16 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from octomate.config.agents.common import (
     AgentConfig,
     ProtectedPaths,
     probe_cli,
 )
-from octomate.config.habitat import HabitatMode
+from octomate.config.habitat import HabitatConfig, HabitatMode
 from octomate.config.providers import (
+    OpenAIProviderConfig,
     ProviderConfig,
     ProviderName,
     validate_api_key_provider,
@@ -118,7 +119,7 @@ class CodexConfig(AgentConfig):
     api_formats: ClassVar[tuple[ApiFormat, ...]] = ("openai-responses", "responses")
     provider: ProviderName | None = Field(
         default=None,
-        description="Named Responses API provider for Codex running on the host with native or workspace execution. Omit to keep the CLI's own provider.",
+        description="Named Responses API provider for Codex. Hosted execution requires a credential proxy and HTTPS. Omit to keep the CLI's own provider.",
     )
     protected_paths: ProtectedPaths = (".codex/auth.json", ".codex/auth.lock")
 
@@ -183,9 +184,9 @@ class CodexConfig(AgentConfig):
         ),
     )
 
-    def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None:
-        if mode == "hosted":
-            raise ValueError("Codex provider overrides are unavailable in hosted mode")
+    def validate_provider(
+        self, provider: ProviderConfig, habitat: HabitatConfig, mode: HabitatMode
+    ) -> None:
         if self.runtime.launch_args_override is not None:
             raise ValueError(
                 "Codex provider requires the standard app-server launch arguments"
@@ -195,6 +196,16 @@ class CodexConfig(AgentConfig):
                 f"Codex provider {provider.name!r} must support OpenAI Responses"
             )
         validate_api_key_provider(provider, "Codex")
+        if mode != "hosted":
+            return
+        if not habitat.credential_proxy:
+            raise ValueError("Codex hosted providers require a credential proxy")
+        if (
+            isinstance(provider, OpenAIProviderConfig)
+            and provider.base_url
+            and HttpUrl(provider.base_url).scheme != "https"
+        ):
+            raise ValueError("Codex hosted providers require HTTPS")
 
     def probe_host_provider(self) -> AgentProbeResult:
         if find_spec("openai_codex") is None:

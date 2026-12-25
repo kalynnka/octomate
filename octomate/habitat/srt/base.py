@@ -25,9 +25,15 @@ from anyio import to_thread
 from anyio.abc import ByteStream, SocketStream
 from octomate_protocol.config import HabitatType
 from pydantic_ai.workspaces import CommandResult, WorkspaceCommand
+from pydantic_core import to_json
 
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.habitat.base import HabitatError, ManagedHabitat, RehPaths
+from octomate.habitat.base import (
+    HabitatError,
+    ManagedHabitat,
+    ProxidCredential,
+    RehPaths,
+)
 from octomate.schemas.volumes import Volume
 
 logger = logging.getLogger(__name__)
@@ -36,6 +42,7 @@ logger = logging.getLogger(__name__)
 @dataclass(kw_only=True)
 class SrtHabitat(ManagedHabitat):
     type: ClassVar[HabitatType] = "srt"
+    host_executables: ClassVar[bool] = True
     os_sandbox: ClassVar[bool] = False
     config: SrtHabitatConfig
     protected_paths: frozenset[PurePosixPath] | None = frozenset()
@@ -361,9 +368,17 @@ class SrtHabitat(ManagedHabitat):
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
+        credential: ProxidCredential | None = None,
     ) -> AsyncGenerator[ByteStream]:
         if self.settings is None:
             raise HabitatError("Prepare the SRT habitat before starting a process")
+        # REH shares a proxy across clients. Give this process its own SRT proxy.
+        if credential is not None:
+            async with self.bootstrap(
+                *command, workdir=workdir, env=env, stderr=stderr, credential=credential
+            ) as stream:
+                yield stream
+            return
         async with super().resident(
             *command,
             workdir=await self.resolve_workdir(workdir),
@@ -379,6 +394,7 @@ class SrtHabitat(ManagedHabitat):
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
+        credential: ProxidCredential | None = None,
     ) -> AsyncGenerator[SocketStream]:
         if self.settings is None or self.executable is None or self.node is None:
             raise HabitatError("Prepare the SRT habitat before starting a process")
@@ -410,6 +426,7 @@ class SrtHabitat(ManagedHabitat):
                             *command,
                         ]
                     ),
+                    *(["--credential"] if credential is not None else []),
                     cwd=cwd,
                     env=self.environment | {"PATH": os.environ.get("PATH", os.defpath)},
                     stdin=child.fileno(),
@@ -424,6 +441,18 @@ class SrtHabitat(ManagedHabitat):
                 reader = asyncio.create_task(self.read_stderr(process.stderr, stderr))
                 failed = False
                 try:
+                    if credential is not None:
+                        # Only the trusted launcher consumes this frame, before guest stdio.
+                        await stream.send(
+                            to_json(
+                                {
+                                    "endpoints": credential.endpoints,
+                                    "placeholder": credential.placeholder,
+                                    "key": credential.key.get_secret_value(),
+                                }
+                            )
+                            + b"\n"
+                        )
                     yield stream
                 except BaseException:
                     failed = True

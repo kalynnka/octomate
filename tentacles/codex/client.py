@@ -20,6 +20,7 @@ from anyio import from_thread
 from anyio.abc import ByteStream
 from anyio.lowlevel import EventLoopToken, current_token
 from anyio.streams.buffered import BufferedByteReceiveStream
+from codex_cli_bin import bundled_codex_path
 from openai_codex import AsyncCodex, CodexConfig
 from openai_codex._message_router import _TurnSubscription
 from openai_codex.client import CodexClient
@@ -37,9 +38,9 @@ from openai_codex.generated.v2_all import (
     ThreadStartResponse,
     TurnStartedNotification,
 )
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, HttpUrl, SecretStr, TypeAdapter, ValidationError
 
-from octomate.habitat.base import ManagedHabitat
+from octomate.habitat.base import ManagedHabitat, ProxidCredential
 from octomate.telemetry import codex_logfire
 from octomate.types.json import JsonObject
 from tentacles.codex.adapter import json_object_adapter
@@ -304,6 +305,7 @@ class SharedCodex(AsyncCodex):
     transport: ConcurrentCodexClient
     provider: OpenAICompatibleProvider | None
     provider_id: str | None
+    credential: ProxidCredential | None
     habitat: ManagedHabitat | None
     connection: AsyncExitStack
     lifecycle_lock: asyncio.Lock
@@ -317,10 +319,7 @@ class SharedCodex(AsyncCodex):
         habitat: ManagedHabitat | None = None,
         provider: Provider[AsyncOpenAI] | None = None,
     ) -> None:
-        if provider is not None and habitat is not None and habitat.mode == "hosted":
-            raise ValueError(
-                "Codex provider overrides require a host-side OpenAI Responses client"
-            )
+        self.credential = None
         self.provider_id = None
         if provider is not None:
             from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
@@ -332,6 +331,12 @@ class SharedCodex(AsyncCodex):
             # Codex reserves built-in IDs and treats dots in override keys as table paths.
             name = quote(provider.name, safe="").replace(".", "%2E")
             self.provider_id = f"octomate-{name}"
+            if habitat is not None and habitat.mode == "hosted":
+                responses = provider.base_url.rstrip("/") + "/responses"
+                self.credential = ProxidCredential(
+                    endpoints=(HttpUrl(responses), HttpUrl(responses + "/compact")),
+                    key=SecretStr(provider.client.api_key),
+                )
             config = replace(
                 config,
                 config_overrides=(
@@ -404,7 +409,10 @@ class SharedCodex(AsyncCodex):
         await self._client.account_login_start(
             LoginAccountParams(
                 root=ApiKeyLoginAccountParams(
-                    type="apiKey", api_key=self.provider.client.api_key
+                    type="apiKey",
+                    api_key=self.credential.placeholder
+                    if self.credential is not None
+                    else self.provider.client.api_key,
                 )
             )
         )
@@ -419,7 +427,14 @@ class SharedCodex(AsyncCodex):
         if config.launch_args_override is not None:
             command = list(config.launch_args_override)
         else:
-            command = [config.codex_bin or "codex"]
+            binary = config.codex_bin
+            if binary is None:
+                binary = (
+                    str(bundled_codex_path())
+                    if self.habitat.host_executables
+                    else "codex"
+                )
+            command = [binary]
             for value in config.config_overrides:
                 command.extend(["--config", value])
             command.extend(["app-server", "--listen", "stdio://"])
@@ -429,6 +444,7 @@ class SharedCodex(AsyncCodex):
                 workdir=config.cwd,
                 env={**(config.env or {}), "PWD": config.cwd},
                 stderr=self.transport._stderr_lines.append,
+                **({"credential": self.credential} if self.credential else {}),
             )
         )
 

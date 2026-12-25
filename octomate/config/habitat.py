@@ -63,6 +63,7 @@ class BaseHabitatConfig(BaseModel):
     """The core API endpoint known to an isolated execution environment."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+    credential_proxy: ClassVar[bool] = False
 
     core_address: HttpUrl = Field(
         default=HttpUrl("http://127.0.0.1:8000"),
@@ -97,6 +98,7 @@ class SrtHabitatConfig(BaseHabitatConfig):
     """Owner-scoped host processes confined by the service-installed SRT runtime."""
 
     type: Literal["srt"] = "srt"
+    credential_proxy: ClassVar[bool] = True
     modes: HabitatModes = ("workspace", "hosted")
     executable: str = Field(
         default="srt",

@@ -408,9 +408,14 @@ def test_codex_rejects_invalid_assignments(entry: dict[str, str], reason: str) -
 
 @pytest.mark.parametrize(
     ("modes", "mode"),
-    [(["workspace", "hosted"], None), (["hosted", "workspace"], "workspace")],
+    [
+        (["workspace", "hosted"], None),
+        (["hosted", "workspace"], "workspace"),
+        (["hosted", "workspace"], None),
+        (["workspace", "hosted"], "hosted"),
+    ],
 )
-def test_codex_accepts_a_named_provider_for_workspace_execution(
+def test_codex_accepts_a_named_provider_for_srt_execution(
     modes: list[str], mode: str | None
 ) -> None:
     config = OctomateConfig.model_validate(
@@ -432,27 +437,28 @@ def test_codex_accepts_a_named_provider_for_workspace_execution(
 
 
 @pytest.mark.parametrize(
-    ("habitat", "mode"),
+    ("habitat", "base_url"),
     [
         ({"type": "sbx", "image": "example.org/octomate@sha256:" + "a" * 64}, None),
-        ({"type": "srt", "modes": ["hosted", "workspace"]}, None),
-        ({"type": "srt"}, "hosted"),
+        ({"type": "srt"}, "http://example.org/v1"),
     ],
 )
-def test_codex_provider_key_stays_out_of_hosted_habitats(
+def test_codex_rejects_hosted_providers_without_a_secure_proxy(
     habitat: dict[str, str | list[str]],
-    mode: str | None,
+    base_url: str | None,
 ) -> None:
     with pytest.raises(ValidationError, match="hosted"):
         OctomateConfig.model_validate(
             {
-                "providers": [{"type": "openai", "api_key": "private-key"}],
+                "providers": [
+                    {"type": "openai", "api_key": "private-key", "base_url": base_url}
+                ],
                 "habitats": {"guest": habitat},
                 "tentacles": {
                     "codex": {
                         "type": "codex",
                         "provider": "openai",
-                        "habitat": {"name": "guest", "mode": mode},
+                        "habitat": {"name": "guest", "mode": "hosted"},
                     }
                 },
             }

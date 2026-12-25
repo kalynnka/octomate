@@ -171,7 +171,7 @@ class InvocationManager(Manager):
                 return manager
             configured = self.providers.resolve(provider, configured_only=True)
             if isinstance(agent.config, CodexConfig):
-                agent.config.validate_provider(configured, mode)
+                agent.config.validate_provider(configured, manager.config, mode)
             elif isinstance(agent.config, AcpAgentConfig):
                 # Keep the ACP SDK out of deployments without an ACP agent.
                 from octomate.tentacles.acp.base import AcpAgentTentacle

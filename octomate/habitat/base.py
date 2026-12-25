@@ -29,7 +29,7 @@ import anyio
 from anyio.abc import ByteStream
 from anyio.streams.buffered import BufferedByteReceiveStream
 from octomate_protocol.config import HabitatType
-from pydantic import UUID7, SecretStr
+from pydantic import UUID7, HttpUrl, SecretStr
 from pydantic_ai.workspaces import (
     CommandResult,
     Workspace,
@@ -56,6 +56,17 @@ class HabitatError(RuntimeError):
     """An actionable failure safe to publish without guest or credential output."""
 
 
+@dataclass(frozen=True, kw_only=True)
+class ProxidCredential:
+    """A process may use the placeholder only at the specified HTTPS endpoints."""
+
+    endpoints: tuple[HttpUrl, ...]
+    key: SecretStr = field(repr=False)
+    placeholder: str = field(
+        default_factory=secrets.token_urlsafe, init=False, repr=False
+    )
+
+
 @runtime_checkable
 class HostedHabitat(Protocol):
     """Duplex process transport for an agent running inside the habitat."""
@@ -66,6 +77,7 @@ class HostedHabitat(Protocol):
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
+        credential: ProxidCredential | None = None,
     ) -> AbstractAsyncContextManager[ByteStream]: ...
 
 
@@ -484,6 +496,9 @@ class Habitat(ABC):
 class ManagedHabitat(Habitat, ABC):
     """One registered user's storage and managed execution lifetime."""
 
+    host_executables: ClassVar[bool] = (
+        False  # Can launch SDK binaries installed on the host.
+    )
     shared_directories: ClassVar[tuple[str, ...]] = (
         "tree",
         "projects",
@@ -546,8 +561,11 @@ class ManagedHabitat(Habitat, ABC):
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
+        credential: ProxidCredential | None = None,
     ) -> AsyncGenerator[ByteStream]:
         """Launch through REH while retaining the caller's ordinary pipe transport."""
+        if credential is not None:
+            raise HabitatError("This habitat cannot proxy bearer credentials")
         if not command:
             raise ValueError("Command must not be empty")
         try:

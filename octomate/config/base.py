@@ -216,7 +216,9 @@ class OctomateConfig(BaseSettings):
                     raise ValueError(f"Unknown Codex provider {agent.provider!r}")
                 habitat = self.habitats[agent.habitat.name]
                 agent.validate_provider(
-                    configured[agent.provider], agent.habitat.mode or habitat.modes[0]
+                    configured[agent.provider],
+                    habitat,
+                    agent.habitat.mode or habitat.modes[0],
                 )
             if not isinstance(agent, InklingConfig):
                 continue
