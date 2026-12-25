@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import AttachmentConfig, OctomateConfig
+from octomate.config import FileConfig, OctomateConfig
 from octomate.database import async_session
 from octomate.schemas.files import File
 from octomate.schemas.user import User
@@ -33,7 +33,7 @@ async def browser(
     app = Octomate(
         config=OctomateConfig(
             auth=auth_config(),
-            attachments=AttachmentConfig.model_validate(getattr(request, "param", {})),
+            files=FileConfig.model_validate(getattr(request, "param", {})),
         )
     )
     app.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
@@ -148,9 +148,7 @@ async def test_image_signature_overrides_conflicting_mime_and_extension(
     info = response.json()
     assert info["name"] == "picture.gif"
     assert info["media_type"] == "image/jpeg"
-    assert (
-        info["thumbnail_id"] is not None
-    ) == app.files.attachments.generate_thumbnails
+    assert (info["thumbnail_id"] is not None) == app.files.config.generate_thumbnails
     content = await client.get(f"/api/files/{info['id']}/content")
     assert content.headers["content-type"] == "image/jpeg"
     assert content.content == source.getvalue()
@@ -427,7 +425,7 @@ async def test_chunked_upload_counts_body_including_framing(
         "POST", "/api/files", files={"file": ("sample", b"1234")}
     )
     body = (await request.aread()).ljust(
-        app.files.attachments.max_http_body_size + extra, b" "
+        app.files.config.max_http_body_size + extra, b" "
     )
 
     async def chunks() -> AsyncIterator[bytes]:
@@ -465,7 +463,7 @@ async def test_upload_rejection_precedes_body_and_cancellation_discards_partial_
         content=unexpected(),
         headers={
             **headers,
-            "content-length": str(app.files.attachments.max_http_body_size + 1),
+            "content-length": str(app.files.config.max_http_body_size + 1),
         },
     )
     assert oversized.status_code == 413

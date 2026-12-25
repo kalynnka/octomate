@@ -1,6 +1,7 @@
 """Tracked file lifecycle over OpenDAL filesystem storage."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import SpooledTemporaryFile, TemporaryFile
@@ -18,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
-from octomate.config import AttachmentConfig
+from octomate.config import FileConfig
 from octomate.database import async_session
 from octomate.managers.files import (
     CHUNK_SIZE,
@@ -53,9 +54,7 @@ def storage(tmp_path: Path) -> opendal.AsyncOperator:
 async def test_native_attachment_limit_precedes_storage_without_a_tailer(
     in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
 ) -> None:
-    files = FileManager(
-        storage=storage, attachments=AttachmentConfig(max_files_per_message=1)
-    )
+    files = FileManager(storage=storage, config=FileConfig(max_files_per_message=1))
     owner = await a_user()
     items = [
         InlineAttachment(name=name, media_type="text/plain", data=b"notes")
@@ -78,9 +77,7 @@ async def test_native_attachment_skips_rendering_when_previews_are_disabled(
     storage: opendal.AsyncOperator,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    files = FileManager(
-        storage=storage, attachments=AttachmentConfig(generate_thumbnails=False)
-    )
+    files = FileManager(storage=storage, config=FileConfig(generate_thumbnails=False))
     owner = await a_user()
     render = AsyncMock()
     monkeypatch.setattr("octomate.managers.files.thumbnail", render)
@@ -183,6 +180,39 @@ async def test_append_preserves_identity_and_updates_persisted_size(
         mocked_storage.write.assert_awaited_once_with(original.key, delta, append=True)
     else:
         mocked_storage.write.assert_not_awaited()
+
+
+@pytest.mark.parametrize("compress", [False, True])
+async def test_append_refreshes_file_expiry_only_for_new_bytes(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator, compress: bool
+) -> None:
+    retention = timedelta(days=7)
+    files = FileManager(
+        storage=storage, config=FileConfig(unreferenced_retention=retention)
+    )
+    owner = await a_user()
+    expired = datetime.now(UTC) - timedelta(days=1)
+    async with (
+        files.upload(
+            UploadFile(BytesIO(b"first\n"), filename="note"),
+            owner_id=owner.id,
+            compress=compress,
+        ) as original,
+        async_session() as session,
+    ):
+        original.expires_at = expired
+        await files.persist(session, original)
+        await session.commit()
+
+    await files.append(original.id, BytesIO(), offset=original.size, owner_id=owner.id)
+    assert (await files.get(original.id, owner_id=owner.id)).expires_at == expired
+    before = datetime.now(UTC)
+    await files.append(
+        original.id, BytesIO(b"second\n"), offset=original.size, owner_id=owner.id
+    )
+    stored = await files.get(original.id, owner_id=owner.id)
+    assert stored.expires_at is not None
+    assert before + retention <= stored.expires_at <= datetime.now(UTC) + retention
 
 
 async def test_cancelled_append_commits_the_bytes_already_written(
@@ -355,7 +385,7 @@ async def test_storage_counts_actual_bytes_independently_of_attachment_limits(
 ) -> None:
     files = FileManager(
         storage=storage,
-        attachments=AttachmentConfig.model_validate({"max_file_size": 1}),
+        config=FileConfig.model_validate({"max_file_size": 1}),
     )
     data = b"x" * (CHUNK_SIZE + 1)
     upload = UploadFile(BytesIO(data), size=1, filename="transcript.jsonl")

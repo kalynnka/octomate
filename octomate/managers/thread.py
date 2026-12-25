@@ -16,6 +16,7 @@ from arcanus.expression import Expression
 from arcanus.materia.sqlalchemy import aliased, joinedload, noload, selectinload
 from pydantic import UUID7, AwareDatetime
 from pydantic_ai.messages import (
+    BaseToolCallPart,
     BinaryContent,
     FilePart,
     TextContent,
@@ -29,8 +30,6 @@ from sqlalchemy import (
     func,
     or_,
     select,
-    true,
-    tuple_,
     union,
     union_all,
 )
@@ -62,6 +61,7 @@ from octomate.schemas.commands import CommandOutcome
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.files import InlineAttachment
+from octomate.schemas.mcp import NativeAppCall
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
 from octomate.schemas.pagination import DEFAULT_MESSAGE_PAGE_SIZE, PagedCriteria
 from octomate.schemas.project import Project
@@ -871,7 +871,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         if prompt is None or not attachment_ids:
             return prompt
         ids = dict.fromkeys(attachment_ids)
-        if len(ids) > self.files.attachments.max_files_per_message:
+        if len(ids) > self.files.config.max_files_per_message:
             return prompt
         attachments = invocation.workspace.attachments
         if attachments is None:
@@ -1311,6 +1311,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             rows = await session.list(
                 ThreadMessage,
                 limit=2,
+                options=[noload(ThreadMessage["model_messages"])],
                 expressions=[named, in_history_of(senders)],
             )
         if not rows:
@@ -1457,7 +1458,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             else None
         )
         attachments = attachments or []
-        if len(attachments) > self.files.attachments.max_files_per_message:
+        if len(attachments) > self.files.config.max_files_per_message:
             annotations = annotations or MessageAnnotations.from_channel(
                 address.channel_tentacle_id, body
             )
@@ -1514,76 +1515,52 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         captures: dict[UUID7, str],
     ) -> list[tuple[UUID7, UUID7, datetime]]:
         """Find each unlinked capture's artifact ID, response ID and response time."""
-        invocation = McpAppArtifact["invocation"]
-        call_id = func.json_extract(invocation, "$.native_call.call_id")
-        item_id = func.json_extract(invocation, "$.native_call.item_id")
-        session_id = func.json_extract(invocation, "$.native_call.session_id")
-        run_id = func.json_extract(invocation, "$.native_call.run_id")
-        # Materialize both sets of IDs so the join never reparses the JSON payloads.
-        apps = (
-            select(
-                McpAppArtifact["id"].label("artifact_id"),
-                call_id.label("call_id"),
-                item_id.label("item_id"),
-            )
-            .where(
-                McpAppArtifact["owner_id"] == owner_id,
-                tuple_(McpAppArtifact["id"], call_id).in_(list(captures.items())),
-                func.json_extract(invocation, "$.native_call.agent_id") == agent_id,
-                or_(session_id.is_(None), session_id == run.native_session_id),
-                or_(run_id.is_(None), run_id == run.id),
-                ~select(ThreadArtifact["id"])
-                .where(ThreadArtifact["artifact_id"] == McpAppArtifact["id"])
-                .exists(),
-            )
-            .cte("apps")
-            .prefix_with("MATERIALIZED")
-        )
-        # Query the base by run_id so SQLite uses its run index. Only responses have call parts.
-        parts = func.json_each(ModelResponse["parts"]).table_valued("value")
-        calls = (
-            select(
-                ModelMessage["id"].label("message_id"),
-                ModelMessage["timestamp"],
-                func.json_extract(parts.c.value, "$.tool_call_id").label("call_id"),
-                func.json_extract(parts.c.value, "$.id").label("item_id"),
-            )
-            .select_from(ModelMessage)
-            .join(parts, true())
-            .where(
-                ModelMessage["run_id"] == run.id,
-                func.json_extract(parts.c.value, "$.part_kind").in_(
-                    ("tool-call", "builtin-tool-call")
-                ),
-            )
-            .cte("calls")
-            .prefix_with("MATERIALIZED")
-        )
-        # Prefer the exact call over its enclosing item, once per capture.
-        direct = calls.c.call_id == apps.c.call_id
-        matches = (
-            select(
-                apps.c.artifact_id,
-                calls.c.message_id,
-                calls.c.timestamp,
-                func.row_number()
-                .over(
-                    partition_by=apps.c.artifact_id,
-                    order_by=(direct.desc(), calls.c.message_id.desc()),
-                )
-                .label("priority"),
-            )
-            .select_from(apps)
-            .join(calls, or_(direct, calls.c.item_id == apps.c.item_id))
-            .subquery()
-        )
-        statement = (
-            select(matches.c.artifact_id, matches.c.message_id, matches.c.timestamp)
-            .where(matches.c.priority == 1)
-            .order_by(matches.c.message_id, matches.c.artifact_id)
+        statement = select(
+            McpAppArtifact["id"],
+            func.json_extract(McpAppArtifact["invocation"], "$.native_call"),
+        ).where(
+            McpAppArtifact["id"].in_(list(captures)),
+            McpAppArtifact["owner_id"] == owner_id,
+            ~select(ThreadArtifact["id"])
+            .where(ThreadArtifact["artifact_id"] == McpAppArtifact["id"])
+            .exists(),
         )
         async with async_session() as session:
-            return list((await session.execute(statement)).tuples())
+            apps = (await session.execute(statement)).tuples().all()
+        if not apps:
+            return []
+
+        # Later responses win repeated IDs. A nested call can share its enclosing item.
+        calls: dict[str, ModelResponse] = {}
+        items: dict[str, ModelResponse] = {}
+        for message in run.messages:
+            if not isinstance(message, ModelResponse):
+                continue
+            for part in message.parts:
+                if not isinstance(part, BaseToolCallPart):
+                    continue
+                calls[part.tool_call_id] = message
+                if part.id is not None:
+                    items[part.id] = message
+
+        matches: list[tuple[UUID7, UUID7, datetime]] = []
+        for artifact_id, native_call in apps:
+            if native_call is None:
+                continue
+            call = NativeAppCall.model_validate_json(native_call)
+            if (
+                call.call_id != captures[artifact_id]
+                or call.agent_id != agent_id
+                or call.session_id not in (None, run.native_session_id)
+                or call.run_id not in (None, run.id)
+            ):
+                continue
+            response = calls.get(call.call_id)
+            if response is None and call.item_id is not None:
+                response = items.get(call.item_id)
+            if response is not None:
+                matches.append((artifact_id, response.id, response.timestamp))
+        return sorted(matches, key=lambda row: (row[1], row[0]))
 
     async def bind_native_apps(
         self,
@@ -1968,14 +1945,17 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         first. Neighbours in the conversation, which is what the ledger's order means —
         so the anchor is compared on the same key the rows are sorted by."""
         async with async_session() as session:
-            anchor = await session.one_or_none(
-                ThreadMessage, expressions=[ThreadMessage["id"] == anchor_id]
+            anchor_time = await session.scalar(
+                select(ThreadMessage["happened_at"]).where(
+                    ThreadMessage["id"] == anchor_id
+                )
             )
-            if anchor is None:
+            if anchor_time is None:
                 raise ValueError(f"thread message {anchor_id} does not exist")
             rows = await session.list(
                 ThreadMessage,
                 limit=limit,
+                options=[noload(ThreadMessage["model_messages"])],
                 order_bys=[
                     ThreadMessage["happened_at"].desc(),
                     ThreadMessage["id"].desc(),
@@ -1988,10 +1968,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                         else []
                     ),
                     or_(
-                        ThreadMessage["happened_at"] < anchor.happened_at,
+                        ThreadMessage["happened_at"] < anchor_time,
                         and_(
-                            ThreadMessage["happened_at"] == anchor.happened_at,
-                            ThreadMessage["id"] < anchor.id,
+                            ThreadMessage["happened_at"] == anchor_time,
+                            ThreadMessage["id"] < anchor_id,
                         ),
                     ),
                 ],
@@ -2008,22 +1988,25 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         """The rows standing after `anchor_id` in the thread, oldest first — the mirror
         of `chat_messages_before`, and anchored on the same key."""
         async with async_session() as session:
-            anchor = await session.one_or_none(
-                ThreadMessage, expressions=[ThreadMessage["id"] == anchor_id]
+            anchor_time = await session.scalar(
+                select(ThreadMessage["happened_at"]).where(
+                    ThreadMessage["id"] == anchor_id
+                )
             )
-            if anchor is None:
+            if anchor_time is None:
                 raise ValueError(f"thread message {anchor_id} does not exist")
             rows = await session.list(
                 ThreadMessage,
                 limit=limit,
+                options=[noload(ThreadMessage["model_messages"])],
                 order_bys=[ThreadMessage["happened_at"], ThreadMessage["id"]],
                 expressions=[
                     in_ledger(thread_id),
                     or_(
-                        ThreadMessage["happened_at"] > anchor.happened_at,
+                        ThreadMessage["happened_at"] > anchor_time,
                         and_(
-                            ThreadMessage["happened_at"] == anchor.happened_at,
-                            ThreadMessage["id"] > anchor.id,
+                            ThreadMessage["happened_at"] == anchor_time,
+                            ThreadMessage["id"] > anchor_id,
                         ),
                     ),
                 ],

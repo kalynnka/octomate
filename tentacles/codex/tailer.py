@@ -433,7 +433,7 @@ class CodexTranscriptTailer:
         end: int,
         *,
         visualizations: list[HtmlSnapshot] | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
         """Yield agent events decoded from one uploaded transcript record,
         against offsets the client measured in its own file. Takes the state rather
         than a session id so a superseded connection keeps feeding the state it
@@ -523,7 +523,10 @@ class CodexTranscriptTailer:
             native=True,
         )
         return await self.conversation_manager.ensure(
-            thread.id, agent_tentacle_id=self.agent_tentacle_id, native=True
+            thread.id,
+            agent_tentacle_id=self.agent_tentacle_id,
+            native=True,
+            with_run_messages=False,
         )
 
     async def process_line(
@@ -534,7 +537,7 @@ class CodexTranscriptTailer:
         end: int,
         *,
         visualizations: list[HtmlSnapshot] | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
         if line is None:
             return
         state.message_identities.consume(line, state.session_id)
@@ -643,7 +646,7 @@ class CodexTranscriptTailer:
         if line.type == "response_item" and turn.native is not None:
             turn.has_response_items = True
             if visualizations:
-                limits = self.files.attachments
+                limits = self.files.config
                 if len(visualizations) > limits.max_files_per_message:
                     visualizations = None
                 else:
@@ -771,6 +774,7 @@ class CodexTranscriptTailer:
             parent.thread_id,
             agent_tentacle_id=self.agent_tentacle_id,
             native=True,
+            with_run_messages=False,
             subagent_id=tail.thread_id,
             name=tail.name,
             parent_conversation_id=parent.id,

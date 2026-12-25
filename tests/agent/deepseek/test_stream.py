@@ -232,9 +232,9 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order(
     feed = Mock(wraps=tentacle.session_tailer.feed_remote)
     monkeypatch.setattr(tentacle.session_tailer, "feed_remote", feed)
     app = tentacle.octomate
-    app.config.attachments.max_message_size = ByteSize(8)
-    app.config.attachments.max_file_size = ByteSize(limit)
-    app.config.attachments.max_files_per_message = 4 if provider else 2
+    app.config.files.max_message_size = ByteSize(8)
+    app.config.files.max_file_size = ByteSize(limit)
+    app.config.files.max_files_per_message = 4 if provider else 2
     image, document = b"raw picture", b"file content"
     image_id = "sha256:" + hashlib.sha256(image).hexdigest()
     file_id = "sha256:" + hashlib.sha256(document).hexdigest()
@@ -338,7 +338,7 @@ def test_excess_attachments_preserve_prompt_and_next_turn(
     provider_count: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, tentacle = stream_client()
-    tentacle.files.attachments.max_files_per_message = 1
+    tentacle.files.config.max_files_per_message = 1
     feed = Mock(wraps=tentacle.session_tailer.feed_remote)
     monkeypatch.setattr(tentacle.session_tailer, "feed_remote", feed)
     first = "sha256:" + hashlib.sha256(b"one").hexdigest()

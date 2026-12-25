@@ -324,7 +324,9 @@ class ClaudeTranscriptTailer:
         if state.offset:
             state.model_usage = None
         offsets: dict[UUID7, int] = {conversation.id: state.offset}
-        for child in await self.conversation_manager.subagents(conversation.id):
+        for child in await self.conversation_manager.subagents(
+            conversation.id, with_run_messages=False
+        ):
             if not child.subagent_id:
                 continue
             tail = self.subagent_tail(state, child.subagent_id)
@@ -353,7 +355,7 @@ class ClaudeTranscriptTailer:
 
     async def feed_remote(
         self, state: TailState, agent_id: str | None, raw: str, start: int, end: int
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
         """Advance a remote session by one framed line — the pumps' per-line body,
         against offsets the client measured in its own file. Takes the state rather
         than a session id so a superseded connection keeps feeding the state it
@@ -436,7 +438,10 @@ class ClaudeTranscriptTailer:
             native=True,
         )
         return await self.conversation_manager.ensure(
-            thread.id, agent_tentacle_id=self.agent_tentacle_id, native=True
+            thread.id,
+            agent_tentacle_id=self.agent_tentacle_id,
+            native=True,
+            with_run_messages=False,
         )
 
     @staticmethod
@@ -457,7 +462,7 @@ class ClaudeTranscriptTailer:
 
     async def process_line(
         self, state: TailState, line: TranscriptLine, start: int, end: int
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
         """Route one typed line: a `prompt_source` user line opens a turn (closing the
         previous one); other user (tool-result) and assistant lines fold into the open
         turn, and a `stop_hook_summary` closes it. Inline `is_sidechain` lines are
@@ -662,7 +667,7 @@ class ClaudeTranscriptTailer:
         state: TailState,
         line: TranscriptAssistantLine | TranscriptUserLine,
         end: int,
-    ) -> AsyncGenerator[StreamEvents[str], None]:
+    ) -> AsyncGenerator[StreamEvents[str]]:
         """Fold a line into the open turn: consume it (pushing its live events) and
         extend the turn's byte range and provenance to cover it."""
         turn = state.open_turn
@@ -713,7 +718,7 @@ class ClaudeTranscriptTailer:
 
     async def observe_subagent_calls(
         self, state: TailState, line: TranscriptAssistantLine
-    ) -> AsyncGenerator[StreamEvents[str], None]:
+    ) -> AsyncGenerator[StreamEvents[str]]:
         """Keep the task title until the child is identified, and announce a
         previously recorded child again when its spawning call is re-streamed."""
         working = self.working_subagents.get(state.session_id, [])
@@ -804,7 +809,7 @@ class ClaudeTranscriptTailer:
 
     async def begin_turn(
         self, state: TailState, line: TranscriptUserLine, start: int, end: int
-    ) -> AsyncGenerator[StreamEvents[str], None]:
+    ) -> AsyncGenerator[StreamEvents[str]]:
         """Open the native lifecycle at the transcript's prompt boundary."""
         accumulator = ClaudeRunAccumulator()
         native = await NativeRun.open(
@@ -1005,6 +1010,7 @@ class ClaudeTranscriptTailer:
             parent.thread_id,
             agent_tentacle_id=self.agent_tentacle_id,
             native=True,
+            with_run_messages=False,
             subagent_id=tail.agent_id,
             parent_conversation_id=parent.id,
         )

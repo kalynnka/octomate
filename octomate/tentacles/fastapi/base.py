@@ -371,7 +371,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         if chosen is None:
             return
         conversation = await self.octomate.conversations.ensure(
-            thread.id, agent_tentacle_id=chosen.agent
+            thread.id, agent_tentacle_id=chosen.agent, with_runs=False
         )
         await self.octomate.threads.record_handoff(
             thread,
@@ -444,7 +444,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
                 "routed to none; pick a route on the directive that creates it"
             )
         conversation = await self.octomate.conversations.ensure(
-            thread.id, agent_tentacle_id=agent_tentacle_id
+            thread.id, agent_tentacle_id=agent_tentacle_id, with_runs=False
         )
         await self.octomate.agents[agent_tentacle_id].set_permission_mode(
             conversation, mode

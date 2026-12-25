@@ -189,7 +189,7 @@ async def attachment_upload(
     """Parse after authentication so rejected requests never spool files."""
     if parse_options_header(content_type)[0].lower() != b"multipart/form-data":
         raise HTTPException(415, "Expected multipart/form-data")
-    parser = AttachmentParser(request, manager.attachments.max_file_size)
+    parser = AttachmentParser(request, manager.config.max_file_size)
     try:
         form = await parser.parse()
         if not parser.finished:
@@ -237,8 +237,8 @@ async def upload_limits(
 ) -> UploadLimits:
     """Return the limits a composer can check before uploading files."""
     return {
-        "max_files_per_message": manager.attachments.max_files_per_message,
-        "max_file_size": manager.attachments.max_file_size,
+        "max_files_per_message": manager.config.max_files_per_message,
+        "max_file_size": manager.config.max_file_size,
     }
 
 

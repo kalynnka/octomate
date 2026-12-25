@@ -1,6 +1,6 @@
 FROM node:24.22.3-bookworm-slim AS node
 
-FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates git openssh-client ripgrep \

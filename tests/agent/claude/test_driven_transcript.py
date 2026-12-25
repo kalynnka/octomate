@@ -188,7 +188,7 @@ async def test_uploads_append_where_the_kept_bytes_end(
         conversation,
         user,
     ):
-        octomate.config.attachments.max_file_size = ByteSize(1)
+        octomate.config.files.max_file_size = ByteSize(1)
         url = f"/hooks/{agent_id}/transcripts/{conversation.id}"
 
         asked = await client.post(f"{url}/offsets", json=[], headers=AUTH)

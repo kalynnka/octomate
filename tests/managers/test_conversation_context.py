@@ -50,6 +50,7 @@ from octomate.database import async_session
 from octomate.managers.conversation import ConversationStore
 from octomate.managers.steps import StepStore
 from octomate.models.conversation import Conversation as ConversationModel
+from octomate.models.messages import MessageParts
 from octomate.schemas.compactions import Compaction, CompactionMembership
 from octomate.schemas.conversation import (
     Conversation,
@@ -110,7 +111,7 @@ async def test_archive_preserves_instruction_identity_like_checkpoints(
                 "SELECT parts FROM model_messages WHERE id = ?", (request.id.hex,)
             )
         ).scalar_one()
-    parts = json.loads(raw)
+    parts = json.loads(MessageParts.decode(raw))
     assert parts[0]["instructions"][0]["id"] == str(instruction_id)
     assert parts[0]["instructions"][1]["id"] == str(instruction_id)
     assert parts[1]["id"] == str(instruction_id)
@@ -137,14 +138,25 @@ async def test_archive_preserves_instruction_identity_like_checkpoints(
         assert stored.parts == [updated]
 
 
+@pytest.mark.parametrize("repeats", [1, 512])
 async def test_archive_round_trips_request_and_response_binary_parts(
     conversation: Conversation,
+    in_memory_engine: AsyncEngine,
+    repeats: int,
 ) -> None:
-    image = BinaryContent(data=b"\xff\x00\xfe", media_type="image/png")
+    image = BinaryContent(data=b"\xff\x00\xfe" * repeats, media_type="image/png")
     request = ModelRequest(parts=[UserPromptPart([image])])
     response = ModelResponse(parts=[FilePart(content=image)])
     manager = a_conversation_manager()
     await manager.record_agent_run(conversation, str(uuid7()), [request, response])
+    async with in_memory_engine.connect() as connection:
+        rows = await connection.exec_driver_sql("SELECT parts FROM model_messages")
+        for raw in rows.scalars():
+            assert isinstance(raw, bytes)
+            if repeats == 1:
+                assert raw.startswith(b"[")
+            else:
+                assert len(raw) < len(image.data)
     restored = await manager.get(conversation.id, with_runs=False, with_messages=True)
     [prompt] = restored.messages[0].parts
     assert isinstance(prompt, UserPromptPart)

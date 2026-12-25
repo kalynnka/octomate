@@ -215,6 +215,11 @@ async def test_fork_copies_only_completed_uploaded_history(
     assert result.runs[-1].permission_mode == "auto_review"
     assert result.transcript_file_id is not None
     assert result.transcript_file_id != case.source.transcript_file_id
+    snapshot = await files.get(result.transcript_file_id, owner_id=case.owner_id)
+    assert snapshot.expires_at is not None
+    assert (
+        snapshot.expires_at >= snapshot.created_at + files.config.transcript_retention
+    )
     assert len(await a_conversation_manager().history(result.id)) == 1
     [part] = (await a_conversation_manager().history(result.id))[0].parts
     assert isinstance(part, UserPromptPart)

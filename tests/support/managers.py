@@ -305,6 +305,7 @@ class FakeConversationManager(ConversationManager):
         name: str | None = None,
         parent_conversation_id: UUID7 | None = None,
         with_runs: bool = True,
+        with_run_messages: bool = True,
         native: bool = False,
     ) -> Conversation:
         self.ensured.append((thread_id, agent_tentacle_id))
@@ -376,7 +377,9 @@ class FakeConversationManager(ConversationManager):
     ) -> None:
         self.parent_links.append((run_id, parent_run_id, parent_tool_call_id))
 
-    async def subagents(self, parent_conversation_id: UUID7) -> list[Conversation]:
+    async def subagents(
+        self, parent_conversation_id: UUID7, *, with_run_messages: bool = True
+    ) -> list[Conversation]:
         return [
             cast(Conversation, conversation)
             for conversation in self.store.values()

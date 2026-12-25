@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncGenerator
+from compression import zstd
 from contextlib import ExitStack, aclosing, asynccontextmanager
 from io import BytesIO
 from pathlib import Path
@@ -533,9 +534,9 @@ async def test_excess_html_snapshots_leave_the_assistant_message_intact(
 ) -> None:
     host, tailer = remote_tailer()
     if limit == "count":
-        host.config.attachments.max_files_per_message = 1
+        host.config.files.max_files_per_message = 1
     else:
-        host.config.attachments.max_file_size = ByteSize(9)
+        host.config.files.max_file_size = ByteSize(9)
     store = Mock(side_effect=AssertionError("unexpected snapshot write"))
     monkeypatch.setattr(host.files, "store_native_html", store)
     sender = an_owned_profile("codex", "lu", user=await a_user())
@@ -597,7 +598,7 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
     transcript.write_bytes(data)
     client, tentacle = stream_client(storage=tmp_path / "storage")
     host = tentacle.octomate
-    host.config.attachments.max_files_per_message = 1
+    host.config.files.max_files_per_message = 1
     host.config.artifacts.sandbox_origin = AnyHttpUrl("https://sandbox.example")
 
     async def inspect_capture() -> tuple[HtmlArtifact, ThreadArtifact]:
@@ -753,9 +754,8 @@ def test_transcript_is_persisted_during_a_turn_and_appended_on_the_same_socket(
                 websocket, welcome.conversation_id, delta, start=len(content)
             )
             content += delta
-            assert [path.read_bytes() for path in tmp_path.glob("users/*/*")] == [
-                content
-            ]
+            [path] = tmp_path.glob("users/*/*")
+            assert zstd.decompress(path.read_bytes()) == content
         websocket.send_text(StreamEof().model_dump_json())
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_text()
@@ -850,7 +850,9 @@ def test_edited_rollout_resumes_in_its_own_file_after_an_interruption(
             tentacle.session_tailer.ensure_session, SESSION_ID
         )
         assert [run.id for run in conversation.runs] == ["turn-a", "turn-b"]
-        assert {path.read_bytes() for path in tmp_path.glob("users/*/*")} == {
+        assert {
+            zstd.decompress(path.read_bytes()) for path in tmp_path.glob("users/*/*")
+        } == {
             original,
             current,
         }
@@ -955,7 +957,8 @@ def test_lines_flow_over_the_socket_and_eof_closes_it_cleanly(tmp_path: Path) ->
         stored_contents = [
             path.read_bytes() for path in tmp_path.glob("users/*/*") if path.is_file()
         ]
-        assert stored_contents == [prefix + suffix]
+        [stored] = stored_contents
+        assert zstd.decompress(stored) == prefix + suffix
         with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
             websocket.send_text(hello_json())
             welcome = server_message_adapter.validate_json(websocket.receive_text())

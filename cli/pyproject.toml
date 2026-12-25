@@ -5,7 +5,7 @@ description = "Octomate's client half: the operator CLI, native-session hook cli
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 # Deliberately light: ordinary client commands do not import the server package.
 # Internal deployment maintenance runs in the installed service environment.
 dependencies = [

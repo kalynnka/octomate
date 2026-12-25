@@ -1,7 +1,9 @@
 """Independent, owner-scoped file snapshots with caller-owned metadata commits."""
 
+from compression import zstd
 from io import BytesIO
 from pathlib import Path
+from random import Random
 from unittest.mock import AsyncMock, Mock
 
 import opendal
@@ -13,8 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.datastructures import Headers
 
 from octomate.database import async_session
-from octomate.managers.files import FileManager
+from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import CHUNK_SIZE, FileManager
 from octomate.schemas.files import File, Jsonl
+from tests.support.managers import THREAD_OWNER_ID, a_thread
 from tests.support.users import a_user
 
 
@@ -105,6 +109,70 @@ async def test_copy_can_classify_validated_binary_content(
     assert (await files.get(source.id)).media_type == "application/octet-stream"
 
 
+async def test_transcript_matches_distant_repeats_across_storage_chunks(
+    in_memory_engine: AsyncEngine, files: FileManager
+) -> None:
+    block = Random(42).randbytes(CHUNK_SIZE)
+    frame = block + bytes(7 * 1024 * 1024) + block
+    original = frame + b"tail"
+    upload = UploadFile(BytesIO(original), filename="rollout.jsonl")
+    async with (
+        files.upload(upload, compress=True) as stored,
+        async_session() as session,
+    ):
+        session.add(stored)
+        await session.commit()
+
+    raw = await files.storage.read(stored.key)
+    assert zstd.get_frame_info(raw).decompressed_size == len(frame)
+    assert stored.compressed_size == len(raw) < len(block) * 2
+    assert await files.read(stored.id) == original
+
+
+@pytest.mark.parametrize("end", [None, 0, CHUNK_SIZE, CHUNK_SIZE + 7])
+async def test_compressed_transcript_snapshots_use_original_byte_offsets(
+    in_memory_engine: AsyncEngine, files: FileManager, end: int | None
+) -> None:
+    manager = ConversationManager(files=files)
+    conversation = await manager.ensure(await a_thread(), agent_tentacle_id="codex")
+    # The compressed frame crosses an OpenDAL read boundary.
+    original = Random(42).randbytes(CHUNK_SIZE) + b'{"text":"example"}\n' * 32000
+    owner = THREAD_OWNER_ID
+    source = await manager.store_transcript(
+        UploadFile(BytesIO(original), filename="rollout.jsonl"),
+        0,
+        conversation=conversation,
+        owner_id=owner,
+    )
+    assert source.compressed_size is not None
+    assert CHUNK_SIZE < source.compressed_size < source.size == len(original)
+    assert "compressed_size" not in source.model_dump()
+    async with files.stored(source.id, owner_id=owner) as (snapshot, chunks):
+        await files.append(
+            source.id, BytesIO(b"suffix"), offset=source.size, owner_id=owner
+        )
+        assert snapshot.size == len(original)
+        assert b"".join([chunk async for chunk in chunks]) == original
+
+    operation = (
+        files.copy(source.id, owner_id=owner)
+        if end is None
+        else files.partial_copy(source.id, end=end, owner_id=owner)
+    )
+    async with operation as copied, async_session() as session:
+        session.add(copied)
+        await session.commit()
+    expected = (original + b"suffix")[:end]
+    assert copied.size == len(expected)
+    assert (
+        copied.compressed_size == (await files.storage.stat(copied.key)).content_length
+    )
+    assert await files.read(copied.id, owner_id=owner) == expected
+    await files.append(copied.id, BytesIO(b"new"), offset=len(expected), owner_id=owner)
+    assert await files.read(copied.id, owner_id=owner) == expected + b"new"
+    assert await files.read(source.id, owner_id=owner) == original + b"suffix"
+
+
 @pytest.mark.parametrize("end", [-1, 7])
 async def test_copy_rejects_invalid_bounds_without_creating_content(
     in_memory_engine: AsyncEngine, files: FileManager, tmp_path: Path, end: int
@@ -120,14 +188,22 @@ async def test_copy_rejects_invalid_bounds_without_creating_content(
 
 @pytest.mark.parametrize("failure", ["block", "commit"])
 @pytest.mark.parametrize("end", [None, 3])
+@pytest.mark.parametrize("compressed", [False, True])
 async def test_failed_copy_block_removes_only_the_copy(
     in_memory_engine: AsyncEngine,
     files: FileManager,
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
     end: int | None,
+    compressed: bool,
 ) -> None:
-    source = await files.write(UploadFile(BytesIO(b"source"), filename="note"))
+    upload = UploadFile(BytesIO(b"source"), filename="rollout.jsonl")
+    async with (
+        files.upload(upload, compress=compressed) as source,
+        async_session() as session,
+    ):
+        session.add(source)
+        await session.commit()
     if failure == "commit":
         monkeypatch.setattr(
             AsyncSession, "commit", AsyncMock(side_effect=RuntimeError("commit failed"))
@@ -135,14 +211,17 @@ async def test_failed_copy_block_removes_only_the_copy(
     operation = (
         files.copy(source.id) if end is None else files.partial_copy(source.id, end=end)
     )
+    copied_key = None
     # The failure must exit both contexts to exercise caller-owned transaction cleanup.
     with pytest.raises(RuntimeError, match="failed"):  # noqa: PT012
         async with operation as copied, async_session() as session:
+            copied_key = copied.key
             session.add(copied)
             if failure == "block":
                 raise RuntimeError("fork failed")
             await session.commit()
-    assert not await files.storage.exists(copied.key)
+    assert copied_key is not None
+    assert not await files.storage.exists(copied_key)
     assert await files.read(source.id) == b"source"
     async with async_session() as session:
         assert await session.count(File) == 1

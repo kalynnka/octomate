@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+from compression import zstd
 from datetime import datetime
-from typing import TYPE_CHECKING, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7, ConfigDict, JsonValue, TypeAdapter
 from pydantic_ai.messages import ModelRequestPart, ModelResponsePart
-from sqlalchemy import JSON, CheckConstraint, Dialect, ForeignKey, String, Uuid
+from pydantic_core import from_json
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    Dialect,
+    ForeignKey,
+    LargeBinary,
+    String,
+    Uuid,
+)
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 from uuid_utils.compat import uuid7
@@ -22,9 +32,9 @@ if TYPE_CHECKING:
 
 
 class MessageParts(TypeDecorator[list[ModelRequestPart | ModelResponsePart]]):
-    """Honor upstream's field serializers before parts reach generic JSON encoding."""
+    """Store the upstream JSON bytes verbatim or as a smaller Zstandard frame."""
 
-    impl = JSON
+    impl = LargeBinary
     cache_ok = True
     adapter: ClassVar[TypeAdapter[list[ModelRequestPart | ModelResponsePart]]] = (
         TypeAdapter(
@@ -33,19 +43,31 @@ class MessageParts(TypeDecorator[list[ModelRequestPart | ModelResponsePart]]):
         )
     )
 
+    @staticmethod
+    def encode(data: bytes) -> bytes:
+        if len(data) < 1024:
+            return data
+        compressed = zstd.compress(data, level=3)
+        return compressed if len(compressed) < len(data) else data
+
+    @staticmethod
+    def decode(data: bytes) -> bytes:
+        # The Zstandard frame magic cannot begin a UTF-8 JSON document.
+        return zstd.decompress(data) if data.startswith(b"\x28\xb5\x2f\xfd") else data
+
     def process_bind_param(
         self,
         value: list[ModelRequestPart | ModelResponsePart] | None,
         dialect: Dialect,
-    ) -> JsonValue:
-        if value is None:
-            return None
-        return cast(JsonValue, self.adapter.dump_python(value, mode="json"))
+    ) -> bytes | None:
+        return None if value is None else self.encode(self.adapter.dump_json(value))
 
     def process_result_value(
-        self, value: JsonValue, dialect: Dialect
+        self, value: bytes | None, dialect: Dialect
     ) -> list[ModelRequestPart | ModelResponsePart] | None:
-        return None if value is None else self.adapter.validate_python(value)
+        if value is None:
+            return None
+        return self.adapter.validate_python(from_json(self.decode(value)))
 
 
 class ModelMessage(Base, TransmuterProxiedMixin):

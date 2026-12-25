@@ -45,7 +45,7 @@ async def test_core_materializes_images_and_delivers_them_inline(
     stored: FileVariant,
 ) -> None:
     invocation, attachments = destination
-    files.attachments.max_files_per_message = 1
+    files.config.max_files_per_message = 1
     prompt = await threads.prepare_prompt(
         "describe", [stored.id, stored.id], invocation=invocation
     )
@@ -79,7 +79,7 @@ async def test_prompt_keeps_text_without_materializing_excess_attachments(
     files: FileManager, threads: ThreadManager, destination: tuple[Invocation, Path]
 ) -> None:
     invocation, attachments = destination
-    assert files.attachments.max_files_per_message == 16
+    assert files.config.max_files_per_message == 16
     prompt = await threads.prepare_prompt(
         "read", [uuid7() for _ in range(17)], invocation=invocation
     )
@@ -95,7 +95,7 @@ async def test_prompt_prepares_files_concurrently_in_first_mention_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     invocation, attachments = destination
-    files.attachments.max_files_per_message = 2
+    files.config.max_files_per_message = 2
     document = await files.write(
         UploadFile(BytesIO(b"document"), filename="notes.txt"),
         owner_id=invocation.owner_id,

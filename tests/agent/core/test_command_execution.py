@@ -85,7 +85,7 @@ class ExecutingAgent(DiscoveringAgent):
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[ChannelOutput], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[ChannelOutput]]:
         async with async_session() as session:
             self.receipts = list(await session.list(ThreadCommand, limit=None))
         self.intents.append(intent)
@@ -119,7 +119,7 @@ class ExecutingAgent(DiscoveringAgent):
             if self.behavior == "direct_cleanup_error":
                 raise RuntimeError("private cleanup details")
 
-    async def events(self) -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events(self) -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         try:
             yield MessageSentEvent(segments=[TextSegment(data={"text": "Running"})])
             if self.behavior == "stream_complete":
@@ -471,7 +471,7 @@ async def test_execution_requires_declared_attachment_support(
 async def test_command_attachment_limit_applies_without_a_ledger(
     app: Octomate, agent: ExecutingAgent, context: CommandContext
 ) -> None:
-    app.files.attachments.max_files_per_message = 1
+    app.files.config.max_files_per_message = 1
     agent.descriptors = {
         CommandDescriptor(
             id="skill",
