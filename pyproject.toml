@@ -58,6 +58,7 @@ codex = [
 ]
 claude = [
     "claude-agent-sdk>=0.2.200",
+    "pydantic-ai-slim[anthropic]>=2.82.0,<3",
 ]
 inkling = [
     "pydantic-ai[bedrock]>=2.82.0,<3",

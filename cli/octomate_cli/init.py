@@ -18,7 +18,6 @@ from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
 from rich.text import Text
 
-from octomate_cli.credentials import setup as setup_credentials
 from octomate_cli.habitat import HabitatProvider
 from octomate_cli.habitat import setup as setup_habitat
 from octomate_cli.installation import DeploymentTarget, Installation
@@ -27,7 +26,7 @@ from octomate_cli.wizard import tentacles_step
 from octomate_cli.wizard.agents import AGENTS, acp_step, inkling_step
 from octomate_cli.wizard.base import brand_color, console
 from octomate_cli.wizard.channels import CHANNELS
-from octomate_cli.wizard.habitat import AGENT_SERVICES, habitat_step
+from octomate_cli.wizard.habitat import habitat_step
 from octomate_cli.wizard.mcp import MCPS
 
 
@@ -239,9 +238,6 @@ def init(
         setup_habitat("srt", check=yes)
     if HabitatProvider.sbx in habitats.values():
         setup_habitat("sbx", check=yes)
-        for name in tentacles.agents:
-            if habitats[name] == HabitatProvider.sbx and name in AGENT_SERVICES:
-                setup_credentials("sbx", service=AGENT_SERVICES[name], check=yes)
     prepare_step(
         service,
         source,

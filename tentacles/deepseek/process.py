@@ -25,6 +25,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 import anyio
@@ -38,6 +39,7 @@ from octomate.habitat import (
     ManagedHabitat,
     PublishedHabitat,
 )
+from octomate.habitat.base import ProxidCredential
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from tentacles.deepseek.schema import (
     DeepseekMcpConnection,
@@ -46,6 +48,10 @@ from tentacles.deepseek.schema import (
     WorkspaceConfig,
     WorkspacePlugin,
 )
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+    from pydantic_ai.providers import Provider
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +106,7 @@ class DeepseekProcess:
     browser_url: HttpUrl | None = None
     habitat: ManagedHabitat | None = None
     env: dict[str, str] = field(default_factory=dict)
+    provider: Provider[AsyncOpenAI] | None = field(default=None, repr=False)
     mcp: DeepseekMcpConnection | None = field(default=None, repr=False)
     guest_task: asyncio.Task[None] | None = field(default=None, init=False)
     guest_stop: asyncio.Event = field(default_factory=asyncio.Event, init=False)
@@ -170,6 +177,11 @@ class DeepseekProcess:
         the retry would only hide the real error behind a second identical
         failure.
         """
+        if self.provider is not None:
+            self.env = {
+                **self.env,
+                "DEEPSEEK_BASE_URL": self.provider.base_url.rstrip("/") + "/anthropic",
+            }
         if self.habitat is not None and self.habitat.mode == "hosted":
             endpoint: asyncio.Future[HttpUrl] = (
                 asyncio.get_running_loop().create_future()
@@ -213,6 +225,14 @@ class DeepseekProcess:
             launcher = await asyncio.to_thread(
                 Path(__file__).with_name("guest.py").read_text
             )
+            credential = None
+            env = self.env
+            if self.provider is not None:
+                credential = ProxidCredential(
+                    endpoints=(HttpUrl(env["DEEPSEEK_BASE_URL"] + "/v1/messages"),),
+                    key=SecretStr(self.provider.client.api_key),
+                )
+                env = {**env, "DEEPSEEK_API_KEY": credential.placeholder}
             async with habitat.resident(
                 "python",
                 "-c",
@@ -230,7 +250,8 @@ class DeepseekProcess:
                     else []
                 ),
                 workdir=str(self.dsh_home.parent),
-                env=self.env,
+                env=env,
+                credential=credential,
                 stderr=self.capture_diagnostic,
             ) as stream:
                 stdout = BufferedByteReceiveStream(stream)
@@ -349,6 +370,11 @@ class DeepseekProcess:
                 **self.child_environment(),
                 # Workspace mode runs DSH and Node on the host. Only tools use the sandbox PATH.
                 **{key: value for key, value in self.env.items() if key != "PATH"},
+                **(
+                    {"DEEPSEEK_API_KEY": self.provider.client.api_key}
+                    if self.provider
+                    else {}
+                ),
                 "DSH_HOME": self.runtime_home.name,
             },
         )
@@ -377,17 +403,8 @@ class DeepseekProcess:
 
     def driven_patch(self, shared_home: Path) -> DrivenConfigPatch:
         """Isolate extensions while keeping durable data in the runtime home."""
-        settings_home = self.settings_home or shared_home
         patch = DrivenConfigPatch(
             [
-                {
-                    "id": "settings",
-                    "config": {"path": settings_home / "settings.yaml"},
-                },
-                {
-                    "id": "credentials",
-                    "config": {"path": settings_home / ".credentials.yaml"},
-                },
                 {
                     "id": "session-persistence-jsonl",
                     "config": {"root": shared_home / "sessions"},
@@ -461,6 +478,15 @@ class DeepseekProcess:
                 },
             ]
         )
+        if self.provider is None:
+            settings_home = self.settings_home or shared_home
+            patch.root[:0] = [
+                {"id": "settings", "config": {"path": settings_home / "settings.yaml"}},
+                {
+                    "id": "credentials",
+                    "config": {"path": settings_home / ".credentials.yaml"},
+                },
+            ]
         if self.mcp is not None:
             if (
                 self.habitat is not None

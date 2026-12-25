@@ -18,13 +18,18 @@ from pathlib import Path, PurePosixPath
 from typing import ClassVar, Literal, TypedDict, Unpack
 
 import anyio
-from anyio.abc import SocketStream
+from anyio.abc import ByteStream, SocketStream
 from octomate_protocol.config import HabitatType
 from pydantic import UUID7, BaseModel, Field, TypeAdapter
 from yarl import URL
 
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.habitat.base import HabitatError, ManagedHabitat, RehPaths
+from octomate.habitat.base import (
+    HabitatError,
+    ManagedHabitat,
+    ProxidCredential,
+    RehPaths,
+)
 from octomate.schemas.volumes import Volume
 from octomate.telemetry import habitat_logfire
 
@@ -311,20 +316,72 @@ class SbxHabitat(ManagedHabitat):
                 raise HabitatError(
                     "Existing sandbox mounts differ. Recreate the sandbox before reuse."
                 )
-            metadata = await self.control(
-                "exec",
-                self.id,
-                "python",
-                "-c",
-                "import os, sys; print('\\n'.join(os.environ.get(key, '') for key in sys.argv[1:]))",
-                *(f"OCTOMATE_HABITAT_{key.upper()}" for key in kit_args),
-            )
+            try:
+                metadata = await self.control(
+                    "exec",
+                    self.id,
+                    "printenv",
+                    *(f"OCTOMATE_HABITAT_{key.upper()}" for key in kit_args),
+                )
+            except HabitatError as error:
+                raise HabitatError(
+                    "Cannot verify existing sandbox settings. Recreate the sandbox with the current kit."
+                ) from error
             if metadata.splitlines() != [
                 str(value).encode() for value in kit_args.values()
             ]:
                 raise HabitatError(
                     "Existing sandbox owner, storage, image, resource or network settings differ; no automatic replacement is allowed"
                 )
+
+    @asynccontextmanager
+    async def resident(
+        self,
+        *command: str,
+        workdir: str,
+        env: dict[str, str] | None = None,
+        stderr: Callable[[str], None] | None = None,
+        credential: ProxidCredential | None = None,
+    ) -> AsyncGenerator[ByteStream]:
+        """Bind a unique placeholder for the lifetime of this guest process."""
+        scope: tuple[str, ...] = ()
+        if credential is not None:
+            hosts = {url.host for url in credential.endpoints}
+            if len(hosts) != 1 or any(
+                url.scheme != "https" or not url.host or "*" in url.host
+                for url in credential.endpoints
+            ):
+                raise HabitatError("SBX credentials require one exact HTTPS host")
+            scope = (f"--sandbox={self.id}", f"--placeholder={credential.placeholder}")
+        try:
+            if credential is not None:
+                async with (
+                    self.cli(
+                        "--no-input",
+                        "secret",
+                        "set-custom",
+                        *scope,
+                        f"--host={credential.endpoints[0].host}",
+                        "--value-stdin",
+                        stdin=asyncio.subprocess.PIPE,
+                    ) as process,
+                    asyncio.timeout(COMMAND_TIMEOUT),
+                ):
+                    await process.communicate(
+                        credential.key.get_secret_value().encode()
+                    )
+                    if process.returncode:
+                        raise HabitatError(
+                            "SBX could not install the provider credential"
+                        )
+            async with super().resident(
+                *command, workdir=workdir, env=env, stderr=stderr
+            ) as stream:
+                yield stream
+        finally:
+            if scope:
+                with anyio.CancelScope(shield=True):
+                    await self.control("secret", "rm", "--force", *scope)
 
     @property
     def reh_directory(self) -> PurePosixPath:

@@ -250,6 +250,10 @@ def test_provider_api_key_alias_in_list_and_environment(
     assert providers == OctomateConfig().providers
     assert providers.root[0].auth == ApiKeyAuth(key=SecretStr("private-key"))
     assert "private-" not in repr(providers) + providers.model_dump_json()
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://localhost:5000")
+    provider = ProviderRegistry(providers).get("anthropic")
+    assert provider is not None
+    assert provider.base_url.rstrip("/") == "https://api.anthropic.com"
 
 
 def test_provider_oauth_aliases_fill_yaml_auth(

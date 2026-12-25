@@ -9,13 +9,14 @@ from contextlib import asynccontextmanager
 from copy import copy
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import anyio
 import httpx2
 import pytest
 from pydantic import HttpUrl, SecretStr
 from pydantic_ai.exceptions import AgentRunError
+from pydantic_ai.providers.deepseek import DeepSeekProvider
 from uuid_utils.compat import uuid7
 from websockets.asyncio.client import ClientConnection
 
@@ -54,8 +55,9 @@ def habitat(tmp_path: Path, executable: str = "sbx") -> SbxHabitat:
     )
 
 
+@pytest.mark.parametrize("named", [False, True])
 async def test_guest_owns_private_home_listener_and_child(
-    tmp_path: Path, executable: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, executable: Path, monkeypatch: pytest.MonkeyPatch, named: bool
 ) -> None:
     binary = tmp_path / "dsh"
     binary.write_text(
@@ -87,6 +89,20 @@ async def test_guest_owns_private_home_listener_and_child(
         habitat=habitat(tmp_path, str(executable)),
         env={"DSH_TEST_LOG": str(tmp_path / "process.json")},
     )
+    assert isinstance(process.habitat, SbxHabitat)
+    original = process.habitat.cli
+    install = AsyncMock(returncode=0)
+    installed = MagicMock()
+    installed.__aenter__.return_value = install
+    cli = MagicMock(
+        side_effect=lambda *args, **kwargs: (
+            installed if "set-custom" in args else original(*args, **kwargs)
+        )
+    )
+    monkeypatch.setattr(process.habitat, "cli", cli)
+    monkeypatch.setattr(process.habitat, "control", AsyncMock())
+    if named:
+        process.provider = DeepSeekProvider(api_key="synthetic-key")
     endpoint = await process.start()
     try:
         assert endpoint.port in published
@@ -100,8 +116,20 @@ async def test_guest_owns_private_home_listener_and_child(
         assert home != process.dsh_home
         assert await anyio.Path(home).is_dir()
         assert info["cwd"] == str(tmp_path)
-        settings = next(item for item in info["patch"] if item["id"] == "settings")
-        assert settings["config"]["path"] == str(process.dsh_home / "settings.yaml")
+        if named:
+            install.communicate.assert_awaited_once_with(b"synthetic-key")
+            scope, launch = cli.call_args_list
+            assert "--host=api.deepseek.com" in scope.args
+            placeholder = next(
+                arg.split("=", 1)[1]
+                for arg in scope.args
+                if arg.startswith("--placeholder=")
+            )
+            assert f"--env=DEEPSEEK_API_KEY={placeholder}" in launch.args
+            assert "synthetic-key" not in repr((info, launch.args))
+        else:
+            settings = next(item for item in info["patch"] if item["id"] == "settings")
+            assert settings["config"]["path"] == str(process.dsh_home / "settings.yaml")
     finally:
         await asyncio.wait_for(process.stop(), 10)
     assert not published
@@ -262,7 +290,13 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
             )
             is moving
         )
+        provider = DeepSeekProvider(api_key="synthetic")
         await moving.subscribe("moving")
+        with pytest.raises(ValueError, match="provider"):
+            await ink.acquire(
+                first, home=tmp_path, conversation_id=conversation_id, provider=provider
+            )
+
         with pytest.raises(ValueError, match="MCP identity"):
             await ink.acquire(
                 first,
@@ -278,6 +312,19 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
                 session_id="moving",
             )
         await moving.unsubscribe("moving")
+        named = await ink.acquire(
+            first,
+            home=tmp_path,
+            conversation_id=conversation_id,
+            session_id="moving",
+            mcp=mcp,
+            provider=provider,
+        )
+        assert not moving.running
+        assert named.running
+        assert peer.running
+        assert processes[-1].provider is provider
+        assert await ink.acquire(session_id="moving") is named
         moved = await ink.acquire(
             second,
             home=tmp_path,
@@ -286,13 +333,14 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
             mcp=replace(mcp, url=f"{second.core_url}/mcp"),
         )
         assert not moving.running
+        assert not named.running
         assert moved.running
         assert peer.running
         assert await ink.acquire(session_id="moving") is moved
         assert await ink.acquire(session_id="peer") is peer
     await first.resources.aclose()
     await second.resources.aclose()
-    assert len(stopped) == 8
+    assert len(stopped) == 9
     for mock in clients:
         mock.__aexit__.assert_awaited_once()
 

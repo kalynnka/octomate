@@ -69,7 +69,7 @@ def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatM
         if args[0] == "inspect":
             return json.dumps({"mounts": mounts}).encode()
         if args[0] == "exec":
-            assert args[2] == "python"
+            assert args[2] == "printenv"
             assert isinstance(manager.config, SbxHabitatConfig)
             internet_access = str(manager.config.internet_access).lower()
             root = manager.workspaces.root(scope.user_id)
@@ -362,7 +362,7 @@ async def test_reuse_does_not_create_or_replace_a_habitat(
     assert isinstance(command, AsyncMock)
     await manager.residence(scope).habitat.prepare()
     assert not any(
-        c.args[0] == "exec" and c.args[2] == "python" for c in command.await_args_list
+        c.args[0] == "exec" and c.args[2] == "printenv" for c in command.await_args_list
     )
     command.reset_mock()
     async with manager.enter(scope, uuid7()):
@@ -409,9 +409,9 @@ async def test_sbx_refuses_a_symlink_in_a_mount(
             pytest.fail("Shared mount followed a symlink")
 
 
-@pytest.mark.parametrize("field", range(9))
+@pytest.mark.parametrize("field", [None, *range(9)])
 async def test_configuration_mismatch_stops_runtime_without_replacing_it(
-    manager: HabitatManager, scope: InvocationScope, field: int
+    manager: HabitatManager, scope: InvocationScope, field: int | None
 ) -> None:
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
@@ -428,7 +428,8 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
         b"true",
         b"[]",
     ]
-    metadata[field] = b"mismatch"
+    if field is not None:
+        metadata[field] = b"mismatch"
 
     async def existing(*args: str, **options: Unpack[SbxOptions]) -> bytes:
         if args[0] == "ls":
@@ -439,10 +440,13 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
             return json.dumps(
                 {"mounts": habitat.host_mounts(PurePosixPath("/volumes/profiles/sbx"))}
             ).encode()
+        if args[0] == "exec" and field is None:
+            raise HabitatError("sbx exec failed (exit 1)")
         return b"\n".join(metadata)
 
     command.side_effect = existing
-    with pytest.raises(HabitatError, match="settings differ"):
+    reason = "Cannot verify" if field is None else "settings differ"
+    with pytest.raises(HabitatError, match=reason):
         async with manager.enter(scope, uuid7()):
             pytest.fail("mismatched habitat was accepted")
     assert isinstance(manager.status(scope), HabitatFailedEvent)

@@ -313,6 +313,15 @@ async def test_srt_proxy_injects_only_the_assigned_https_request(
               action: 'allow', setHeaders: [['Authorization', 'Bearer synthetic-private-key']]
             });
             assert.deepEqual(send(endpoint, 'other'), { action: 'allow' });
+            const messages = 'https://test.example/v1/messages';
+            const claude = url => network.filterRequest(
+              new Request(url, { method: 'POST', headers: { 'x-api-key': token } })
+            );
+            assert.deepEqual(claude(messages + '?beta=true'), {
+              action: 'allow', setHeaders: [['x-api-key', 'synthetic-private-key']]
+            });
+            assert.equal(claude(messages.replace('test.', 'other.')).action, 'deny');
+            assert.equal(claude(messages + '/other').action, 'deny');
             assert.equal(send(endpoint, token, 'GET').action, 'deny');
             assert.equal(send(endpoint + '/other', token).action, 'deny');
             assert.equal(send(endpoint.replace('https:', 'http:'), token).action, 'deny');
@@ -330,7 +339,10 @@ async def test_srt_proxy_injects_only_the_assigned_https_request(
         host_path=tmp_path / "owner",
     )
     credential = ProxidCredential(
-        endpoints=(HttpUrl("https://test.example/v1/responses"),),
+        endpoints=(
+            HttpUrl("https://test.example/v1/responses"),
+            HttpUrl("https://test.example/v1/messages"),
+        ),
         key=SecretStr("synthetic-private-key"),
     )
     habitat.configure(str(tmp_path / "cli.js"))
@@ -682,7 +694,7 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
             disallowed_tools=["WebFetch"],
         )
         assert not claude.parent.exists()
-        async with claude_workspace(owner, options) as (scoped, launch):
+        async with claude_workspace(owner, options, use_login=True) as (scoped, launch):
             assert claude.parent.is_dir()
             assert not claude.exists()
             check_policy(scoped, paths)
@@ -692,6 +704,8 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
                 f"Edit(/{claude.resolve()})",
             ]
         assert options.disallowed_tools == ["WebFetch"]
+        async with claude_workspace(owner, options, use_login=False) as (scoped, _):
+            check_policy(scoped, paths | {claude})
         async with owner.scope(work, read_only=True) as peer:
             check_policy(peer, paths | {claude})
         check_policy(owner, paths | {claude})

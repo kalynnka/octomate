@@ -359,6 +359,7 @@ async def test_modes_reach_new_and_loaded_provider_sessions(
     tentacle.config.permission_mode = "plan"
     address = thread.key.address(sender.channel_user_id)
     async with tentacle:
+        tentacle.octomate.invocations.register(tentacle)
         assert tentacle.default_permission_mode == "plan"
         assert {mode.value for mode in tentacle.permission_modes} == {"default", "plan"}
         for method in ["session/new", "session/load"]:

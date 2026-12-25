@@ -344,9 +344,10 @@ async def test_real_harness_drives_resumes_and_reads_native_history(
     assert (home / "cordis.patch.yml").read_text() == native_patch
     assert (native_profile / "cordis.patch.yml").read_text() == native_patch
     assert "OCTOMATE_DSH_TEST_TOKEN: synthetic\n" in credentials.read_text()
+    restarted_host = Octomate()
     restarted = DeepseekTentacle(
-        tentacle.octomate,
-        auth=tentacle.octomate.auth,
+        restarted_host,
+        auth=restarted_host.auth,
         config=tentacle.config,
     )
     monkeypatch.setattr(restarted, "answer_approval", approve)

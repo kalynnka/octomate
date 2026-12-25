@@ -1830,11 +1830,12 @@ all = [
     { name = "openai-codex" },
     { name = "pydantic-ai", extra = ["bedrock"] },
     { name = "pydantic-ai-harness", extra = ["code-mode"] },
-    { name = "pydantic-ai-slim", extra = ["openai"] },
+    { name = "pydantic-ai-slim", extra = ["anthropic", "openai"] },
     { name = "slack-bolt" },
 ]
 claude = [
     { name = "claude-agent-sdk" },
+    { name = "pydantic-ai-slim", extra = ["anthropic"] },
 ]
 codex = [
     { name = "openai-codex" },
@@ -1907,6 +1908,7 @@ requires-dist = [
     { name = "pydantic-ai", extras = ["bedrock"], marker = "extra == 'inkling'", specifier = ">=2.82.0,<3" },
     { name = "pydantic-ai-harness", extras = ["code-mode"], marker = "extra == 'inkling'", specifier = ">=0.82.0" },
     { name = "pydantic-ai-slim", specifier = ">=2.82.0,<3" },
+    { name = "pydantic-ai-slim", extras = ["anthropic"], marker = "extra == 'claude'", specifier = ">=2.82.0,<3" },
     { name = "pydantic-ai-slim", extras = ["openai"], marker = "extra == 'codex'", specifier = ">=2.82.0,<3" },
     { name = "pydantic-graph", specifier = ">=2.20.0" },
     { name = "pydantic-settings", specifier = ">=2" },

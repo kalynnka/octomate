@@ -302,11 +302,13 @@ class ProviderRegistry:
                 case AnthropicProviderConfig():
                     from pydantic_ai.providers.anthropic import AnthropicProvider
 
-                    return AnthropicProvider(
-                        **present(
-                            api_key=provider_api_key(cfg.auth), base_url=cfg.base_url
+                    if isinstance(cfg.auth, ApiKeyAuth):
+                        # Never send a named key to the host CLI's ANTHROPIC_BASE_URL.
+                        return AnthropicProvider(
+                            api_key=cfg.auth.key,
+                            base_url=cfg.base_url or "https://api.anthropic.com",
                         )
-                    )
+                    return AnthropicProvider(**present(base_url=cfg.base_url))
                 case BedrockProviderConfig():
                     from pydantic_ai.providers.bedrock import BedrockProvider
 

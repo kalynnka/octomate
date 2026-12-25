@@ -3,25 +3,22 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
-import subprocess
 import sys
-import tomllib
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import anyio
 import pytest
-import yaml
 from anyio.streams.buffered import BufferedByteReceiveStream
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, HttpUrl, SecretStr
 from uuid_utils.compat import uuid7
 
 import octomate.habitat.sbx.base as sbx_module
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat import HabitatError
+from octomate.habitat.base import ProxidCredential
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import Conversation
@@ -143,80 +140,6 @@ def test_volume_mapping_rejects_other_owners_and_storage_escapes(
     )
     with pytest.raises(HabitatError, match="owner's own volumes"):
         habitat.path(volume)
-
-
-@pytest.mark.parametrize("mode", ["oauth", "apikey", "none", None, "invalid"])
-def test_kit_initializes_codex_auth_and_clears_previous_mode_settings(
-    tmp_path: Path, mode: str | None
-) -> None:
-    kit_directory = Path(sbx_module.__file__).parent
-    kit = yaml.safe_load((kit_directory / "spec.yaml").read_text())
-    home = tmp_path / "home"
-    shutil.copytree(kit_directory / "files" / "home", home)
-    owner_home = tmp_path / "owner's home"
-    codex_home = owner_home / ".codex"
-    codex_home.mkdir(parents=True)
-    config = codex_home / "config.toml"
-    auth = codex_home / "auth.json"
-    config.write_text('model_provider = "previous"\n')
-    auth.write_text('{"OPENAI_API_KEY":"previous-placeholder"}')
-    session = codex_home / "sessions" / "retained.jsonl"
-    session.parent.mkdir()
-    session.write_text("retained history\n")
-    environment = {
-        "PATH": os.defpath,
-        "HOME": str(home),
-        "OCTOMATE_HABITAT_HOME": str(owner_home),
-    }
-    if mode is not None:
-        environment["SBX_CRED_OPENAI_MODE"] = mode
-    lifecycle = next(
-        capability["config"]
-        for capability in kit["capabilities"]
-        if capability["type"] == "com.docker.sandbox/lifecycle@1"
-    )
-    for hook in lifecycle["install"]:
-        assert hook["command"] == ["sh", "/usr/local/lib/octomate/setup-codex.sh"]
-        assert "OCTOMATE_HABITAT_HOME" in hook["env"]
-        result = subprocess.run(
-            ["sh", str(home / "setup-codex.sh")],
-            env=environment,
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == (1 if mode == "invalid" else 0), result.stderr
-    assert session.read_text() == "retained history\n"
-    settings = tomllib.loads(config.read_text())
-    if mode == "invalid":
-        assert settings == {"model_provider": "previous"}
-        assert json.loads(auth.read_text()) == {
-            "OPENAI_API_KEY": "previous-placeholder"
-        }
-        return
-    if mode not in {"oauth", "apikey"}:
-        assert settings == {}
-        assert not auth.exists()
-        return
-    assert json.loads(auth.read_text()) == {"OPENAI_API_KEY": "proxy-managed"}
-    assert auth.stat().st_mode & 0o777 == 0o600
-    assert settings == {
-        "forced_login_method": "api",
-        **(
-            {
-                "model_provider": "sandboxd",
-                "model_providers": {
-                    "sandboxd": {
-                        "name": "Sandbox Proxy",
-                        "base_url": "https://chatgpt.com/backend-api/codex",
-                        "experimental_bearer_token": "oai-oat01-proxy-managed",
-                        "requires_openai_auth": False,
-                    }
-                },
-            }
-            if mode == "oauth"
-            else {}
-        ),
-    }
 
 
 @pytest.fixture
@@ -448,6 +371,65 @@ async def test_stream_close_with_cancelled_receive_reaps_child(
                 await reading
     with pytest.raises(ProcessLookupError):
         os.kill(info.pid, 0)
+
+
+@pytest.mark.parametrize(
+    ("urls", "reason"),
+    [
+        (["http://api.example"], "HTTPS"),
+        (["https://*.example"], "exact"),
+        (["https://a.example", "https://b.example"], "one exact"),
+    ],
+)
+async def test_invalid_credential_scope_never_reaches_sbx(
+    sandbox: SbxHabitat,
+    monkeypatch: pytest.MonkeyPatch,
+    urls: list[str],
+    reason: str,
+) -> None:
+    cli = MagicMock()
+    monkeypatch.setattr(sandbox, "cli", cli)
+    credential = ProxidCredential(
+        endpoints=tuple(HttpUrl(url) for url in urls), key=SecretStr("synthetic")
+    )
+    with pytest.raises(HabitatError, match=reason):
+        async with sandbox.resident("codex", workdir="/", credential=credential):
+            pytest.fail("invalid credential accepted")
+    cli.assert_not_called()
+
+
+async def test_failed_guest_launch_releases_only_its_credential(
+    sandbox: SbxHabitat,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cli = MagicMock()
+    process = AsyncMock(returncode=0)
+    cli.return_value.__aenter__.return_value = process
+    cleanup = AsyncMock()
+    monkeypatch.setattr(sandbox, "cli", cli)
+    monkeypatch.setattr(sandbox, "control", cleanup)
+    monkeypatch.setattr(
+        sandbox, "rpc", AsyncMock(side_effect=HabitatError("launch failed"))
+    )
+    credential = ProxidCredential(
+        endpoints=(HttpUrl("https://api.example/v1/responses"),),
+        key=SecretStr("synthetic-private-key"),
+    )
+    with pytest.raises(HabitatError, match="launch failed"):
+        async with sandbox.resident("codex", workdir="/", credential=credential):
+            pytest.fail("guest started")
+    scope = (f"--sandbox={sandbox.id}", f"--placeholder={credential.placeholder}")
+    cli.assert_called_once_with(
+        "--no-input",
+        "secret",
+        "set-custom",
+        *scope,
+        "--host=api.example",
+        "--value-stdin",
+        stdin=asyncio.subprocess.PIPE,
+    )
+    process.communicate.assert_awaited_once_with(b"synthetic-private-key")
+    cleanup.assert_awaited_once_with("secret", "rm", "--force", *scope)
 
 
 async def test_concurrent_commands_have_independent_lifetimes(

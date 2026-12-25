@@ -50,6 +50,9 @@ from tentacles.deepseek.wire import (
 )
 
 if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+    from pydantic_ai.providers import Provider
+
     from tentacles.deepseek.base import DeepseekTentacle
 
 logger = logging.getLogger(__name__)
@@ -74,6 +77,7 @@ class DeepseekConnection:
     """Own Remote transport; receive decisions and invalidation callbacks per start."""
 
     client: DeepseekApiClient
+    provider: Provider[AsyncOpenAI] | None = field(default=None, repr=False)
     mux_socket: ClientConnection | None = field(default=None, init=False)
     mux_task: asyncio.Task[None] | None = field(default=None, init=False)
     closing: bool = field(default=False, init=False)
@@ -278,6 +282,8 @@ class DeepseekConnection:
         provider, separator, model_id = model.partition(":")
         if not separator:
             provider, model_id = default_provider, model
+        if self.provider is not None:
+            provider = "deepseek-official"
         if provider is None:
             raise ValueError("A DeepSeek model selection must include its provider")
         payload: JsonObject = {
@@ -402,6 +408,7 @@ class DeepseekInk(AgentInk):
         env: dict[str, str] | None = None,
         session_id: str | None = None,
         conversation_id: UUID7 | None = None,
+        provider: Provider[AsyncOpenAI] | None = None,
         mcp: DeepseekMcpConnection | None = None,
     ) -> DeepseekConnection:
         """Select core discovery or the runtime owned by the prepared habitat."""
@@ -423,7 +430,7 @@ class DeepseekInk(AgentInk):
             if isinstance(habitat, ManagedHabitat)
             else "core"
         )
-        if conversation_id is not None and home is not None:
+        if conversation_id is not None and (home is not None or provider is not None):
             name = f"{name}:{conversation_id}"
         async with self.lock:
             previous = self.sessions.get(session_id) if session_id else None
@@ -443,19 +450,20 @@ class DeepseekInk(AgentInk):
                 )
                 await self.close(previous_name)
             connection = self.connections.get(name)
-            if (
-                connection is not None
-                and mcp is not None
-                and self.processes[name].mcp != mcp
+            if connection is not None and (
+                connection.provider is not provider
+                or (mcp is not None and self.processes[name].mcp != mcp)
             ):
                 if connection.subscribers:
                     raise ValueError(
-                        "Cannot change MCP identity during an active DSH turn"
+                        "Cannot change provider or MCP identity during an active DSH turn"
                     )
                 await self.close(name)
                 connection = None
             if connection is None:
-                connection = await self.open(name, habitat, env, mcp=mcp)
+                connection = await self.open(
+                    name, habitat, env, provider=provider, mcp=mcp
+                )
             elif not connection.running:
                 raise AgentRunError("DSH event stream is closed")
             if session_id is not None:
@@ -475,6 +483,7 @@ class DeepseekInk(AgentInk):
         habitat: Habitat | None,
         env: dict[str, str] | None,
         *,
+        provider: Provider[AsyncOpenAI] | None = None,
         mcp: DeepseekMcpConnection | None = None,
     ) -> DeepseekConnection:
         if isinstance(habitat, ManagedHabitat):
@@ -485,7 +494,7 @@ class DeepseekInk(AgentInk):
             executable="dsh"
             if isinstance(habitat, ManagedHabitat)
             else config.native.executable,
-            port=0 if env is not None and "DSH_HOME" in env else config.native.port,
+            port=config.native.port if name == "core" else 0,
             extra_args=list(config.extra_args),
             dsh_home=Path(env["DSH_HOME"])
             if env is not None and "DSH_HOME" in env
@@ -497,6 +506,7 @@ class DeepseekInk(AgentInk):
             browser_url=config.browser_url,
             habitat=habitat if isinstance(habitat, ManagedHabitat) else None,
             env=env or {},
+            provider=provider,
             mcp=mcp,
         )
         endpoint = await process.start()
@@ -504,7 +514,8 @@ class DeepseekInk(AgentInk):
             DeepseekApiClient(
                 base_url=endpoint,
                 http_client=httpx2.AsyncClient(base_url=str(endpoint)),
-            )
+            ),
+            provider=provider,
         )
         try:
             await connection.__aenter__()

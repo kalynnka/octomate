@@ -4,10 +4,10 @@ import json
 import os
 from base64 import b64decode
 from contextlib import AsyncExitStack
-from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from shlex import quote
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import UploadFile
@@ -29,20 +29,15 @@ from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.config.agents import CodexConfig
 from octomate.config.habitat import SbxHabitatConfig
+from octomate.config.providers import ProvidersConfig
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
-from octomate.types.json import JsonObject
 from tentacles.codex import CodexTentacle
-from tests.integration.native_sandbox.matrix import ToolOutcome
-from tests.integration.native_sandbox.provider import (
-    ProviderRequest,
-    ScriptedProvider,
-    local_provider,
-)
+from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
 from tests.integration.sbx import cli_pids, expire_idle, remove_sandbox
 from tests.support.invocations import invocation_for
 from tests.support.users import a_user, auth_config
@@ -57,7 +52,7 @@ from tests.support.users import a_user, auth_config
             True,
             marks=pytest.mark.skipif(
                 os.environ.get("SBX_TEST_CODEX_TURN") != "1",
-                reason="Set SBX_TEST_CODEX_TURN=1 to use the sbx OpenAI credential",
+                reason="Set SBX_TEST_CODEX_TURN=1 and SBX_TEST_OPENAI_API_KEY to test live injection",
             ),
         ),
     ],
@@ -75,18 +70,13 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     core_home = tmp_path / "core-codex"
     core_home.mkdir()
-    respond = ScriptedProvider.events
-
-    def respond_to_probe(
-        provider: ScriptedProvider, request: ProviderRequest
-    ) -> list[JsonObject]:
-        if "Execute the synthetic probe once." not in request.model_dump_json():
-            return respond(replace(provider, outcome=ToolOutcome("done")), request)
-        return respond(provider, request)
-
-    monkeypatch.setattr(ScriptedProvider, "events", respond_to_probe)
-    state = ScriptedProvider("responses")
-    host = Octomate(config=OctomateConfig(auth=auth_config()))
+    state = ScriptedProvider("responses", prompt="Execute the synthetic probe once.")
+    config = OctomateConfig(auth=auth_config())
+    if live:
+        config.providers = ProvidersConfig.model_validate(
+            {"openai": {"api_key": os.environ["SBX_TEST_OPENAI_API_KEY"]}}
+        )
+    host = Octomate(config=config)
     host.habitats["native"].config = SbxHabitatConfig(image=image)
     owner = await a_user("codex-owner", profiles={"im": "codex-owner"})
     profile = await host.users.profile("im", "codex-owner")
@@ -143,7 +133,10 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
         )
         tentacle = CodexTentacle(
             host,
-            config=CodexConfig(runtime=runtime, permission_mode="user_review"),
+            config=CodexConfig(
+                runtime=runtime,
+                permission_mode="user_review",
+            ),
             commands=host.commands,
             projects=host.projects,
             threads=host.threads,
@@ -157,6 +150,10 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
             gateway_manager=host.gateway,
         )
         host.connect(tentacle)
+        if live:
+            await host.users.update_preferences(
+                owner.id, {"agents": {tentacle.id: {"provider": "openai"}}}
+            )
         await resources.enter_async_context(host.lifespan(host))
         await resources.enter_async_context(tentacle)
         conversation = await tentacle.resolve_conversation(
@@ -186,6 +183,11 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
         boot = None
         last_invocation: Invocation | None = None
         ink = tentacle.ink
+        if not live:
+            # The tool-free title request repeats the probe prompt concurrently.
+            monkeypatch.setattr(
+                ink, "generate_thread_title", AsyncMock(return_value="Probe")
+            )
         for turn, command in enumerate(
             (
                 "printf habitat-proof > proof.txt; uname -s",
@@ -249,21 +251,17 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                     assert memory_token in result.output
                     assert "Linux" in result.output
                     assert previous is None or "habitat-proof" in result.output
-                    assert json.loads(
-                        await sandbox.control(
-                            "exec",
-                            sandbox.id,
-                            "cat",
-                            f"{invocation.home}/.codex/auth.json",
-                        )
-                    ) == {"OPENAI_API_KEY": "proxy-managed"}
+                    assert not (sandbox.host_home / ".codex/auth.json").exists()
                 else:
                     assert result.output == "done"
                     assert state.outcome is not None
                     assert "retained-attachment-proof" in state.outcome.text
                     assert "Linux" in state.outcome.text
                     assert previous is None or "habitat-proof" in state.outcome.text
-                client = await ink.pool.acquire(invocation.habitat)
+                client = await ink.pool.acquire(
+                    invocation.habitat,
+                    provider=host.providers.get(invocation.preferences.get("provider")),
+                )
                 assert client is not await ink.pool.acquire()
                 assert client.transport.config.env is not None
                 assert client.transport.config.env["CODEX_HOME"] == ""
@@ -274,14 +272,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                     invocation.conversation.id, with_runs=False
                 )
                 assert conversation.external_id is not None
-                expected_provider = "audit"
-                if live:
-                    mode = await sandbox.control(
-                        "exec", sandbox.id, "printenv", "SBX_CRED_OPENAI_MODE"
-                    )
-                    expected_provider = (
-                        "sandboxd" if mode.strip() == b"oauth" else "openai"
-                    )
+                expected_provider = "octomate-openai" if live else "audit"
                 native_thread = await AsyncThread(
                     client, conversation.external_id
                 ).read()
@@ -526,7 +517,6 @@ async def exercise_uploaded_history(
             external_id=native_id,
             owner_id=owner_id,
             habitat=habitat,
-            mode=invocation.mode,
             home=invocation.home,
             env=invocation.habitat.environment,
         ):

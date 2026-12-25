@@ -28,6 +28,7 @@ from pydantic import UUID7, HttpUrl, SecretStr, ValidationError
 from pydantic_ai import AgentRunResultEvent, BinaryContent
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import ModelMessage, PartStartEvent, TextPart, ToolCallPart
+from pydantic_ai.providers.deepseek import DeepSeekProvider
 from pydantic_ai.tools import DeferredToolRequests
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -143,6 +144,7 @@ class FakeDeepseekProcess:
         settings_home: Path | None = None,
         habitat: SbxHabitat | None = None,
         env: dict[str, str] | None = None,
+        provider: DeepSeekProvider | None = None,
         mcp: DeepseekMcpConnection | None = None,
     ) -> None:
         self.executable = executable
@@ -151,6 +153,7 @@ class FakeDeepseekProcess:
         self.dsh_home = dsh_home
         self.ready_timeout = ready_timeout
         self.browser_url = browser_url
+        self.provider = provider
         self.mcp = mcp
 
     async def start(self) -> HttpUrl:

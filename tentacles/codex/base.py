@@ -395,7 +395,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         deployment = self.octomate.config
         self.ink = CodexInk(
             config,
-            provider=self.providers.get(config.provider),
             agent_id=self.id,
             mcp_url=URL(
                 scheme="http",
@@ -1397,9 +1396,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         return await super().runtime_api_key(user_id)
 
     async def discover_models(self) -> None:
-        detected = (
-            self.providers.discovered.get(self.id) if not self.config.provider else None
-        )
+        detected = self.providers.discovered.get(self.id)
         catalog = await self.ink.models(discover_provider=detected is not None)
         models: dict[str, Model | str] = {}
         model_meta: dict[str, ModelMeta] = {}

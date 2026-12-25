@@ -5,12 +5,14 @@ import json
 import os
 import sys
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import acp
 import pytest
 from acp import schema
 from acp.utils import notify_model, request_model
+from pydantic import SecretStr
+from pydantic_ai.providers.deepseek import DeepSeekProvider
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -23,7 +25,7 @@ from octomate.mcp.reh import RehMcpGateway
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
 from octomate.tentacles.acp.base import AcpAgentTentacle
-from octomate.tentacles.acp.client import AcpProvider, NativeAcpClient
+from octomate.tentacles.acp.client import AcpProvider, AcpProviderRoute, NativeAcpClient
 from tests.agent.acp.test_client import Callbacks
 from tests.agent.acp.test_tentacle import custom_provider as custom_provider
 from tests.habitat.test_contracts import IMAGE
@@ -109,6 +111,50 @@ async def test_guest_stream_permissions_cancellation_and_cleanup(
     assert records[1]["message"]["params"]["cwd"] == str(alias)
     with pytest.raises(ProcessLookupError):
         os.kill(records[0]["pid"], 0)
+
+
+async def test_hosted_acp_sends_only_the_installed_placeholder(
+    habitat: SbxHabitat,
+    custom_provider: AcpProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cli = MagicMock()
+    install = AsyncMock(returncode=0)
+    cli.return_value.__aenter__.return_value = install
+    cleanup = AsyncMock()
+    monkeypatch.setattr(habitat, "cli", cli)
+    monkeypatch.setattr(habitat, "control", cleanup)
+    custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
+        json.dumps([{"id": "slot", "supported": ["openai-chat"], "required": True}])
+    )
+    custom_provider.routes["openai-chat"] = AcpProviderRoute(
+        "slot", "openai-chat", "id"
+    )
+    async with NativeAcpClient.connect(
+        custom_provider,
+        Callbacks(),
+        schema.InitializeRequest(protocol_version=1),
+        habitat=habitat,
+        cwd=str(tmp_path),
+        override=("openai-chat", DeepSeekProvider(api_key="synthetic-private")),
+    ):
+        cleanup.assert_not_called()
+        install.communicate.assert_awaited_once_with(b"synthetic-private")
+        assert "--host=api.deepseek.com" in cli.call_args.args
+        log = (tmp_path / "custom-requests.jsonl").read_text()
+        assert "synthetic-private" not in log
+        params = json.loads(log.splitlines()[-1])["message"]["params"]
+        prefix, placeholder = params["headers"]["Authorization"].split()
+        assert prefix == "Bearer"
+        assert f"--placeholder={placeholder}" in cli.call_args.args
+    cleanup.assert_awaited_once_with(
+        "secret",
+        "rm",
+        "--force",
+        f"--sandbox={habitat.id}",
+        f"--placeholder={placeholder}",
+    )
 
 
 async def test_guest_startup_failure_preserves_stderr(

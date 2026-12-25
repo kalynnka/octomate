@@ -8,10 +8,12 @@ import sys
 import uuid
 import weakref
 from collections.abc import AsyncGenerator, Callable, Sequence
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory, gettempdir
 
 import anyio
+from anthropic import AsyncAnthropic
 from anyio.streams.buffered import BufferedByteReceiveStream
 from claude_agent_sdk import (
     ClaudeAgentOptions,
@@ -21,14 +23,15 @@ from claude_agent_sdk import (
     get_session_messages,
 )
 from claude_agent_sdk.types import Message
-from pydantic import JsonValue
+from pydantic import HttpUrl, JsonValue, SecretStr
 from pydantic_ai.messages import BinaryContent, TextContent, UserContent
+from pydantic_ai.providers import Provider
 
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
 )
-from octomate.habitat.base import Habitat
+from octomate.habitat.base import Habitat, ProxidCredential
 from octomate.managers.habitat import Interruption, Invocation
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.tentacles.agent import AgentInk
@@ -237,6 +240,7 @@ class ClaudeInk(AgentInk):
         habitat: Habitat,
         conversation_id: uuid.UUID,
         should_interrupt: Callable[[], bool],
+        provider: Provider[AsyncAnthropic] | None = None,
         memory_dir: Path | PurePosixPath | None = None,
         command: ClaudeCommandDescriptor | None = None,
         interruption: Interruption | None = None,
@@ -248,21 +252,51 @@ class ClaudeInk(AgentInk):
         """
         if options.cwd is None:
             raise ValueError("Driven Claude runs require a workspace")
-        options.setting_sources = (
-            ["user", "project", "local"] if isinstance(habitat, ManagedHabitat) else []
-        )
+        credential = None
+        if provider is not None:
+            key = provider.client.api_key
+            if not key:
+                raise ValueError("Claude providers require an API key")
+            base_url = provider.base_url.rstrip("/")
+            if isinstance(habitat, ManagedHabitat):
+                messages = base_url + "/v1/messages"
+                credential = ProxidCredential(
+                    endpoints=(HttpUrl(messages), HttpUrl(messages + "/count_tokens")),
+                    key=SecretStr(key),
+                )
+            # A saved settings.json can redirect the CLI to a different endpoint.
+            options = replace(
+                options,
+                setting_sources=[],
+                env={
+                    **options.env,
+                    "ANTHROPIC_BASE_URL": base_url,
+                    "ANTHROPIC_API_KEY": credential.placeholder if credential else key,
+                    "ANTHROPIC_AUTH_TOKEN": "",
+                    "CLAUDE_CODE_OAUTH_TOKEN": "",
+                    "CLAUDE_CODE_USE_BEDROCK": "",
+                    "CLAUDE_CODE_USE_VERTEX": "",
+                    "CLAUDE_CODE_USE_FOUNDRY": "",
+                },
+            )
+        else:
+            options.setting_sources = (
+                ["user", "project", "local"]
+                if isinstance(habitat, ManagedHabitat)
+                else []
+            )
         async with contextlib.AsyncExitStack() as resources:
             if isinstance(habitat, ManagedHabitat):
                 if not habitat.os_sandbox:
                     habitat, options = await resources.enter_async_context(
-                        workspace(habitat, options)
+                        workspace(habitat, options, use_login=provider is None)
                     )
                 options.sandbox = {
                     **(options.sandbox or {}),
                     "enabled": False,
                 }
                 client = await resources.enter_async_context(
-                    HabitatTransport.client(habitat, options)
+                    HabitatTransport.client(habitat, options, credential=credential)
                 )
             else:
                 # Claude falls back to shared temp storage when this path is too long.

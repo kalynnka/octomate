@@ -158,6 +158,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     """Base class for Octomate agents wrapping pydantic-ai run entrypoints."""
 
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native",)
+    requires_publishing: ClassVar[bool] = False  # Hosted control port.
     # Whether the agent keeps a live in-process run that can park on a human
     # deferral (approval/question) and resume by delivering the response to its
     # waiter, instead of resuming durably through the triage graph. In-process

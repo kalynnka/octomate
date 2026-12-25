@@ -22,10 +22,10 @@ import acp
 from acp import schema
 from acp.connection import Connection
 from acp.utils import request_model, serialize_params
-from pydantic import JsonValue
+from pydantic import HttpUrl, JsonValue, SecretStr
 
 from octomate.config.acp import AcpProvider
-from octomate.habitat.base import Habitat
+from octomate.habitat.base import Habitat, ProxidCredential
 from octomate.tentacles.acp.transport import stdio_connection
 from octomate.types.permissions import PermissionMode
 from octomate.types.providers import ApiFormat
@@ -256,7 +256,6 @@ class NativeAcpSession[
 class AcpProviderRoute:
     slot: str
     protocol: str
-    api_format: ApiFormat
     id_field: Literal["id", "providerId"]
 
 
@@ -286,6 +285,8 @@ class NativeAcpClient:
         env: dict[str, str] | None = None,
         habitat: Habitat | None = None,
         cwd: str | None = None,
+        override: tuple[ApiFormat, Provider[AsyncOpenAI] | Provider[AsyncAnthropic]]
+        | None = None,
     ) -> AsyncGenerator[Self]:
         """Start an installed adapter and negotiate ACP v1 before yielding.
 
@@ -301,6 +302,26 @@ class NativeAcpClient:
         """
         if initialize.protocol_version != acp.PROTOCOL_VERSION:
             raise ValueError("The native ACP client requires protocol version 1")
+        credential = None
+        if override is not None and habitat is not None:
+            api_format, selected = override
+            key = selected.client.api_key
+            if not key:
+                raise ValueError("ACP provider requires an API key")
+            base_url = selected.base_url.rstrip("/")
+            match api_format:
+                case "anthropic-messages":
+                    paths = ("/v1/messages", "/v1/messages/count_tokens")
+                case "openai-responses":
+                    paths = ("/responses", "/responses/compact")
+                case "openai-chat":
+                    paths = ("/chat/completions",)
+                case _:
+                    raise ValueError(f"Unsupported ACP API format {api_format!r}")
+            credential = ProxidCredential(
+                endpoints=tuple(HttpUrl(base_url + path) for path in paths),
+                key=SecretStr(key),
+            )
         async with stdio_connection(
             handler,
             provider.command,
@@ -313,6 +334,7 @@ class NativeAcpClient:
                 **(env or {}),
             },
             habitat=habitat,
+            credential=credential,
             cwd=cwd,
         ) as connection:
             response = await request_model(
@@ -338,13 +360,16 @@ class NativeAcpClient:
                     schema.AuthenticateRequest(method_id=provider.auth_method),
                     schema.AuthenticateResponse,
                 )
-            yield cls(provider, connection, response, habitat)
+            client = cls(provider, connection, response, habitat)
+            if override is not None:
+                await client.set_provider(*override, credential=credential)
+            yield client
 
-    async def provider_routes(self) -> list[AcpProviderRoute]:
+    async def provider_routes(self) -> dict[ApiFormat, AcpProviderRoute | None]:
         """Discover configurable routes without retaining the adapter's credentials."""
         capabilities = self.initialization.agent_capabilities
         if capabilities is None or capabilities.providers is None:
-            return []
+            return {}
         protocols: dict[str, ApiFormat] = {
             "openai-responses": "openai-responses",
             "openai-chat": "openai-chat",
@@ -358,7 +383,7 @@ class NativeAcpClient:
         result = await self.connection.send_request(
             acp.AGENT_METHODS["providers_list"], {}
         )
-        routes: list[AcpProviderRoute] = []
+        routes: dict[ApiFormat, AcpProviderRoute | None] = {}
         for slot in result["providers"]:
             # The unstable SDK schema uses id, some adapters use providerId.
             field: Literal["id", "providerId"] = (
@@ -367,35 +392,37 @@ class NativeAcpClient:
             info = schema.ProviderInfo.model_validate({**slot, "id": slot[field]})
             for protocol in info.supported:
                 if api_format := protocols.get(protocol):
-                    routes.append(
-                        AcpProviderRoute(info.id, protocol, api_format, field)
+                    routes[api_format] = (
+                        None
+                        if api_format in routes
+                        else AcpProviderRoute(info.id, protocol, field)
                     )
         return routes
 
     async def set_provider(
         self,
-        route: AcpProviderRoute,
+        api_format: ApiFormat,
         provider: Provider[AsyncOpenAI] | Provider[AsyncAnthropic],
+        *,
+        credential: ProxidCredential | None,
     ) -> None:
-        if self.habitat is not None:
-            raise ValueError("ACP provider overrides require native execution")
-        matches = [
-            r for r in await self.provider_routes() if r.api_format == route.api_format
-        ]
-        if matches != [route]:
-            raise ValueError(
-                f"ACP adapter no longer offers a unique {route.api_format} route for {route.slot!r}"
-            )
-        key = provider.client.api_key
+        if self.habitat is not None and credential is None:
+            raise ValueError("Hosted ACP requires a proxied API key")
+        key = credential.placeholder if credential else provider.client.api_key
         if not key:
             raise ValueError("ACP provider requires an API key")
-        match route.api_format:
+        route = (await self.provider_routes()).get(api_format)
+        if route is None or route != self.provider.routes.get(api_format):
+            raise ValueError(
+                f"ACP adapter no longer offers the same unique {api_format} route"
+            )
+        match api_format:
             case "anthropic-messages":
                 headers = {"x-api-key": key}
             case "openai-responses" | "openai-chat":
                 headers = {"Authorization": f"Bearer {key}"}
             case _:
-                raise ValueError(f"Unsupported ACP API format {route.api_format!r}")
+                raise ValueError(f"Unsupported ACP API format {api_format!r}")
         params = serialize_params(
             schema.SetProviderRequest(
                 id=route.slot,

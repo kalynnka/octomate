@@ -201,6 +201,8 @@ async def test_native_acp_reopens_the_same_session_with_the_current_provider(
             (None, "hosted"),
             ("one", "native"),
             ("two", "native"),
+            ("one", "hosted"),
+            ("two", "hosted"),
         }
         for name in ("one", "two"):
             user = await a_user(name)
@@ -252,16 +254,16 @@ async def test_native_acp_reopens_the_same_session_with_the_current_provider(
                     assert requests[3]["params"]["sessionId"] == session_id
                     assert prompt["params"]["sessionId"] == session_id
 
-        custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
-            json.dumps([slot, {**slot, field: "secondary"}])
-        )
-        with pytest.raises(ValueError, match="no longer offers"):
-            await run(thread, sender)
-        requests = (tmp_path / "custom-requests.jsonl").read_text().splitlines()
-        assert [json.loads(line)["message"]["method"] for line in requests] == [
-            "initialize",
-            "providers/list",
-        ]
+        secondary = {**slot, field: "secondary"}
+        for offered in ([slot, secondary], [secondary]):
+            custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(json.dumps(offered))
+            with pytest.raises(ValueError, match="no longer offers"):
+                await run(thread, sender)
+            requests = (tmp_path / "custom-requests.jsonl").read_text().splitlines()
+            assert [json.loads(line)["message"]["method"] for line in requests] == [
+                "initialize",
+                "providers/list",
+            ]
         custom_provider.env.pop("ACP_TEST_PROVIDERS")
         with pytest.raises(ValueError, match="no longer offers"):
             await run(thread, sender)
@@ -332,10 +334,6 @@ async def test_acp_requires_unambiguous_format_and_slot(
     )
     async with agent:
         assert app.invocations.validate(agent, saved) is app.habitats["native"]
-        route = agent.config.validate_provider(
-            app.providers.resolve("chat"), "native", agent.provider_routes
-        )
-        assert route.slot == "secondary"
         assert {
             choice.get("provider")
             for choice in app.invocations.options(agent)["choices"]

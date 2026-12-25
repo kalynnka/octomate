@@ -22,6 +22,7 @@ from pydantic import TypeAdapter, ValidationError
 from octomate.config.agents.claude import CLAUDE_CREDENTIALS
 from octomate.fibers import MAX_FRAME_BYTES, FiberError
 from octomate.habitat import HabitatError, HostedHabitat, ManagedHabitat
+from octomate.habitat.base import ProxidCredential
 from octomate.types.json import JsonObject
 
 message_adapter = TypeAdapter(JsonObject)
@@ -30,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def workspace(
-    owner: ManagedHabitat, options: ClaudeAgentOptions
+    owner: ManagedHabitat, options: ClaudeAgentOptions, *, use_login: bool
 ) -> AsyncGenerator[tuple[ManagedHabitat, ClaudeAgentOptions]]:
     """Confine the whole CLI to its workspace while retaining Claude session state.
 
@@ -59,7 +60,7 @@ async def workspace(
         read_paths=(executable.parent,),
         state_paths=(state,),
         # Claude authenticates inside the same boundary as its native tools.
-        required_credentials=frozenset({credential}),
+        required_credentials=frozenset({credential}) if use_login else frozenset(),
     ) as habitat:
         # SRT can block creation of .claude itself even when Claude can write inside it.
         await anyio.Path(state).mkdir(mode=0o700, exist_ok=True)
@@ -140,7 +141,11 @@ class HabitatTransport(Transport):
     @classmethod
     @asynccontextmanager
     async def client(
-        cls, habitat: HostedHabitat, options: ClaudeAgentOptions
+        cls,
+        habitat: HostedHabitat,
+        options: ClaudeAgentOptions,
+        *,
+        credential: ProxidCredential | None = None,
     ) -> AsyncGenerator[ClaudeSDKClient]:
         """Run the CLI in a habitat the caller holds; option paths refer to the guest."""
         if options.cwd is None:
@@ -187,6 +192,7 @@ class HabitatTransport(Transport):
             *command,
             workdir=str(options.cwd),
             env=env,
+            credential=credential,
             stderr=on_stderr if options.stderr is not None else None,
         ) as stream:
             transport = cls(

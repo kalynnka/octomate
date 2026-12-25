@@ -151,7 +151,19 @@ async def test_turns_stream_resume_and_use_guest_paths(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
-    host = Octomate(config=OctomateConfig(auth=auth_config()))
+    provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
+        json.dumps([{"id": "slot", "supported": ["openai-chat"], "required": True}])
+    )
+    host = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "auth": auth_config(),
+                "providers": [
+                    {"type": "deepseek", "name": "work", "api_key": "synthetic-private"}
+                ],
+            }
+        )
+    )
     host.habitats["native"].config = SbxHabitatConfig(image=image)
     agent = host.connect(
         AcpAgentTentacle(
@@ -183,6 +195,10 @@ async def test_turns_stream_resume_and_use_guest_paths(
     await sbx_cleanup.enter_async_context(agent)
     assert set(agent.models) == {"fast", "careful"}
     for method in ("session/new", "session/load"):
+        if method == "session/load":
+            await host.users.update_preferences(
+                owner.id, {"agents": {agent.id: {"provider": "work"}}}
+            )
         async with invocation_for(
             agent,
             conversation_address=thread.key.address(sender.channel_user_id),
@@ -219,6 +235,16 @@ async def test_turns_stream_resume_and_use_guest_paths(
             assert records[0]["home"] == str(home)
             assert records[0]["codex_home"] is None
             messages = [record["message"] for record in records]
+            assert b"synthetic-private" not in raw
+            if method == "session/load":
+                assert messages[2]["method"] == "providers/set"
+                assert messages[2]["params"]["headers"]["Authorization"].startswith(
+                    "Bearer "
+                )
+            else:
+                assert not any(
+                    message.get("method") == "providers/set" for message in messages
+                )
             request = next(
                 item["params"] for item in messages if item.get("method") == method
             )

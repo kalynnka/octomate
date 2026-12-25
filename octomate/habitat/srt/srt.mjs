@@ -19,7 +19,9 @@ if (option === '--credential') {
   policy.network.tlsTerminate = {};
   policy.network.requireHostMatch = true;
   policy.network.filterRequest = request => {
-    if (request.headers.get('authorization') !== `Bearer ${credential.placeholder}`) {
+    const bearer = request.headers.get('authorization') === `Bearer ${credential.placeholder}`;
+    const apiKey = request.headers.get('x-api-key') === credential.placeholder;
+    if (!bearer && !apiKey) {
       return { action: 'allow' };
     }
     const url = new URL(request.url);
@@ -27,7 +29,8 @@ if (option === '--credential') {
         !credential.endpoints.includes(url.origin + url.pathname)) {
       return { action: 'deny' };
     }
-    return { action: 'allow', setHeaders: [['Authorization', `Bearer ${credential.key}`]] };
+    const header = bearer ? ['Authorization', `Bearer ${credential.key}`] : ['x-api-key', credential.key];
+    return { action: 'allow', setHeaders: [header] };
   };
 }
 const config = SandboxRuntimeConfigSchema.parse(policy);

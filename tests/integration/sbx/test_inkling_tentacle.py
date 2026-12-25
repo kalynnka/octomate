@@ -31,27 +31,22 @@ from tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.integration.sbx import expire_idle, remove_sandbox
 from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
-from tests.support.managers import a_project, a_registry
 from tests.support.users import a_user
 
 
 @pytest.mark.timeout(600)
 async def test_project_tools_approve_resume_and_reuse_the_habitat(
     in_memory_engine: AsyncEngine,
-    tmp_path: Path,
     sbx_cleanup: AsyncExitStack,
 ) -> None:
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
-    source = tmp_path / "project"
-    source.mkdir()
-    (source / "AGENTS.md").write_text("INKLING HABITAT ACCEPTANCE INSTRUCTIONS")
     host = Octomate()
-    host.habitats["native"].config = SbxHabitatConfig(image=image)
+    host.habitats["native"].config = SbxHabitatConfig(image=image, modes=("workspace",))
     owner = await a_user("inkling-owner")
-    project = a_project(source, owner_id=owner.id)
-    host.workspaces.projects = await a_registry(project)
+    project = await host.projects.create(owner.id, name="inkling-habitat")
+    (project.root / "AGENTS.md").write_text("INKLING HABITAT ACCEPTANCE INSTRUCTIONS")
     thread = await host.threads.ensure(
         ThreadKey(
             channel_tentacle_id="im",
@@ -180,7 +175,7 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
             boot = await expire_idle(host.habitats["native"], scope)
     read = next(part for part in returned if part.tool_call_id == "read")
     assert "habitat-proof" in read.model_response_str()
-    assert not (source / "proof.txt").exists()
+    assert (project.root / "proof.txt").read_text() == "habitat-proof"
 
     peer = InklingTentacle(
         "peer", host, auth=host.auth, config=inkling_config("test"), agent=agent

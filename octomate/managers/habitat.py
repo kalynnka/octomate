@@ -226,8 +226,21 @@ class HabitatManager:
         requested = selection.mode
         modes = manager.config.modes
         for mode in modes:
-            if mode in agent.habitable and (requested is None or requested == mode):
-                return manager, mode
+            if mode not in agent.habitable or (
+                requested is not None and requested != mode
+            ):
+                continue
+            if (
+                mode == "hosted"
+                and agent.requires_publishing
+                and not manager.config.supports_publishing
+            ):
+                if requested or len(modes) == 1:
+                    raise ValueError(
+                        f"Hosted {agent.id} requires TCP port publishing in {manager.name!r}"
+                    )
+                continue
+            return manager, mode
         raise ValueError(
             f"Agent {agent.id!r} supports {agent.habitable}, "
             f"habitat {manager.name!r} enables {modes}, requested {requested!r}"

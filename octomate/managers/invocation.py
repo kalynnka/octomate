@@ -8,9 +8,6 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import UUID7
 
-from octomate.config.acp import AcpAgentConfig
-from octomate.config.agents.codex import CodexConfig
-from octomate.config.agents.inkling import InklingConfig
 from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.user import UserManager
@@ -48,8 +45,6 @@ class InvocationManager(Manager):
         defaults = AgentPreferences(
             habitat=HabitatPreferences(name=manager.name, mode=mode)
         )
-        if isinstance(agent.config, CodexConfig) and agent.config.provider:
-            defaults["provider"] = agent.config.provider
         if permission := agent.default_permission_mode:
             defaults["permission_mode"] = permission
         # Discovery can report a default even when the harness should choose at runtime.
@@ -67,13 +62,7 @@ class InvocationManager(Manager):
     def options(self, agent: AgentTentacle[Any, Any]) -> AgentOptions:
         """Offer only combinations accepted by the same checks used at dispatch."""
         default = self.users.defaults["agents"][agent.id]
-        providers = [default.get("provider")]
-        if isinstance(agent.config, (CodexConfig, AcpAgentConfig)):
-            providers.extend(
-                entry.name
-                for entry in self.providers.config.root
-                if entry.name != default.get("provider")
-            )
+        providers = [None, *(entry.name for entry in self.providers.config.root)]
         choices: list[AgentPreferences] = []
         for (name, manager), provider in product(self.habitats.items(), providers):
             for mode in dict.fromkeys(manager.config.modes):
@@ -90,13 +79,9 @@ class InvocationManager(Manager):
         options = AgentOptions(default=default, choices=choices)
         if detected := self.providers.discovered.get(agent.id):
             options["agent_provider"] = detected.name
-        if isinstance(agent.config, InklingConfig):
+        if (names := agent.config.model_providers) is not None:
             options["model_providers"] = list(
-                dict.fromkeys(
-                    self.providers.resolve(model.provider).name
-                    for model in agent.config.models
-                    if model.provider is not None
-                )
+                dict.fromkeys(self.providers.resolve(name).name for name in names)
             )
         return options
 
@@ -166,25 +151,9 @@ class InvocationManager(Manager):
                 if route not in agent.models:
                     raise ValueError(f"{agent.id} no longer serves model {route!r}.")
                 agent.check_effort(route, effort)
-            provider = preferences.get("provider")
-            if provider is None:
-                return manager
-            configured = self.providers.resolve(provider, configured_only=True)
-            if isinstance(agent.config, CodexConfig):
-                agent.config.validate_provider(configured, manager.config, mode)
-            elif isinstance(agent.config, AcpAgentConfig):
-                # Keep the ACP SDK out of deployments without an ACP agent.
-                from octomate.tentacles.acp.base import AcpAgentTentacle
-
-                if not isinstance(agent, AcpAgentTentacle):
-                    raise ValueError(
-                        f"Agent {agent.id!r} cannot negotiate ACP providers"
-                    )
-                agent.config.validate_provider(configured, mode, agent.provider_routes)
-            else:
-                raise ValueError(
-                    f"Agent {agent.id!r} cannot use provider {provider!r} in {mode} mode."
-                )
+            if (provider := preferences.get("provider")) is not None:
+                configured = self.providers.resolve(provider, configured_only=True)
+                agent.config.validate_provider(configured, mode)
         except ValueError as error:
             if not saved:
                 raise

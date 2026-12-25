@@ -18,7 +18,7 @@ from fastapi import WebSocket
 from pydantic import ValidationError
 from pydantic_core import to_json
 
-from octomate.habitat.base import Habitat, ManagedHabitat
+from octomate.habitat.base import Habitat, ManagedHabitat, ProxidCredential
 from octomate.tentacles.acp.adapter import json_value_adapter
 
 if TYPE_CHECKING:
@@ -38,6 +38,7 @@ async def stdio_connection(
     habitat: Habitat | None = None,
     cwd: str | None = None,
     env: dict[str, str] | None = None,
+    credential: ProxidCredential | None = None,
 ) -> AsyncGenerator[Connection]:
     """Own the provider process in its execution environment, preserving ACP bytes."""
     if not isinstance(habitat, ManagedHabitat):
@@ -55,7 +56,12 @@ async def stdio_connection(
         raise ValueError("Habitat ACP connections require a guest working directory")
     async with (
         habitat.resident(
-            command, *args, workdir=cwd, env=env, stderr=logger.warning
+            command,
+            *args,
+            workdir=cwd,
+            env=env,
+            stderr=logger.warning,
+            credential=credential,
         ) as stream,
         stream_connection(stream, handler) as connection,
     ):

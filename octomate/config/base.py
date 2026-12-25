@@ -47,7 +47,10 @@ from pydantic_settings import (
 )
 
 from octomate.config.acp import AcpAgentConfig, AcpChannelConfig
-from octomate.config.agents import AgentConfig, CodexConfig, InklingConfig
+from octomate.config.agents import (
+    AgentConfig,
+    InklingConfig,
+)
 from octomate.config.artifacts import ArtifactConfig
 from octomate.config.auth import AuthConfig
 from octomate.config.channels import (
@@ -205,21 +208,8 @@ class OctomateConfig(BaseSettings):
 
     @model_validator(mode="after")
     def validate_model_providers(self) -> Self:
-        configured = {entry.name: entry for entry in self.providers.root}
+        configured = {entry.name for entry in self.providers.root}
         for agent in self.tentacles.values():
-            if (
-                isinstance(agent, CodexConfig)
-                and agent.enabled
-                and agent.provider is not None
-            ):
-                if agent.provider not in configured:
-                    raise ValueError(f"Unknown Codex provider {agent.provider!r}")
-                habitat = self.habitats[agent.habitat.name]
-                agent.validate_provider(
-                    configured[agent.provider],
-                    habitat,
-                    agent.habitat.mode or habitat.modes[0],
-                )
             if not isinstance(agent, InklingConfig):
                 continue
             for model in [*agent.models, agent.naming_model]:

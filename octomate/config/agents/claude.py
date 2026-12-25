@@ -16,6 +16,8 @@ from octomate.config.agents.common import (
     probe_cli,
     public_host_url,
 )
+from octomate.config.habitat import HabitatMode
+from octomate.config.providers import ProviderConfig
 from octomate.types.permissions import ClaudePermissionMode
 from octomate.types.providers import AgentProbeResult, HostProvider
 
@@ -61,6 +63,13 @@ class ClaudeCodeConfig(AgentConfig):
             "None waits indefinitely."
         ),
     )
+
+    def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None:
+        if provider.api_format != "anthropic-messages":
+            raise ValueError(
+                f"Claude provider {provider.name!r} must support Anthropic Messages"
+            )
+        super().validate_provider(provider, mode)
 
     def probe_host_provider(self) -> AgentProbeResult:
         package = find_spec("claude_agent_sdk")

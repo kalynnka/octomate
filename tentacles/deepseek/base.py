@@ -194,6 +194,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
     # Until then, inherit the base rejection to keep teleport/fork blocked.
 
     type: ClassVar[str] = "deepseek"
+    requires_publishing: ClassVar[bool] = True
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
     # dsh approvals/questions are answered in-process through mux frames while
     # the turn stays live. `pending` parks the card response futures.
@@ -561,6 +562,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     )
                 connection = await self.ink.acquire(
                     habitat,
+                    provider=self.providers.get(context.preferences.get("provider")),
                     home=habitat.mounts["home"],
                     env=habitat.environment,
                     conversation_id=conversation.id,
@@ -635,6 +637,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             raise ValueError("This command requires a prepared invocation")
         connection = await self.ink.acquire(
             invocation.habitat,
+            provider=self.providers.get(invocation.preferences.get("provider")),
             home=invocation.home,
             env=invocation.habitat.environment,
             conversation_id=conversation.id,
@@ -1135,6 +1138,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             )
         connection = await self.ink.acquire(
             invocation.habitat,
+            provider=self.providers.get(invocation.preferences.get("provider")),
             home=invocation.home,
             env=invocation.habitat.environment,
             conversation_id=conversation.id,
@@ -1235,6 +1239,9 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     await self.conversations.set_external_id(conversation, session_id)
                     await self.ink.acquire(
                         invocation.habitat,
+                        provider=self.providers.get(
+                            invocation.preferences.get("provider")
+                        ),
                         home=invocation.home,
                         env=invocation.habitat.environment,
                         conversation_id=conversation.id,

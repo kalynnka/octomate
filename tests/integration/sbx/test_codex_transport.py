@@ -1,24 +1,29 @@
 """The core Codex SDK exchanges native RPC with an actual guest app-server."""
 
 import asyncio
+import json
 import os
-from base64 import b64decode
+from base64 import b64decode, urlsafe_b64encode
 from contextlib import AsyncExitStack
 from dataclasses import replace
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
 from openai_codex import CodexConfig
-from openai_codex.errors import TransportClosedError
 from openai_codex.generated.v2_all import FsReadFileResponse, ThreadStartParams
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
+from octomate.config.providers import ProvidersConfig
+from octomate.habitat import HabitatError
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
+from octomate.providers import ProviderRegistry
 from octomate.schemas.habitat import InvocationScope
 from tentacles.codex.client import SharedCodex
+from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
 from tests.integration.sbx import a_home_volume, cli_pids, remove_sandbox
 from tests.support.managers import a_workspace_manager
 
@@ -51,6 +56,7 @@ async def test_guest_codex_rpc_notifications_stderr_and_cleanup(
     handler = AsyncMock(return_value={"decision": "decline"})
     client = SharedCodex(config, handler, instrument=True, habitat=sandbox)
     async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
+        assert not (sandbox.host_home / ".codex/config.toml").exists()
         await sandbox.control("exec", sandbox.id, "mkdir", "-p", "/home/agent/.codex")
         await client.start()
         assert client.metadata.userAgent is not None
@@ -110,9 +116,104 @@ async def test_guest_codex_rpc_notifications_stderr_and_cleanup(
                 "read ignored; echo codex-transport-diagnostic >&2; exit 7",
             ),
         )
-        with pytest.raises(TransportClosedError):
+        with pytest.raises(HabitatError, match="Habitat process RPC failed") as caught:
             async with SharedCodex(failed, handler, instrument=False, habitat=sandbox):
                 pytest.fail("The guest should fail during initialization")
+        assert "exit 7" in str(caught.value.__cause__)
         assert "codex-transport-diagnostic" in caplog.text
     assert not manager.residence(scope).invocations
     handler.assert_not_called()
+
+
+@pytest.mark.timeout(600)
+async def test_named_providers_share_a_vm_but_release_keys_independently(
+    sbx_cleanup: AsyncExitStack,
+) -> None:
+    workspaces = a_workspace_manager()
+    manager = HabitatManager(
+        SbxHabitatConfig(image=os.environ["SBX_TEST_IMAGE"]),
+        Nerve(),
+        workspaces,
+        volumes=workspaces.volumes,
+    )
+    scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
+    sandbox = manager.residence(scope).habitat
+    assert isinstance(sandbox, SbxHabitat)
+    sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
+    sbx_cleanup.push_async_callback(manager.close)
+    registry = ProviderRegistry(
+        ProvidersConfig.model_validate(
+            [
+                {"type": "openai", "name": name, "api_key": f"synthetic-{name}"}
+                for name in ("first", "second")
+            ]
+        )
+    )
+    async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
+        home = str(sandbox.mounts["home"])
+        address = sbx_cleanup.enter_context(
+            local_provider(ScriptedProvider("responses"))
+        )
+        url = address.replace("127.0.0.1", "host.docker.internal")
+        config = CodexConfig(
+            cwd=home,
+            env={"HOME": home, "CODEX_HOME": ""},
+            config_overrides=(f'chatgpt_base_url="{url}"',),
+        )
+        profile = sandbox.host_home / ".codex"
+        assert not (profile / "config.toml").exists()
+        auth = profile / "auth.json"
+        assert not auth.exists()
+        profile.mkdir(exist_ok=True)
+        claims = {
+            "email": "guest@example.invalid",
+            "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"},
+        }
+        payload = urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        saved = json.dumps(
+            {
+                "auth_mode": "chatgpt",
+                "tokens": {
+                    "id_token": f"test.{payload}.test",
+                    "access_token": "synthetic-access",
+                    "refresh_token": "synthetic-refresh",
+                    "account_id": "guest",
+                },
+                "last_refresh": datetime.now(UTC).isoformat(),
+            }
+        )
+        auth.write_text(saved)
+        first, second = [
+            SharedCodex(
+                config,
+                AsyncMock(),
+                instrument=False,
+                habitat=sandbox,
+                provider=registry.get(name),
+            )
+            for name in ("first", "second")
+        ]
+        listing = ("secret", "ls", "--sandbox", sandbox.id, "--quiet")
+        async with (
+            SharedCodex(
+                config, AsyncMock(), instrument=False, habitat=sandbox
+            ) as guest,
+            first,
+        ):
+            original = await sandbox.control(*listing)
+            assert original.strip()
+            async with second:
+                assert first.credential is not None
+                assert second.credential is not None
+                assert first.credential.placeholder != second.credential.placeholder
+                for client in (first, second):
+                    account = (await client.account()).account
+                    assert account is not None
+                    assert account.root.type == "apiKey"
+                account = (await guest.account()).account
+                assert account is not None
+                assert account.root.type == "chatgpt"
+                assert len((await sandbox.control(*listing)).splitlines()) == 2
+            assert await sandbox.control(*listing) == original
+        assert not (await sandbox.control(*listing)).strip()
+        assert auth.read_text() == saved

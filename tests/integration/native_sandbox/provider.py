@@ -2,7 +2,7 @@
 
 import json
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -162,13 +162,40 @@ class ScriptedProvider:
 
 @contextmanager
 def local_provider(
-    state: ScriptedProvider, *, expected_api_key: str | None = None
+    state: ScriptedProvider,
+    *,
+    expected_api_key: str | None = None,
+    authorize: Callable[[str | None, str | None], bool] | None = None,
 ) -> Generator[str]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: str) -> None:
             pass
 
+        def do_GET(self) -> None:
+            if not self.path.endswith("/accounts/check"):
+                self.send_error(404)
+                return
+            account = {
+                "id": self.headers["ChatGPT-Account-Id"],
+                "workspace_backend_origin": "https://chatgpt.com",
+                "account_routing_override": "NO_CONSTRAINT",
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"accounts": [account]}).encode())
+
         def do_POST(self) -> None:
+            if authorize is not None:
+                if not self.path.endswith("/responses"):
+                    self.send_error(404)
+                    return
+                if not authorize(
+                    self.headers.get("Authorization"),
+                    self.headers.get("ChatGPT-Account-Id"),
+                ):
+                    self.send_error(401)
+                    return
             body = self.rfile.read(int(self.headers["Content-Length"]))
             if (
                 expected_api_key is not None

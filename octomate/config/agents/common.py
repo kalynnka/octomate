@@ -10,6 +10,12 @@ from typing import Annotated
 from pydantic import BaseModel, Field, HttpUrl
 
 from octomate.config.habitat import HabitatMode, HabitatName
+from octomate.config.providers import (
+    AnthropicProviderConfig,
+    ApiKeyAuth,
+    OpenAIProviderConfig,
+    ProviderConfig,
+)
 from octomate.types.providers import AgentProbeResult, ProbeStatus
 from octomate.types.volumes import ProtectedPath
 
@@ -106,6 +112,33 @@ class AgentConfig(BaseModel):
         "routing, and binding a thread to a project. Off, no channel connection can "
         "switch them on for it.",
     )
+
+    @property
+    def model_providers(self) -> tuple[str, ...] | None:
+        return None
+
+    def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None:
+        if not isinstance(provider.auth, ApiKeyAuth):
+            raise ValueError(
+                f"{self.type} provider {provider.name!r} requires an API key"
+            )
+        if (
+            not isinstance(provider, (OpenAIProviderConfig, AnthropicProviderConfig))
+            or provider.base_url is None
+        ):
+            return
+        url = HttpUrl(provider.base_url)
+        if mode == "hosted" and url.scheme != "https":
+            raise ValueError(f"{self.type} hosted providers require HTTPS")
+        if (
+            url.username
+            or url.password
+            or url.query is not None
+            or url.fragment is not None
+        ):
+            raise ValueError(
+                f"{self.type} provider URL cannot contain credentials, query parameters or a fragment"
+            )
 
     def probe_host_provider(self) -> AgentProbeResult:
         """Check for local credentials without starting a model request."""

@@ -68,11 +68,7 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.acp.adapter import json_value_adapter
-from octomate.tentacles.acp.client import (
-    AcpProviderRoute,
-    NativeAcpClient,
-    NativeAcpSession,
-)
+from octomate.tentacles.acp.client import NativeAcpClient, NativeAcpSession
 from octomate.tentacles.acp.elicitation import AcpForm, AcpFormValidationError
 from octomate.tentacles.acp.history import AcpHistory
 from octomate.tentacles.acp.ink import AcpInk
@@ -111,7 +107,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
     config: AcpAgentConfig  # ty: ignore[incompatible-mutable-override]
     ink: AcpInk  # ty: ignore[incompatible-mutable-override]
     providers: ProviderRegistry
-    provider_routes: list[AcpProviderRoute]
     provider_permission_mode: str | None = None
 
     def __init__(
@@ -131,11 +126,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             threads=octomate.threads,
             files=octomate.files,
             auth=auth,
-            config=config,
+            config=config.model_copy(update={"provider": config.provider.model_copy()}),
         )
         self.ink = AcpInk()
         self.providers = octomate.providers
-        self.provider_routes = []
         self.gateway = config.gateway
         self.pendings = {}
         self.conversations = octomate.conversations
@@ -174,7 +168,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     self.providers.discovered[self.id] = HostProvider(identity.name)
                 else:
                     self.providers.discovered.pop(self.id, None)
-                self.provider_routes = await client.provider_routes()
+                self.config.provider.routes = await client.provider_routes()
                 session = await client.new_session(
                     schema.NewSessionRequest(cwd=cwd, mcp_servers=[])
                 )
@@ -420,6 +414,13 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 self.id,
             )
 
+        override = None
+        if provider_name := invocation.preferences.get("provider"):
+            configured = self.providers.resolve(provider_name, configured_only=True)
+            override = (
+                configured.api_format,
+                self.providers.build_provider(configured),
+            )
         async with (
             workspace(
                 invocation.habitat if invocation.habitat.mode == "workspace" else None,
@@ -452,16 +453,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 else None,
                 cwd=str(invocation.cwd),
                 env=env,
+                override=override,
             ) as client,
         ):
-            if provider_name := invocation.preferences.get("provider"):
-                configured = self.providers.resolve(provider_name, configured_only=True)
-                route = self.config.validate_provider(
-                    configured, invocation.habitat.mode, self.provider_routes
-                )
-                await client.set_provider(
-                    route, self.providers.build_provider(configured)
-                )
             additional_directories = client.additional_directories(
                 list(map(str, invocation.writable_dirs)) or None,
                 required=bool(invocation.additional_dirs),

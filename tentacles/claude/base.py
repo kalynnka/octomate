@@ -1507,6 +1507,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         user_prompt,
                         options=options,
                         habitat=invocation.habitat,
+                        provider=self.providers.get(
+                            invocation.preferences.get("provider")
+                        ),
                         memory_dir=memory_dir,
                         conversation_id=conversation.id,
                         should_interrupt=lambda: (

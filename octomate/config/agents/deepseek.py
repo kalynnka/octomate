@@ -22,6 +22,8 @@ from octomate.config.agents.common import (
     ProtectedPaths,
     probe_cli,
 )
+from octomate.config.habitat import HabitatMode
+from octomate.config.providers import DeepSeekProviderConfig, ProviderConfig
 from octomate.types.permissions import DeepseekPermissionMode
 from octomate.types.providers import AgentProbeResult, HostProvider
 
@@ -183,6 +185,12 @@ class DeepseekConfig(AgentConfig):
                 "browser_url must be an origin without credentials, path, query, or fragment"
             )
         return value
+
+    def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None:
+        # DSH uses the DeepSeek Messages endpoint, not an OpenAI Chat endpoint.
+        if not isinstance(provider, DeepSeekProviderConfig):
+            raise ValueError(f"DSH requires a DeepSeek provider, got {provider.name!r}")
+        super().validate_provider(provider, mode)
 
     def probe_host_provider(self) -> AgentProbeResult:
         executable = shutil.which(self.native.executable)

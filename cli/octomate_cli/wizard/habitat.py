@@ -5,17 +5,10 @@ import re
 import typer
 from rich.prompt import Prompt
 
-from octomate_cli.credentials import Service
 from octomate_cli.habitat import HabitatProvider, parse_agent_habitats
 from octomate_cli.installation import DeploymentTarget
 from octomate_cli.wizard.agents import AGENTS
 from octomate_cli.wizard.base import console
-
-AGENT_SERVICES: dict[str, Service] = {
-    "claude": "anthropic",
-    "codex": "openai",
-    "deepseek": "deepseek",
-}
 
 
 def habitat_step(

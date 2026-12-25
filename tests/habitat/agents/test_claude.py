@@ -34,8 +34,10 @@ from uuid_utils.compat import uuid7
 from octomate.config import OctomateConfig
 from octomate.config.agents import ClaudeCodeConfig
 from octomate.config.habitat import SbxHabitatConfig
+from octomate.config.providers import ProvidersConfig
 from octomate.fibers import FiberError
 from octomate.habitat import HabitatError, ManagedHabitat
+from octomate.habitat.base import ProxidCredential
 from octomate.habitat.reh.client import RehClient
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
@@ -99,7 +101,7 @@ def executable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_client: RehClient
 ) -> Path:
     """Isolate harness protocol tests from the separately tested REH launcher."""
-    monkeypatch.setattr(SbxHabitat, "resident", SbxHabitat.bootstrap)
+    monkeypatch.setattr(ManagedHabitat, "resident", SbxHabitat.bootstrap)
     monkeypatch.setattr(SbxHabitat, "rpc", AsyncMock(return_value=command_client))
 
     async def realpath(self: SbxHabitat, path: str) -> str:
@@ -730,11 +732,22 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
+        credential: ProxidCredential | None = None,
     ) -> AsyncGenerator[ByteStream]:
         if command[0] != "python":
             assert env is not None
             assert "OCTOMATE_CLI_URL" not in env
             assert "OCTOMATE_CLI_TOKEN" not in env
+            if len(executions) == 1:
+                assert credential is not None
+                assert credential.key.get_secret_value() == "synthetic-private"
+                assert env["ANTHROPIC_API_KEY"] == credential.placeholder
+                assert env["ANTHROPIC_BASE_URL"] == "https://example.org/claude"
+                assert "synthetic-private" not in repr((command, env, credential))
+                assert "--setting-sources=" in command
+            else:
+                assert credential is None
+                assert "--setting-sources=user,project,local" in command
             executions.append(command)
         async with resident(
             habitat, *command, workdir=workdir, env=env, stderr=stderr
@@ -750,7 +763,19 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     host = host_with_conversations(
-        config=OctomateConfig(auth=auth_config()),
+        config=OctomateConfig(
+            auth=auth_config(),
+            providers=ProvidersConfig.model_validate(
+                [
+                    {
+                        "type": "anthropic",
+                        "name": "team",
+                        "api_key": "synthetic-private",
+                        "base_url": "https://example.org/claude/",
+                    }
+                ]
+            ),
+        ),
         conversations=FakeConversationManager(),
     )
     host.habitats["native"].config = SbxHabitatConfig(
@@ -809,6 +834,9 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         )
         assert info.config is not None
         memory_dir = str(PurePosixPath(info.config) / "memory")
+        await host.users.update_preferences(
+            owner.id, {"agents": {tentacle.id: {"provider": "team"}}}
+        )
         for caller in (owner, await a_user("bob")):
             async with invocation_for(
                 tentacle,

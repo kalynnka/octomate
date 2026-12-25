@@ -888,7 +888,7 @@ async def test_stale_preferences_block_every_turn_until_the_owner_clears_them(
             }
         )
     )
-    agent = app.connect(FakeAgent(id="codex", config=CodexConfig(provider="work")))
+    agent = app.connect(FakeAgent(id="codex", config=CodexConfig()))
     channel = app.connect(
         FastapiTentacle(
             "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
@@ -2247,6 +2247,41 @@ async def test_the_agents_endpoint_keeps_the_models_routes_drops(
     assert all(agent["native_sessions"] == 0 for agent in listed)
 
 
+async def test_codex_options_match_sbx_credentials_at_dispatch() -> None:
+    sbx = {"type": "sbx", "image": "example.org/octomate@sha256:" + "a" * 64}
+    config = OctomateConfig.model_validate(
+        {
+            "habitats": {"managed": sbx},
+            "providers": [{"type": "openai", "name": "team", "api_key": "synthetic"}],
+            "tentacles": {"codex": {"type": "codex", "habitat": {"name": "managed"}}},
+        }
+    )
+    app = Octomate(config=config)
+    app.connect(build_tentacle("codex", config.tentacles["codex"], app))
+    app.dependency_overrides[current_user] = console_user
+    channel = FastapiTentacle(
+        "trunkline", app, config=FastapiChannelConfig(agents=["codex"])
+    )
+    app.connect(channel)
+    await channel.probe()
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get("/api/agents/options")
+    assert response.status_code == 200
+    assert response.json()["codex"]["choices"] == [
+        {"habitat": {"name": "managed", "mode": "hosted"}},
+        {"habitat": {"name": "managed", "mode": "workspace"}},
+        {"habitat": {"name": "managed", "mode": "hosted"}, "provider": "team"},
+        {"habitat": {"name": "managed", "mode": "workspace"}, "provider": "team"},
+    ]
+    app.invocations.validate(
+        app.agents["codex"],
+        AgentPreferences(habitat=HabitatPreferences(name="managed", mode="hosted")),
+    )
+    assert all(not manager.residences for manager in app.habitats.values())
+
+
 async def test_agent_options_list_deployment_choices_independently_of_saved_preferences(
     in_memory_engine: AsyncEngine,
 ) -> None:
@@ -2265,9 +2300,23 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
                 }
                 for name in ("team", "other")
             ]
-            + [{"name": "unconfigured", "type": "openai"}],
+            + [
+                {"name": "dsh-key", "type": "deepseek", "api_key": "synthetic"},
+                {"name": "dsh-empty", "type": "deepseek"},
+                {"name": "unconfigured", "type": "openai"},
+                {"name": "messages", "type": "anthropic", "api_key": "synthetic"},
+                {"name": "empty", "type": "anthropic"},
+                {
+                    "name": "local",
+                    "type": "anthropic",
+                    "api_key": "synthetic",
+                    "base_url": "http://localhost:5000",
+                },
+            ],
             "tentacles": {
-                "codex": {"type": "codex", "provider": "team"},
+                "codex": {"type": "codex"},
+                "claude": {"type": "claude"},
+                "deepseek": {"type": "deepseek"},
                 "external": {
                     "type": "acp_agent",
                     "provider": {"command": "unused-agent"},
@@ -2298,16 +2347,41 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
     isolated = {"habitat": {"name": "isolated", "mode": "hosted"}}
     assert response.json() == {
         "codex": {
-            "default": {**native, "provider": "team", "permission_mode": "user_review"},
+            "default": {**native, "permission_mode": "user_review"},
             "choices": [
+                native,
                 {**native, "provider": "team"},
                 {**native, "provider": "other"},
+                workspace,
+                hosted,
                 {**workspace, "provider": "team"},
                 {**hosted, "provider": "team"},
                 {**workspace, "provider": "other"},
                 {**hosted, "provider": "other"},
+                isolated,
                 {**isolated, "provider": "team"},
                 {**isolated, "provider": "other"},
+            ],
+        },
+        "claude": {
+            "default": {**native, "permission_mode": "default"},
+            "choices": [
+                native,
+                {**native, "provider": "messages"},
+                {**native, "provider": "local"},
+                hosted,
+                {**hosted, "provider": "messages"},
+                isolated,
+                {**isolated, "provider": "messages"},
+            ],
+        },
+        "deepseek": {
+            "default": {**native, "permission_mode": "workspace-write"},
+            "choices": [
+                native,
+                {**native, "provider": "dsh-key"},
+                workspace,
+                {**workspace, "provider": "dsh-key"},
             ],
         },
         "external": {"default": hosted, "choices": [native, hosted, isolated]},
