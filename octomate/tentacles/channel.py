@@ -291,7 +291,7 @@ class AttachmentReader[MessageT]:
                 if upload is None:
                     return None
                 return await upload.read()
-        except (httpx2.HTTPError, httpx2.InvalidURL):
+        except httpx2.HTTPError, httpx2.InvalidURL:
             logger.warning("Could not download preview for message %s", self.message_id)
             return None
 

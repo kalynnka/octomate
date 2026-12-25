@@ -417,7 +417,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     "session %s: finalize relay lost its socket", hello.session_id
                 )
 
-        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+        async def events() -> AsyncGenerator[ReactStreamEvent[str]]:
             expected = offsets[conversation_id]
             while True:
                 try:
@@ -537,7 +537,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             )
         try:
             connection = await self.ink.acquire(session_id=conversation.external_id)
-        except (AgentRunError, RuntimeError):
+        except AgentRunError, RuntimeError:
             return CommandCatalog(
                 context=context,
                 status="unavailable",
@@ -583,7 +583,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         """Own direct feedback and any immediate native turn in one command."""
         conversation = context.conversation
         if conversation is None or not conversation.external_id:
@@ -675,7 +675,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         context: CommandContext,
         execution: CommandExecutionValue,
         queue: asyncio.Queue[TurnFrame],
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         """Fence direct results by command ID, and record only an actual native turn.
 
         Immediate producers such as plan open their turn before command/done.
@@ -1047,7 +1047,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             if value is None:
                 return
             name = SessionProjectionsValue.model_validate(value).values.title
-        except (AgentRunError, OSError, ValidationError):
+        except AgentRunError, OSError, ValidationError:
             logger.warning(
                 "dsh session name lookup failed for %s", session_id, exc_info=True
             )
@@ -1077,7 +1077,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         instructions: AgentInstructions[None] = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
         deepseek_model = model.model_name if isinstance(model, Model) else model
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)

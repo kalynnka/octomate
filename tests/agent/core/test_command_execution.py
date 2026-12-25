@@ -85,7 +85,7 @@ class ExecutingAgent(DiscoveringAgent):
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[ChannelOutput], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[ChannelOutput]]:
         async with async_session() as session:
             self.receipts = list(await session.list(ThreadCommand, limit=None))
         self.intents.append(intent)
@@ -119,7 +119,7 @@ class ExecutingAgent(DiscoveringAgent):
             if self.behavior == "direct_cleanup_error":
                 raise RuntimeError("private cleanup details")
 
-    async def events(self) -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events(self) -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         try:
             yield MessageSentEvent(segments=[TextSegment(data={"text": "Running"})])
             if self.behavior == "stream_complete":
