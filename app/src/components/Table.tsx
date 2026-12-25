@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { ReactNode } from 'react'
+import type { HTMLAttributes, ReactNode } from 'react'
 import { Fold } from './Fold'
 import { label, mono } from './text'
 
@@ -12,6 +12,7 @@ import { label, mono } from './text'
 export interface TableColumn<Row> {
   key: string
   label: string
+  title?: string
   /** Accessible name for a blank or symbolic column header. */
   ariaLabel?: string
   /** Render the cell in the console's data voice — codes, endpoints, counts. */
@@ -22,6 +23,7 @@ export interface TableColumn<Row> {
 
 function Row<R>({
   row,
+  rowProps,
   columns,
   pad,
   entering,
@@ -31,6 +33,7 @@ function Row<R>({
   renderDetail,
 }: {
   row: R
+  rowProps?: HTMLAttributes<HTMLTableRowElement>
   columns: TableColumn<R>[]
   pad: string
   entering: boolean
@@ -43,6 +46,7 @@ function Row<R>({
   const detail = renderDetail?.(row)
   const summary = (
     <tr
+      {...rowProps}
       className="trk-table-row"
       data-entering={entering ? '' : undefined}
       data-exiting={exiting ? '' : undefined}
@@ -113,6 +117,7 @@ export function Table<R>({
   empty,
   loading = false,
   rowKey,
+  rowProps,
   onRowClick,
   renderDetail,
 }: {
@@ -125,6 +130,7 @@ export function Table<R>({
   /** Keeps headers and existing rows visible while data is being fetched. */
   loading?: boolean
   rowKey: (row: R) => string
+  rowProps?: (row: R) => HTMLAttributes<HTMLTableRowElement> | undefined
   onRowClick?: (row: R) => void
   /** Keep the detail mounted so the fold animates in both directions. */
   renderDetail?: (row: R) => { open: boolean; content: ReactNode }
@@ -156,6 +162,7 @@ export function Table<R>({
               <th
                 key={column.key}
                 scope="col"
+                title={column.title}
                 aria-label={column.ariaLabel}
                 style={{
                   background: 'var(--card-bg-hover)',
@@ -186,7 +193,7 @@ export function Table<R>({
           {display.entries.map((entry) => (
             <Row key={entry.key} row={entry.row} columns={columns} pad={pad}
               entering={entry.entering} exiting={entry.exiting}
-              onClick={onRowClick} renderDetail={renderDetail}
+              rowProps={rowProps?.(entry.row)} onClick={onRowClick} renderDetail={renderDetail}
               onSettled={() => setDisplay(current => ({
                 ...current,
                 entries: current.entries.flatMap(item => item.key !== entry.key ? [item]

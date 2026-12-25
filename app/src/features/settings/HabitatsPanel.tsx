@@ -111,7 +111,10 @@ export function HabitatsPanel() {
           </div>)}
         </div>
         {habitats.map(habitat => <article key={habitat.name} className="trk-habitat" data-phase={habitat.event?.phase} aria-label={`Habitat ${habitat.name}`}>
-          <header><strong>{habitat.name}</strong><span style={mono(10)}>{habitat.type}</span></header>
+          <header>
+            <strong>{habitat.name.charAt(0).toUpperCase() + habitat.name.slice(1)}</strong>
+            <span style={mono(10)}>{habitat.type}</span>
+          </header>
           <div className="trk-habitat-phase">{habitatStatusText(habitat)}</div>
           {habitat.event?.event_kind === 'habitat_failed' && <p className="trk-habitat-error">{habitat.event.message}</p>}
           <p>{habitat.type === 'native' ? 'Runs directly on the host.' : habitat.type === 'srt'

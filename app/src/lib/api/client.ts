@@ -205,18 +205,32 @@ export const preferencesQuery = queryOptions({
   retry: false,
 })
 
-export async function saveAgentPreferences(id: string, changes: Partial<ApiAgentChoice>) {
+export function agentOrder(available: string[], preferences?: ApiUserPreferences) {
+  const first = preferences?.agent ?? available[0]
+  const saved = Array.isArray(preferences?.agent_order) ? preferences.agent_order : []
+  return [...new Set([first, ...saved, ...available])].filter(id => available.includes(id))
+}
+
+export async function saveAgentPreferences(update: { agent: string | null; order?: string[] } | { id: string; changes: Partial<ApiAgentChoice> }) {
   // PUT replaces the entire document. Merge the edited fields into a fresh copy.
   const preferences = await fetchPreferences()
-  const agents = preferences.agents ?? {}
-  const next = { ...agents[id], ...changes }
-  for (const key of Object.keys(changes) as (keyof ApiAgentChoice)[]) {
-    if (next[key] === undefined) delete next[key]
+  if ('agent' in update) {
+    if (update.agent === null) delete preferences.agent
+    else preferences.agent = update.agent
+    if (update.order) preferences.agent_order = update.order
+    else delete preferences.agent_order
+  } else {
+    const { id, changes } = update
+    const agents = preferences.agents ?? {}
+    const next = { ...agents[id], ...changes }
+    for (const key of Object.keys(changes) as (keyof ApiAgentChoice)[]) {
+      if (next[key] === undefined) delete next[key]
+    }
+    if (Object.keys(next).length) agents[id] = next
+    else delete agents[id]
+    if (Object.keys(agents).length) preferences.agents = agents
+    else delete preferences.agents
   }
-  if (Object.keys(next).length) agents[id] = next
-  else delete agents[id]
-  if (Object.keys(agents).length) preferences.agents = agents
-  else delete preferences.agents
   const response = await apiFetch(preferencesPath, { method: 'PUT', json: preferences })
   if (!response.ok) return refuse(response)
   await queryClient.cancelQueries(preferencesQuery)

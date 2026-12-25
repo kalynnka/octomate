@@ -102,20 +102,24 @@ class ProviderRegistry:
 
     def __init__(self, config: ProvidersConfig) -> None:
         self.config = config
-        self.host_providers: dict[str, str] = {}
         self.discovered: dict[str, HostProvider] = {}
         self.providers: dict[str, Provider[Any]] = {}
         # Hosts of the built providers' base URLs, kept in step with `providers`;
         # the allowlist behind `ProviderHttpLogFilter` for httpx's LLM request logs.
         self.provider_hosts: set[str] = set()
 
+    @property
+    def host_providers(self) -> dict[str, str]:
+        """Include both startup probes and later ACP handshakes."""
+        return {agent_id: f"octomate-{agent_id}" for agent_id in self.discovered}
+
     async def discover_host_providers(
         self, agents: dict[str, AgentTentacle[Any, Any]]
     ) -> None:
         """Keep stable host keys separate from the names reported by live catalogs."""
         configured = {entry.name for entry in self.config.root}
-        names = {agent_id: f"octomate-{agent_id}" for agent_id in agents}
-        for name in names.values():
+        for agent_id in agents:
+            name = f"octomate-{agent_id}"
             if name in configured:
                 raise ValueError(f"Provider name {name!r} is reserved for the host")
         results = await probe_host_agents(
@@ -125,13 +129,11 @@ class ProviderRegistry:
                 if agent.config.host_provider
             }
         )
-        for agent_id in self.host_providers:
-            self.discovered.pop(agent_id, None)
-        self.host_providers.clear()
-        for agent_id, result in results.items():
-            if result.provider is not None:
-                self.host_providers[agent_id] = names[agent_id]
-                self.discovered[agent_id] = result.provider
+        self.discovered = {
+            agent_id: result.provider
+            for agent_id, result in results.items()
+            if result.provider is not None
+        }
 
     def resolve(self, name: str, *, configured_only: bool = False) -> ProviderConfig:
         """Look up a configured name before interpreting a built-in model prefix."""

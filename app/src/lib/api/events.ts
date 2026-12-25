@@ -621,6 +621,8 @@ export interface ApiAgentOptions {
 }
 
 export interface ApiUserPreferences {
+  agent?: string
+  agent_order?: string[]
   agents?: Record<string, Partial<ApiAgentChoice> & Record<string, unknown>>
   [key: string]: unknown
 }

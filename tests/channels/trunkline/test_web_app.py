@@ -44,7 +44,8 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.app import build_tentacle
 from octomate.auth import current_user
-from octomate.config import AttachmentConfig, OctomateConfig
+from octomate.config import AcpAgentConfig, AttachmentConfig, OctomateConfig
+from octomate.config.acp import AcpProvider
 from octomate.config.agents import (
     AgentConfig,
     CodexConfig,
@@ -106,6 +107,7 @@ from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.prompts import SYSTEM_PROMPT
+from tests.agent.acp.test_tentacle import custom_provider as custom_provider
 from tests.agent.claude import test_stream as claude
 from tests.agent.codex import test_stream as codex
 from tests.agent.core.test_inbound_run import WaitingAgent
@@ -2482,6 +2484,39 @@ async def test_host_providers_are_discovered_once_at_startup(
         "base_url": "https://proxy.example/v1",
     }
     assert first.json()[1:] == ([host] if "codex" in probed else [])
+
+
+async def test_providers_include_the_adapter_reported_by_acp(
+    octomate: Octomate, custom_provider: AcpProvider
+) -> None:
+    adapter = octomate.connect(
+        build_tentacle("external", AcpAgentConfig(provider=custom_provider), octomate)
+    )
+    await _register(octomate, build_non_stream_agent())
+    await octomate.providers.discover_host_providers(octomate.agents)
+    async with (
+        adapter,
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=octomate), base_url="http://testserver"
+        ) as client,
+    ):
+        options = (await client.get("/api/agents/options")).json()
+        providers = (await client.get("/api/agents/providers")).json()
+
+    assert options["external"]["agent_provider"] == "scripted"
+    assert providers == [
+        {
+            "name": "octomate-external",
+            "agent_id": "external",
+            "display_name": "scripted",
+            "type": "host",
+            "source": "operator",
+            "description": "Detected on the server host for external.",
+            "api_format": None,
+            "auth_type": None,
+            "base_url": None,
+        }
+    ]
 
 
 async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(

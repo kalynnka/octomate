@@ -426,19 +426,19 @@ test('the summon route offers only the supplied routes and a real effort slider'
   assert.ok(open.includes('Code review'))
   assert.ok(open.includes('type="range"'))
   assert.ok(open.includes('aria-valuetext="Auto · agent default"'))
-  assert.ok(open.includes('model runs low–high'))
+  assert.ok(open.includes('model runs Low–High'))
   assert.ok(open.includes('>Auto<'))
   // A route that says what it runs at by default starts there, and Auto is gone.
   const known = { ...routes[0], meta: { ...routes[0].meta, default_effort: 'high' as const } }
   const preset = renderToStaticMarkup(createElement(SummonRoute, { routes: [known], route: known, ...forms.routeEffort(known, 'auto'), open: true, onOpen() {}, onRoute() {}, onEffort() {} }))
-  assert.ok(preset.includes('aria-valuetext="high · agent default"'))
+  assert.ok(preset.includes('aria-valuetext="High · agent default"'))
   assert.ok(preset.includes('max="1"'))
   assert.ok(!preset.includes('>Auto<'))
   const native = { ...routes[0], meta: { description: 'Native', efforts: ['none', 'max', 'ultra', 'plugin-effort'], default_effort: null } }
   const nativeScale = renderToStaticMarkup(createElement(SummonRoute, { routes: [native], route: native, ...forms.routeEffort(native, 'ultra'), open: true, onOpen() {}, onRoute() {}, onEffort() {} }))
-  assert.ok(nativeScale.includes('aria-valuetext="ultra"'))
-  for (const name of native.meta.efforts) assert.ok(nativeScale.includes(`>${name}<`))
-  assert.ok(!nativeScale.includes('>xhigh<'))
+  assert.ok(nativeScale.includes('aria-valuetext="Ultra"'))
+  for (const name of ['None', 'Max', 'Ultra', 'Plugin-effort']) assert.ok(nativeScale.includes(`>${name}<`))
+  assert.ok(!nativeScale.includes('>Xhigh<'))
   const none = renderToStaticMarkup(createElement(SummonRoute, { routes: [], route: undefined, efforts: ['auto'], effort: 'auto', open: true, onOpen() {}, onRoute() {}, onEffort() {} }))
   assert.match(none, /<button[^>]*disabled=""/)
   assert.ok(!none.includes('type="range"'))
@@ -602,8 +602,8 @@ test('the command finder groups sources, marks availability and shows the route 
   const levels = panel('/effort hi', {
     effort: { supported: ['auto', 'low', 'high'], preset: null, level: 'high', current: 'auto', route: 'claude · sonnet', onEffort() {} },
   })
-  assert.ok(levels.includes('aria-valuetext="high"'))
-  assert.ok(levels.includes('auto → high · claude · sonnet'))
+  assert.ok(levels.includes('aria-valuetext="High"'))
+  assert.ok(levels.includes('Auto → High · claude · sonnet'))
   assert.ok(!levels.includes('<kbd'))
   const offered = [{ value: 'claude', about: 'Code review' }, { value: 'codex', about: 'Refactors' }]
   const known = { ...routes[0], meta: { ...routes[0].meta, default_effort: 'high' as const } }
@@ -615,7 +615,7 @@ test('the command finder groups sources, marks availability and shows the route 
   assert.ok(!summon.includes('claude · native'))
   assert.ok(summon.includes('for claude'))
   assert.match(summon, /aria-pressed="true"[^>]*>sonnet<\/button>/)
-  assert.ok(summon.includes('aria-valuetext="high · agent default"'))
+  assert.ok(summon.includes('aria-valuetext="High · agent default"'))
   assert.ok(!summon.includes('<kbd'))
   assert.ok(summon.includes('Code review'))
   const manyModels = Array.from({ length: 11 }, (_, index) => ({ ...known, model: `model-${index}` }))
@@ -978,6 +978,41 @@ test('a new draft uses the entry agent’s preferred model without pinning effor
   assert.equal(draft.ntRouteId, 'codex:small')
   assert.equal(draft.ntEffort, 'auto')
   assert.equal(draft.ntPermissionMode, null)
+})
+
+test('agent ordering drops missing names, appends new agents and follows the current default', async () => {
+  const { agentOrder } = await server.ssrLoadModule('/src/lib/api/client.ts')
+  const order = ['claude', 'removed', 'codex', 'inkling']
+  const agents = ['codex', 'inkling', 'claude', 'new']
+  assert.deepEqual(agentOrder(agents, { agent: 'claude', agent_order: order }), ['claude', 'codex', 'inkling', 'new'])
+  assert.deepEqual(agentOrder(agents, { agent_order: order }), ['codex', 'claude', 'inkling', 'new'])
+})
+
+test('new drafts prefer the saved agent and its own default model unless explicitly routed', async () => {
+  queryClient.setQueryData(['routes'], { routes: [
+    { id: 'codex:small', agent: 'codex', model: 'small' },
+    { id: 'other:first', agent: 'other', model: 'first' },
+    { id: 'other:large', agent: 'other', model: 'large' },
+  ] })
+  queryClient.setQueryData(['agents'], [{ id: 'other', default_model: 'large' }])
+  queryClient.setQueryData(['profile-preferences'], { agent: 'other' })
+  const { actions } = useConsole.getState()
+  actions.startNewThread()
+  await tick()
+  assert.equal(useConsole.getState().ntRouteId, 'other:large')
+  actions.startNewThread()
+  actions.setNtRoute({ ntAgent: 'codex', ntModel: 'small', ntRouteId: 'codex:small' })
+  await tick()
+  assert.equal(useConsole.getState().ntRouteId, 'codex:small')
+})
+
+test('an unavailable default agent never silently selects another route', async () => {
+  queryClient.setQueryData(['routes'], { routes: [{ id: 'codex:small', agent: 'codex', model: 'small' }] })
+  queryClient.setQueryData(['profile-preferences'], { agent: 'removed' })
+  useConsole.getState().actions.startNewThread()
+  await tick()
+  assert.equal(useConsole.getState().ntRouteId, null)
+  assert.equal(useConsole.getState().ntAgent, 'removed')
 })
 
 test('effort choices match the native default and unambiguous runtime model names', () => {

@@ -8,7 +8,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
   const hosted = { name: 'tools', mode: 'hosted' } as const
   const longUrl = 'https://inference.example.com/providers/bigmodel/api/paas/v4'
   const agents = ['codex', 'external'].map(id => ({
-    id, description: '', gateway: false, driven_sessions: 0, native_sessions: 0,
+    id, description: '', gateway: false, driven_sessions: 0, native_sessions: id === 'codex' ? 2 : 0,
     default_model: id === 'external' ? 'company-gateway:an-extra-long-model-name' : 'model-one',
     permission_modes: [{ value: 'review', name: 'Review' }, { value: 'allow', name: 'Allow' }], default_permission_mode: 'review',
     routes: [{ agent_id: id, model: 'model-one', meta: { efforts: ['low', 'high'], default_effort: 'high' } }],
@@ -35,6 +35,9 @@ test('agent execution choices preserve unrelated settings and require explicit r
     switch (new URL(request.url()).pathname) {
       case '/api/auth/me': return route.fulfill({ json: user })
       case '/api/system/profile': return route.fulfill({ json: { user, profiles: [], mcps: [] } })
+      case '/api/agents/routes': return route.fulfill({ json: agents.map(({ id }) => ({
+        id: id + ':model-one', agent: id, model: 'model-one',
+      })) })
       case '/api/agents': return route.fulfill({ json: agents })
       case '/api/agents/providers': return route.fulfill({ json: [
         ...Object.entries({ another: 'openai', codex: 'openai', claude: 'anthropic', deepseek: 'deepseek-official' }).map(([id, display_name]) => ({
@@ -44,6 +47,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
           auth_type: { codex: 'oauth', claude: 'oauth', deepseek: 'api_key' }[id] ?? null,
           base_url: id === 'claude' ? 'https://proxy.example/v1' : null,
         })),
+        { name: 'octomate-external', agent_id: 'external', display_name: 'custom-acp', type: 'host', source: 'operator', api_format: null, auth_type: null, base_url: null },
         { name: 'openai', type: 'openai', source: 'operator', api_format: 'responses', auth_type: 'api_key', base_url: 'https://api.openai.com/v1' },
         { name: 'glm', type: 'openai-chat', source: 'operator', api_format: 'chat', auth_type: 'api_key', base_url: longUrl },
         { name: 'team', type: 'openai', source: 'operator', api_format: 'responses', auth_type: 'api_key', base_url: 'https://team.example/v1' },
@@ -68,6 +72,13 @@ test('agent execution choices preserve unrelated settings and require explicit r
   const codex = table.getByRole('row', { name: /^Codex / })
   const external = table.getByRole('row', { name: /^External / })
   await expect(codex).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('.trk-settings-header')).toContainText('Your default agent for new chats')
+  await expect(table.getByRole('columnheader', { name: 'Agent', exact: true })).toHaveAttribute('title', /Drag an agent to the top/)
+  await expect(codex.locator('.trk-agent-name i')).toHaveCount(1)
+  await expect(codex.getByText('Codex')).toHaveAttribute('title', 'Reading 2')
+  const accent = await codex.locator('.trk-agent-name').evaluate(el => getComputedStyle(el).color)
+  const neutral = await external.locator('.trk-agent-name').evaluate(el => getComputedStyle(el).color)
+  expect(accent).not.toBe(neutral)
   await codex.click()
   const panel = table.getByRole('region', { name: 'Codex' })
   const workspaceChoice = panel.getByRole('radio', { name: /tools Workspace/ })
@@ -79,10 +90,10 @@ test('agent execution choices preserve unrelated settings and require explicit r
   const unsaved = codex.getByRole('img', { name: 'Unsaved changes' })
   const team = provider.getByRole('radio', { name: /team/ })
   await expect(agentDefault).toBeChecked()
-  await expect(agentDefault).toHaveAccessibleName('openai (default provider)')
-  await expect(codex.locator('td')).toHaveText(['Codex', 'openai', 'native', 'Host', 'model-one', '1'])
-  await expect(codex.locator('mark')).toHaveText(['openai', 'native'])
-  await expect(provider.locator('mark')).toHaveText('openai')
+  await expect(agentDefault).toHaveAccessibleName('openai(host) (default provider)')
+  await expect(codex.locator('td')).toHaveText(['Codex', 'openai(host)', 'native', 'Host', 'model-one', '1'])
+  await expect(codex.locator('mark')).toHaveText(['openai(host)', 'native'])
+  await expect(provider.locator('mark')).toHaveText('openai(host)')
   await expect(panel).not.toContainText('[ default ]')
   await expect(unsaved).toHaveCount(0)
   await expect(cancel).toBeDisabled()
@@ -119,8 +130,8 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await expect(save).toBeDisabled()
   await expect(cancel).toBeDisabled()
   await hostedChoice.check()
-  await expect(agentDefault).toHaveAccessibleName('openai (default provider)')
-  await expect(codex.locator('td').nth(1)).toHaveText('openai')
+  await expect(agentDefault).toHaveAccessibleName('openai(host) (default provider)')
+  await expect(codex.locator('td').nth(1)).toHaveText('openai(host)')
   await expect(provider.getByText('tools', { exact: true })).toBeVisible()
   await expect(provider).not.toContainText('OAuth')
   await expect(workspaceChoice).not.toBeChecked()
@@ -155,9 +166,12 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await codex.click()
   await expect(external).toHaveAttribute('aria-expanded', 'false')
   await expect(workspaceChoice).toBeChecked()
+  await panel.evaluate(async el => {
+    await Promise.all(el.closest('.lt-fold')!.getAnimations().map(animation => animation.finished))
+  })
   await cancel.click()
   await expect(unsaved).toHaveCount(0)
-  await expect(codex.locator('td')).toHaveText(['Codex', 'openai', 'native', 'Host', 'model-one', '1'])
+  await expect(codex.locator('td')).toHaveText(['Codex', 'openai(host)', 'native', 'Host', 'model-one', '1'])
   await expect(cancel).toBeDisabled()
   await expect(save).toBeDisabled()
   await expect(agentDefault).toBeChecked()
@@ -202,20 +216,38 @@ test('agent execution choices preserve unrelated settings and require explicit r
   const other = table.getByRole('region', { name: 'External' })
   await expect(other.getByRole('alert')).toContainText('removed')
   await expect(other.getByRole('radio', { name: /Workspace/ })).toHaveCount(0)
-  await other.getByRole('radio', { name: 'custom-acp (default provider)' }).check()
+  await other.getByRole('radio', { name: 'custom-acp(host) (default provider)' }).check()
   const otherSave = other.getByRole('button', { name: 'Save', exact: true })
   await expect(other.getByRole('button', { name: 'Blocked' })).toBeDisabled()
   await other.getByRole('radio', { name: 'tools Hosted' }).check()
   await otherSave.click()
   await expect(external).not.toContainText('Unavailable')
-  await expect(external.locator('td')).toHaveText(['External', 'custom-acp', 'tools', 'Hosted', agents[1].default_model, '1'])
+  await expect(external.locator('td')).toHaveText(['External', 'custom-acp(host)', 'tools', 'Hosted', agents[1].default_model, '1'])
+  expect(preferences).toEqual({ theme: 'light', agents: { codex: { extra: 1 } } })
+
+  await expect(codex.getByRole('img', { name: 'Server default' })).toBeVisible()
+  const summaries = table.locator('.trk-table-row')
+  await expect(external.getByRole('button')).toHaveCount(0)
+  await table.evaluate(el => { el.scrollTop = 0 })
+  await expect(external.locator('.trk-agent-name')).toHaveCSS('color', neutral)
+  await external.dragTo(codex)
+  await expect(summaries.first()).toContainText('External')
+  await expect(external.locator('.trk-agent-name')).toHaveCSS('color', accent)
+  await expect(codex.locator('.trk-agent-name')).toHaveCSS('color', neutral)
+  await expect(codex.getByRole('img', { name: 'Server default' })).toBeVisible()
+  await expect(external).toHaveAttribute('aria-expanded', 'true')
+  expect(preferences).toEqual({ agent: 'external', agent_order: ['external', 'codex'], theme: 'light', agents: { codex: { extra: 1 } } })
+  await page.reload()
+  await expect(summaries.first()).toContainText('External')
+  await external.press('Alt+ArrowDown')
+  await expect(summaries.first()).toContainText('Codex')
   expect(preferences).toEqual({ theme: 'light', agents: { codex: { extra: 1 } } })
 
   agents[0].routes.push({ agent_id: 'codex', model: 'model-two', meta: { efforts: ['medium', 'max'], default_effort: 'medium' } })
   await page.reload()
   await codex.click()
   const second = panel.getByRole('button', { name: 'model-two' })
-  const max = panel.getByRole('button', { name: 'max' })
+  const max = panel.getByRole('button', { name: 'Max', exact: true })
   const allow = panel.getByRole('button', { name: 'Allow' })
   await second.click()
   await max.click()
@@ -236,7 +268,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
   for (const choice of [second, max, allow]) await expect(choice).toHaveAttribute('aria-pressed', 'true')
   await panel.getByRole('button', { name: /model-one/ }).click()
   await panel.getByRole('button', { name: /Review/ }).click()
-  await panel.getByRole('button', { name: /medium/ }).click()
+  await panel.getByRole('button', { name: /Medium/ }).click()
   await expect(save).toBeEnabled()
   await save.click()
   await expect(unsaved).toHaveCount(0)
@@ -295,7 +327,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
   agents.push({ ...agents[0], id: 'writer' })
   options.writer = { default: { habitat: native }, choices: [{ habitat: native }], model_providers: ['team', 'deepseek'] }
   await page.reload()
-  for (const name of ['anthropic', 'deepseek-official']) {
+  for (const name of ['anthropic(host)', 'deepseek-official(host)']) {
     const row = table.getByRole('row').filter({ has: page.getByRole('cell', { name }) })
     await expect(row.locator('td').nth(1)).toHaveText(name)
     await row.click()
@@ -316,15 +348,22 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await expect(page.getByRole('group', { name: 'Capabilities', exact: true }).getByRole('button', { name: /Agents/ })).toBeVisible()
   const tabs = page.locator('.trk-bracket-tabs')
   await page.setViewportSize({ width: 1440, height: 760 })
+  await writer.press('Alt+ArrowUp')
+  await expect(summaries.nth(3)).toContainText('Writer')
+  expect(preferences.agent).toBeUndefined()
+  expect(preferences.agent_order).toEqual(['codex', 'external', 'claude', 'writer', 'deepseek'])
   const agentHeight = await writer.evaluate(row => row.clientHeight)
   await tabs.getByRole('button', { name: /Providers/ }).click()
   await expect(page).toHaveURL(/\/settings\/agents$/)
   await expect(page.getByRole('columnheader', { name: 'Authentication' })).toBeVisible()
-  const openaiRows = page.locator('.trk-provider-list .trk-table-row').filter({ has: page.getByText('openai', { exact: true }) })
+  const acpRow = page.locator('.trk-provider-list .trk-table-row').filter({ hasText: 'custom-acp(host)' })
+  await expect(acpRow.locator('td')).toHaveText(['custom-acp(host)', 'Host', '—', '—', '—'])
+  const openaiRows = page.locator('.trk-provider-list .trk-table-row').filter({ has: page.getByText(/^openai(?:\(host\))?$/) })
+  await expect(openaiRows.locator('td:first-child')).toHaveText(['openai(host)', 'openai(host)', 'openai'])
   await expect(openaiRows.locator('td:nth-child(2)')).toHaveText(['Host', 'Host', 'Config'])
   await expect(openaiRows.locator('td:nth-child(4)')).toHaveText(['—', 'OAuth', 'API key'])
-  const claudeRow = page.locator('.trk-provider-list .trk-table-row').filter({ has: page.getByText('anthropic', { exact: true }) })
-  await expect(claudeRow.locator('td')).toHaveText(['anthropic', 'Host', 'Anthropic Messages', 'OAuth', 'https://proxy.example/v1'])
+  const claudeRow = page.locator('.trk-provider-list .trk-table-row').filter({ has: page.getByText('anthropic(host)', { exact: true }) })
+  await expect(claudeRow.locator('td')).toHaveText(['anthropic(host)', 'Host', 'Anthropic Messages', 'OAuth', 'https://proxy.example/v1'])
   await expect(page.locator('.trk-provider-list')).not.toContainText('octomate-codex')
   const url = page.getByText(longUrl, { exact: true })
   await expect(url).toHaveAttribute('title', longUrl)
@@ -338,6 +377,13 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await expect(writer).toBeVisible()
   await expect(page).toHaveURL(/\/settings\/agents$/)
 
+  preferences = { agent: 'removed', theme: 'dark' }
+  await page.reload()
+  await expect(page.getByRole('alert')).toContainText('“removed” is unavailable')
+  await page.getByRole('button', { name: 'Use the server default' }).click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(preferences).toEqual({ theme: 'dark' })
+
   let reads = 0
   await page.route('**/api/system/profile/preferences', route => {
     reads++
@@ -346,6 +392,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await page.reload()
   const notice = page.getByRole('status', { name: 'System notice' })
   await expect(notice).toContainText('Could not load your saved preferences.')
+  await expect(table.locator('[draggable=true]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0)
   await codex.click()
   await expect(panel.getByRole('radio')).toHaveCount(0)

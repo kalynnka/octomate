@@ -3,8 +3,10 @@ import { useMutation } from '@tanstack/react-query'
 import { Button } from '@/components/Button'
 import { Icon } from '@/components/Icon'
 import { Table, type TableColumn } from '@/components/Table'
+import { effortLabel } from '@/components/text'
 import { refusalText } from '@/lib/api/auth'
-import { saveAgentPreferences } from '@/lib/api/client'
+import { useRoutes } from '@/lib/api/hooks'
+import { agentOrder, saveAgentPreferences } from '@/lib/api/client'
 import type { ApiAgentChoice, ApiAgentInfo, ApiAgentOptions, ApiProviderInfo, ApiUserPreferences } from '@/lib/api/events'
 import { channelMeta } from '@/lib/api/live'
 
@@ -38,7 +40,8 @@ const providerColumns: TableColumn<ApiProviderInfo>[] = [
   {
     key: 'name', label: 'Provider', width: '21%', mono: true,
     render: provider => {
-      const name = provider.display_name ?? provider.name
+      const label = provider.display_name ?? provider.name
+      const name = provider.type === 'host' ? `${label}(host)` : label
       return <strong title={provider.description ? `${name} — ${provider.description}` : name}>{name}</strong>
     },
   },
@@ -85,7 +88,7 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
   const { id } = agent
   const save = useMutation({
     scope: { id: 'profile-preferences' },
-    mutationFn: () => saveAgentPreferences(id, changes),
+    mutationFn: () => saveAgentPreferences({ id, changes }),
     onSuccess: () => onChange({}),
   })
   const draft = { ...saved, ...changes }
@@ -221,19 +224,21 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
         </div>
         <fieldset className="trk-setting" disabled={save.isPending}>
           <legend>Habitat</legend>
-          <div className="trk-setting-options">
+          <div className="trk-agent-habitats">
             {Array.from(habitats, ([name, modes]) => (
-              <div className="trk-setting-option" key={name} role="group" aria-label={name}
+              <div className="trk-agent-habitat" key={name} role="group" aria-label={name}
                 data-selected={name === habitat.name && !habitatMissing}>
                 <strong>{name}</strong>
                 {habitatModes.map(([mode, label]) => modes.has(mode) && (
-                  <label key={mode} title={modes.get(mode) ? undefined : unavailableReason(name, mode)}>
+                  <label key={mode} data-mode={mode} title={modes.get(mode) ? undefined : unavailableReason(name, mode)}>
                     <input type="radio" name={`habitat-${id}`} aria-label={`${name} ${label}`}
                       disabled={!modes.get(mode)} checked={name === habitat.name && mode === habitat.mode}
                       onChange={() => change({ ...changes, habitat: { name, mode } })} />
-                    {name === options.default.habitat.name && mode === options.default.habitat.mode
-                      ? <DefaultValue value={label} kind="habitat mode" />
-                      : label}
+                    <span>
+                      {name === options.default.habitat.name && mode === options.default.habitat.mode
+                        ? <DefaultValue value={label} kind="habitat mode" />
+                        : label}
+                    </span>
                   </label>
                 ))}
               </div>
@@ -300,7 +305,7 @@ function AgentDetail({ agent, draft = {}, disabled, onChange }: {
     <div className="trk-agent-capabilities">
       <h3>Models &amp; effort <span>[ {agent.routes.length} ]</span></h3>
       {agent.routes.length > 0 && (
-        <dl>
+        <dl style={{ maxHeight: agent.routes.length * 36 }}>
           {agent.routes.map(({ model, meta }) => (
             <div key={model}>
               <dt>
@@ -310,13 +315,13 @@ function AgentDetail({ agent, draft = {}, disabled, onChange }: {
                 {meta.efforts.length === 0 && 'No effort control'}
                 {meta.efforts.map((effort, index) => (
                   <span key={effort}>
-                    {index > 0 && ' · '}
+                    {index > 0 && (onChange ? '·' : ' · ')}
                     {choice('thinking level', effort, meta.default_effort, draft.efforts?.[model], value => {
                       const efforts = { ...draft.efforts }
                       if (value) efforts[model] = value
                       else delete efforts[model]
                       onChange?.({ efforts })
-                    })}
+                    }, effortLabel(effort))}
                   </span>
                 ))}
               </dd>
@@ -350,6 +355,28 @@ export function AgentsPanel({ view, agents, providers, options, preferences, not
 }) {
   const [expanded, setExpanded] = useState<string>()
   const [drafts, setDrafts] = useState<Record<string, Partial<ApiAgentChoice>>>({})
+  const { data: routes } = useRoutes()
+  const serverOrder = [...new Set(routes?.routes.map(route => route.agent))]
+  const entry = serverOrder[0]
+  const order = agentOrder(serverOrder, preferences)
+  const preferred = preferences?.agent
+  const missing = preferred && routes && !order.includes(preferred)
+  const drag = useRef<string | null>(null)
+  const reorder = useMutation({
+    scope: { id: 'profile-preferences' },
+    mutationFn: (ids: string[]) => saveAgentPreferences({
+      agent: ids[0] === entry ? null : ids[0],
+      order: ids.every((id, i) => id === serverOrder[i]) ? undefined : ids,
+    }),
+  })
+  function move(id: string, target: number) {
+    const from = order.indexOf(id)
+    if (from < 0 || target < 0 || from === target || target >= order.length) return
+    const next = [...order]
+    next.splice(from, 1)
+    next.splice(target, 0, id)
+    reorder.mutate(next)
+  }
   if (view === 'providers') {
     return (
       <Table key="providers" className="trk-quiet-scroll trk-agent-table trk-provider-list" dense
@@ -358,31 +385,32 @@ export function AgentsPanel({ view, agents, providers, options, preferences, not
     )
   }
 
+  const positions = new Map(order.map((id, i) => [id, i]))
   const rows = (agents ?? []).map(agent => {
     const { id } = agent
     const saved = preferences?.agents?.[id]
     const config = preferences && options?.[id]
-    const agentProvider = config?.agent_provider ?? 'Not detected'
+    const agentProvider = config?.agent_provider ? `${config.agent_provider}(host)` : 'Not detected'
     const draft = { ...saved, ...drafts[id] }
     const provider = draft.provider ?? config?.default.provider
     const habitat = draft.habitat ?? config?.default.habitat
     const unavailable = config && !config.choices.some(choice => choice.provider === provider
       && choice.habitat.name === habitat?.name && choice.habitat.mode === habitat?.mode)
-    return { agent, id, saved, config, provider, agentProvider, habitat, unavailable, model: draft.model ?? agent.default_model }
-  })
+    const position = positions.get(id) ?? order.length
+    return { agent, id, position, saved, config, provider, agentProvider, habitat, unavailable, model: draft.model ?? agent.default_model }
+  }).sort((a, b) => a.position - b.position)
   const columns: TableColumn<typeof rows[number]>[] = [
     {
       key: 'id', label: 'Agent', width: '18%', mono: true,
-      render: ({ id, agent, unavailable }) => {
+      title: 'Drag an agent to the top to make it the default for new chats. The blue dot marks the server default.',
+      render: ({ id, agent, unavailable, position }) => {
         const activity = agent.driven_sessions
-          ? { label: `Driving ${agent.driven_sessions}`, color: 'var(--color-accent)' }
-          : agent.native_sessions
-            ? { label: `Reading ${agent.native_sessions}`, color: 'var(--color-teal)' }
-            : null
+          ? `Driving ${agent.driven_sessions}`
+          : agent.native_sessions ? `Reading ${agent.native_sessions}` : undefined
         return (
-          <strong className="trk-agent-name">
-            <span>{channelMeta(id).label}</span>
-            {activity && <i title={activity.label} style={{ background: activity.color }} />}
+          <strong className="trk-agent-name" data-default={position === 0 && order.length > 0 && !missing}>
+            <span title={activity}>{channelMeta(id).label}</span>
+            {id === entry && <i className="trk-agent-entry" role="img" aria-label="Server default" title="Server default" />}
             {drafts[id] ? <i className="trk-agent-unsaved" role="img" aria-label="Unsaved changes" title="Unsaved changes" /> : unavailable && <small>Unavailable</small>}
           </strong>
         )
@@ -431,9 +459,52 @@ export function AgentsPanel({ view, agents, providers, options, preferences, not
           <strong>Agent settings are read-only.</strong> {notice}
         </p>
       )}
+      {missing && <p className="trk-agent-notice" role="alert">
+        Your default agent “{preferred}” is unavailable. Choose another agent or{' '}
+        <button type="button" disabled={reorder.isPending} onClick={() => reorder.mutate(serverOrder)}>use the server default</button>.
+      </p>}
+      {reorder.error && <p className="trk-agent-notice" role="alert">
+        {refusalText(reorder.error) ?? 'Could not save the agent order.'}
+      </p>}
       <Table key="agents" className="trk-quiet-scroll trk-agent-table trk-agent-list" dense
         columns={columns} rows={rows} rowKey={row => row.id}
         loading={loading} empty={error ? 'Could not load agents.' : 'No agents are registered.'}
+        rowProps={({ id, position, config }) => {
+          if (!config || order.length < 2 || position >= order.length || reorder.isPending) return
+          return {
+            draggable: true,
+            title: 'Click to edit · Drag or press Alt + ↑ / ↓ to reorder',
+            'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown',
+            onKeyDownCapture: event => {
+              if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+              event.preventDefault()
+              move(id, position + (event.key === 'ArrowUp' ? -1 : 1))
+            },
+            onDragStart: event => {
+              drag.current = id
+              event.dataTransfer.effectAllowed = 'move'
+              event.dataTransfer.setData('application/x-octomate-agent', id)
+            },
+            onDragOver: event => {
+              if (!drag.current || drag.current === id) return
+              event.preventDefault()
+              event.dataTransfer.dropEffect = 'move'
+              event.currentTarget.dataset.drop = order.indexOf(drag.current) < position ? 'after' : 'before'
+            },
+            onDragLeave: event => {
+              if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+              delete event.currentTarget.dataset.drop
+            },
+            onDrop: event => {
+              if (!drag.current) return
+              event.preventDefault()
+              delete event.currentTarget.dataset.drop
+              move(drag.current, position)
+              drag.current = null
+            },
+            onDragEnd: () => { drag.current = null },
+          }
+        }}
         onRowClick={({ id }) => setExpanded(current => current === id ? undefined : id)}
         renderDetail={({ id, agent, config, saved, agentProvider }) => ({
           open: expanded === id,

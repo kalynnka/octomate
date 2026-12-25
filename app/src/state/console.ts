@@ -801,23 +801,28 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     return pending
   }
 
-  /**
-   * Snap the new-thread picker to the relay's default route (routes[0], the
-   * channel's entry agent). Without this the chip shows the mock default and
-   * ntRouteId stays null — a first directive would silently fall to the relay
-   * default while the chip claims something else.
-   */
+  // Seed only untouched drafts. An explicit pick wins even if discovery finishes later.
   const seedRoutePicker = () => {
+    const thread = get().selThreadId
     void Promise.all([
       queryClient.fetchQuery({ queryKey: ['routes'], queryFn: api.routes, staleTime: 60_000 }),
       queryClient.prefetchQuery(preferencesQuery),
-    ]).then(([{ routes }]) => {
-      const entry = routes[0]
-      if (!entry) return
-      const model = queryClient.getQueryData(preferencesQuery.queryKey)?.agents?.[entry.agent]?.model
-      const first = routes.find(route => route.agent === entry.agent && route.model === model) ?? entry
+    ]).then(async ([{ routes }]) => {
+      const preferences = queryClient.getQueryData(preferencesQuery.queryKey)
+      const agent = preferences?.agent ?? routes[0]?.agent
+      if (!agent) return
+      let model = preferences?.agents?.[agent]?.model
+      if (!model && agent !== routes[0]?.agent && routes.some(route => route.agent === agent)) {
+        const agents = await queryClient.fetchQuery({ queryKey: ['agents'], queryFn: api.agents, staleTime: 60_000 })
+        model = agents.find(item => item.id === agent)?.default_model ?? undefined
+      }
+      const first = routes.find(route => route.agent === agent && (!model || route.model === model))
       const s = get()
-      if (!s.ntOn || s.ntRouteId !== null) return
+      if (!s.ntOn || s.selThreadId !== thread || s.ntStarted || s.ntRouteId !== null) return
+      if (!first) {
+        set({ ntAgent: agent, ntModel: model ?? 'Unavailable' })
+        return
+      }
       set({
         ntAgent: first.agent,
         ntModel: first.model ?? 'Harness default',

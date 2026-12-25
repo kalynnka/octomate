@@ -362,9 +362,9 @@ test('Expandable agent rows include provider, habitat, models, permissions and d
   assert.match(page, /No edits allowed\./)
   assert.match(page, /aria-label="Read &amp; review \(default permission mode\)">Read &amp; review<\/mark>/)
   assert.match(page, /aria-label="first \(default model\)">first<\/mark>/)
-  assert.match(page, /aria-label="high \(default thinking level\)">high<\/mark>/)
+  assert.match(page, /aria-label="High \(default thinking level\)">High<\/mark>/)
   assert.equal((page.match(/<mark /g) ?? []).length, 3)
-  const providers = renderToStaticMarkup(createElement(AgentsPanel, {
+  const providers = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(AgentsPanel, {
     view: 'providers', loading: false, error: false,
     providers: [
       { name: 'glm', type: 'openai-chat', api_format: 'openai-chat', source: 'operator', auth_type: 'api_key', base_url: 'https://glm.example/v1' },
@@ -374,7 +374,7 @@ test('Expandable agent rows include provider, habitat, models, permissions and d
       { name: 'aws', type: 'bedrock', api_format: 'converse', source: 'operator', auth_type: null, base_url: null },
       { name: 'octomate-codex', display_name: 'openai', type: 'host', api_format: null, source: 'operator', description: 'Detected on the server host.', auth_type: null, base_url: null },
     ],
-  }))
+  })))
   assert.match(providers, />API format</)
   assert.match(providers, />glm</)
   assert.match(providers, />OpenAI Chat Completions</)
@@ -392,9 +392,9 @@ test('Expandable agent rows include provider, habitat, models, permissions and d
   assert.match(providers, />Config</)
   assert.match(providers, />Host</)
   assert.match(providers, />Personal</)
-  assert.match(providers, />openai</)
+  assert.match(providers, />openai\(host\)</)
   assert.doesNotMatch(providers, /octomate-codex/)
-  assert.match(providers, /title="openai — Detected on the server host\."/)
+  assert.match(providers, /title="openai\(host\) — Detected on the server host\."/)
   assert.doesNotMatch(providers, /CLI-managed|CLI credentials/)
   assert.equal((providers.match(/>—</g) ?? []).length, 3)
 })

@@ -46,7 +46,7 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   },
   agents: {
     title: 'Agents',
-    desc: 'Set defaults for each agent across your projects. Choose a thinking level for each model.',
+    desc: 'Your default agent for new chats and the settings each agent uses across projects.',
   },
   mcp: {
     title: 'MCP Servers',
