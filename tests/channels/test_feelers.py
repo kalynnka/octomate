@@ -140,6 +140,10 @@ def test_channel_surfaces_and_routing_are_declared_apart() -> None:
 def test_parent_timeline_hides_subagent_tool_rows() -> None:
     assert should_skip_plan_tool("commission")
     assert should_skip_plan_tool("whisper")
+    assert should_skip_plan_tool("gateway_commission")
+    assert should_skip_plan_tool("gateway_whisper")
+    assert should_skip_plan_tool("gateway_send")
+    assert should_skip_plan_tool("gateway_teleport")
     # `scheme` is a routing spell like `summon`: the timeline draws its row.
     assert not should_skip_plan_tool("scheme")
     assert not should_skip_plan_tool("summon")

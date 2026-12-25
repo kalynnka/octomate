@@ -71,6 +71,7 @@ async def served_inkling_mcp(
                 *,
                 id: str,
                 headers: dict[str, str],
+                include_instructions: bool,
                 process_tool_call: ProcessToolCallback,
                 max_retries: int,
             ) -> None:
@@ -81,6 +82,7 @@ async def served_inkling_mcp(
                         )
                     ),
                     id=id,
+                    include_instructions=include_instructions,
                     process_tool_call=process_tool_call,
                     max_retries=max_retries,
                 )
@@ -163,7 +165,13 @@ def core_tool_capabilities(
     """Use the served tool definitions in model tests without an HTTP listener."""
     server = core_tool_server(session, threads=threads, conversations=conversations)
     return OctomateTools.capabilities(
-        MCPToolset(Client(server), process_tool_call=OctomateTools.call, max_retries=2)
+        MCPToolset(
+            Client(server),
+            id="octomate",
+            include_instructions=True,
+            process_tool_call=OctomateTools.call,
+            max_retries=2,
+        )
     )
 
 

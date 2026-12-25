@@ -57,7 +57,6 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import DrivenGatewaySignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.agent import AgentTentacle
-from octomate.tentacles.feelers.output import split_reply
 from octomate.types.threads import NATIVE_CHANNEL_USER_ID
 from octomate.utils import complete_on_cancel
 
@@ -275,7 +274,7 @@ class OctomateSession:
             raise GatewayRefusal(
                 f"The accomplice {child.subagent_id!r} exceeded "
                 f"{commission_timeout:.0f}s and was stopped. What it "
-                f"recorded is kept — `{GatewayTool.WHISPER}` to continue "
+                f"recorded is kept — `{GatewayTool.WHISPER.mcp_name}` to continue "
                 "it, or break the work into smaller briefs."
             ) from None
         await conversations.link_parent_run(
@@ -700,7 +699,10 @@ class OctomateSession:
                 }
 
     async def send_attachments(
-        self, target: ChannelAddress, segments: list[MessageSegment]
+        self,
+        target: ChannelAddress,
+        segments: list[MessageSegment],
+        reply_to: str | None,
     ) -> DeliveryResult:
         """Deliver a mixed message in order, opening each file only for its upload."""
         channel = self.channels[target.channel_tentacle_id]
@@ -708,7 +710,6 @@ class OctomateSession:
         if isinstance(channel.config, FastapiChannelConfig):
             # The console receives the file references through its thread socket.
             return result
-        reply_to, _ = split_reply(segments)
         for index, group in delivery_groups(segments):
             try:
                 delivery = await self.send_group(target, index, group, reply_to)
@@ -908,7 +909,7 @@ class OctomateSession:
             if agent_id == self.current_agent_id:
                 raise GatewayRefusal(
                     f"Cannot summon yourself {self.current_agent_id!r}. "
-                    f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` to choose a valid route.'
+                    f'Call `{GatewayTool.INSPECT.mcp_name}` with `reveal="routes"` to choose another agent.'
                 )
             if refusal := self.summon_unavailable:
                 raise GatewayRefusal(refusal)
@@ -1066,7 +1067,7 @@ class OctomateSession:
                     if self.native
                     else f"{channel.name} does not run {self.current_agent_id}, and "
                     f"a teleport keeps its agent. Stay here, or "
-                    f"`{GatewayTool.SUMMON}` an agent it does run."
+                    f"use `{GatewayTool.SUMMON.mcp_name}` to select an agent it does run."
                 )
             agent_id = route.agent_id
         if reason := self.teleport_unavailable:
@@ -1123,14 +1124,14 @@ class OctomateSession:
         if agent_id == self.current_agent_id:
             raise GatewayRefusal(
                 f"Cannot commission yourself {self.current_agent_id!r}. "
-                f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` to choose a valid route.'
+                f'Call `{GatewayTool.INSPECT.mcp_name}` with `reveal="routes"` to choose another agent.'
             )
         route = self.resolve_route(agent_id, model, effort, spell="commission")
         run_model = agents[agent_id].models.get(route.model)
         if run_model is None:
             raise GatewayRefusal(
                 f"Agent {agent_id!r} does not serve model {model!r}. "
-                f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` and copy a route exactly.'
+                f'Call `{GatewayTool.INSPECT.mcp_name}` with `reveal="routes"` and copy a route exactly.'
             )
         child = await conversations.ensure(
             thread_id,
@@ -1139,10 +1140,12 @@ class OctomateSession:
             name=name,
             parent_conversation_id=parent_id,
         )
-        if child.parent_conversation_id != parent_id or child.runs:
+        if child.parent_conversation_id != parent_id:
+            raise GatewayRefusal(f"{name!r} is already in use. Choose a new name.")
+        if child.runs:
             raise GatewayRefusal(
-                f"{name!r} is already at work — `{GatewayTool.WHISPER}` "
-                "to it, or pick a new name."
+                f"{name!r} is already in use. Call `{GatewayTool.WHISPER.mcp_name}` "
+                "with that name to continue the work, or choose a new name for a separate task."
             )
         return await self.run_accomplice(
             conversations=conversations,
@@ -1171,15 +1174,11 @@ class OctomateSession:
         hands = await conversations.subagents(parent_id)
         stored = next((hand for hand in hands if hand.subagent_id == name), None)
         if stored is None:
-            live = ", ".join(sorted(hand.subagent_id for hand in hands))
+            names = ", ".join(sorted(hand.subagent_id for hand in hands))
             raise GatewayRefusal(
-                f"No accomplice named {name!r}. "
-                + (
-                    f"Accomplices at work: {live}."
-                    if live
-                    else "No accomplices are at work."
-                )
-                + f" `{GatewayTool.COMMISSION}` one to start."
+                f"No subagent named {name!r} in this conversation. "
+                + (f"Existing subagents: {names}. " if names else "")
+                + f"Use `{GatewayTool.COMMISSION.mcp_name}` to start a new task."
             )
         child = await conversations.ensure(
             thread_id,

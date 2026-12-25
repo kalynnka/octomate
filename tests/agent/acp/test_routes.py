@@ -923,7 +923,7 @@ async def test_agent_permissions_and_cancellation(
     ) -> AsyncIterator[str | DeltaToolCalls]:
         assert "echo" in {tool.name for tool in info.function_tools}
         assert info.instructions is not None
-        assert "- tentacles: The user's installed MCP tools" in info.instructions
+        assert "- tentacles: Discover and manage MCP tools" in info.instructions
         async for chunk in script(messages, info):
             yield chunk
 

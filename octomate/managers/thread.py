@@ -100,8 +100,8 @@ from octomate.types.threads import ThreadStatus
 from octomate.utils import is_zh_char, separate_zh_chars
 
 RECAP_HEADER = (
-    "Recent messages in this chat. They are context and have been answered "
-    "already — do not reply to them."
+    "Use this recap as background only. Address the current messages together, "
+    "taking later corrections into account."
 )
 
 

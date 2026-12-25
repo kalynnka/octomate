@@ -121,6 +121,28 @@ async def test_send_reports_publication_and_announces_event() -> None:
     assert sent.thread_message_id == threads.outbounds[0].id
 
 
+@pytest.mark.parametrize("reply_id", ["", " ", "#msg:", "#msg: "])
+async def test_send_rejects_empty_reply_ids_before_publication(reply_id: str) -> None:
+    session = _gate()
+    threads = FakeThreadManager()
+    async with (
+        session.nerves.events.subscribe(ChannelTopic("im")) as events,
+        Client(core_tool_server(session, threads=threads)) as client,
+    ):
+        with pytest.raises(ToolError, match="Reply message ID must not be empty"):
+            await client.call_tool(
+                "gateway_send",
+                {
+                    "segments": [
+                        {"type": "reply", "data": {"id": reply_id}},
+                        {"type": "text", "data": {"text": "answer"}},
+                    ]
+                },
+            )
+        assert not held(events)
+    assert not threads.outbounds
+
+
 @pytest.fixture
 def slack_uploads(monkeypatch: pytest.MonkeyPatch) -> list[httpx2.Request]:
     requests: list[httpx2.Request] = []
@@ -503,7 +525,7 @@ async def test_partial_send_reports_and_records_only_confirmed_segments(
             "gateway_send",
             {
                 "segments": [
-                    {"type": "reply", "data": {"id": "42"}},
+                    {"type": "reply", "data": {"id": "#msg:42"}},
                     file,
                     {"type": "markdown", "data": {"text": "report"}},
                     file,
@@ -535,6 +557,9 @@ async def test_partial_send_reports_and_records_only_confirmed_segments(
     [recorded] = threads.outbounds
     assert str(recorded.id) == report["thread_message_id"]
     assert recorded.platform_message_id == "F1"
+    assert recorded.reply_id == "42"
+    assert recorded.segments[0] == ReplySegment(data={"id": "#msg:42"})
+    assert upload.await_args_list[0].kwargs["thread_ts"] == "42"
     assert recorded.segments == sent.segments
     assert len(recorded.segments) == failed_index
     assert upload.await_count == (1 if failure == "message" else 2)
@@ -650,7 +675,7 @@ async def test_inkling_agent_send_tool_publishes_once_end_to_end() -> None:
     script = ScriptedStream(
         turns=[
             ScriptedTurn(
-                tool_name="send",
+                tool_name="gateway_send",
                 args={"segments": [{"type": "markdown", "data": {"text": "progress"}}]},
                 tool_call_id="call_send_1",
             ),

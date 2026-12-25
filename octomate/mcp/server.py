@@ -13,7 +13,6 @@ from fastmcp.server.dependencies import get_context
 from mcp.shared.exceptions import MCPError
 from mcp.types import ToolListChangedNotification
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
-from octomate_protocol.gateway import gateway_tool
 from pydantic import UUID7, Field, WithJsonSchema
 
 from octomate.managers.artifacts import ArtifactManager
@@ -24,7 +23,7 @@ from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.mcp.artifacts import artifacts_mcp
 from octomate.mcp.base import OCTOMATE_MCP_PATH as OCTOMATE_MCP_PATH
-from octomate.mcp.base import OCTOMATE_SERVER_NAME, KnownBearers
+from octomate.mcp.base import OCTOMATE_SERVER_NAME, REFRESH_MCP_CATALOG, KnownBearers
 from octomate.mcp.dependencies import SessionResolver
 from octomate.mcp.gateway import (
     gateway_instructions,
@@ -59,14 +58,13 @@ LIST_MCP_TOOLS = "mcp_list_tools"
 LIST_MCPS = "mcp_list_servers"
 LIST_MCP_TENTACLES = "mcp_list_tentacles"
 INSTALL_MCP = "mcp_install"
-REFRESH_MCP_CATALOG = "mcp_refresh_catalog"
 UNINSTALL_MCP = "mcp_uninstall"
 ENABLE_MCP = "mcp_enable"
 DISABLE_MCP = "mcp_disable"
 
 
 def history_tool(name: str) -> str:
-    """A history tool's served name, from Inkling's established name."""
+    """A history tool's namespaced MCP name."""
     return f"{HISTORY_NAMESPACE}_{HISTORY_TOOL_NAMES[name]}"
 
 
@@ -89,11 +87,10 @@ def tentacle_instructions() -> str:
         f"Call `{LIST_MCPS}` to discover the current user's installed MCPs. "
         f"Use `{SEARCH_MCP_TOOLS}` with a natural language `query`, a regex "
         "`pattern`, or both to filter by pattern before ranking by query. "
-        "The MCP tools/list catalog is also available. "
-        "Call each discovered tool directly by its exact "
-        "name. Search does not change the catalog. "
+        "Search does not load tools. Use the callable name in your active tool list, "
+        "including the installation prefix for proxied tools. "
         f"Use `{LIST_MCP_TOOLS}` to read an installation's upstream instructions "
-        "and original tool definitions. "
+        "and original definitions. Upstream names may lack the installation prefix. "
         f"When the user asks to install an MCP, use `{LIST_MCP_TENTACLES}` to find "
         f"configured offerings, then `{INSTALL_MCP}`. Remote MCPs can also be "
         "installed by HTTPS URL with no authentication or dynamic OAuth. "
@@ -113,7 +110,7 @@ def tentacle_instructions() -> str:
 def octomate_instructions() -> str:
     return "\n".join(
         [
-            gateway_instructions(gateway_tool),
+            gateway_instructions(),
             project_instructions(),
             handoff_instructions(),
             history_instructions(history_tool),
@@ -310,7 +307,10 @@ def proxy_mcp(
 
     @mcp.tool(
         name=LIST_MCP_TOOLS,
-        description="Load tool schemas for one of the current user's installed MCPs.",
+        description=(
+            "Read an installation's upstream instructions and original tool schemas. "
+            "Use the names in your active tool list when calling them."
+        ),
         annotations={"readOnlyHint": True},
     )
     async def list_tools(

@@ -6,7 +6,7 @@ from __future__ import annotations
 import mimetypes
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Literal, NotRequired
+from typing import Annotated, Literal, NotRequired, Self
 
 from pydantic import (
     UUID7,
@@ -15,6 +15,7 @@ from pydantic import (
     Discriminator,
     Field,
     field_validator,
+    model_validator,
     with_config,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -173,13 +174,23 @@ class MarkdownSegment(Segment):
 
 
 class ReplySegment(Segment):
-    """Reply to a previous message so the answer threads onto it. Set data.id
-    to the target's message id — the `#msg:<id>` handle shown beside each message in
-    the conversation. Put it first. The first reply sets the platform thread target.
-    Delivery removes all reply segments from the body, including any quoted text."""
+    """Quote a message only if its own header contains `#msg:<id>`. Put this
+    segment first and copy the entire handle, including `#msg:`, into data.id.
+    A history row ID or another message's handle cannot identify the target.
+    Only the first reply sets the target. Reply segments are omitted from the body."""
 
     type: Literal["reply"] = "reply"
     data: ReplyData
+
+    @property
+    def platform_message_id(self) -> str:
+        return self.data["id"].removeprefix("#msg:")
+
+    @model_validator(mode="after")
+    def validate_target(self) -> Self:
+        if not self.platform_message_id.strip():
+            raise ValueError("Reply message ID must not be empty")
+        return self
 
     def __str__(self) -> str:
         content = self.data.get("content")

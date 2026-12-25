@@ -55,6 +55,7 @@ from octomate.mcp.server import (
     REFRESH_MCP_CATALOG,
     SEARCH_MCP_TOOLS,
     UNINSTALL_MCP,
+    octomate_instructions,
 )
 from octomate.mcp.transport import mcp_http_client
 from octomate.nerve import Nerves
@@ -361,7 +362,9 @@ async def test_inkling_mounts_the_tentacles_deferred_for_the_person_of_its_turn(
     # the provider's, under the served contract.
     assert capability.defer_loading
     assert capability.id == "tentacles"
-    assert "user's installed MCP tools" in str(capability.description)
+    assert "Discover and manage MCP tools" in str(capability.description)
+    assert "skills" in str(capability.description)
+    assert "artifacts" in str(capability.description)
     assert isinstance(instructions, list)
     [instruction] = instructions
     assert isinstance(instruction, InstructionPart)
@@ -445,7 +448,10 @@ async def test_a_run_mounts_the_tentacles_for_its_octomate_session(
         )
         if len(offered) == 1:
             yield {
-                0: DeltaToolCall(name="load_capability", json_args='{"id":"tentacles"}')
+                0: DeltaToolCall(
+                    name="load_capability", json_args='{"id":"tentacles"}'
+                ),
+                1: DeltaToolCall(name="load_capability", json_args='{"id":"history"}'),
             }
             return
         yield "noted"
@@ -479,14 +485,23 @@ async def test_a_run_mounts_the_tentacles_for_its_octomate_session(
             pass
 
     # The model sees the catalog first, then the tools after loading the capability.
-    [(tools, instructions), (loaded_tools, _loaded_instructions)] = offered
+    [(tools, instructions), (loaded_tools, loaded_instructions)] = offered
+    for prompt in (instructions, loaded_instructions):
+        assert prompt is not None
+        assert prompt.count(octomate_instructions()) == 1
+        assert prompt.count("### Writing a brief") == 1
+    assert "gateway_send" in tools
+    assert "send" not in tools
+    assert "history_search" not in tools
+    assert "history_search" in loaded_tools
+    assert "search_thread_history" not in loaded_tools
     assert tools["load_capability"] is False
     assert CONNECT_TOOL not in tools
     assert CONFIRM_TOOL not in tools
     assert CONNECT_TOOL in loaded_tools
     assert CONFIRM_TOOL in loaded_tools
     assert instructions is not None
-    assert "- tentacles: The user's installed MCP tools" in instructions
+    assert "- tentacles: Discover and manage MCP tools" in instructions
 
 
 class SpyToolset(FunctionToolset[None]):

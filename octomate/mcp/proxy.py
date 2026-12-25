@@ -462,15 +462,17 @@ class ToolSearch(BM25SearchTransform):
             ] = None,
             pattern: Annotated[
                 str | None,
-                "Case-insensitive regex for tool names, descriptions, and parameters, "
-                "up to 1000 characters; lookarounds and backreferences are not supported",
+                "Case-insensitive regex over one string containing the MCP tool name, "
+                "then its description, parameter names and parameter descriptions. "
+                "Try a prefix like ^mcp_list and compare the returned names. "
+                "Limit 1,000 characters. Lookarounds and backreferences are unsupported.",
             ] = None,
         ) -> str | list[dict[str, JsonValue]]:
             """Find up to five complete tool definitions, including input schemas.
 
             Provide query, pattern, or both. With both, filter by pattern before
             ranking by query. Invalid, unsupported, or overlong patterns return
-            no matches.
+            no matches. Try a short keyword before concluding a tool is unavailable.
             """
             if query is None and pattern is None:
                 raise ToolError("Provide query, pattern, or both.")

@@ -10,10 +10,7 @@ from typing import Annotated
 
 import tomlkit
 import typer
-from octomate_protocol.gateway import (
-    GatewayTool,
-    gateway_tool,
-)
+from octomate_protocol.gateway import GatewayTool
 from tomlkit.container import Container, OutOfOrderTableProxy
 from tomlkit.items import AoT, Comment, InlineTable, Table
 
@@ -140,7 +137,7 @@ def mcp_install(
         headers["Authorization"] = f"Bearer {secret}"
     headers[CLIENT_HEADER] = "codex"
     entry["http_headers"] = headers
-    entry["tools"] = {gateway_tool(GatewayTool.TELEPORT): {"approval_mode": "prompt"}}
+    entry["tools"] = {GatewayTool.TELEPORT.mcp_name: {"approval_mode": "prompt"}}
     update_mcp_entry(document, entry)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(tomlkit.dumps(document))

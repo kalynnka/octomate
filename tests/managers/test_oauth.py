@@ -1067,7 +1067,7 @@ async def test_github_confirm_activates_the_connection() -> None:
         result = await client.call_tool(CONFIRM_TOOL, {"provider": "personal/github"})
 
     # Nothing secret to hide here, so the outcome is the model's to relay.
-    assert "connected" in str(result.data)
+    assert "Authorization for personal/github is active." in str(result.data)
     assert installed is not None
     assert await manager.access_token(owner, "github", mcp_id=installed.id) is not None
 
@@ -1259,7 +1259,7 @@ async def test_linear_confirm_reports_without_finishing_anything() -> None:
         )
         done = await client.call_tool(CONFIRM_TOOL, {"provider": "personal/linear"})
 
-    assert "connected" in str(done.data)
+    assert "Authorization for personal/linear is active." in str(done.data)
 
 
 async def test_a_connected_user_speaks_with_their_linear_token() -> None:

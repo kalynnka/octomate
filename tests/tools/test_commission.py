@@ -191,7 +191,7 @@ async def test_an_accomplice_carries_no_gate_and_is_told_it_has_no_user() -> Non
     assert turn.interactive is False
 
 
-async def test_commissioning_a_live_name_again_is_refused() -> None:
+async def test_commissioning_a_used_name_again_is_refused() -> None:
     gate, _, conversations, ctx = await _gate()
     commission = gate.commission
     await commission(
@@ -202,10 +202,26 @@ async def test_commissioning_a_live_name_again_is_refused() -> None:
     )
     await conversations.record_agent_run(child, str(uuid7()), [])
 
-    with pytest.raises(GatewayRefusal, match="already at work"):
+    with pytest.raises(GatewayRefusal, match=r"already in use.*`gateway_whisper`"):
         await commission(
             **ctx, name="repo-audit", agent_id="claude", model="opus", brief="Again."
         )
+
+
+async def test_a_name_owned_by_another_conversation_cannot_be_continued_here() -> None:
+    gate, _, conversations, ctx = await _gate()
+    other = await conversations.ensure(THREAD, agent_tentacle_id="other")
+    await conversations.ensure(
+        THREAD,
+        agent_tentacle_id="claude",
+        subagent_id="repo-audit",
+        parent_conversation_id=other.id,
+    )
+    with pytest.raises(GatewayRefusal, match="already in use") as refusal:
+        await gate.commission(
+            **ctx, name="repo-audit", agent_id="claude", model="opus", brief="Audit."
+        )
+    assert "whisper" not in str(refusal.value)
 
 
 async def test_whisper_continues_the_same_accomplice_in_a_later_parent_turn() -> None:
@@ -242,13 +258,15 @@ async def test_whisper_continues_the_same_accomplice_in_a_later_parent_turn() ->
     assert len([key for key in conversations.store if key[2] == "repo-audit"]) == 1
 
 
-async def test_whisper_with_an_unknown_name_lists_the_live_accomplices() -> None:
+async def test_whisper_with_an_unknown_name_lists_existing_subagents() -> None:
     gate, _, _, ctx = await _gate()
     await gate.commission(
         **ctx, name="repo-audit", agent_id="claude", model="opus", brief="Audit."
     )
 
-    with pytest.raises(GatewayRefusal, match="repo-audit"):
+    with pytest.raises(
+        GatewayRefusal, match=r"Existing subagents: repo-audit.*`gateway_commission`"
+    ):
         await gate.whisper(**ctx, name="wrong-name", message="hello?")
 
 
@@ -389,7 +407,7 @@ async def _watched(
 
 
 def _call(
-    tool_call_id: str, tool: str = "commission", **args: str
+    tool_call_id: str, tool: str = "gateway_commission", **args: str
 ) -> FunctionToolCallEvent:
     return FunctionToolCallEvent(
         ToolCallPart(tool_name=tool, args=args, tool_call_id=tool_call_id)
@@ -400,10 +418,10 @@ async def test_an_accomplice_starts_before_its_call_and_settles_before_its_resul
     None
 ):
     first = _call("call-a", name="audit")
-    second = _call("call-b", tool="whisper", name="tests")
+    second = _call("call-b", tool="gateway_whisper", name="tests")
     done = FunctionToolResultEvent(
         ToolReturnPart(
-            tool_name="whisper", content="test report", tool_call_id="call-b"
+            tool_name="gateway_whisper", content="test report", tool_call_id="call-b"
         )
     )
 
@@ -429,7 +447,7 @@ async def test_a_refused_accomplice_settles_failed_and_a_nameless_one_never_star
     timeout = _call("call-timeout", name="timeout")
     retry = FunctionToolResultEvent(
         ToolReturnPart(
-            tool_name="commission",
+            tool_name="gateway_commission",
             content="The accomplice exceeded its timeout.",
             tool_call_id="call-timeout",
             outcome="retried",

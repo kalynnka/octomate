@@ -106,7 +106,7 @@ class LarkTentacle(
     instructions: str = (
         "Feishu tools act as the person who connected their account, from any "
         "channel. Access is limited to that person's permissions and the tools "
-        "enabled by the deployment. Use gateway_send to speak in a conversation."
+        "enabled by the deployment. Use the gateway's send tool to speak as the bot."
     )
     config: LarkChannelConfig  # ty: ignore[incompatible-mutable-override]
     feelers: Feelers

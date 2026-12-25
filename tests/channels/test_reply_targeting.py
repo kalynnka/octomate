@@ -49,6 +49,13 @@ def _key() -> ChannelAddress:
     )
 
 
+def test_resolving_a_reply_preserves_the_original_handle() -> None:
+    reply = ReplySegment(data={"id": "#msg:700", "content": "quoted"})
+    assert split_reply([reply]) == ("700", [])
+    assert reply.data == {"id": "#msg:700", "content": "quoted"}
+    assert ReplySegment.model_validate_json(reply.model_dump_json()) == reply
+
+
 def test_split_reply_takes_first_reply_anywhere_and_strips_all() -> None:
     body = [TextSegment(data={"text": "hi"}), MarkdownSegment(data={"text": "bye"})]
     # A reply mid-list still wins, and every reply is stripped from the body.
@@ -97,21 +104,27 @@ async def test_send_tool_accepts_reply_and_mention() -> None:
     assert sent.destination == _key()
 
 
-async def test_default_segments_feeler_keeps_thread_destination_with_reply() -> None:
+@pytest.mark.parametrize(
+    ("reply_id", "platform_id"),
+    [("msg-42", "msg-42"), ("#msg:11.123", "11.123"), ("#msg:om_42", "om_42")],
+)
+async def test_default_segments_feeler_keeps_thread_destination_with_reply(
+    reply_id: str, platform_id: str
+) -> None:
     ink = RecordingInk()
     feeler = DefaultSegmentsFeeler(ink=ink, chromo=FakeChromo())
 
     await feeler.present(
         _key(),
         [
-            ReplySegment(data={"id": "msg-42"}),
+            ReplySegment(data={"id": reply_id}),
             MarkdownSegment(data={"text": "answer"}),
         ],
     )
 
     chat_id, _chat_type, messages, reply_to, _in_thread, channel_thread_id = ink.sent[0]
     assert chat_id == "alice"
-    assert reply_to == "msg-42"
+    assert reply_to == platform_id
     assert channel_thread_id == "thread-1"
     assert messages == [{"text": "answer"}]  # body excludes the reply token
 
