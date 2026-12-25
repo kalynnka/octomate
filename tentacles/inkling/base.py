@@ -320,16 +320,17 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         conversation = ConversationTypeAdapter.validate_python(
             {**vars(loaded), "messages": [vars(message) for message in loaded.messages]}
         )
-        compacted = await compact_now(
-            strategy,
-            conversation.messages,
-            model=self.models[selected],
-            focus=intent.arguments or None,
-            usage=conversation.usage,
-            conversation_id=conversation.conversation_id,
-            tracer=get_tracer("octomate.inkling"),
-            tokenizer=strategy.tokenizer,
-        )
+        compacted = conversation.messages
+        if conversation.messages:
+            compacted = await compact_now(
+                strategy,
+                conversation.messages,
+                model=self.models[selected],
+                focus=intent.arguments or None,
+                usage=conversation.usage,
+                conversation_id=conversation.conversation_id,
+                tracer=get_tracer("octomate.inkling"),
+            )
         changed = compacted != conversation.messages
         if changed:
             await ConversationStore(self.conversations).record_compaction(
@@ -489,7 +490,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 if invocation.project_context
                 else []
             ),
-            RepoContext[None](expose_inventory_tool=True),
+            RepoContext[None](tools=("inventory_agent_context",)),
             Toolset(ApprovalRequiredToolset(wrapped=filesystem.get_toolset())),
             Toolset(
                 ApprovalRequiredToolset(

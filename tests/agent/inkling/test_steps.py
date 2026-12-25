@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic_ai import AgentRunResult, AgentRunResultEvent, RunContext
+from pydantic_ai.capabilities import CompactionThreshold
 from pydantic_ai.conversation_store import ConversationConflict
 from pydantic_ai.messages import (
     CompactionPart,
@@ -42,10 +43,7 @@ from octomate.schemas.segments import TextSegment
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.build import build_inkling
-from tentacles.inkling.capabilities.compaction import (
-    CompactOnRequest,
-    SummarizingCompaction,
-)
+from tentacles.inkling.capabilities.compaction import SummarizingCompaction
 from tentacles.inkling.react import (
     ReactDeps,
     ReactState,
@@ -606,27 +604,34 @@ async def test_subagent_inherits_persistence_and_records_parent_lineage(
 
 
 @pytest.fixture
-def summarizing(inkling: InklingTentacle) -> SummarizingCompaction[None]:
+def threshold(inkling: InklingTentacle) -> CompactionThreshold:
+    threshold = next(
+        cap for cap in inkling.capabilities if isinstance(cap, CompactionThreshold)
+    )
+    threshold.fraction = None
+    threshold.tokens = 1
+    return threshold
+
+
+@pytest.fixture
+def summarizing(
+    inkling: InklingTentacle, threshold: CompactionThreshold
+) -> SummarizingCompaction[None]:
     capability = next(
         cap for cap in inkling.capabilities if isinstance(cap, SummarizingCompaction)
     )
     strategy = SummarizingCompaction[None](
         model=TestModel(custom_output_text="The earlier work is summarized."),
-        max_messages=2,
         keep_messages=1,
-        preserve_first_user_message=False,
     )
     inkling.capabilities[inkling.capabilities.index(capability)] = strategy
-    requested = next(
-        cap for cap in inkling.capabilities if isinstance(cap, CompactOnRequest)
-    )
-    requested.strategy = strategy
     return strategy
 
 
 async def test_compact_command_persists_context_and_usage_without_a_run(
     inkling: InklingTentacle,
     conversation: Conversation,
+    threshold: CompactionThreshold,
     summarizing: SummarizingCompaction[None],
 ) -> None:
     async with invocation_for(
@@ -660,7 +665,7 @@ async def test_compact_command_persists_context_and_usage_without_a_run(
         yield "The unfinished work is summarized."
 
     summarizing.model = FunctionModel(summarize, stream_function=stream_summary)
-    summarizing.max_messages = 10000
+    threshold.tokens = 100_000
     context = CommandContext(
         agent_id=inkling.id,
         user_id=uuid7(),
@@ -772,6 +777,7 @@ async def test_compact_command_with_empty_context_does_not_create_history(
 async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
     inkling: InklingTentacle,
     conversation: Conversation,
+    threshold: CompactionThreshold,
     summarizing: SummarizingCompaction[None],
     streaming: bool,
     automatic: bool,
@@ -789,7 +795,7 @@ async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
             output_type=str,
             model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
         )
-    summarizing.max_messages = 4 if automatic else 10000
+    threshold.tokens = 100_000
     summarizing.keep_messages = 2
     calls = 0
 
@@ -797,6 +803,8 @@ async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
         nonlocal calls
         calls += 1
         if calls == 1:
+            if automatic:
+                threshold.tokens = 1
             assert any(tool.name == "compact_context" for tool in info.function_tools)
             return ModelResponse(
                 parts=[
@@ -892,6 +900,7 @@ async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
 async def test_compaction_archives_originals_and_continues_from_summary(
     inkling: InklingTentacle,
     conversation: Conversation,
+    threshold: CompactionThreshold,
     summarizing: SummarizingCompaction[None],
     streaming: bool,
 ) -> None:
@@ -987,7 +996,7 @@ async def test_compaction_archives_originals_and_continues_from_summary(
     assert snapshot is not None
     assert [m.parts for m in snapshot.messages] == [m.parts for m in restored.messages]
 
-    summarizing.max_messages = 100
+    threshold.tokens = 100_000
     received.clear()
     async with invocation_for(
         inkling,

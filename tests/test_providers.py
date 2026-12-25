@@ -475,6 +475,7 @@ def test_inkling_derives_metadata_without_configured_claims() -> None:
         ("openai:gpt-6.1-sol", True),
         ("openai:gpt-6.2-astra", True),
         ("openai:gpt-6.2-sol", True),
+        ("openai:gpt-6.3-astra", True),
         ("openai:gpt-4o", False),
         ("openai:unknown-future-model", False),
         ("deepseek:deepseek-v4-flash", True),

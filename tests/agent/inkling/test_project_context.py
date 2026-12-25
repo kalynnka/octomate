@@ -116,13 +116,16 @@ async def a_thread(octomate: Octomate, chat_id: str, project: str = "") -> Threa
 
 async def inkling_run(octomate: Octomate, thread: Thread, scripted: Scripted) -> None:
     """Drive one inkling run through the real react graph."""
-    tentacle = InklingTentacle(
-        "inkling",
-        octomate,
-        auth=octomate.auth,
-        config=inkling_config("scripted"),
-        agent=scripted.agent(),
-    )
+    tentacle = octomate.tentacles.get("inkling")
+    if tentacle is None:
+        tentacle = InklingTentacle(
+            "inkling",
+            octomate,
+            auth=octomate.auth,
+            config=inkling_config("scripted"),
+            agent=scripted.agent(),
+        )
+    assert isinstance(tentacle, InklingTentacle)
     async with invocation_for(
         tentacle, conversation_address=ADDRESS, thread_id=thread.id, owner_id=OWNER_ID
     ) as invocation:
@@ -570,13 +573,8 @@ async def test_file_tools_cover_selected_projects_and_reject_other_trees(
     scripted = Scripted()
     await inkling_run(octomate, thread, scripted)
     assert '"name": "additional"' in scripted.instructions[0]
-    tentacle = InklingTentacle(
-        "inkling",
-        octomate,
-        auth=octomate.auth,
-        config=inkling_config("scripted"),
-        agent=scripted.agent(),
-    )
+    tentacle = octomate.tentacles["inkling"]
+    assert isinstance(tentacle, InklingTentacle)
     async with invocation_for(
         tentacle, conversation_address=ADDRESS, thread_id=thread.id, owner_id=OWNER_ID
     ) as invocation:

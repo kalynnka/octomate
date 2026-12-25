@@ -42,6 +42,8 @@ def build_inkling(
     model here means what `providers.yaml` says it means.
     """
     from pydantic_ai import AgentCapability
+    from pydantic_ai.capabilities import CompactionThreshold
+    from pydantic_ai_harness.compaction import CompactOnRequest
     from pydantic_ai_harness.tool_output_limits import (
         Band,
         Spill,
@@ -56,17 +58,14 @@ def build_inkling(
 
     from octomate.managers.spills import SpillStore
     from tentacles.inkling.capabilities.ask import AskCapability
-    from tentacles.inkling.capabilities.compaction import (
-        CompactOnRequest,
-        SummarizingCompaction,
-    )
+    from tentacles.inkling.capabilities.compaction import SummarizingCompaction
     from tentacles.inkling.capabilities.tools import ToolFailureCapability
     from tentacles.inkling.prompts import SYSTEM_PROMPT
 
-    compaction = SummarizingCompaction[None](max_fraction=0.9, keep_messages=20)
     capabilities: list[AgentCapability[None]] = [
-        compaction,
-        CompactOnRequest(compaction),
+        CompactionThreshold(fraction=0.9),
+        SummarizingCompaction(keep_messages=20),
+        CompactOnRequest(),
         # Observational only: it warns, it never edits a request. A collapsed prompt
         # cache is otherwise invisible — the run still succeeds, just slower and dearer.
         WarnOnCacheBusts(),
