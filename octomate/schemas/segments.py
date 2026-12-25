@@ -184,7 +184,10 @@ class ReplySegment(Segment):
     @field_validator("data")
     @classmethod
     def resolve_handle(cls, data: ReplyData) -> ReplyData:
-        return {**data, "id": data["id"].removeprefix("#msg:")}
+        message_id = data["id"].removeprefix("#msg:")
+        if not message_id.strip():
+            raise ValueError("Reply message ID must not be empty")
+        return {**data, "id": message_id}
 
     def __str__(self) -> str:
         content = self.data.get("content")

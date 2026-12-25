@@ -168,6 +168,8 @@ class OctomateTools(Toolset[None]):
             message = refusal.message
             for served, local in INKLING_NAMES.items():
                 message = message.replace(f"`{served}`", f"`{local}`")
+            if message == refusal.message:
+                raise
             raise ModelRetry(message) from refusal
         if name == SEARCH_MCP_TOOLS and isinstance(result, list):
             for tool in result:

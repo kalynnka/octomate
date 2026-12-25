@@ -462,10 +462,29 @@ async def test_gateway_refusals_recommend_the_callers_inspect_tool() -> None:
             ModelRetry, match='Call `gateway_inspect` with `reveal="routes"`'
         ):
             await client.direct_call_tool("gateway_summon", arguments)
-        with pytest.raises(ModelRetry, match='Call `inspect` with `reveal="routes"`'):
+        with pytest.raises(
+            ModelRetry, match='Call `inspect` with `reveal="routes"`'
+        ) as renamed:
             await OctomateTools.call(
                 ctx, client.direct_call_tool, "gateway_summon", arguments
             )
+        assert isinstance(renamed.value.__cause__, ModelRetry)
+        assert "`gateway_inspect`" in renamed.value.__cause__.message
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("gateway_summon", "Missing required argument `reason`."),
+        ("personal_demo_gateway_summon", "Call `gateway_inspect` first."),
+    ],
+)
+async def test_inkling_reraises_unchanged_retries(name: str, message: str) -> None:
+    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+    refusal = ModelRetry(message)
+    with pytest.raises(ModelRetry) as caught:
+        await OctomateTools.call(ctx, AsyncMock(side_effect=refusal), name, {})
+    assert caught.value is refusal
 
 
 async def test_schemas_carry_no_runtime_state() -> None:

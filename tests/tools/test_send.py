@@ -121,6 +121,28 @@ async def test_send_reports_publication_and_announces_event() -> None:
     assert sent.thread_message_id == threads.outbounds[0].id
 
 
+@pytest.mark.parametrize("reply_id", ["", " ", "#msg:", "#msg: "])
+async def test_send_rejects_empty_reply_ids_before_publication(reply_id: str) -> None:
+    session = _gate()
+    threads = FakeThreadManager()
+    async with (
+        session.nerves.events.subscribe(ChannelTopic("im")) as events,
+        Client(core_tool_server(session, threads=threads)) as client,
+    ):
+        with pytest.raises(ToolError, match="Reply message ID must not be empty"):
+            await client.call_tool(
+                "gateway_send",
+                {
+                    "segments": [
+                        {"type": "reply", "data": {"id": reply_id}},
+                        {"type": "text", "data": {"text": "answer"}},
+                    ]
+                },
+            )
+        assert not held(events)
+    assert not threads.outbounds
+
+
 @pytest.fixture
 def slack_uploads(monkeypatch: pytest.MonkeyPatch) -> list[httpx2.Request]:
     requests: list[httpx2.Request] = []
