@@ -44,6 +44,7 @@ from octomate.schemas.triage import (
     SendResult,
     SendTarget,
 )
+from octomate.tentacles.feelers.output import split_reply
 from octomate.types.json import JsonObject
 
 # What a runtime a tool result cannot suspend is told: the decision is recorded, its
@@ -205,19 +206,9 @@ To mention someone, use an `at` segment with their user ID.
 """
 
 
-def gateway_instructions(tool_name: Callable[[GatewayTool], str]) -> str:
-    """The gateway's routing instruction, each spell rendered by the caller's own tool
-    naming — the identity for Inkling, `gateway_…` on the served server — so every
-    agent reads one contract under the names its runtime lists the tools by."""
-    names = {
-        "inspect": tool_name(GatewayTool.INSPECT),
-        "summon": tool_name(GatewayTool.SUMMON),
-        "teleport": tool_name(GatewayTool.TELEPORT),
-        "scheme": tool_name(GatewayTool.SCHEME),
-        "send": tool_name(GatewayTool.SEND),
-        "commission": tool_name(GatewayTool.COMMISSION),
-        "whisper": tool_name(GatewayTool.WHISPER),
-    }
+def gateway_instructions() -> str:
+    """Render routing instructions with the names exposed by the MCP server."""
+    names = {tool.value: tool.mcp_name for tool in GatewayTool}
     return (
         GATEWAY_INSTRUCTION_TEMPLATE.format(**names)
         + SEND_INSTRUCTION_TEMPLATE.format(**names)
@@ -521,8 +512,9 @@ def gateway_mcp(
                         f"{target.user_id!r}; nothing was delivered."
                     )
                 target = dm
+            reply_to, _ = split_reply(segments)
             delivery = (
-                await session.send_attachments(target, segments)
+                await session.send_attachments(target, segments, reply_to)
                 if has_files
                 else DeliveryResult()
             )
@@ -533,6 +525,7 @@ def gateway_mcp(
                 agent_tentacle_id=session.current_agent_id,
                 segments=segments,
                 platform_message_id=delivery.platform_message_id,
+                reply_id=reply_to or "",
                 sender=channel.self_profile,
                 owner_id=session.owner_id,
             )

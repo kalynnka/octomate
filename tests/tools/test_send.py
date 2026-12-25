@@ -557,7 +557,9 @@ async def test_partial_send_reports_and_records_only_confirmed_segments(
     [recorded] = threads.outbounds
     assert str(recorded.id) == report["thread_message_id"]
     assert recorded.platform_message_id == "F1"
-    assert recorded.segments[0] == ReplySegment(data={"id": "42"})
+    assert recorded.reply_id == "42"
+    assert recorded.segments[0] == ReplySegment(data={"id": "#msg:42"})
+    assert upload.await_args_list[0].kwargs["thread_ts"] == "42"
     assert recorded.segments == sent.segments
     assert len(recorded.segments) == failed_index
     assert upload.await_count == (1 if failure == "message" else 2)
@@ -673,7 +675,7 @@ async def test_inkling_agent_send_tool_publishes_once_end_to_end() -> None:
     script = ScriptedStream(
         turns=[
             ScriptedTurn(
-                tool_name="send",
+                tool_name="gateway_send",
                 args={"segments": [{"type": "markdown", "data": {"text": "progress"}}]},
                 tool_call_id="call_send_1",
             ),

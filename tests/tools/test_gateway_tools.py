@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
-from octomate_protocol.gateway import GatewayTool, gateway_tool
+from octomate_protocol.gateway import GatewayTool
 from pydantic import JsonValue
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.mcp import MCPToolset
@@ -38,7 +38,7 @@ from octomate.mcp.history import (
     history_instructions,
 )
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS
-from octomate.mcp.server import octomate_instructions, octomate_mcp
+from octomate.mcp.server import history_tool, octomate_instructions, octomate_mcp
 from octomate.nerve import Nerve, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
@@ -358,7 +358,7 @@ async def test_history_keyword_contract_reaches_agents() -> None:
         assert "spaces, punctuation, or line breaks" in description
     assert local.description == remote.description
     for instructions in (
-        history_instructions(lambda name: name),
+        history_instructions(history_tool),
         octomate_instructions(),
     ):
         assert "Chinese, English, or mixed" in instructions
@@ -367,13 +367,11 @@ async def test_history_keyword_contract_reaches_agents() -> None:
         assert HISTORY_QUERY_DESCRIPTION in instructions
 
 
-def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
-    inkling = gateway_instructions(lambda name: name) + handoff_instructions()
-    assert inkling.startswith(gateway_instructions(lambda name: name))
-    # Inkling has no skill loader, so its handoff guidance rides here.
-    assert "### Writing a brief" in inkling
-
-    mcp = gateway_instructions(gateway_tool)
+def test_gateway_instructions_use_served_names() -> None:
+    mcp = gateway_instructions()
+    combined = octomate_instructions()
+    assert combined.startswith(mcp)
+    assert "### Writing a brief" in combined
     for name in (
         "inspect",
         "summon",
@@ -384,15 +382,14 @@ def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
         "whisper",
     ):
         assert f"`gateway_{name}`" in mcp
-        assert f"`{name}`" in inkling
         assert f"`{name}`" not in mcp
     assert "{" not in mcp
     # The complete MCP instructions add the baseline alongside runtime skills.
     assert "Writing a brief" not in mcp
-    assert handoff_instructions() in octomate_instructions()
-    assert "Follow any applicable handoff skill" in octomate_instructions()
+    assert handoff_instructions() in combined
+    assert "Follow any applicable handoff skill" in combined
 
-    for instructions in (inkling, mcp):
+    for instructions in (combined, mcp):
         text = " ".join(instructions.split())
         assert "answers this request and handles follow-ups here" in text
         assert "returns the new thread's address immediately" in text
@@ -421,7 +418,7 @@ def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
             assert obsolete not in instructions
 
 
-async def test_tool_search_uses_the_callers_names() -> None:
+async def test_inkling_search_preserves_served_tool_names() -> None:
     server, _, _, _ = a_turn()
 
     @server.tool(name="personal_demo_gateway_send")
@@ -431,26 +428,26 @@ async def test_tool_search_uses_the_callers_names() -> None:
 
     ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
     async with MCPToolset[None](Client(server)) as client:
-        for served, local in (
-            *((gateway_tool(tool), tool.value) for tool in GatewayTool),
-            ("history_search", "search_thread_history"),
-            ("history_read_before", "read_thread_history_before"),
-            ("history_read_after", "read_thread_history_after"),
-            ("mcp_list_tools", "mcp_list_tools"),
-            ("personal_demo_gateway_send", "personal_demo_gateway_send"),
+        for served in (
+            *(tool.mcp_name for tool in GatewayTool),
+            "history_search",
+            "history_read_before",
+            "history_read_after",
+            "mcp_list_tools",
+            "personal_demo_gateway_send",
         ):
             arguments: dict[str, JsonValue] = {"pattern": f"^{served} "}
             original = await client.direct_call_tool(SEARCH_MCP_TOOLS, arguments)
-            renamed = await OctomateTools.call(
+            result = await OctomateTools.call(
                 ctx, client.direct_call_tool, SEARCH_MCP_TOOLS, arguments
             )
             assert isinstance(original, list)
             [definition] = original
             assert definition["name"] == served
-            assert renamed == [{**definition, "name": local}]
+            assert result == original
 
 
-async def test_gateway_refusals_recommend_the_callers_inspect_tool() -> None:
+async def test_inkling_preserves_the_gateway_inspect_hint() -> None:
     server, session, _, _ = a_turn(in_thread=True)
     ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
     arguments: dict[str, JsonValue] = {
@@ -461,15 +458,9 @@ async def test_gateway_refusals_recommend_the_callers_inspect_tool() -> None:
         with pytest.raises(
             ModelRetry, match='Call `gateway_inspect` with `reveal="routes"`'
         ):
-            await client.direct_call_tool("gateway_summon", arguments)
-        with pytest.raises(
-            ModelRetry, match='Call `inspect` with `reveal="routes"`'
-        ) as renamed:
             await OctomateTools.call(
                 ctx, client.direct_call_tool, "gateway_summon", arguments
             )
-        assert isinstance(renamed.value.__cause__, ModelRetry)
-        assert "`gateway_inspect`" in renamed.value.__cause__.message
 
 
 @pytest.mark.parametrize(

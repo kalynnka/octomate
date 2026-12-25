@@ -407,7 +407,7 @@ async def _watched(
 
 
 def _call(
-    tool_call_id: str, tool: str = "commission", **args: str
+    tool_call_id: str, tool: str = "gateway_commission", **args: str
 ) -> FunctionToolCallEvent:
     return FunctionToolCallEvent(
         ToolCallPart(tool_name=tool, args=args, tool_call_id=tool_call_id)
@@ -418,10 +418,10 @@ async def test_an_accomplice_starts_before_its_call_and_settles_before_its_resul
     None
 ):
     first = _call("call-a", name="audit")
-    second = _call("call-b", tool="whisper", name="tests")
+    second = _call("call-b", tool="gateway_whisper", name="tests")
     done = FunctionToolResultEvent(
         ToolReturnPart(
-            tool_name="whisper", content="test report", tool_call_id="call-b"
+            tool_name="gateway_whisper", content="test report", tool_call_id="call-b"
         )
     )
 
@@ -447,7 +447,7 @@ async def test_a_refused_accomplice_settles_failed_and_a_nameless_one_never_star
     timeout = _call("call-timeout", name="timeout")
     retry = FunctionToolResultEvent(
         ToolReturnPart(
-            tool_name="commission",
+            tool_name="gateway_commission",
             content="The accomplice exceeded its timeout.",
             tool_call_id="call-timeout",
             outcome="retried",

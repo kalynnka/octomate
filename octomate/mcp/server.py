@@ -13,7 +13,6 @@ from fastmcp.server.dependencies import get_context
 from mcp.shared.exceptions import MCPError
 from mcp.types import ToolListChangedNotification
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
-from octomate_protocol.gateway import gateway_tool
 from pydantic import UUID7, Field, WithJsonSchema
 
 from octomate.managers.artifacts import ArtifactManager
@@ -65,7 +64,7 @@ DISABLE_MCP = "mcp_disable"
 
 
 def history_tool(name: str) -> str:
-    """A history tool's served name, from Inkling's established name."""
+    """A history tool's namespaced MCP name."""
     return f"{HISTORY_NAMESPACE}_{HISTORY_TOOL_NAMES[name]}"
 
 
@@ -111,7 +110,7 @@ def tentacle_instructions() -> str:
 def octomate_instructions() -> str:
     return "\n".join(
         [
-            gateway_instructions(gateway_tool),
+            gateway_instructions(),
             project_instructions(),
             handoff_instructions(),
             history_instructions(history_tool),

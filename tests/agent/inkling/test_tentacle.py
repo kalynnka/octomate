@@ -513,7 +513,7 @@ async def test_a_teleport_follows_the_approval_posture(
     agent, _ = build_scripted_agent(
         [
             ScriptedTurn(
-                tool_name="teleport",
+                tool_name="gateway_teleport",
                 args={"hint": "carrying on over here"},
                 tool_call_id="call_tp_1",
             ),
@@ -581,16 +581,16 @@ async def test_a_teleport_follows_the_approval_posture(
         if mode == "bypassPermissions":
             assert session.decision is not None
             assert suspended.approvals == []
-            assert [call.tool_name for call in suspended.calls] == ["teleport"]
+            assert [call.tool_name for call in suspended.calls] == ["gateway_teleport"]
             assert suspended.metadata["call_tp_1"]["kind"] == TELEPORT_DEFER_KIND
             return
 
         assert suspended.calls == []
-        assert [call.tool_name for call in suspended.approvals] == ["teleport"]
+        assert [call.tool_name for call in suspended.approvals] == ["gateway_teleport"]
         assert session.decision is None
         [action] = DeferredActionCollection.validate_python(suspended)
         assert isinstance(action, DeferredApproval)
-        assert action.args.tool_name == "teleport"
+        assert action.args.tool_name == "gateway_teleport"
         assert action.args.args["hint"] == "carrying on over here"
 
         async with invocation_for(
@@ -634,7 +634,7 @@ async def test_a_question_batched_with_a_teleport_suspends_whole() -> None:
                 tool_call_id="call_ask_1",
             ),
             1: DeltaToolCall(
-                name="teleport",
+                name="gateway_teleport",
                 json_args=json.dumps({"hint": "carrying on over here"}),
                 tool_call_id="call_tp_1",
             ),
@@ -692,7 +692,7 @@ async def test_a_question_batched_with_a_teleport_suspends_whole() -> None:
     assert "approvals go through without one" not in str(conversation.messages)
     [suspended] = suspender.suspended
     assert [call.tool_name for call in suspended.calls] == ["ask_questions"]
-    assert [call.tool_name for call in suspended.approvals] == ["teleport"]
+    assert [call.tool_name for call in suspended.approvals] == ["gateway_teleport"]
 
 
 @pytest.mark.parametrize(

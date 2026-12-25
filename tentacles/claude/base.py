@@ -51,7 +51,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import JSONResponse
-from octomate_protocol.gateway import GatewayTool, gateway_tool
+from octomate_protocol.gateway import GatewayTool
 from octomate_protocol.stream import (
     STREAM_PROTOCOL,
     StreamEof,
@@ -348,7 +348,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 async with self.nerve.publish(address) as impulses:
                     for activity in activities:
                         await impulses.send(Impulse(activity, address))
-            teleport = gateway_tool(GatewayTool.TELEPORT)
+            teleport = GatewayTool.TELEPORT.mcp_name
             if (
                 event.hook_event_name == "PreToolUse"
                 and event.tool_input is not None

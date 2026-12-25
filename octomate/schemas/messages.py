@@ -223,9 +223,9 @@ class ModelResponse(Transmuter, PydanticModelResponse):
                 if isinstance(part, TextPart):
                     if part.content:
                         fragments.append(part.content)
-                elif (
-                    isinstance(part, ToolCallPart)
-                    and part.tool_name == GatewayTool.SEND
+                elif isinstance(part, ToolCallPart) and part.tool_name in (
+                    GatewayTool.SEND,
+                    GatewayTool.SEND.mcp_name,
                 ):
                     fragments.append(str(part.args_as_dict()))
             self.message_text = "\n\n".join(fragments) or None

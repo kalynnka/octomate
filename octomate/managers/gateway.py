@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, overload
 
-from octomate_protocol.gateway import GatewayTool, gateway_tool
+from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
 from pydantic_ai.models import Model
 from pydantic_ai.tools import DeferredToolRequests
@@ -57,7 +57,6 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import DrivenGatewaySignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.agent import AgentTentacle
-from octomate.tentacles.feelers.output import split_reply
 from octomate.types.threads import NATIVE_CHANNEL_USER_ID
 from octomate.utils import complete_on_cancel
 
@@ -275,7 +274,7 @@ class OctomateSession:
             raise GatewayRefusal(
                 f"The accomplice {child.subagent_id!r} exceeded "
                 f"{commission_timeout:.0f}s and was stopped. What it "
-                f"recorded is kept — `{gateway_tool(GatewayTool.WHISPER)}` to continue "
+                f"recorded is kept — `{GatewayTool.WHISPER.mcp_name}` to continue "
                 "it, or break the work into smaller briefs."
             ) from None
         await conversations.link_parent_run(
@@ -700,7 +699,10 @@ class OctomateSession:
                 }
 
     async def send_attachments(
-        self, target: ChannelAddress, segments: list[MessageSegment]
+        self,
+        target: ChannelAddress,
+        segments: list[MessageSegment],
+        reply_to: str | None,
     ) -> DeliveryResult:
         """Deliver a mixed message in order, opening each file only for its upload."""
         channel = self.channels[target.channel_tentacle_id]
@@ -708,7 +710,6 @@ class OctomateSession:
         if isinstance(channel.config, FastapiChannelConfig):
             # The console receives the file references through its thread socket.
             return result
-        reply_to, _ = split_reply(segments)
         for index, group in delivery_groups(segments):
             try:
                 delivery = await self.send_group(target, index, group, reply_to)
@@ -908,7 +909,7 @@ class OctomateSession:
             if agent_id == self.current_agent_id:
                 raise GatewayRefusal(
                     f"Cannot summon yourself {self.current_agent_id!r}. "
-                    f'Call `{gateway_tool(GatewayTool.INSPECT)}` with `reveal="routes"` to choose another agent.'
+                    f'Call `{GatewayTool.INSPECT.mcp_name}` with `reveal="routes"` to choose another agent.'
                 )
             if refusal := self.summon_unavailable:
                 raise GatewayRefusal(refusal)
@@ -1066,7 +1067,7 @@ class OctomateSession:
                     if self.native
                     else f"{channel.name} does not run {self.current_agent_id}, and "
                     f"a teleport keeps its agent. Stay here, or "
-                    f"use `{gateway_tool(GatewayTool.SUMMON)}` to select an agent it does run."
+                    f"use `{GatewayTool.SUMMON.mcp_name}` to select an agent it does run."
                 )
             agent_id = route.agent_id
         if reason := self.teleport_unavailable:
@@ -1123,14 +1124,14 @@ class OctomateSession:
         if agent_id == self.current_agent_id:
             raise GatewayRefusal(
                 f"Cannot commission yourself {self.current_agent_id!r}. "
-                f'Call `{gateway_tool(GatewayTool.INSPECT)}` with `reveal="routes"` to choose another agent.'
+                f'Call `{GatewayTool.INSPECT.mcp_name}` with `reveal="routes"` to choose another agent.'
             )
         route = self.resolve_route(agent_id, model, effort, spell="commission")
         run_model = agents[agent_id].models.get(route.model)
         if run_model is None:
             raise GatewayRefusal(
                 f"Agent {agent_id!r} does not serve model {model!r}. "
-                f'Call `{gateway_tool(GatewayTool.INSPECT)}` with `reveal="routes"` and copy a route exactly.'
+                f'Call `{GatewayTool.INSPECT.mcp_name}` with `reveal="routes"` and copy a route exactly.'
             )
         child = await conversations.ensure(
             thread_id,
@@ -1143,7 +1144,7 @@ class OctomateSession:
             raise GatewayRefusal(f"{name!r} is already in use. Choose a new name.")
         if child.runs:
             raise GatewayRefusal(
-                f"{name!r} is already in use. Call `{gateway_tool(GatewayTool.WHISPER)}` "
+                f"{name!r} is already in use. Call `{GatewayTool.WHISPER.mcp_name}` "
                 "with that name to continue the work, or choose a new name for a separate task."
             )
         return await self.run_accomplice(
@@ -1177,7 +1178,7 @@ class OctomateSession:
             raise GatewayRefusal(
                 f"No subagent named {name!r} in this conversation. "
                 + (f"Existing subagents: {names}. " if names else "")
-                + f"Use `{gateway_tool(GatewayTool.COMMISSION)}` to start a new task."
+                + f"Use `{GatewayTool.COMMISSION.mcp_name}` to start a new task."
             )
         child = await conversations.ensure(
             thread_id,

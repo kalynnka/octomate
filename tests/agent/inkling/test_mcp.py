@@ -137,7 +137,7 @@ async def test_inkling_streams_local_todos_independently_of_mcp(
         ]
     assert "add_todo" not in offered[0]
     assert "add_todo" in offered[1]
-    assert ("inspect" in offered[0]) is with_mcp
+    assert ("gateway_inspect" in offered[0]) is with_mcp
     [created] = snapshots
     assert scope.conversation_id is not None
     assert created.conversation_id == scope.conversation_id
@@ -334,7 +334,7 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
     )
     calls: list[tuple[str, dict[str, JsonValue], str]] = [
         (
-            "commission",
+            "gateway_commission",
             {"name": "audit", "agent_id": "helper", "model": "test", "brief": "Audit"},
             "call-commission",
         )
@@ -343,7 +343,11 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
         calls.extend(
             [
                 ("approve_step", {}, "call-approval"),
-                ("whisper", {"name": "audit", "message": "Follow up"}, "call-whisper"),
+                (
+                    "gateway_whisper",
+                    {"name": "audit", "message": "Follow up"},
+                    "call-whisper",
+                ),
             ]
         )
     steps = iter(calls)

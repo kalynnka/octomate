@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 import anyio
 from fastmcp.apps.config import UI_MIME_TYPE
 from httpx2 import URL
-from octomate_protocol.gateway import GatewayTool, gateway_tool
+from octomate_protocol.gateway import GatewayTool
 from openai_codex import AsyncThread, AsyncTurnHandle, ImageInput, InputItem, TextInput
 from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex._approval_mode import _approval_mode_settings
@@ -747,7 +747,7 @@ class CodexInk(AgentInk):
             }
             if mcp_bearer is not None
             else {},
-            "tools": {gateway_tool(GatewayTool.TELEPORT): {"approval_mode": "prompt"}},
+            "tools": {GatewayTool.TELEPORT.mcp_name: {"approval_mode": "prompt"}},
         }
         return {"mcp_servers": servers}
 

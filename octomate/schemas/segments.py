@@ -6,7 +6,7 @@ from __future__ import annotations
 import mimetypes
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Literal, NotRequired
+from typing import Annotated, Literal, NotRequired, Self
 
 from pydantic import (
     UUID7,
@@ -15,6 +15,7 @@ from pydantic import (
     Discriminator,
     Field,
     field_validator,
+    model_validator,
     with_config,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -181,13 +182,15 @@ class ReplySegment(Segment):
     type: Literal["reply"] = "reply"
     data: ReplyData
 
-    @field_validator("data")
-    @classmethod
-    def resolve_handle(cls, data: ReplyData) -> ReplyData:
-        message_id = data["id"].removeprefix("#msg:")
-        if not message_id.strip():
+    @property
+    def platform_message_id(self) -> str:
+        return self.data["id"].removeprefix("#msg:")
+
+    @model_validator(mode="after")
+    def validate_target(self) -> Self:
+        if not self.platform_message_id.strip():
             raise ValueError("Reply message ID must not be empty")
-        return {**data, "id": message_id}
+        return self
 
     def __str__(self) -> str:
         content = self.data.get("content")

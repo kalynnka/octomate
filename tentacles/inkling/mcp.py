@@ -5,13 +5,12 @@ from collections.abc import AsyncIterable, AsyncIterator
 from dataclasses import dataclass, field
 from typing import cast
 
-from octomate_protocol.gateway import GatewayTool, gateway_tool
+from octomate_protocol.gateway import GatewayTool
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai import (
     AgentCapability,
     AgentStreamEvent,
     CallDeferred,
-    ModelRetry,
     RunContext,
 )
 from pydantic_ai.capabilities import Toolset
@@ -28,24 +27,15 @@ from octomate.events import (
     SubagentSettledEvent,
     SubagentStartedEvent,
 )
-from octomate.mcp.gateway import (
-    gateway_instructions,
-    handoff_instructions,
-)
-from octomate.mcp.history import HISTORY_TOOLS, history_instructions
-from octomate.mcp.projects import project_instructions
-from octomate.mcp.proxy import SEARCH_MCP_TOOLS
-from octomate.mcp.server import history_tool, tentacle_instructions
+from octomate.mcp.history import HISTORY_TOOLS
+from octomate.mcp.server import history_tool
 from octomate.schemas.triage import TELEPORT_DEFER_KIND
 from octomate.types.json import JsonObject
 
 json_object_adapter = TypeAdapter(JsonObject)
 
-MCP_NAMES = {
-    **{name: gateway_tool(name) for name in GatewayTool},
-    **{name: history_tool(name) for name in HISTORY_TOOLS},
-}
-INKLING_NAMES = {served: local for local, served in MCP_NAMES.items()}
+GATEWAY_TOOLS = frozenset(tool.mcp_name for tool in GatewayTool)
+HISTORY_MCP_TOOLS = frozenset(map(history_tool, HISTORY_TOOLS))
 
 
 @dataclass
@@ -90,8 +80,8 @@ class Accomplices:
                 response=part.model_response_str(),
             )
         if not isinstance(event, FunctionToolCallEvent) or event.part.tool_name not in {
-            GatewayTool.COMMISSION,
-            GatewayTool.WHISPER,
+            GatewayTool.COMMISSION.mcp_name,
+            GatewayTool.WHISPER.mcp_name,
         }:
             return None
         name = event.part.args_as_dict().get("name")
@@ -102,7 +92,7 @@ class Accomplices:
         return SubagentStartedEvent(
             invocation_id=event.part.tool_call_id,
             kind="commission"
-            if event.part.tool_name == GatewayTool.COMMISSION
+            if event.part.tool_name == GatewayTool.COMMISSION.mcp_name
             else "whisper",
             name=name,
         )
@@ -122,21 +112,6 @@ class Accomplices:
 class OctomateTools(Toolset[None]):
     """Preserve Inkling's approval, deferral and subagent display behavior over MCP."""
 
-    def get_instructions(self) -> str:
-        return "\n".join(
-            (
-                gateway_instructions(lambda name: name),
-                project_instructions(),
-                handoff_instructions(),
-                history_instructions(lambda name: name),
-                tentacle_instructions(),
-                f"`{SEARCH_MCP_TOOLS}` matches MCP names and returns Inkling names. "
-                f"For example, `{MCP_NAMES[GatewayTool.SEND]}` is `{GatewayTool.SEND}` here "
-                f"and `{MCP_NAMES['search_thread_history']}` is `search_thread_history`. "
-                "Load the relevant capability before calling a deferred tool.",
-            )
-        )
-
     async def wrap_run_event_stream(
         self,
         ctx: RunContext[None],
@@ -153,29 +128,15 @@ class OctomateTools(Toolset[None]):
         name: str,
         arguments: dict[str, JsonValue],
     ) -> McpToolResult:
-        try:
-            result = await call_tool(
-                name,
-                arguments,
-                metadata={
-                    "tool_call_id": ctx.tool_call_id,
-                    "defer_teleport": name == gateway_tool(GatewayTool.TELEPORT),
-                },
-            )
-        except ModelRetry as refusal:
-            if INKLING_NAMES.get(name) not in GatewayTool:
-                raise
-            message = refusal.message
-            for served, local in INKLING_NAMES.items():
-                message = message.replace(f"`{served}`", f"`{local}`")
-            if message == refusal.message:
-                raise
-            raise ModelRetry(message) from refusal
-        if name == SEARCH_MCP_TOOLS and isinstance(result, list):
-            for tool in result:
-                if isinstance(tool, dict) and tool.get("name") in INKLING_NAMES:
-                    tool["name"] = INKLING_NAMES[tool["name"]]
-        if name == gateway_tool(GatewayTool.TELEPORT):
+        result = await call_tool(
+            name,
+            arguments,
+            metadata={
+                "tool_call_id": ctx.tool_call_id,
+                "defer_teleport": name == GatewayTool.TELEPORT.mcp_name,
+            },
+        )
+        if name == GatewayTool.TELEPORT.mcp_name:
             metadata = json_object_adapter.validate_python(result)
             if metadata.get("kind") != TELEPORT_DEFER_KIND:
                 raise ValueError("The MCP gateway did not return a teleport deferral")
@@ -184,35 +145,35 @@ class OctomateTools(Toolset[None]):
 
     @classmethod
     def capabilities(cls, client: MCPToolset[None]) -> list[AgentCapability[None]]:
-        """Keep the existing tool names and deferred discovery groups."""
-        tools = client.renamed(MCP_NAMES)
-        gateway = tools.filtered(lambda ctx, tool: tool.name in GatewayTool)
+        """Expose the gateway immediately and defer the other MCP groups."""
+        gateway = client.filtered(lambda ctx, tool: tool.name in GATEWAY_TOOLS)
         return [
             cls(
                 ApprovalRequiredToolset(
                     gateway,
                     approval_required_func=lambda ctx, tool, arguments: (
-                        tool.name == GatewayTool.TELEPORT
+                        tool.name == GatewayTool.TELEPORT.mcp_name
                     ),
                 ),
                 id="gateway",
             ),
             Toolset(
-                tools.filtered(lambda ctx, tool: tool.name.startswith("projects_")),
+                client.filtered(lambda ctx, tool: tool.name.startswith("projects_")),
                 id="projects",
                 description="Discover, create, update and promote the user's projects.",
                 defer_loading=True,
             ),
             Toolset(
-                tools.filtered(lambda ctx, tool: tool.name in HISTORY_TOOLS),
+                client.filtered(lambda ctx, tool: tool.name in HISTORY_MCP_TOOLS),
                 id="history",
                 description="Search and page the current user's conversation history.",
                 defer_loading=True,
             ),
             Toolset(
-                tools.filtered(
+                client.filtered(
                     lambda ctx, tool: (
-                        tool.name not in MCP_NAMES
+                        tool.name not in GATEWAY_TOOLS
+                        and tool.name not in HISTORY_MCP_TOOLS
                         and not tool.name.startswith("projects_")
                     )
                 ),

@@ -42,8 +42,6 @@ HISTORY_QUERY_DESCRIPTION = (
     "English word forms match by stemming. If nothing matches, use fewer or different keywords."
 )
 
-# Inkling keeps its established tool names while MCP serves the shorter names
-# under the history namespace.
 HISTORY_TOOL_NAMES: dict[str, str] = {
     "search_thread_history": "search",
     "read_thread_history_before": "read_before",

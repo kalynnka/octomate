@@ -49,6 +49,13 @@ def _key() -> ChannelAddress:
     )
 
 
+def test_resolving_a_reply_preserves_the_original_handle() -> None:
+    reply = ReplySegment(data={"id": "#msg:700", "content": "quoted"})
+    assert split_reply([reply]) == ("700", [])
+    assert reply.data == {"id": "#msg:700", "content": "quoted"}
+    assert ReplySegment.model_validate_json(reply.model_dump_json()) == reply
+
+
 def test_split_reply_takes_first_reply_anywhere_and_strips_all() -> None:
     body = [TextSegment(data={"text": "hi"}), MarkdownSegment(data={"text": "bye"})]
     # A reply mid-list still wins, and every reply is stripped from the body.

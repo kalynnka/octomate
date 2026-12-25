@@ -1045,6 +1045,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                     "Authorization": f"Bearer {key.bearer.get_secret_value()}",
                     CONVERSATION_HEADER: str(octomate_session.conversation_id),
                 },
+                include_instructions=True,
                 process_tool_call=OctomateTools.call,
                 max_retries=2,
             )
