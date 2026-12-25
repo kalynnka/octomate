@@ -44,6 +44,18 @@ class InvocationManager(Manager):
         )
         if isinstance(agent.config, CodexConfig) and agent.config.provider:
             defaults["provider"] = agent.config.provider
+        if permission := agent.default_permission_mode:
+            defaults["permission_mode"] = permission
+        # Discovery can report a default even when the harness should choose at runtime.
+        if agent.models and (model := agent.resolve_model()):
+            defaults["model"] = model
+        efforts = {
+            name: meta.default_effort
+            for name, meta in agent.model_meta.items()
+            if meta.default_effort is not None
+        }
+        if efforts:
+            defaults["efforts"] = efforts
         self.users.defaults["agents"][agent.id] = defaults
 
     def options(self, agent: AgentTentacle[Any, Any]) -> AgentOptions:
@@ -140,6 +152,14 @@ class InvocationManager(Manager):
             manager, mode = HabitatManager.resolve(
                 self.habitats, agent, preferences["habitat"]
             )
+            if (model := preferences.get("model")) and model not in agent.models:
+                raise ValueError(f"{agent.id} no longer serves model {model!r}.")
+            if permission := preferences.get("permission_mode"):
+                agent.check_permission_mode(permission)
+            for route, effort in preferences.get("efforts", {}).items():
+                if route not in agent.models:
+                    raise ValueError(f"{agent.id} no longer serves model {route!r}.")
+                agent.check_effort(route, effort)
             provider = preferences.get("provider")
             if provider is None:
                 return manager

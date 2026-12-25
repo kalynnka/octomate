@@ -22,6 +22,7 @@ from pydantic import (
 from typing_extensions import TypedDict
 from uuid_utils.compat import uuid7
 
+from octomate.config.agents.common import AgentRouteModelName
 from octomate.config.habitat import HabitatMode, HabitatName
 from octomate.config.providers import ProviderName
 from octomate.models.user import LocalOwner as LocalOwnerModel
@@ -90,6 +91,9 @@ class HabitatPreferences(BaseModel, extra="allow", validate_assignment=True):
 
 @with_config(ConfigDict(extra="allow"))
 class AgentPreferences(TypedDict, total=False):
+    model: AgentRouteModelName
+    permission_mode: Annotated[str, Field(min_length=1)]
+    efforts: dict[AgentRouteModelName, Annotated[str, Field(min_length=1)]]
     provider: ProviderName
     habitat: HabitatPreferences
 

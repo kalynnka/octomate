@@ -1,6 +1,6 @@
 """Thread listing, chat ledger, directives, interruption, and gateway operations."""
 
-from typing import Annotated, NotRequired, TypedDict
+from typing import Annotated, Any, NotRequired, TypedDict
 
 from arcanus import Page
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security
@@ -11,15 +11,18 @@ from pydantic_ai.usage import RequestUsage
 from octomate.auth import current_user
 from octomate.base import Octomate
 from octomate.dependencies import (
+    agent_tentacles,
     application,
     conversation_manager,
     deferred_action_manager,
+    invocation_manager,
     thread_manager,
 )
 from octomate.dependencies import nerves as nervous_system
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.gateway import GatewayRefusal, OctomateSession
+from octomate.managers.invocation import InvocationManager
 from octomate.managers.thread import ThreadManager
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.comments import CommentData
@@ -41,6 +44,7 @@ from octomate.schemas.thread import (
 )
 from octomate.schemas.user import AgentPreferenceMap, User
 from octomate.signals import DeferredActionBatchResponse, QuestionAnswer, StillAwake
+from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.fastapi.base import (
     FastapiDirective,
     FastapiTentacle,
@@ -388,7 +392,8 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
     )
     async def set_permission_mode(
         conversation_id: UUID7,
-        app: Annotated[Octomate, Depends(application)],
+        agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
+        invocations: Annotated[InvocationManager, Depends(invocation_manager)],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         user: Annotated[User, Security(current_user, scopes=["api:write"])],
@@ -413,12 +418,18 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
         try:
-            agent = app.agents.get(conversation.agent_tentacle_id)
+            agent = agents.get(conversation.agent_tentacle_id)
             if agent is None:
                 raise ValueError(
                     "This conversation has no driven agent to set permissions on"
                 )
-            return await agent.set_permission_mode(conversation, permission_mode)
+            default = None
+            if permission_mode is None:
+                preferences = await invocations.resolve(agent, user.id)
+                default = preferences.get("permission_mode")
+            return await agent.set_permission_mode(
+                conversation, permission_mode, default=default
+            )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -429,7 +440,8 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
     )
     async def set_effort(
         conversation_id: UUID7,
-        app: Annotated[Octomate, Depends(application)],
+        agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
+        invocations: Annotated[InvocationManager, Depends(invocation_manager)],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         user: Annotated[User, Security(current_user, scopes=["api:write"])],
@@ -450,7 +462,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         thread = await controlled_thread(conversation.thread_id, threads, user)
-        agent = app.agents.get(conversation.agent_tentacle_id)
+        agent = agents.get(conversation.agent_tentacle_id)
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
         if agent is None:
@@ -459,11 +471,11 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
                 detail="This conversation has no driven agent to set effort on",
             )
         if effort is not None:
-            surface = await threads.surface(thread)
             try:
-                await agent.resolve_effort(
-                    conversation, model=surface.active_model, effort=effort
-                )
+                model = conversation.model
+                if model is None:
+                    model = (await invocations.resolve(agent, user.id)).get("model")
+                await agent.resolve_effort(conversation, model=model, effort=effort)
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
         return await conversations.set_effort(conversation, effort)

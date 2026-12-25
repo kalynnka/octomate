@@ -216,7 +216,7 @@ async def test_run_records_its_model_and_effective_permission(
     )
     conversations.store[(_THREAD, "inkling", "")] = conversation
     tentacle = _tentacle(agent, conversations)
-    tentacle.permission_mode = configured
+    tentacle.config.permission_mode = configured
 
     async with invocation_for(
         tentacle, conversation_address=_test_conversation_address(), thread_id=_THREAD

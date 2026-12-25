@@ -88,7 +88,11 @@ from octomate.tentacles.agent import (
 )
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
-from octomate.types.permissions import InklingPermissionMode, PermissionMode
+from octomate.types.permissions import (
+    AgentPermissionMode,
+    InklingPermissionMode,
+    PermissionMode,
+)
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.capabilities import UserScopedCapability
 from tentacles.inkling.capabilities.compaction import SummarizingCompaction
@@ -151,9 +155,8 @@ class InklingDeferrals:
     # Whether anyone is there to ask. A commissioned accomplice has nobody, which is
     # what puts the catch-all on the end rather than what silences the posture.
     interactive: bool
-    # The agent's configured default, which decides for a conversation that declares
-    # nothing — a NULL column says "nothing was said here", not "no posture".
-    configured: InklingPermissionMode
+    # The prepared default applies until the conversation overrides it.
+    configured: AgentPermissionMode
     # What `default` falls back on — the tentacle's injected resolver, normally None,
     # which is the deferral reaching a human through the suspender.
     fallback: DeferredResolver | None
@@ -213,8 +216,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     user_scoped_capabilities: list[UserScopedCapability[None]] = field(init=False)
     conversation_manager: ConversationManager = field(init=False)
     deferred_resolver: DeferredResolver | None = None
-    # The posture a conversation that declares none of its own runs under.
-    permission_mode: InklingPermissionMode = "default"
     request_limit: int = 256
     # Separate auxiliary model; None follows the model chosen for the turn.
     naming_model: Model | str | None = None
@@ -244,7 +245,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
 
     @property
     def default_permission_mode(self) -> str | None:
-        return self.permission_mode
+        return self.config.permission_mode
 
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
         return CommandCatalog(
@@ -363,7 +364,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         conversation_manager: ConversationManager | None = None,
         deferred_resolver: DeferredResolver | None = None,
         description: str | None = None,
-        permission_mode: InklingPermissionMode = "default",
         request_limit: int = 256,
         gateway: bool = True,
     ) -> None:
@@ -381,7 +381,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         self.ink = AgentInk()
         self.mcp = octomate.mcp
         self.workspaces = octomate.workspaces
-        self.permission_mode = permission_mode
         self.request_limit = request_limit
         self.gateway = gateway
         self.models = dict(models or {})
@@ -1053,6 +1052,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         async def interrupt() -> None:
             cancellation.cancel()
 
+        permission_mode = invocation.preferences["permission_mode"]
         graph_deps = ReactDeps[InklingOutput | RunOutputDataT, None](
             agent=self.agent,
             conversation_manager=self.conversation_manager,
@@ -1061,7 +1061,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             cancellation_token=cancellation,
             choose_resolvers=InklingDeferrals(
                 interactive=interactive,
-                configured=self.permission_mode,
+                configured=permission_mode,
                 fallback=self.deferred_resolver,
             ),
             suspender=deferred_suspender,
@@ -1071,7 +1071,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             parent_tool_call_id=invocation.parent_tool_call_id,
             cwd=Path(invocation.cwd),
             model=model,
-            permission_mode=self.permission_mode,
+            permission_mode=permission_mode,
             instructions=instructions,
             model_settings=model_settings,
             usage_limits=usage_limits or UsageLimits(request_limit=self.request_limit),

@@ -335,6 +335,7 @@ class Octomate(FastAPI):
             raise ValueError(f"tentacle {tentacle.id!r} already connected")
         if isinstance(tentacle, AgentTentacle):
             self.invocations.register(tentacle)
+            tentacle.habitats = self.habitats
         tentacle.octomate = self
         if isinstance(tentacle, AgentTentacle | ChannelTentacle):
             tentacle.nerves = self.nerves
@@ -406,6 +407,9 @@ class Octomate(FastAPI):
                             stack.enter_async_context(tentacle),
                             timeout=TENTACLE_START_TIMEOUT,
                         )
+                        if isinstance(tentacle, AgentTentacle):
+                            # CLI catalogs become available only after entering the agent.
+                            self.invocations.register(tentacle)
                     except Exception:
                         logger.exception(
                             "Tentacle %s failed to start; serving without it",

@@ -38,6 +38,7 @@ async def invocation(executable: Path, tmp_path: Path) -> AsyncGenerator[Invocat
     thread = uuid7()
     volume = Volume(owner_id=owner, storage=HostDirectory(tmp_path))
     prepared = Invocation(
+        preferences={},
         id=uuid7(),
         habitat=SbxHabitat(
             mode="workspace",

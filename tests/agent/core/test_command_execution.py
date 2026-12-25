@@ -1080,7 +1080,7 @@ async def test_core_keeps_command_workspace_until_adapter_cleanup(
             prepared = agent.prepared_invocation
             assert prepared is not None
             assert prepared.owner_id == context.user_id
-            assert prepared.preferences == {"habitat": selected}
+            assert prepared.preferences["habitat"] == selected
             assert context.conversation is not None
             assert prepared.thread_id == context.conversation.thread_id
             assert prepared.conversation.id == context.conversation.id

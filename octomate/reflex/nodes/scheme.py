@@ -82,11 +82,7 @@ class Scheme(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         # Resolved against the *target* channel: which agents serve a channel is that
         # channel's own config, so a cross-channel move lands on an agent configured
         # there rather than one carried over from where the request came from.
-        resolved = ctx.deps.resolve_agent(
-            target.channel_tentacle_id,
-            receiver,
-            dm_thread.active_model if receiver else None,
-        )
+        resolved = ctx.deps.resolve_agent(target.channel_tentacle_id, receiver)
         state.run_name = "summon"
         state.thread = await ctx.deps.thread_manager.enter(
             dm_address,

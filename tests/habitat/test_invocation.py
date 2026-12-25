@@ -21,6 +21,7 @@ from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import ThreadKey
+from octomate.schemas.user import HabitatPreferences
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
@@ -57,6 +58,7 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
     for primary, additional in (volumes[:2], volumes[2:]):
         thread_id = uuid7()
         invocation = Invocation(
+            preferences={},
             id=uuid7(),
             conversation=Conversation(thread_id=thread_id, agent_tentacle_id="test"),
             habitat=habitat,
@@ -239,6 +241,7 @@ async def test_native_invocation_borrows_the_owners_chat_workspace(
     await habitat.prepare()
     async with workspaces.open(thread_id, None, owner_id) as workspace:
         invocation = Invocation(
+            preferences={},
             id=uuid7(),
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
@@ -268,6 +271,7 @@ async def test_a_registered_owners_environments_outlive_their_chat_workspace(
     async with workspaces.open(await a_thread(), None, owner.id) as workspace:
         await habitat.prepare(*workspace.volumes)
         invocation = Invocation(
+            preferences={},
             id=uuid7(),
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
@@ -305,6 +309,7 @@ async def test_an_unregistered_workspace_has_no_environments(
     workspaces = a_workspace_manager()
     async with workspaces.open(await a_thread(), None, None) as workspace:
         invocation = Invocation(
+            preferences={},
             id=uuid7(),
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
@@ -326,6 +331,7 @@ async def test_native_invocation_keeps_the_project_workspace_owner(
     workspaces = a_workspace_manager(projects=await a_registry(project))
     async with workspaces.open(await a_thread(), project, owner.id) as workspace:
         invocation = Invocation(
+            preferences={},
             id=uuid7(),
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
@@ -369,6 +375,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
         await habitat.prepare(*workspace.volumes)
         assert isinstance(workspace.volume, Volume)
         invocation = Invocation(
+            preferences={},
             id=uuid7(),
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
@@ -412,6 +419,7 @@ async def test_project_native_cwd_is_known_before_materialization(
     storage = volume.storage
     assert volume.thread_id is not None
     invocation = Invocation(
+        preferences={},
         id=uuid7(),
         conversation=Conversation(
             thread_id=volume.thread_id, agent_tentacle_id="inkling"
@@ -450,6 +458,7 @@ async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
     message = "owners do not match" if registered else "registered user"
     with pytest.raises(ValueError, match=message):
         Invocation(
+            preferences={},
             id=uuid7(),
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
@@ -475,6 +484,7 @@ async def test_core_prepares_and_releases_native_chat(
     )
     conversation = Conversation(thread_id=thread.id, agent_tentacle_id="inkling")
     async with app.habitats["native"].invoke(
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
         thread=thread,
         conversation=conversation,
         owner_id=owner_id,
@@ -524,6 +534,7 @@ async def test_core_uses_the_workspace_volume_lifecycle(
         owner_id=owner_id,
     )
     async with app.habitats["native"].invoke(
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
         thread=thread,
         conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
         owner_id=owner_id,
@@ -560,10 +571,12 @@ async def test_disabled_mode_is_rejected_before_creating_a_residence(
     manager.config = SrtHabitatConfig(modes=("workspace",))
     with pytest.raises(HabitatError, match="does not enable mode 'hosted'"):
         async with manager.invoke(
+            preferences={
+                "habitat": HabitatPreferences(name=manager.name, mode="hosted")
+            },
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="codex"),
             owner_id=owner.id,
-            mode="hosted",
         ):
             pytest.fail("A disabled mode must not start")
     assert not manager.residences
@@ -586,6 +599,7 @@ async def test_failed_volume_preparation_does_not_start_native_habitat(
 
     with pytest.raises(RuntimeError, match="storage failed"):
         async with app.habitats["native"].invoke(
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
             owner_id=owner.id,
@@ -613,6 +627,7 @@ async def test_core_and_workspace_contexts_share_the_same_storage(
         )
     )
     async with app.habitats["native"].invoke(
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
         thread=thread,
         conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
         owner_id=owner.id,
@@ -648,11 +663,13 @@ async def test_core_isolates_two_owners_in_a_shared_thread(
     conversation = Conversation(thread_id=thread.id, agent_tentacle_id="inkling")
     async with (
         app.habitats["native"].invoke(
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             thread=thread,
             conversation=conversation,
             owner_id=alice.id,
         ) as first,
         app.habitats["native"].invoke(
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             thread=thread,
             conversation=conversation,
             owner_id=bob.id,
@@ -677,6 +694,7 @@ async def test_core_releases_chat_on_failure_and_cancellation(
     invocation: Invocation | None = None
     with pytest.raises(error):
         async with app.habitats["native"].invoke(
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
             owner_id=None,
@@ -707,6 +725,7 @@ async def test_core_refuses_an_anonymous_project(
     )
     with pytest.raises(UnregisteredProjectError):
         async with app.habitats["native"].invoke(
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
             owner_id=None,
@@ -799,7 +818,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             owner_id=owner.id,
         ) as invocation:
             saved.assert_not_awaited()
-            assert invocation.preferences == preferences
+            assert invocation.preferences is preferences
             habitat = invocation.habitat
             assert invocation.habitat.mode == (
                 "workspace" if kind == "inkling" else "hosted"
@@ -870,6 +889,7 @@ async def test_failed_mounted_directory_preparation_prevents_dispatch(
     conversation = Conversation(thread_id=thread.id, agent_tentacle_id="unused")
     with pytest.raises(OSError, match="read-only volume"):
         async with app.habitats["native"].invoke(
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             thread=thread,
             conversation=conversation,
             owner_id=owner.id,

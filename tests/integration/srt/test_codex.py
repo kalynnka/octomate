@@ -80,6 +80,7 @@ async def scenario(
     home.mkdir()
     thread_id = uuid7()
     invocation = Invocation(
+        preferences={},
         id=uuid7(),
         habitat=habitat,
         workspace=Workspace(

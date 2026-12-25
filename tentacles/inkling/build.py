@@ -112,7 +112,6 @@ def build_inkling(
             if config.naming_model is not None
             else None
         ),
-        permission_mode=config.permission_mode,
         request_limit=config.request_limit,
         gateway=config.gateway,
         config=config,

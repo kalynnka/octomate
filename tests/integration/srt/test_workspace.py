@@ -44,6 +44,7 @@ from tests.habitat.test_commands import (
 def invocation(habitat: SrtHabitat, tmp_path: Path) -> Invocation:
     thread = uuid7()
     return Invocation(
+        preferences={},
         id=uuid7(),
         habitat=habitat,
         workspace=Workspace(

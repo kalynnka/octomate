@@ -222,6 +222,7 @@ async def test_commissioning_a_live_name_again_is_refused() -> None:
 async def test_whisper_continues_the_same_accomplice_in_a_later_parent_turn() -> None:
     gate, agents, conversations, ctx = await _gate()
     claude = cast(FakeAgent, agents["claude"])
+    claude.models["opus"] = "opus-runtime"
     await gate.commission(
         **ctx, name="repo-audit", agent_id="claude", model="opus", brief="Audit."
     )
@@ -242,6 +243,8 @@ async def test_whisper_continues_the_same_accomplice_in_a_later_parent_turn() ->
     assert follow_up.run_name == "whisper"
     assert follow_up.prompt == "Now fix finding two."
     child = conversations.store[(THREAD, "claude", "repo-audit")]
+    assert child.model == "opus"
+    assert follow_up.model == claude.models["opus"]
     assert follow_up.conversation_id == child.id
     assert follow_up.invocation.parent_run_id == "run-parent-2"
     assert follow_up.invocation.parent_tool_call_id == "call-2"
@@ -542,7 +545,7 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
     [turn] = child.turns
     assert turn.session is None
     assert turn.invocation.owner_id == owner.id
-    assert turn.invocation.preferences == {"habitat": selected}
+    assert turn.invocation.preferences["habitat"] == selected
     assert turn.invocation.thread_id == thread.id
     assert turn.invocation.workspace.path.is_dir()
     assert all(

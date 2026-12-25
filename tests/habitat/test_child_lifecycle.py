@@ -150,10 +150,10 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         auth=host.auth,
         config=InklingConfig(
             habitat=AgentHabitatConfig(name=child_name),
+            permission_mode="bypassPermissions",
             models=[ModelConfig(name="scripted")],
         ),
         models={"scripted": model},
-        permission_mode="bypassPermissions",
         gateway=False,
     )
     host.connect(child)

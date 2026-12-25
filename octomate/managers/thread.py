@@ -1275,9 +1275,26 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             source_model_message_id=source_model_message_id,
         )
         async with async_session() as session:
+            if target_conversation_id is not None or to_model is not None:
+                target = await session.one_or_none(
+                    Conversation,
+                    expressions=[Conversation["id"] == target_conversation_id]
+                    if target_conversation_id is not None
+                    else [
+                        Conversation["thread_id"] == thread.id,
+                        Conversation["agent_tentacle_id"] == to_agent_tentacle_id,
+                        Conversation["subagent_id"] == "",
+                    ],
+                    options=[noload("*")],
+                )
+                if target is not None:
+                    target.model = to_model
+                    handoff.target_conversation_id = target.id
             session.add(handoff)
             await session.commit()
         thread.handoffs.append(handoff)
+        if conversation := thread.active_conversation:
+            conversation.model = to_model
         await self.publish(
             thread,
             ThreadHandoffRecordedEvent(thread_id=thread.id, handoff=handoff),

@@ -16,6 +16,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
+from octomate.schemas.user import HabitatPreferences
 from tests.integration.sbx import remove_sandbox
 from tests.workspaces.test_worktree_preparation import git
 from tests.workspaces.test_worktree_sessions import project_session as project_session
@@ -77,7 +78,14 @@ async def test_worktree_continues_across_habitats(
     identities = []
     for turn, current in enumerate((native, manager, native)):
         async with current.invoke(
-            thread=thread, conversation=conversation, owner_id=owner
+            preferences={
+                "habitat": HabitatPreferences(
+                    name=current.name, mode=current.config.modes[0]
+                )
+            },
+            thread=thread,
+            conversation=conversation,
+            owner_id=owner,
         ) as invocation:
             volumes = [invocation.volume, *invocation.workspace.additional_volumes]
             identities.append([volume.id for volume in volumes])

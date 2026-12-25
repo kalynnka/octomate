@@ -769,7 +769,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             habitat=invocation.habitat,
             home=invocation.home,
             env=invocation.habitat.environment,
-            provider=self.providers.get((invocation.preferences or {}).get("provider")),
+            provider=self.providers.get(invocation.preferences.get("provider")),
         )
 
     async def fork_transcript(
@@ -1087,7 +1087,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                     ThreadKey.model_validate(destination),
                     sender=profile,
                     preferences=context.preferences,
-                    model=context.model,
                 )
             return CommandResult(
                 segments=[
@@ -1125,13 +1124,16 @@ class CodexTentacle(AgentTentacle[str, None]):
             "off",
         }:
             return CommandError(status="unsupported", message="Use /plan [on|off].")
-        selected = self.resolve_model(context.model or self.default_model)
-        model = self.models[selected] if selected is not None else None
-        permission_mode = conversation.permission_mode or self.config.permission_mode
-        self.check_permission_mode(permission_mode)
         if invocation is None:
             raise ValueError("This command requires a prepared invocation")
-        provider = self.providers.get((invocation.preferences or {}).get("provider"))
+        selected = self.resolve_model(
+            context.model or invocation.preferences.get("model") or self.default_model
+        )
+        model = self.models[selected] if selected is not None else None
+        permission_mode = (
+            conversation.permission_mode or invocation.preferences["permission_mode"]
+        )
+        provider = self.providers.get(invocation.preferences.get("provider"))
         async with (
             self.conversation_locks.hold(str(conversation.id)),
             contextlib.AsyncExitStack() as resources,
@@ -1232,7 +1234,9 @@ class CodexTentacle(AgentTentacle[str, None]):
                     message="Select a model before changing planning mode.",
                 )
             effort = (
-                await self.resolve_effort(conversation, model=selected)
+                await self.resolve_effort(
+                    conversation, model=selected, preferences=invocation.preferences
+                )
                 or self.config.effort
             )
             await self.ink.set_plan_mode(
@@ -1975,9 +1979,9 @@ class CodexTentacle(AgentTentacle[str, None]):
                 or self.config.effort
             )
             permission_mode = (
-                conversation.permission_mode or self.config.permission_mode
+                conversation.permission_mode
+                or invocation.preferences["permission_mode"]
             )
-            self.check_permission_mode(permission_mode)
             sandbox = (
                 Sandbox.full_access
                 if permission_mode == "full_access"
@@ -1992,9 +1996,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             )
             self.commands.invalidate(agent_id=self.id, conversation_id=conversation.id)
             session = self.gateway_manager.get(conversation.id)
-            provider = self.providers.get(
-                (invocation.preferences or {}).get("provider")
-            )
+            provider = self.providers.get(invocation.preferences.get("provider"))
             environment = await resources.enter_async_context(
                 self.ink.workspace(invocation, sandbox, provider=provider)
             )

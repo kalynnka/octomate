@@ -58,7 +58,12 @@ from octomate.fibers import MemoryFiber
 from octomate.habitat import Habitat, HabitatError
 from octomate.managers.conversation import ConversationNotFound
 from octomate.managers.files import FileOffsetConflict
-from octomate.managers.habitat import Interruption, Invocation, RunInterrupted
+from octomate.managers.habitat import (
+    HabitatManager,
+    Interruption,
+    Invocation,
+    RunInterrupted,
+)
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.agent import AgentInfo
 from octomate.schemas.auth import ApiKey, RuntimeApiKey
@@ -173,6 +178,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
 
     ink: AgentInk  # Runtime operations, including a no-op adapter for Octomate history.
     commands: CommandManager
+    habitats: dict[str, HabitatManager]
     projects: ProjectManager
     threads: ThreadManager
     files: FileManager
@@ -270,7 +276,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         ) -> Conversation:
             if not any(
                 manager.residenced(key.user_id, conversation_id)
-                for manager in self.octomate.habitats.values()
+                for manager in self.habitats.values()
             ):
                 raise HTTPException(
                     404, "No active habitat invocation on that conversation"
@@ -681,23 +687,35 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         model: AgentRouteModelName | None,
         effort: str | None = None,
+        preferences: AgentPreferences | None = None,
     ) -> str | None:
-        """Validate the run's override or stored effort against its selected model.
+        """Prefer an explicit effort, then the conversation's, then the user's per-model default.
 
         With no explicit model, use the conversation's last reported model, then
         the harness's catalog default for a conversation that has not run yet.
         """
         selected = effort if effort is not None else conversation.effort
-        if selected is None:
+        defaults = preferences.get("efforts") if preferences else None
+        if selected is None and not defaults:
             return None
-        effective_model = model or await self.conversations.latest_model(
-            conversation.id
+        effective_model = (
+            model
+            or await self.conversations.latest_model(conversation.id)
+            or self.default_model
         )
-        self.check_effort(effective_model, selected)
-        return selected
+        if selected is not None:
+            self.check_effort(effective_model, selected)
+            return selected
+        if defaults and effective_model:
+            return defaults.get(self.served_model(effective_model) or effective_model)
+        return None
 
     async def set_permission_mode(
-        self, conversation: Conversation, mode: str | None
+        self,
+        conversation: Conversation,
+        mode: str | None,
+        *,
+        default: str | None = None,
     ) -> Conversation:
         """Validate and save a selection, updating a live runtime when supported.
 
@@ -707,7 +725,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         """
         if conversation.agent_tentacle_id != self.id:
             raise ValueError("conversation belongs to another agent")
-        effective = mode if mode is not None else self.default_permission_mode
+        effective = (
+            mode if mode is not None else default or self.default_permission_mode
+        )
         if effective is not None:
             self.check_permission_mode(effective)
             await self.apply_permission_mode(conversation, effective)
@@ -789,10 +809,10 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         """Own invocation resources and expose its harness stop control while active."""
         control = interruption or Interruption()
         control.check()
-        selection = preferences["habitat"]
-        manager = self.octomate.habitats[selection.name]
+        if conversation.permission_mode is not None:
+            self.check_permission_mode(conversation.permission_mode)
+        manager = self.habitats[preferences["habitat"].name]
         async with manager.invoke(
-            mode=selection.mode,
             preferences=preferences,
             thread=thread,
             conversation=conversation,
@@ -1072,7 +1092,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         sender: UserProfile,
         preferences: AgentPreferences,
-        model: AgentRouteModelName | None = None,
     ) -> Thread:
         """Fork owned native or driven history onto an independent surface.
 
@@ -1143,7 +1162,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             await threads.record_handoff(
                 thread,
                 to_agent_tentacle_id=self.id,
-                to_model=model,
+                to_model=source.model,
                 source_conversation_id=source.id,
                 target_conversation_id=target.id,
             )

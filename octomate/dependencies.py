@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx2
 from fastapi import Depends, HTTPException
@@ -12,6 +12,7 @@ from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager
 from octomate.managers.habitat import HabitatManager
+from octomate.managers.invocation import InvocationManager
 from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import OAuthManager
 from octomate.managers.project import ProjectManager
@@ -20,10 +21,31 @@ from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
+from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.base import Tentacle
+from octomate.tentacles.channel import ChannelTentacle
 
 
 def application(connection: HTTPConnection) -> Octomate:
     return connection.app  # ty: ignore[unsound-return]
+
+
+def registered_tentacles(
+    app: Annotated[Octomate, Depends(application)],
+) -> dict[str, Tentacle]:
+    return app.tentacles
+
+
+def agent_tentacles(
+    app: Annotated[Octomate, Depends(application)],
+) -> dict[str, AgentTentacle[Any, Any]]:
+    return app.agents
+
+
+def channel_tentacles(
+    app: Annotated[Octomate, Depends(application)],
+) -> dict[str, ChannelTentacle[Any, Any]]:
+    return app.channels
 
 
 def http_client(app: Annotated[Octomate, Depends(application)]) -> httpx2.AsyncClient:
@@ -70,6 +92,12 @@ def workspace_manager(
     app: Annotated[Octomate, Depends(application)],
 ) -> WorkspaceManager:
     return app.workspaces
+
+
+def invocation_manager(
+    app: Annotated[Octomate, Depends(application)],
+) -> InvocationManager:
+    return app.invocations
 
 
 def habitat_managers(

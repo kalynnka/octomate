@@ -128,6 +128,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
         )
         invocation = Invocation(
             id=uuid7(),
+            preferences={"permission_mode": "default"},
             conversation=conversation,
             habitat=habitat,
             workspace=Workspace(

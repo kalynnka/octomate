@@ -381,9 +381,8 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
         "inkling",
         host,
         auth=host.auth,
-        config=inkling_config("test"),
+        config=inkling_config("test", permission_mode="bypassPermissions"),
         agent=agent,
-        permission_mode="bypassPermissions",
     )
     assert scope.thread_id is not None
     assert scope.conversation_address is not None

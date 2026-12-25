@@ -148,18 +148,20 @@ class PendingHandoff:
             if thread.kind == "group"
             else await deps.thread_manager.surface(thread)
         )
+        model = decision.model or target_conversation.model
         latest = chat.latest_handoff
         if (
             latest is not None
+            and latest.target_conversation_id == target_conversation.id
             and latest.to_agent_tentacle_id == decision.agent_id
-            and latest.to_model == decision.model
+            and latest.to_model == model
         ):
             return
         await deps.thread_manager.record_handoff(
             chat,
             source_agent_tentacle_id=self.source_agent_tentacle_id,
             to_agent_tentacle_id=decision.agent_id,
-            to_model=decision.model,
+            to_model=model,
             reason=decision.reason,
             hint=decision.hint,
             brief=decision.brief,
@@ -517,7 +519,7 @@ class ReflexDeps:
         self,
         channel_id: str,
         agent_id: str | None,
-        model: AgentRouteModelName | None,
+        model: AgentRouteModelName | None = None,
     ) -> AgentModelConfig:
         """Resolve a channel route, or an explicitly selected executor without a channel."""
         channel = self.channels.get(channel_id)
@@ -536,7 +538,7 @@ class ReflexDeps:
 
         agent = self.agent(agent_id)
         if model is None:
-            return AgentModelConfig(agent=agent_id, model=agent.resolve_model())
+            return AgentModelConfig(agent=agent_id, model=None)
         served = agent.served_model(model)
         if served is None:
             raise ValueError(f"agent {agent_id!r} does not serve model {model!r}")

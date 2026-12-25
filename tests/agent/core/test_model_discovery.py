@@ -613,6 +613,7 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
         )
         assert tentacle.resolve_model() is None
         tentacle.octomate.connect(tentacle)
+        assert "model" not in tentacle.octomate.users.defaults["agents"][tentacle.id]
         assert tentacle.resolve_model("included") == "source:included"
         assert tentacle.resolve_model("source:excluded") == "source:excluded"
         with pytest.raises(ValueError, match="does not serve model"):

@@ -103,7 +103,7 @@ class Invocation:
     conversation: Conversation  # Resolved by core; the run's history and settings.
     workspace: Workspace  # Prepared volume composition, owned by core for this call.
     habitat: Habitat  # Prepared environment, owned by core for this call.
-    preferences: AgentPreferences | None = field(default=None, repr=False)
+    preferences: AgentPreferences = field(repr=False)
     interruption: Interruption = field(default_factory=Interruption)
     parent_run_id: str | None = None  # The parent turn commissioning this invocation.
     parent_tool_call_id: str | None = None  # The commission or whisper call it answers.
@@ -240,8 +240,7 @@ class HabitatManager:
         thread: Thread,
         conversation: Conversation,
         owner_id: UUID7 | None,
-        mode: HabitatMode | None = None,
-        preferences: AgentPreferences | None = None,
+        preferences: AgentPreferences,
         interruption: Interruption | None = None,
     ) -> AsyncGenerator[Invocation]:
         """Own one call's resources for the full consumption of its events.
@@ -249,10 +248,9 @@ class HabitatManager:
         A sandbox runs for a registered user; an unregistered sender is refused
         before anything is prepared.
         """
-        modes = self.config.modes
-        if mode is not None and mode not in modes:
+        mode = preferences["habitat"].mode
+        if mode not in self.config.modes:
             raise HabitatError(f"Habitat {self.name!r} does not enable mode {mode!r}")
-        mode = mode or modes[0]
         invocation_id = uuid7()
         control = interruption or Interruption()
         async with AsyncExitStack() as resources:

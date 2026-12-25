@@ -14,6 +14,7 @@ from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import Thread
+from octomate.schemas.user import HabitatPreferences
 from tests.integration.sbx import remove_sandbox
 from tests.support.managers import a_thread, a_workspace_manager
 from tests.support.users import a_user
@@ -70,7 +71,14 @@ async def test_installed_package_survives_fresh_sessions_and_is_owner_scoped(
         assert thread is not None
         conversation = Conversation(thread_id=thread_id, agent_tentacle_id="test")
         async with manager.invoke(
-            thread=thread, conversation=conversation, owner_id=owner.id
+            preferences={
+                "habitat": HabitatPreferences(
+                    name=manager.name, mode=manager.config.modes[0]
+                )
+            },
+            thread=thread,
+            conversation=conversation,
+            owner_id=owner.id,
         ) as invocation:
             habitat = invocation.habitat
             if isinstance(habitat, SbxHabitat):

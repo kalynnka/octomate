@@ -421,6 +421,7 @@ async def test_teleport_creates_independent_owned_destination(
     copied = (await case.app.conversations.for_thread(landed.id))[0]
     assert copied.id != source.id
     assert copied.permission_mode == "default"
+    assert copied.model == "opus"
     assert copied.runs[-1].model_name == "opus"
     assert (
         len(

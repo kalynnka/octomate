@@ -243,6 +243,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
             assert " /volumes/home " not in paths.stdout
             assert " /volumes/tree " in paths.stdout
             invocation = Invocation(
+                preferences={},
                 id=uuid7(),
                 conversation=Conversation(
                     thread_id=workspace.thread_id, agent_tentacle_id="codex"

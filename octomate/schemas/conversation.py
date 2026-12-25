@@ -29,6 +29,7 @@ from pydantic_ai.messages import ModelMessage as PydanticModelMessage
 from typing_extensions import TypedDict
 from uuid_utils.compat import uuid7
 
+from octomate.config.agents.common import AgentRouteModelName
 from octomate.models.conversation import Conversation as ConversationModel
 from octomate.models.conversation import (
     ConversationCompaction as ConversationCompactionModel,
@@ -241,6 +242,10 @@ class Conversation(Transmuter, PydanticConversation):
 
     name: str | None = None
     status: str = "active"
+    model: AgentRouteModelName | None = Field(
+        default=None,
+        description="Explicit model route. Omit to inherit the user's default.",
+    )
     permission_mode: AgentPermissionMode | None = Field(
         default=None,
         description=(

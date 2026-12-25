@@ -252,6 +252,37 @@ async def test_unified_model_selection_stream_and_history(
         assert len(await session.list(ThreadMessage)) == 4
 
 
+async def test_resetting_model_clears_the_conversation_choice(
+    client: TestClient,
+) -> None:
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        session_id = new_session(socket)
+        for choice, answer in (
+            ("first:alternate", "first alternate answer"),
+            ("first:", "first answer"),
+        ):
+            result = rpc(
+                socket,
+                "session/set_config_option",
+                {"sessionId": session_id, "configId": "model", "value": choice},
+            )
+            assert "result" in result[-1]
+            assert answer in str(prompt(socket, session_id))
+
+    app = client.app
+    assert isinstance(app, Octomate)
+    thread = await app.threads.get(UUID(session_id), with_messages=False)
+    assert thread is not None
+    assert [handoff.to_model for handoff in thread.handoffs] == [
+        None,
+        "alternate",
+        None,
+    ]
+    assert thread.active_model is None
+    assert thread.conversations[0].model is None
+
+
 @pytest.mark.parametrize("plan", [False, True])
 async def test_todos_follow_client_capabilities_live_and_on_load(
     client: TestClient, plan: bool
@@ -1360,6 +1391,9 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
 
         async def use_workspace() -> None:
             async with app.habitats["native"].invoke(
+                preferences={
+                    "habitat": HabitatPreferences(name="native", mode="native")
+                },
                 thread=thread,
                 conversation=Conversation(
                     thread_id=thread.id, agent_tentacle_id="first"
@@ -1407,6 +1441,7 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
 
     async def use_reopened_workspace() -> None:
         async with app.habitats["native"].invoke(
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             thread=reopened,
             conversation=Conversation(thread_id=reopened.id, agent_tentacle_id="first"),
             owner_id=reopened.owner_id,
@@ -1664,6 +1699,9 @@ async def test_session_resolves_current_additional_projects_before_each_run(
 
         async def use_current_workspace() -> None:
             async with app.habitats["native"].invoke(
+                preferences={
+                    "habitat": HabitatPreferences(name="native", mode="native")
+                },
                 thread=thread,
                 conversation=Conversation(
                     thread_id=thread.id, agent_tentacle_id="first"

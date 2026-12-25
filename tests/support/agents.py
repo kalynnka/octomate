@@ -87,6 +87,7 @@ from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
+from octomate.types.permissions import InklingPermissionMode
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.capabilities.ask import AskCapability
 from tentacles.inkling.prompts import SYSTEM_PROMPT
@@ -97,8 +98,13 @@ FAKE_CONTEXT = cast(RunContext[None], None)
 ScriptedOutput = str | DeferredToolRequests
 
 
-def inkling_config(*models: str) -> InklingConfig:
-    return InklingConfig(models=[ModelConfig(name=name) for name in models])
+def inkling_config(
+    *models: str, permission_mode: InklingPermissionMode = "default"
+) -> InklingConfig:
+    return InklingConfig(
+        models=[ModelConfig(name=name) for name in models],
+        permission_mode=permission_mode,
+    )
 
 
 def _teleport_requests(
@@ -280,11 +286,13 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
         self.invocations = {}
         self.nerves = self.octomate.nerves
         self.workspaces = self.octomate.workspaces
+        self.habitats = self.octomate.habitats
 
     def adopt(self, workspaces: WorkspaceManager) -> None:
         """Use the graph's workspace manager when preparing test invocations."""
         self.workspaces = workspaces
-        self.octomate.habitats["native"].workspaces = workspaces
+        self.habitats = self.octomate.habitats
+        self.habitats["native"].workspaces = workspaces
 
     def resolve_model(
         self, model: AgentRouteModelName | None = None

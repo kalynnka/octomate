@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
@@ -52,6 +52,7 @@ from octomate.config.agents import (
 )
 from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
+from octomate.dependencies import invocation_manager
 from octomate.events import (
     RunActivityChangedEvent,
     RunEndedEvent,
@@ -162,10 +163,9 @@ async def _register(
             "inkling",
             octomate,
             auth=octomate.auth,
-            config=inkling_config(RECEPTION_MODEL),
+            config=inkling_config(RECEPTION_MODEL, permission_mode=permission_mode),
             agent=agent,
             models={RECEPTION_MODEL: agent.model},
-            permission_mode=permission_mode,
         )
     )
     channel = octomate.connect(
@@ -827,6 +827,9 @@ async def test_late_and_reconnected_sockets_only_receive_new_activity() -> None:
     "preferences",
     [
         {"provider": "bad name"},
+        {"model": ""},
+        {"permission_mode": ""},
+        {"efforts": {"test": ""}},
         {"habitat": {}},
         {"habitat": {"name": "native"}},
         {"habitat": {"mode": "native"}},
@@ -853,6 +856,9 @@ async def test_invalid_agent_preferences_are_refused_before_dispatch(
 @pytest.mark.parametrize(
     ("saved", "reason"),
     [
+        ({"model": "gone"}, "no longer serves model 'gone'"),
+        ({"permission_mode": "gone"}, "is not one of codex's modes"),
+        ({"efforts": {"test": "gone"}}, "does not take effort 'gone'"),
         ({"provider": "openai"}, "Unknown provider 'openai'"),
         ({"provider": "other"}, "provider 'other' must support OpenAI Responses"),
         (
@@ -984,7 +990,8 @@ async def test_a_followup_steers_the_running_trunkline_turn(
         await settled(live)
     assert len(agent.turns) == 2
     assert agent.turns[1].invocation.preferences == {
-        "habitat": HabitatPreferences(name="native", mode="native")
+        "habitat": HabitatPreferences(name="native", mode="native"),
+        "model": "test",
     }
     assert isinstance(agent.turns[1].invocation.habitat, NativeHabitat)
 
@@ -1520,6 +1527,10 @@ async def test_model_choices_keep_only_the_configured_entry_default(
             return None
 
     octomate = Octomate()
+    channel = FastapiTentacle(
+        "trunkline", octomate, config=FastapiChannelConfig(agents=["claude"])
+    )
+    octomate.connect(channel)
     for agent_id in other_agents:
         octomate.connect(
             NativeDefaultAgent(
@@ -1534,10 +1545,6 @@ async def test_model_choices_keep_only_the_configured_entry_default(
         models={"anthropic:future-model": "future-model"},
     )
     octomate.connect(agent)
-    channel = FastapiTentacle(
-        "trunkline", octomate, config=FastapiChannelConfig(agents=["claude"])
-    )
-    octomate.connect(channel)
     await channel.probe()
 
     assert [(route.agent, route.model) for route in channel.routable_agents()] == [
@@ -1801,8 +1808,6 @@ async def test_an_agent_that_did_not_start_leaves_the_others_listed(
 async def test_the_configured_default_is_what_the_endpoint_reports(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    """Inkling takes no config object, so its default reaches the tentacle directly —
-    and this is the path that proves the knob is wired rather than merely declared."""
     octomate = Octomate()
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent, permission_mode="dontAsk")
@@ -1906,6 +1911,96 @@ async def test_a_posture_from_another_providers_vocabulary_is_refused(
     assert unknown.status_code == 404
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_user_agent_defaults_apply_only_to_omitted_choices(
+    octomate: Octomate, explicit: bool
+) -> None:
+    seen: list[ThinkingLevel | None] = []
+
+    async def respond(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        seen.append(info.model_request_parameters.thinking)
+        yield "done"
+
+    def model(name: str) -> FunctionModel:
+        return FunctionModel(
+            stream_function=respond,
+            model_name=name,
+            profile=ModelProfile(supports_thinking=True),
+        )
+
+    await _register(
+        octomate,
+        Agent(
+            model("first"),
+            deps_type=type(None),
+            output_type=[str, DeferredToolRequests],
+        ),
+    )
+    agent = octomate.agents["inkling"]
+    agent.models["other"] = model("second")
+    agent.model_meta = {
+        name: ModelMeta("Test", efforts=("low", "high"), default_effort="high")
+        for name in agent.models
+    }
+    agent.routes = agent.build_routes()
+    octomate.invocations.register(agent)
+    defaults = octomate.users.defaults["agents"][agent.id]
+    assert defaults["model"] == RECEPTION_MODEL
+    assert defaults["permission_mode"] == "default"
+    assert defaults["efforts"] == {RECEPTION_MODEL: "high", "other": "high"}
+    preferences = {
+        "agents": {
+            "inkling": {
+                "model": "other",
+                "permission_mode": "dontAsk",
+                "efforts": {RECEPTION_MODEL: "high", "other": "low"},
+            }
+        }
+    }
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        path = "/api/system/profile/preferences"
+        assert (await client.put(path, json=preferences)).status_code == 204
+        assert (await client.get(path)).json() == preferences
+        response = await _send(
+            client,
+            octomate,
+            "defaults",
+            {
+                "text": "hello",
+                "model": f"inkling:{RECEPTION_MODEL}" if explicit else None,
+                "permission_mode": "default" if explicit else None,
+                "effort": "low" if explicit else None,
+            },
+        )
+        assert response.status_code == 202
+        [thread] = (await client.get("/api/threads")).json()["items"]
+        [opened] = (
+            await client.get(f"/api/threads/{thread['id']}/conversations")
+        ).json()
+        assert opened["model"] == (RECEPTION_MODEL if explicit else None)
+        assert (await client.put(path, json={})).status_code == 204
+        follow_up = await _send(client, octomate, "defaults", {"text": "continue"})
+        assert follow_up.status_code == 202
+    conversation = await octomate.conversations.get(uuid.UUID(opened["id"]))
+    run, continued = conversation.runs
+    assert run.model_name == ("first" if explicit else "second")
+    assert run.permission_mode == ("default" if explicit else "dontAsk")
+    assert continued.model_name == "first"
+    assert continued.permission_mode == "default"
+    assert seen == ["low", "low" if explicit else "high"]
+    assert conversation.model == (RECEPTION_MODEL if explicit else None)
+    assert conversation.effort == ("low" if explicit else None)
+    assert conversation.permission_mode == ("default" if explicit else None)
+    assert agent.default_model == RECEPTION_MODEL
+    assert agent.default_permission_mode == "default"
+
+
 @pytest.mark.parametrize("effort", [None, "high", "invalid"])
 async def test_first_directive_applies_effort_to_its_first_run(
     octomate: Octomate, effort: str | None
@@ -1956,6 +2051,35 @@ async def test_first_directive_applies_effort_to_its_first_run(
         ).json()
     assert seen == [effort]
     assert conversation["effort"] == effort
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [("permission-mode", {"permission_mode": None}), ("effort", {"effort": "high"})],
+)
+async def test_conversation_settings_resolve_defaults_through_injected_manager(
+    in_memory_engine: AsyncEngine, path: str, body: dict[str, str | None]
+) -> None:
+    app = Octomate()
+    channel = await _register(app, build_non_stream_agent())
+    await _post(channel, "hello")
+    thread = await app.threads.ensure(_console_address())
+    [conversation] = thread.conversations
+    invocations = Mock(
+        resolve=AsyncMock(side_effect=ValueError("Unavailable provider"))
+    )
+    app.dependency_overrides[invocation_manager] = lambda: invocations
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        response = await client.patch(
+            f"/api/threads/conversations/{conversation.id}/{path}", json=body
+        )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == "Unavailable provider"
+    invocations.resolve.assert_awaited_once_with(app.agents["inkling"], CONSOLE_USER_ID)
 
 
 async def test_an_effort_set_mid_thread_stays_on_the_row_until_cleared(
@@ -2143,7 +2267,7 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
     isolated = {"habitat": {"name": "isolated", "mode": "hosted"}}
     assert response.json() == {
         "codex": {
-            "default": {**native, "provider": "team"},
+            "default": {**native, "provider": "team", "permission_mode": "user_review"},
             "choices": [
                 {**native, "provider": "team"},
                 {**native, "provider": "other"},
@@ -2153,7 +2277,11 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
         },
         "external": {"default": hosted, "choices": [native, hosted, isolated]},
         "inkling": {
-            "default": native,
+            "default": {
+                **native,
+                "model": RECEPTION_MODEL,
+                "permission_mode": "default",
+            },
             "choices": [native, workspace],
             "model_providers": ["team", "deepseek", "openai"],
         },

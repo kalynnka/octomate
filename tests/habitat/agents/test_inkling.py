@@ -110,6 +110,7 @@ async def test_approved_project_tools_run_in_the_habitat(
     )
     invocation = Invocation(
         id=uuid7(),
+        preferences={"permission_mode": "default"},
         conversation=conversation,
         workspace=Workspace(
             thread_id=thread.id,
@@ -238,6 +239,7 @@ async def test_workspace_scope_closes_when_the_graph_fails(
     thread = uuid7()
     invocation = Invocation(
         id=uuid7(),
+        preferences={"permission_mode": "default"},
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
         workspace=Workspace(
             thread_id=thread,

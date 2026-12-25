@@ -61,14 +61,12 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         chat = previous if starts_task else state.thread
         active_agent_id = chat.active_agent_tentacle_id if chat is not None else None
         agent_id = self.agent_id
-        model = None
         hint = ""
         state.handoff = None
         if agent_id is not None:
             reason = "The caller selected this agent for the turn."
         elif chat is not None and active_agent_id is not None:
             agent_id = active_agent_id
-            model = chat.active_model
             reason = hint = "Continuing with the active thread owner."
         elif (
             source_address.channel_thread_id
@@ -84,9 +82,7 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         else:
             reason = "Entry agent."
 
-        resolved = ctx.deps.resolve_agent(
-            source_address.channel_tentacle_id, agent_id, model
-        )
+        resolved = ctx.deps.resolve_agent(source_address.channel_tentacle_id, agent_id)
         await ctx.deps.load_pending_prompt(
             state, resolved.agent, include_recap=previous is None
         )
@@ -135,7 +131,6 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     opened.key,
                     sender=state.user_profile,
                     preferences=preferences,
-                    model=resolved.model,
                 )
         state.target = replace(source_target, address=opened, mode="sub")
         state.handoff = PendingHandoff()

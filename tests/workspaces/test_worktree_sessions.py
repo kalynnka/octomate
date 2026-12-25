@@ -13,6 +13,7 @@ from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread, ThreadKey
+from octomate.schemas.user import HabitatPreferences
 from octomate.schemas.volumes import Volume
 from tests.support.users import a_user
 from tests.workspaces.test_worktree_preparation import git
@@ -76,6 +77,7 @@ async def test_continuation_reopens_the_same_checkouts_after_manager_restart(
     app, thread, projects = project_session
     conversation = Conversation(thread_id=thread.id, agent_tentacle_id="test")
     async with app.habitats["native"].invoke(
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
         thread=thread,
         conversation=conversation,
         owner_id=thread.owner_id,
@@ -107,6 +109,7 @@ async def test_continuation_reopens_the_same_checkouts_after_manager_restart(
     assert loaded is not None
     assert loaded.worktree
     async with restarted.habitats["native"].invoke(
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
         thread=loaded,
         conversation=conversation,
         owner_id=thread.owner_id,
@@ -136,6 +139,7 @@ async def test_different_threads_get_independent_worktrees(
 
     async def invoke(selected: Thread) -> Invocation:
         async with app.habitats["native"].invoke(
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             thread=selected,
             conversation=Conversation(thread_id=selected.id, agent_tentacle_id="test"),
             owner_id=selected.owner_id,
@@ -177,6 +181,7 @@ async def test_blank_repository_fails_before_an_invocation_is_yielded(
     )
     with pytest.raises(ExceptionGroup, match="TaskGroup"):
         async with app.habitats["native"].invoke(
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="test"),
             owner_id=thread.owner_id,

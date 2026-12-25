@@ -58,6 +58,7 @@ async def test_scoped_backend_restricts_files_and_commands(
     (work / "escape").symlink_to(peer, target_is_directory=True)
     thread = uuid7()
     invocation = Invocation(
+        preferences={},
         id=uuid7(),
         habitat=habitat,
         workspace=Workspace(
@@ -99,6 +100,7 @@ async def test_memory_uses_owner_habitat_without_widening_project(
     thread = uuid7()
     volume = Volume(owner_id=habitat.user_id, storage=HostDirectory(home))
     invocation = Invocation(
+        preferences={},
         id=uuid7(),
         habitat=habitat,
         workspace=Workspace(

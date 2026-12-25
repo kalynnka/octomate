@@ -108,9 +108,8 @@ async def inkling_runner(
             "inkling",
             octomate,
             auth=octomate.auth,
-            config=inkling_config("test"),
+            config=inkling_config("test", permission_mode="bypassPermissions"),
             agent=agent,
-            permission_mode="bypassPermissions",
         )
         async with invocation_for(
             tentacle,

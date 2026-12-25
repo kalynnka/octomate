@@ -274,6 +274,7 @@ class FakeConversation(PydanticConversation):
     parent_conversation_id: UUID7 | None = None
     agent_tentacle_id: str = ""
     runs: list[AgentRun] = field(default_factory=list)
+    model: AgentRouteModelName | None = None
     permission_mode: AgentPermissionMode | None = None
     effort: str | None = None
     allowed_tools: list[str] = field(default_factory=list)
@@ -325,6 +326,7 @@ class FakeConversationManager(ConversationManager):
         *,
         agent_tentacle_id: str | None = None,
         subagent_id: str = "",
+        model: AgentRouteModelName | None = None,
         name: str | None = None,
         parent_conversation_id: UUID7 | None = None,
         with_runs: bool = True,
@@ -337,6 +339,7 @@ class FakeConversationManager(ConversationManager):
             conversation = FakeConversation(
                 thread_id=thread_id,
                 subagent_id=subagent_id,
+                model=model,
                 parent_conversation_id=parent_conversation_id,
                 agent_tentacle_id=agent_tentacle_id or "",
             )

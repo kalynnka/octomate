@@ -37,6 +37,7 @@ async def prepare_mounts(habitat: Habitat, *volumes: Volume) -> None:
 def a_native_invocation(conversation: Conversation, cwd: Path) -> Invocation:
     """Describe native resources for a direct operation without opening storage."""
     return Invocation(
+        preferences={},
         id=uuid7(),
         conversation=conversation,
         habitat=NativeHabitat(mode="native", config=NativeHabitatConfig()),

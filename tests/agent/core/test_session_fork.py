@@ -136,7 +136,7 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         ]
     )
     source = await app.conversations.ensure(
-        source_thread.id, agent_tentacle_id=agent.id
+        source_thread.id, agent_tentacle_id=agent.id, model="test"
     )
     await app.conversations.record_agent_run(
         source,
@@ -159,7 +159,6 @@ async def test_shared_fork_can_share_history_without_an_external_session(
                 ),
                 sender=sender,
                 preferences=await app.invocations.resolve(agent, owner.id),
-                model="test",
             )
         return
 
@@ -173,7 +172,6 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         ),
         sender=sender,
         preferences=await app.invocations.resolve(agent, owner.id),
-        model="test",
     )
 
     source = await app.conversations.get(source.id)
@@ -184,7 +182,7 @@ async def test_shared_fork_can_share_history_without_an_external_session(
     assert (await a_conversation_manager().history(source.id))[0].id == (
         await a_conversation_manager().history(target.id)
     )[0].id
-    assert target_thread.active_model == "test"
+    assert target_thread.active_model == target.model == source.model == "test"
     assert target_thread.owner_id == owner.id
     assert [project.id for project in await target_thread.additional_projects] == [
         project.id for project in projects[1:]

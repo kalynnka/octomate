@@ -734,7 +734,7 @@ async def test_handoff_uses_the_linked_senders_preferences_for_the_receiver(
         owner_id, {"agents": {"second": {"habitat": selected}}}
     )
     async with running_turn(host, signal) as receiver:
-        assert receiver.turns[0].invocation.preferences == {"habitat": selected}
+        assert receiver.turns[0].invocation.preferences["habitat"] == selected
 
 
 @pytest.mark.parametrize("handoff", [False, True])
@@ -821,7 +821,7 @@ async def test_receiver_owns_execution_and_handoff(
         assert not hasattr(host, "awakes")
         assert not hasattr(host, "kick")
         await receiver.entered.wait()
-        assert receiver.turns[0].invocation.preferences == {"habitat": selected}
+        assert receiver.turns[0].invocation.preferences["habitat"] == selected
         assert receiver.reflexes
         assert not host.agents["first"].reflexes
         if ending != "completed":

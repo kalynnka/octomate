@@ -443,7 +443,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 env=env,
             ) as client,
         ):
-            if provider_name := (invocation.preferences or {}).get("provider"):
+            if provider_name := invocation.preferences.get("provider"):
                 configured = self.providers.resolve(provider_name, configured_only=True)
                 route = self.config.validate_provider(
                     configured, invocation.habitat.mode, self.provider_routes
@@ -513,7 +513,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             await native.select_effort(client.connection, effort)
             await native.select_mode(
                 client.connection,
-                conversation.permission_mode or self.config.permission_mode,
+                conversation.permission_mode
+                or invocation.preferences.get("permission_mode"),
             )
             request = schema.PromptRequest(
                 session_id=session_id,

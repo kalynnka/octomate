@@ -244,9 +244,8 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 "inkling",
                 host,
                 auth=host.auth,
-                config=inkling_config("test"),
+                config=inkling_config("test", permission_mode="bypassPermissions"),
                 models={"test": FunctionModel(stream_function=respond)},
-                permission_mode="bypassPermissions",
             )
         host.connect(agent)
         host.connect(

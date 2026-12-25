@@ -320,13 +320,14 @@ class CommandManager(Manager):
                     thread.id,
                     project.id if project is not None else None,
                 )
+                defaults = preferences if isinstance(preferences, dict) else {}
                 current = replace(
                     context,
                     conversation=conversation,
                     cwd=volume.path if volume is not None else None,
-                    model=surface.active_model,
+                    model=conversation.model or defaults.get("model"),
                     permission_mode=conversation.permission_mode
-                    or agent.default_permission_mode,
+                    or defaults.get("permission_mode"),
                 )
             try:
                 current = replace(current, model=agent.resolve_model(current.model))

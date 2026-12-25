@@ -75,7 +75,7 @@ async def test_failed_child_keeps_its_parent_and_tool_call_links(
             child=conversation,
             run_name="commission",
             prompt="work",
-            model=child.models["scripted"],
+            model="scripted",
             effort=None,
         )
     stored = await host.conversations.get(conversation.id)

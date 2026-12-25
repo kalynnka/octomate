@@ -112,30 +112,32 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         resolved = deps.resolve_agent(
             target.channel_id, decision.agent_id, decision.model
         )
-        model = resolved.model
+        agent = deps.agent(resolved.agent)
+        preferences = state.resolved_preferences[agent.id]
+        if isinstance(preferences, str):
+            raise ValueError(preferences)
+        state.conversation_id = None
+        if state.handoff is not None:
+            await state.handoff.land(
+                deps, thread, decision.model_copy(update={"model": resolved.model})
+            )
+            state.handoff = None
+        conversation = await agent.resolve_conversation(
+            thread.id, conversation_address=target_address
+        )
+        model = resolved.model or agent.resolve_model(
+            conversation.model or preferences.get("model")
+        )
         decision = decision.model_copy(
             update={"agent_id": resolved.agent, "model": model}
         )
         state.decision = decision
         state.selection = decision.key
-        state.conversation_id = None
-        agent = deps.agent(resolved.agent)
-        preferences = state.resolved_preferences[agent.id]
-        if isinstance(preferences, str):
-            raise ValueError(preferences)
-        if state.handoff is not None:
-            await state.handoff.land(deps, thread, decision)
-            state.handoff = None
-        conversation = await agent.resolve_conversation(
-            thread.id, conversation_address=target_address
-        )
         state.conversation_id = conversation.id
         session, suspender, capabilities = await deps.resources(state)
-        # A summon names the level it hands over at; every other turn runs at the
-        # one the conversation was set to.
-        effort = decision.effort
-        if effort is None:
-            effort = await agent.resolve_effort(conversation, model=model)
+        effort = await agent.resolve_effort(
+            conversation, model=model, effort=decision.effort, preferences=preferences
+        )
         await deps.prepare_user(
             state,
             state.user_profile,

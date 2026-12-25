@@ -18,9 +18,9 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 
 from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
-from pydantic_ai.models import Model
 from pydantic_ai.tools import DeferredToolRequests
 
+from octomate.config.agents.common import AgentRouteModelName
 from octomate.config.channels import FastapiChannelConfig
 from octomate.events import WireEvent
 from octomate.managers.base import Manager
@@ -217,7 +217,7 @@ class OctomateSession:
         child: Conversation,
         run_name: str,
         prompt: str,
-        model: Model | str | None,
+        model: AgentRouteModelName | None,
         effort: str | None,
     ) -> str:
         if self.agents is None or self.invocations is None:
@@ -233,6 +233,12 @@ class OctomateSession:
             self.thread_id,
             conversation_address=self.conversation_address,
             conversation_id=child.id,
+        )
+        model = model or agent.resolve_model(
+            conversation.model or preferences.get("model")
+        )
+        effort = await agent.resolve_effort(
+            conversation, model=model, effort=effort, preferences=preferences
         )
         deadline = asyncio.timeout(commission_timeout)
         try:
@@ -254,7 +260,7 @@ class OctomateSession:
                         parent_tool_call_id=parent_tool_call_id,
                     ),
                     run_name=run_name,
-                    model=model,
+                    model=agent.models[model] if model is not None else None,
                     effort=effort,
                     instructions=ACCOMPLICE_INSTRUCTION,
                 )
@@ -1118,8 +1124,7 @@ class OctomateSession:
                 f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` to choose a valid route.'
             )
         route = self.resolve_route(agent_id, model, effort, spell="commission")
-        run_model = self.agents[agent_id].models.get(route.model)
-        if run_model is None:
+        if route.model not in self.agents[agent_id].models:
             raise GatewayRefusal(
                 f"Agent {agent_id!r} does not serve model {model!r}. "
                 f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` and copy a route exactly.'
@@ -1128,6 +1133,7 @@ class OctomateSession:
             self.thread_id,
             agent_tentacle_id=agent_id,
             subagent_id=name,
+            model=route.model,
             name=name,
             parent_conversation_id=parent_id,
         )
@@ -1144,7 +1150,7 @@ class OctomateSession:
             child=child,
             run_name="commission",
             prompt=brief,
-            model=run_model,
+            model=route.model,
             effort=effort,
         )
 

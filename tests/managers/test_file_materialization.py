@@ -34,7 +34,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import File, FileVariant
 from octomate.schemas.segments import FileSegment, HabitatFileData, StoredFileData
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import HabitatPreferences, UserProfile
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
@@ -76,6 +76,7 @@ async def destination(
         native.mounts["attachments"] = PurePosixPath(attachments_path)
         yield (
             Invocation(
+                preferences={},
                 id=uuid7(),
                 conversation=conversation,
                 workspace=workspace,
@@ -168,6 +169,7 @@ async def destination(
     remote.rpc = AsyncMock(return_value=client)
     yield (
         Invocation(
+            preferences={},
             id=uuid7(),
             conversation=conversation,
             workspace=workspace,
@@ -647,7 +649,10 @@ async def test_copy_survives_invocation_teardown_and_reentry(
         owner_id=thread.owner_id,
     )
     async with manager.invoke(
-        thread=thread, conversation=conversation, owner_id=thread.owner_id
+        preferences={"habitat": HabitatPreferences(name=manager.name, mode="native")},
+        thread=thread,
+        conversation=conversation,
+        owner_id=thread.owner_id,
     ) as first:
         materialized = await files.materialize(stored.id, invocation=first)
         assert first.workspace.attachments is not None
@@ -656,7 +661,10 @@ async def test_copy_survives_invocation_teardown_and_reentry(
         )
     assert await anyio.Path(path).read_bytes() == b"retained attachment"
     async with manager.invoke(
-        thread=thread, conversation=conversation, owner_id=thread.owner_id
+        preferences={"habitat": HabitatPreferences(name=manager.name, mode="native")},
+        thread=thread,
+        conversation=conversation,
+        owner_id=thread.owner_id,
     ) as second:
         assert second.id != first.id
         assert second.thread_id == materialized.thread_id

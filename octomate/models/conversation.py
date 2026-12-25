@@ -174,6 +174,11 @@ class Conversation(Base, TransmuterProxiedMixin):
         ),
     )
     status: Mapped[str] = mapped_column(String, nullable=False, default="active")
+    model: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+        comment="Explicit model route for this conversation. NULL inherits the user's default.",
+    )
     permission_mode: Mapped[AgentPermissionMode | None] = mapped_column(
         String,
         nullable=True,

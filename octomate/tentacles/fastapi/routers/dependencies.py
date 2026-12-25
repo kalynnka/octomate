@@ -1,18 +1,19 @@
 """Shared dependencies and pagination queries for the FastAPI routers."""
 
 from dataclasses import replace
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException
 from pydantic import UUID7, Field
 
 from octomate.auth import current_user
-from octomate.base import Octomate
 from octomate.dependencies import (
-    application,
+    agent_tentacles,
+    channel_tentacles,
     conversation_manager,
     deferred_action_manager,
     gateway_manager,
+    invocation_manager,
     thread_manager,
     user_manager,
     workspace_manager,
@@ -21,6 +22,7 @@ from octomate.dependencies import nerves as nervous_system
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
+from octomate.managers.invocation import InvocationManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -28,6 +30,8 @@ from octomate.nerve import Nerves
 from octomate.schemas.pagination import DEFAULT_MESSAGE_PAGE_SIZE, PagedCriteria
 from octomate.schemas.thread import Thread
 from octomate.schemas.user import User, UserProfile
+from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.channel import ChannelTentacle
 from octomate.tentacles.fastapi.base import FastapiTentacle
 
 
@@ -70,7 +74,11 @@ async def accessible_conversation_id(
 async def thread_gateway(
     thread: Annotated[Thread, Depends(controlled_thread)],
     user: Annotated[User, Depends(current_user)],
-    app: Annotated[Octomate, Depends(application)],
+    agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
+    channels: Annotated[
+        dict[str, ChannelTentacle[Any, Any]], Depends(channel_tentacles)
+    ],
+    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
     gateway: Annotated[GatewayManager, Depends(gateway_manager)],
     actions: Annotated[DeferredActionManager, Depends(deferred_action_manager)],
     users: Annotated[UserManager, Depends(user_manager)],
@@ -86,8 +94,8 @@ async def thread_gateway(
     if await actions.for_thread(thread.id):
         raise HTTPException(409, "Resolve the pending questions or approvals first.")
     native = thread.kind == "native_thread"
-    channel = app.channels.get(thread.channel_tentacle_id)
-    if not native and (channel is None or agent_id not in app.agents):
+    channel = channels.get(thread.channel_tentacle_id)
+    if not native and (channel is None or agent_id not in agents):
         raise HTTPException(409, "The source channel or agent is not connected.")
     match channel:
         case FastapiTentacle():
@@ -110,11 +118,12 @@ async def thread_gateway(
                 )
     address = thread.key.address(profile.channel_user_id)
     return OctomateSession(
-        channel_routes=gateway.available_routes(app.channels, app.agents),
+        channel_routes=gateway.available_routes(channels, agents),
         nerves=nerves,
         current_agent_id=agent_id,
-        channels=app.channels,
-        agents=app.agents,
+        channels=channels,
+        agents=agents,
+        invocations=invocations,
         users=users,
         user_profile=profile,
         thread_id=thread.id,

@@ -1425,6 +1425,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     CLAUDE_CODE_ENABLE_TELEMETRY="1",
                     CLAUDE_CODE_ENHANCED_TELEMETRY_BETA="1",
                 )
+        permission_mode = (
+            conversation.permission_mode or invocation.preferences["permission_mode"]
+        )
+        if not is_claude_mode(permission_mode):
+            raise ValueError(f"Invalid Claude permission mode {permission_mode!r}")
         options = ClaudeAgentOptions(
             cwd=run_cwd,
             settings=settings,
@@ -1433,12 +1438,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             effort=claude_effort_adapter.validate_python(effort)
             if effort is not None
             else None,
-            # Stored in the SDK's own vocabulary, so it goes over untranslated.
-            permission_mode=(
-                conversation.permission_mode
-                if is_claude_mode(conversation.permission_mode)
-                else self.config.permission_mode
-            ),
+            permission_mode=permission_mode,
             max_turns=self.config.max_turns,
             resume=conversation.external_id,
             session_id=None if conversation.external_id else session_id,

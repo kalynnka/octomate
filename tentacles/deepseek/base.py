@@ -543,7 +543,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     )
             else:
                 selection = context.preferences["habitat"]
-                manager = self.octomate.habitats[selection.name]
+                manager = self.habitats[selection.name]
                 scope = HabitatScope(
                     user_id=context.user_id, thread_id=conversation.thread_id
                 )
@@ -651,15 +651,18 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 raise ValueError(
                     "DeepSeek cannot resume a session in a different or unverified workspace"
                 )
-            effort = await self.resolve_effort(conversation, model=context.model)
-            permission_mode = (
-                conversation.permission_mode or self.config.permission_mode
+            model = context.model or invocation.preferences.get("model")
+            effort = await self.resolve_effort(
+                conversation, model=model, preferences=invocation.preferences
             )
-            self.check_permission_mode(permission_mode)
-            if context.model is not None:
+            permission_mode = (
+                conversation.permission_mode
+                or invocation.preferences["permission_mode"]
+            )
+            if model is not None:
                 await connection.select_model(
                     session_id,
-                    context.model,
+                    model,
                     default_provider=self.default_provider,
                     reasoning_effort=effort,
                 )
@@ -1190,9 +1193,9 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     conversation, model=deepseek_model, effort=effort
                 )
                 permission_mode = (
-                    conversation.permission_mode or self.config.permission_mode
+                    conversation.permission_mode
+                    or invocation.preferences["permission_mode"]
                 )
-                self.check_permission_mode(permission_mode)
                 session_id = conversation.external_id
                 if session_id and await self.conversations.latest_cwd(
                     conversation.id
