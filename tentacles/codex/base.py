@@ -1418,6 +1418,13 @@ class CodexTentacle(AgentTentacle[str, None]):
                 next((effort for effort in efforts if effort == default), None),
             )
         self.set_model_catalog(models, model_meta)
+        if not self.config.provider and (
+            detected := self.providers.discovered.get(self.id)
+        ):
+            detected.name = catalog.namespace
+            detected.base_url = catalog.base_url
+            if catalog.namespace != "openai":
+                detected.auth_type = None
         self.default_model = (
             f"{catalog.namespace}:{catalog.default_model}"
             if catalog.default_model is not None

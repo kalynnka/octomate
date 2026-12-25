@@ -99,6 +99,7 @@ from octomate.tentacles.fastapi.base import (
 from octomate.types.deferred import DeferredResponseMode
 from octomate.types.json import JsonObject
 from octomate.types.permissions import InklingPermissionMode, PermissionMode
+from octomate.types.providers import AgentProbeResult, HostProvider
 from tentacles.deepseek import DeepseekTentacle
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
@@ -2292,8 +2293,16 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
     assert all(not manager.residences for manager in app.habitats.values())
 
 
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"type": "codex", "account_id": "private-account"},
+        {"type": "chatgpt", "client_id": "private-client"},
+    ],
+)
 async def test_providers_list_only_public_fields_without_native_cli_agents(
     in_memory_engine: AsyncEngine,
+    identity: dict[str, str],
 ) -> None:
     config = OctomateConfig.model_validate(
         {
@@ -2311,8 +2320,7 @@ async def test_providers_list_only_public_fields_without_native_cli_agents(
                     "name": "subscription",
                     "type": "openai",
                     "auth": {
-                        "type": "codex",
-                        "account_id": "private-account",
+                        **identity,
                         "access_token": "private-access",
                         "refresh_token": "private-refresh",
                     },
@@ -2356,7 +2364,7 @@ async def test_providers_list_only_public_fields_without_native_cli_agents(
             "api_format": "openai-responses",
             "description": None,
             "source": "operator",
-            "auth_type": "codex",
+            "auth_type": "oauth",
             "base_url": None,
         },
     ]
@@ -2390,9 +2398,14 @@ async def test_host_providers_are_discovered_once_at_startup(
     )
     calls: list[str] = []
 
-    def probe(agent: AgentConfig) -> str:
+    def probe(agent: AgentConfig) -> AgentProbeResult:
         calls.append(agent.type)
-        return "credentials detected" if agent.type == "codex" else "signed out"
+        if agent.type == "codex":
+            return AgentProbeResult(
+                "credentials detected",
+                HostProvider("codex", "openai-responses", "oauth"),
+            )
+        return AgentProbeResult("signed out")
 
     app = Octomate(config=config)
     for name, settings in config.tentacles.items():
@@ -2408,11 +2421,13 @@ async def test_host_providers_are_discovered_once_at_startup(
         ) as client,
     ):
         assert sorted(calls) == probed
+        if "codex" in probed:
+            app.providers.discovered["codex"].name = "work"
         first = await client.get("/api/agents/providers")
         second = await client.get("/api/agents/providers")
         options = (await client.get("/api/agents/options")).json()
     assert options["codex"].get("agent_provider") == (
-        "octomate-codex" if "codex" in probed else None
+        "work" if "codex" in probed else None
     )
     assert "agent_provider" not in options["claude"]
     assert "provider" not in options["codex"]["default"]
@@ -2424,11 +2439,13 @@ async def test_host_providers_are_discovered_once_at_startup(
     assert first.json()[0]["type"] == "openai"
     host = {
         "name": "octomate-codex",
+        "agent_id": "codex",
+        "display_name": "work",
         "type": "host",
-        "api_format": None,
-        "description": "Detected on the server host.",
+        "api_format": "openai-responses",
+        "description": "Detected on the server host for codex.",
         "source": "operator",
-        "auth_type": None,
+        "auth_type": "oauth",
         "base_url": None,
     }
     assert first.json()[1:] == ([host] if "codex" in probed else [])

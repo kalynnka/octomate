@@ -16,13 +16,13 @@ from pydantic import (
     SecretStr,
     model_validator,
 )
-from pydantic_ai.providers.gateway import APIFlavor
 
 from octomate.config.models import (
     AnthropicModelSettings,
     BedrockModelSettings,
     OpenAIModelSettings,
 )
+from octomate.types.providers import ApiFormat, ProviderAuthType
 
 SECRET_ALIASES = {
     "key": "api_key",
@@ -46,6 +46,7 @@ class ApiKeyAuth(BaseModel):
 
     model_config = AUTH_CONFIG
 
+    method: ClassVar[ProviderAuthType] = "api_key"
     type: Literal["api_key"] = "api_key"
     key: SecretStr = Field(min_length=1, repr=False)
 
@@ -55,6 +56,7 @@ class OpenAIChatGPTOAuthConfig(BaseModel):
 
     model_config = AUTH_CONFIG
 
+    method: ClassVar[ProviderAuthType] = "oauth"
     type: Literal["chatgpt"] = "chatgpt"
     client_id: str = Field(min_length=1, repr=False)
     access_token: SecretStr = Field(min_length=1, repr=False)
@@ -68,6 +70,7 @@ class OpenAICodexOAuthConfig(BaseModel):
 
     model_config = AUTH_CONFIG
 
+    method: ClassVar[ProviderAuthType] = "oauth"
     type: Literal["codex"] = "codex"
     account_id: str = Field(min_length=1, repr=False)
     access_token: SecretStr = Field(min_length=1, repr=False)
@@ -79,7 +82,6 @@ type ProviderAuth = Annotated[
     Field(discriminator="type"),
 ]
 type ProviderName = Annotated[str, Field(min_length=1, pattern=r"^[^:\s]+$")]
-type ApiFormat = APIFlavor | Literal["anthropic-messages", "gemini-generate-content"]
 
 
 class ProviderSettings(BaseModel, extra="ignore", hide_input_in_errors=True):

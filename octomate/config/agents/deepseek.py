@@ -19,11 +19,12 @@ from pydantic import (
 
 from octomate.config.agents.common import (
     AgentConfig,
-    AgentStatus,
     ProtectedPaths,
     probe_cli,
+    public_host_url,
 )
 from octomate.types.permissions import DeepseekPermissionMode
+from octomate.types.providers import AgentProbeResult, HostProvider
 
 # A filesystem path from config, with `~` meaning what the person writing it meant:
 # pydantic keeps `~/...` literal, and `Path("~/x").resolve()` yields `<cwd>/~/x` rather
@@ -184,13 +185,38 @@ class DeepseekConfig(AgentConfig):
             )
         return value
 
-    def probe_host_provider(self) -> AgentStatus:
+    def host_base_url(self, section: str) -> str | None:
+        if any(
+            arg == "--patch" or arg.startswith("--patch=") for arg in self.extra_args
+        ):
+            return None
+        try:
+            settings = yaml.safe_load(
+                (self.native.dsh_home / "settings.yaml").read_text()
+            )
+        except FileNotFoundError:
+            settings = None
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return None
+        if settings is not None and not isinstance(settings, dict):
+            return None
+        options = (settings or {}).get(section, {})
+        if not isinstance(options, dict):
+            return None
+        url = options.get("baseURL", os.getenv("DEEPSEEK_BASE_URL"))
+        return public_host_url(url) if isinstance(url, str) else None
+
+    def probe_host_provider(self) -> AgentProbeResult:
         executable = shutil.which(self.native.executable)
         if not executable:
-            return "unavailable"
+            return AgentProbeResult("unavailable")
         try:
             if not dsh_configured(self.native):
-                return "unconfigured"
+                return AgentProbeResult("unconfigured")
         except (OSError, UnicodeError, yaml.YAMLError):
-            return "check failed"
-        return probe_cli(Path(executable), "--version", login_status=False)
+            return AgentProbeResult("check failed")
+        status, _ = probe_cli(Path(executable), "--version", login_status=False)
+        return AgentProbeResult(
+            status,
+            HostProvider(self.type) if status == "credentials detected" else None,
+        )

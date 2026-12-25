@@ -50,7 +50,7 @@ from octomate.mcp.base import KnownBearers
 from octomate.mcp.dependencies import resolve_session
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME, octomate_mcp
 from octomate.nerve import AgentTopic, Nerves
-from octomate.providers import ProviderOption, ProviderRegistry, discover_host_providers
+from octomate.providers import ProviderRegistry
 from octomate.reflex import ActiveReflex
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.mcp import OAuthMcp
@@ -167,9 +167,6 @@ class Octomate(FastAPI):
     # currently rely on its process-local state and single event loop.
     active_reflexes: dict[ThreadKey, ActiveReflex] = field(
         default_factory=dict, init=False
-    )
-    host_providers: list[ProviderOption] = field(
-        default_factory=list, init=False, repr=False
     )
     # The next console color for a tentacle with no brand of its own.
     log_styles: Iterator[Style] = field(
@@ -365,7 +362,7 @@ class Octomate(FastAPI):
 
     @asynccontextmanager
     async def lifespan(self, app: FastAPI) -> AsyncGenerator[dict[str, Octomate]]:
-        self.host_providers = await discover_host_providers(self)
+        await self.providers.discover_host_providers(self.agents)
         with sqlalchemy_materia():
             # A live request's waiter died with the last process, so a reply to
             # one still pending would be lost: it is refused as expired instead.

@@ -103,6 +103,7 @@ from octomate.habitat.reh.filesystem import FileType, RemoteFileSystem
 from octomate.managers.habitat import Invocation
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_instructions
 from octomate.nerve import Impulse
+from octomate.providers import ProviderRegistry
 from octomate.schemas.commands import (
     CommandCatalog,
     CommandContext,
@@ -228,6 +229,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     deferred_actions: DeferredActionManager = field(init=False, repr=False)
     workspaces: WorkspaceManager = field(init=False, repr=False)
     users: UserManager = field(init=False, repr=False)
+    providers: ProviderRegistry = field(init=False, repr=False)
     bearers: KnownBearers = field(init=False, repr=False)
     mcp: McpManager = field(init=False, repr=False)
     default_model: str | None = field(default=None, init=False)
@@ -288,6 +290,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         self.deferred_actions = deferred_actions
         self.workspaces = workspaces
         self.users = users
+        self.providers = octomate.providers
         self.bearers = bearers
         self.mcp = mcp
         self.description = description or self.description
@@ -1100,6 +1103,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 efforts,
             )
         self.set_model_catalog(models, model_meta)
+        if detected := self.providers.discovered.get(self.id):
+            detected.name = provider
         self.model_aliases = aliases
         self.default_model = aliases.get("default")
 

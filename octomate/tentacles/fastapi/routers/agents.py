@@ -90,20 +90,36 @@ def build_agents_router(channel: FastapiTentacle) -> APIRouter:
     async def list_providers(
         app: Annotated[Octomate, Depends(application)],
     ) -> list[ProviderOption]:
-        return [
+        providers = [
             ProviderOption(
                 name=provider.name,
                 type=provider.type,
                 api_format=provider.api_format,
                 source="operator",
                 description=provider.description,
-                auth_type=provider.auth.type if provider.auth else None,
+                auth_type=provider.auth.method if provider.auth else None,
                 base_url=provider.base_url
                 if isinstance(provider, OpenAIProviderConfig | AnthropicProviderConfig)
                 else None,
             )
             for provider in app.config.providers.root
-        ] + app.host_providers
+        ]
+        for agent_id, name in app.providers.host_providers.items():
+            detected = app.providers.discovered[agent_id]
+            providers.append(
+                ProviderOption(
+                    name=name,
+                    agent_id=agent_id,
+                    display_name=detected.name,
+                    type="host",
+                    source="operator",
+                    description=f"Detected on the server host for {agent_id}.",
+                    api_format=detected.api_format,
+                    auth_type=detected.auth_type,
+                    base_url=detected.base_url,
+                )
+            )
+        return providers
 
     @router.get("", dependencies=[Security(current_user, scopes=["api:read"])])
     async def list_agents(

@@ -82,8 +82,8 @@ class InvocationManager(Manager):
                     continue
                 choices.append(choice)
         options = AgentOptions(default=default, choices=choices)
-        if name := self.providers.discovered.get(agent.id):
-            options["agent_provider"] = name
+        if detected := self.providers.discovered.get(agent.id):
+            options["agent_provider"] = detected.name
         if isinstance(agent.config, InklingConfig):
             options["model_providers"] = list(
                 dict.fromkeys(

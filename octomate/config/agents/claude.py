@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from importlib.util import find_spec
 from pathlib import Path
@@ -11,11 +12,12 @@ from pydantic import ConfigDict, Field
 
 from octomate.config.agents.common import (
     AgentConfig,
-    AgentStatus,
     ProtectedPaths,
     probe_cli,
+    public_host_url,
 )
 from octomate.types.permissions import ClaudePermissionMode
+from octomate.types.providers import AgentProbeResult, HostProvider
 
 CLAUDE_CREDENTIALS = ".claude/.credentials.json"
 
@@ -60,13 +62,40 @@ class ClaudeCodeConfig(AgentConfig):
         ),
     )
 
-    def probe_host_provider(self) -> AgentStatus:
+    def probe_host_provider(self) -> AgentProbeResult:
         package = find_spec("claude_agent_sdk")
         if package is None or not package.origin:
-            return "unavailable"
+            return AgentProbeResult("unavailable")
         home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         if not home.expanduser().is_dir():
-            return "unconfigured"
-        return probe_cli(
+            return AgentProbeResult("unconfigured")
+        status, output = probe_cli(
             Path(package.origin).parent / "_bundled/claude", "auth", "status"
         )
+        if status != "credentials detected":
+            return AgentProbeResult(status)
+        provider = HostProvider(self.type, api_format="anthropic-messages")
+        try:
+            login = json.loads(output)
+        except ValueError:
+            return AgentProbeResult(status, provider)
+        match login:
+            case {"authMethod": "oauth_token" | "claude.ai" | "oauth"}:
+                provider.auth_type = "oauth"
+            case {"authMethod": "api_key" | "apiKey"}:
+                provider.auth_type = "api_key"
+        if not isinstance(login, dict) or login.get("apiProvider") != "firstParty":
+            return AgentProbeResult(status, provider)
+        endpoint = os.environ.get("ANTHROPIC_BASE_URL")
+        if not endpoint:
+            try:
+                settings = json.loads(
+                    (home.expanduser() / "settings.json").read_bytes()
+                )
+            except (OSError, ValueError):
+                return AgentProbeResult(status, provider)
+            match settings:
+                case {"env": {"ANTHROPIC_BASE_URL": str(url)}}:
+                    endpoint = url
+        provider.base_url = public_host_url(endpoint)
+        return AgentProbeResult(status, provider)

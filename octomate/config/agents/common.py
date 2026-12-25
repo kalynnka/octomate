@@ -5,16 +5,14 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl
 
 from octomate.config.habitat import HabitatMode, HabitatName
+from octomate.types.providers import AgentProbeResult, ProbeStatus
 from octomate.types.volumes import ProtectedPath
 
-type AgentStatus = Literal[
-    "unavailable", "unconfigured", "signed out", "check failed", "credentials detected"
-]
 type AgentRouteModelName = Annotated[str, Field(min_length=1)]
 type ProtectedPaths = Annotated[
     tuple[ProtectedPath, ...],
@@ -25,27 +23,46 @@ type ProtectedPaths = Annotated[
 ]
 
 
-def probe_cli(binary: Path, *args: str, login_status: bool = True) -> AgentStatus:
+def public_host_url(value: str | None) -> str | None:
+    """Host overrides can embed credentials even in the URL path."""
+    if not value:
+        return None
+    try:
+        url = HttpUrl(value)
+    except ValueError:
+        return None
+    path = (url.path or "").rstrip("/")
+    if not url.host or path not in {"", "/v1", "/anthropic", "/backend-api/codex"}:
+        return None
+    return str(
+        HttpUrl.build(
+            scheme=url.scheme, host=url.host, port=url.port, path=path.lstrip("/")
+        )
+    )
+
+
+def probe_cli(
+    binary: Path, *args: str, login_status: bool = True
+) -> tuple[ProbeStatus, bytes]:
     if not binary.is_file() or not os.access(binary, os.X_OK):
-        return "unavailable"
+        return "unavailable", b""
     try:
         status = subprocess.run(
             [binary, *args],
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            capture_output=True,
             timeout=5,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return "check failed"
+        return "check failed", b""
     match status.returncode:
         case 0:
-            return "credentials detected"
+            return "credentials detected", status.stdout or status.stderr
         case 1 if login_status:
-            return "signed out"
+            return "signed out", b""
         case _:
-            return "check failed"
+            return "check failed", b""
 
 
 class AgentHabitatConfig(BaseModel, extra="forbid"):
@@ -92,6 +109,6 @@ class AgentConfig(BaseModel):
         "switch them on for it.",
     )
 
-    def probe_host_provider(self) -> AgentStatus:
+    def probe_host_provider(self) -> AgentProbeResult:
         """Check for local credentials without starting a model request."""
-        return "unavailable"
+        return AgentProbeResult("unavailable")

@@ -80,6 +80,7 @@ from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.types.providers import HostProvider
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
@@ -162,7 +163,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             ) as client:
                 identity = client.initialization.agent_info
                 if identity:
-                    self.providers.discovered[self.id] = identity.name
+                    self.providers.discovered[self.id] = HostProvider(identity.name)
                 else:
                     self.providers.discovered.pop(self.id, None)
                 self.provider_routes = await client.provider_routes()

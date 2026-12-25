@@ -75,6 +75,7 @@ class CodexModelCatalog(NamedTuple):
     models: list[Model]
     default_model: str | None
     configured_effort: ReasoningEffort | None
+    base_url: str | None = None
 
 
 class CodexThreadTitle(BaseModel, extra="forbid", str_strip_whitespace=True):

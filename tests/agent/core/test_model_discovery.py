@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import TracebackType
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -28,6 +29,7 @@ from octomate.config.channels import FastapiChannelConfig
 from octomate.schemas.model import ModelMeta
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.fastapi import FastapiTentacle
+from octomate.types.providers import HostProvider, ProviderAuthType
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink
 from tentacles.codex import CodexTentacle
@@ -185,23 +187,40 @@ def codex_model(
 
 
 @pytest.mark.parametrize(
-    ("configured_model", "provider"),
+    ("configured_model", "provider", "auth", "override", "expected_url"),
     [
-        ("future-model", "custom"),
-        (None, "octomate-native"),
-        (None, None),
-        ("unlisted-model", None),
+        ("future-model", "custom", "oauth", None, "https://proxy.example/v1"),
+        (None, "octomate-native", "oauth", None, None),
+        (None, None, "oauth", None, None),
+        ("unlisted-model", None, "api_key", None, None),
+        (None, None, "api_key", "https://proxy.example/private-key", None),
+        (None, None, "oauth", "https://proxy.example/v1", "https://proxy.example/v1"),
+        (None, None, None, None, None),
     ],
 )
 async def test_codex_reads_provider_configured_default_and_every_catalog_page(
     codex_catalog: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
     configured_model: str | None,
     provider: str | None,
+    auth: ProviderAuthType | None,
+    override: str | None,
+    expected_url: str | None,
 ) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://unrelated-sdk.example/v1")
     codex_catalog.request.side_effect = [
         ConfigReadResponse.model_validate(
             {
-                "config": {"model": configured_model, "model_provider": provider},
+                "config": {
+                    "model": configured_model,
+                    "model_provider": provider,
+                    "openai_base_url": override,
+                    "model_providers": {
+                        "custom": {
+                            "base_url": "https://proxy.example/v1?secret=private"
+                        }
+                    },
+                },
                 "origins": {},
             }
         ),
@@ -229,7 +248,11 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
         auth=host.auth,
         gateway_manager=host.gateway,
     )
+    detected = HostProvider("codex", "openai-responses", auth)
+    host.providers.discovered[tentacle.id] = detected
     async with tentacle:
+        assert detected.base_url == expected_url
+        assert detected.auth_type == (auth if provider is None else None)
         assert tentacle.models == {
             f"{prefix}:recommended": "recommended",
             f"{prefix}:future-model": "future-model",
@@ -479,6 +502,61 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
     }
 
 
+@pytest.mark.parametrize(
+    ("route", "auth"),
+    [
+        ("deepseek-official", "api_key"),
+        ("deepseek-account", "subscription"),
+        ("custom", None),
+    ],
+)
+async def test_deepseek_host_metadata_follows_the_default_route(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, route: str, auth: str | None
+) -> None:
+    monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
+    patch_gateway(monkeypatch)
+    FakeDeepseekApi.reset()
+    FakeDeepseekApi.results["models/catalog"] = OkResult(
+        value={
+            "default": {"provider": route, "model": "flash"},
+            "groups": [
+                {
+                    "id": route,
+                    "name": route,
+                    "models": [{"id": "flash", "name": "Flash"}],
+                }
+            ],
+            "failures": [],
+        }
+    )
+    host = host_with_conversations(conversations=FakeConversationManager())
+    agent = DeepseekTentacle(host, auth=host.auth, config=DeepseekConfig())
+    agent.config.native.dsh_home = tmp_path
+    detected = HostProvider(agent.id)
+    host.providers.discovered[agent.id] = detected
+    async with agent:
+        assert detected.auth_type == auth
+        assert detected.api_format == ("anthropic-messages" if auth else None)
+        assert detected.base_url is None
+
+
+def test_deepseek_endpoint_uses_settings_before_env_without_exposing_private_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = DeepseekConfig()
+    config.native.dsh_home = tmp_path
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://env.example/anthropic")
+    assert config.host_base_url("llm-deepseek") == "https://env.example/anthropic"
+    (tmp_path / "settings.yaml").write_text(
+        "llm-deepseek:\n  baseURL: https://settings.example/anthropic\n"
+        "llm-deepseek-account:\n  baseURL: https://settings.example/private-key\n"
+    )
+    assert config.host_base_url("llm-deepseek") == "https://settings.example/anthropic"
+    assert config.host_base_url("llm-deepseek-account") is None
+    config.extra_args = ["--patch", "custom.json"]
+    assert config.host_base_url("llm-deepseek") is None
+
+
 async def test_deepseek_reports_catalog_failure_without_inventing_models(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -602,6 +680,9 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
     assert tentacle.resolve_model() is None
     with pytest.raises(ValueError, match="no available model catalog"):
         tentacle.resolve_model("source:included")
+    tentacle.octomate.providers.discovered[tentacle.id] = HostProvider(
+        tentacle.config.type
+    )
     async with tentacle:
         names = ["source:included", "source:excluded"]
         assert list(tentacle.models) == names
@@ -613,6 +694,10 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
         )
         assert tentacle.resolve_model() is None
         tentacle.octomate.connect(tentacle)
+        assert (
+            tentacle.octomate.invocations.options(tentacle)["agent_provider"]
+            == "source"
+        )
         assert "model" not in tentacle.octomate.users.defaults["agents"][tentacle.id]
         assert tentacle.resolve_model("included") == "source:included"
         assert tentacle.resolve_model("source:excluded") == "source:excluded"

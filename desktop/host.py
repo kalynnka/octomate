@@ -97,7 +97,7 @@ async def discover_agents(config: OctomateConfig) -> dict[str, dict[str, JsonVal
         or not isinstance(config.habitats.get("native"), NativeHabitatConfig)
     ):
         return {}
-    statuses = await probe_host_agents(
+    results = await probe_host_agents(
         {
             agent.type: agent
             for agent in (CodexConfig(), ClaudeCodeConfig(), DeepseekConfig())
@@ -105,10 +105,10 @@ async def discover_agents(config: OctomateConfig) -> dict[str, dict[str, JsonVal
         }
     )
     agents: dict[str, dict[str, JsonValue]] = {}
-    for name, status in statuses.items():
-        print(f"Desktop discovery [{name}] {status}", file=sys.stderr)
-        if status == "credentials detected":
+    for name, result in results.items():
+        if result.provider is not None:
             agents[name] = {"type": name, "host_provider": True}
+        print(f"Desktop discovery [{name}] {result.status}", file=sys.stderr)
     return agents
 
 

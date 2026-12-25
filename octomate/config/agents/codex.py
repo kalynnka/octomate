@@ -12,18 +12,17 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from octomate.config.agents.common import (
     AgentConfig,
-    AgentStatus,
     ProtectedPaths,
     probe_cli,
 )
 from octomate.config.habitat import HabitatMode
 from octomate.config.providers import (
-    ApiFormat,
     ProviderConfig,
     ProviderName,
     validate_api_key_provider,
 )
 from octomate.types.permissions import CodexPermissionMode
+from octomate.types.providers import AgentProbeResult, ApiFormat, HostProvider
 
 type CodexPersonality = Literal["none", "friendly", "pragmatic"]
 
@@ -197,13 +196,25 @@ class CodexConfig(AgentConfig):
             )
         validate_api_key_provider(provider, "Codex")
 
-    def probe_host_provider(self) -> AgentStatus:
+    def probe_host_provider(self) -> AgentProbeResult:
         if find_spec("openai_codex") is None:
-            return "unavailable"
+            return AgentProbeResult("unavailable")
         package = find_spec("codex_cli_bin")
         if package is None or not package.origin:
-            return "unavailable"
+            return AgentProbeResult("unavailable")
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         if not home.expanduser().is_dir():
-            return "unconfigured"
-        return probe_cli(Path(package.origin).parent / "bin/codex", "login", "status")
+            return AgentProbeResult("unconfigured")
+        status, output = probe_cli(
+            Path(package.origin).parent / "bin/codex", "login", "status"
+        )
+        if status != "credentials detected":
+            return AgentProbeResult(status)
+        provider = HostProvider(self.type, api_format="openai-responses")
+        # The login message may include a masked key. Retain only the method.
+        for line in output.splitlines():
+            if line.startswith(b"Logged in using ChatGPT"):
+                provider.auth_type = "oauth"
+            elif line.lower().startswith(b"logged in using an api key"):
+                provider.auth_type = "api_key"
+        return AgentProbeResult(status, provider)

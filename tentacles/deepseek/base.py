@@ -84,6 +84,7 @@ from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import octomate_instructions
 from octomate.nerve import Impulse
 from octomate.prompts import tagged
+from octomate.providers import ProviderRegistry
 from octomate.schemas.commands import (
     CommandCatalog,
     CommandContext,
@@ -209,6 +210,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
     workspaces: WorkspaceManager = field(init=False, repr=False)
     deferred_actions: DeferredActionManager = field(init=False, repr=False)
     users: UserManager = field(init=False, repr=False)
+    providers: ProviderRegistry = field(init=False, repr=False)
     bearers: KnownBearers = field(init=False, repr=False)
     bridge_contexts: dict[str, DeepseekBridgeContext] = field(
         default_factory=dict, init=False
@@ -253,6 +255,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.workspaces = octomate.workspaces
         self.deferred_actions = octomate.deferred_actions
         self.users = octomate.users
+        self.providers = octomate.providers
         self.bearers = octomate.bearers
         self.description = description or self.description
         self.ink = DeepseekInk(tentacle=self, commands=self.commands)
@@ -841,6 +844,19 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.set_model_catalog(models, model_meta)
         self.default_model = f"{catalog.default.provider}:{catalog.default.model}"
         self.default_provider = catalog.default.provider
+        if detected := self.providers.discovered.get(self.id):
+            detected.name = catalog.default.provider
+            match detected.name:
+                case "deepseek-official" | "deepseek-account":
+                    detected.api_format = "anthropic-messages"
+                    official = detected.name == "deepseek-official"
+                    detected.auth_type = "api_key" if official else "subscription"
+                    detected.base_url = await asyncio.to_thread(
+                        self.config.host_base_url,
+                        "llm-deepseek" if official else "llm-deepseek-account",
+                    )
+                case _:
+                    detected.api_format = detected.auth_type = detected.base_url = None
 
     async def discover_permissions(self) -> None:
         connection = await self.ink.acquire()

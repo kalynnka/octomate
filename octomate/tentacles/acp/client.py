@@ -25,10 +25,10 @@ from acp.utils import request_model, serialize_params
 from pydantic import JsonValue
 
 from octomate.config.acp import AcpProvider
-from octomate.config.providers import ApiFormat
 from octomate.habitat.base import Habitat
 from octomate.tentacles.acp.transport import stdio_connection
 from octomate.types.permissions import PermissionMode
+from octomate.types.providers import ApiFormat
 
 if TYPE_CHECKING:
     from anthropic import AsyncAnthropic

@@ -22,6 +22,7 @@ from octomate.config import (
     OctomateConfig,
 )
 from octomate.config.agents import AgentConfig
+from octomate.config.agents.common import public_host_url
 from octomate.config.channels import FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.habitat import NativeHabitatConfig
@@ -29,6 +30,7 @@ from octomate.config.trunkline import TrunklineConfig
 from octomate.managers.files import FileManager
 from octomate.managers.storages import HostStorageManager
 from octomate.tentacles.fastapi import FastapiTentacle
+from octomate.types.providers import AgentProbeResult, HostProvider
 from tests.support.users import auth_config
 
 
@@ -86,14 +88,16 @@ def test_prepare_fresh_installation_once(
     static_dir.mkdir()
     (static_dir / "index.html").write_text("Octomate")
 
-    statuses = {
-        name: "credentials detected" if name in agents else "signed out"
+    results = {
+        name: AgentProbeResult("credentials detected", HostProvider(name))
+        if name in agents
+        else AgentProbeResult("signed out")
         for name in ("codex", "claude", "deepseek")
     }
-    with patch("desktop.host.probe_host_agents", return_value=statuses) as probe:
+    with patch("desktop.host.probe_host_agents", return_value=results) as probe:
         prepare_installation(static_dir)
         probe.assert_awaited_once()
-        assert set(probe.call_args.args[0]) == set(statuses)
+        assert set(probe.call_args.args[0]) == set(results)
     config = OctomateConfig()
     assert config.auth is not None
     assert config.auth.local.enabled
@@ -145,19 +149,24 @@ def test_setup_does_not_adopt_an_existing_database(
 def test_agent_status_uses_custom_homes_and_discards_cli_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "custom-codex"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom-claude"))
     (tmp_path / "custom-codex").mkdir()
     (tmp_path / "custom-claude").mkdir()
-    for name, command in (
-        ("bin/codex", "login status"),
-        ("_bundled/claude", "auth status"),
+    for name, command, output in (
+        ("bin/codex", "login status", "Logged in using ChatGPT"),
+        (
+            "_bundled/claude",
+            "auth status",
+            '{"authMethod":"oauth_token","apiProvider":"firstParty","email":"private-output"}',
+        ),
     ):
         binary = tmp_path / name
         binary.parent.mkdir()
         binary.write_text(
             f'#!/bin/sh\n[ "$*" = "{command}" ] || exit 2\n'
-            "echo private-output >&2\necho private-output\n"
+            f"echo private-output >&2\necho '{output}'\n"
             'test -f "$0.signed-in"\n'
         )
         binary.chmod(0o700)
@@ -167,16 +176,30 @@ def test_agent_status_uses_custom_homes_and_discards_cli_output(
         patch("octomate.config.agents.claude.find_spec", return_value=package),
     ):
         (tmp_path / "bin/codex.signed-in").touch()
-        assert CodexConfig().probe_host_provider() == "credentials detected"
-        assert ClaudeCodeConfig().probe_host_provider() == "signed out"
+        assert CodexConfig().probe_host_provider().provider == HostProvider(
+            "codex", "openai-responses", "oauth"
+        )
+        assert ClaudeCodeConfig().probe_host_provider().status == "signed out"
         (tmp_path / "_bundled/claude.signed-in").touch()
-        assert ClaudeCodeConfig().probe_host_provider() == "credentials detected"
+        (tmp_path / "custom-claude/settings.json").write_text(
+            '{"env":{"ANTHROPIC_BASE_URL":"https://user:private-key@proxy.example/v1?token=private-output#private"}}'
+        )
+        assert ClaudeCodeConfig().probe_host_provider().provider == HostProvider(
+            "claude", "anthropic-messages", "oauth", "https://proxy.example/v1"
+        )
         assert (
-            AgentConfig(type="custom", host_provider=True).probe_host_provider()
+            AgentConfig(type="custom", host_provider=True).probe_host_provider().status
             == "unavailable"
         )
     captured = capfd.readouterr()
     assert "private-output" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    "url", ["https://example.com/private-token", "file:///v1", "https://[invalid"]
+)
+def test_private_or_invalid_host_endpoint_is_omitted(url: str) -> None:
+    assert public_host_url(url) is None
 
 
 def test_dsh_discovery_requires_a_runtime_and_provider_credentials(
@@ -186,21 +209,21 @@ def test_dsh_discovery_requires_a_runtime_and_provider_credentials(
     monkeypatch.setenv("DSH_HOME", str(tmp_path))
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     agent = DeepseekConfig()
-    assert agent.probe_host_provider() == "unavailable"
+    assert agent.probe_host_provider().status == "unavailable"
     dsh = tmp_path / "dsh"
     dsh.write_text('#!/bin/sh\necho private-output\n[ "$1" = "--version" ]\n')
     dsh.chmod(0o700)
-    assert agent.probe_host_provider() == "unconfigured"
+    assert agent.probe_host_provider().status == "unconfigured"
     store = tmp_path / ".credentials.yaml"
     store.write_text("version: 1\nrefs: {MCP_TOKEN: other}\n")
-    assert agent.probe_host_provider() == "unconfigured"
+    assert agent.probe_host_provider().status == "unconfigured"
     store.write_text("version: 1\nrefs: {DEEPSEEK_API_KEY: private-key}\n")
-    assert agent.probe_host_provider() == "credentials detected"
+    assert agent.probe_host_provider().provider == HostProvider("deepseek")
     store.write_text("refs: [")
-    assert agent.probe_host_provider() == "check failed"
+    assert agent.probe_host_provider().status == "check failed"
     store.unlink()
     monkeypatch.setenv("DEEPSEEK_API_KEY", "private-key")
-    assert agent.probe_host_provider() == "credentials detected"
+    assert agent.probe_host_provider().provider == HostProvider("deepseek")
     captured = capfd.readouterr()
     assert "private" not in captured.out + captured.err
 
@@ -210,7 +233,7 @@ def test_discovery_skips_missing_and_broken_runtimes(
 ) -> None:
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
     with patch("octomate.config.agents.codex.find_spec", return_value=None):
-        assert CodexConfig().probe_host_provider() == "unavailable"
+        assert CodexConfig().probe_host_provider().status == "unavailable"
     package = ModuleSpec("fixture", None, origin=str(tmp_path / "__init__.py"))
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin/codex").touch(mode=0o700)
@@ -218,11 +241,11 @@ def test_discovery_skips_missing_and_broken_runtimes(
         patch("octomate.config.agents.codex.find_spec", return_value=package),
         patch("octomate.config.agents.common.subprocess.run") as run,
     ):
-        assert CodexConfig().probe_host_provider() == "unconfigured"
+        assert CodexConfig().probe_host_provider().status == "unconfigured"
         run.assert_not_called()
         monkeypatch.setenv("CODEX_HOME", str(tmp_path))
         run.side_effect = subprocess.TimeoutExpired("codex", 5)
-        assert CodexConfig().probe_host_provider() == "check failed"
+        assert CodexConfig().probe_host_provider().status == "check failed"
 
 
 def test_desktop_requires_local_auth() -> None:

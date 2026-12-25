@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from httpx2 import URL
-from pydantic import BaseModel, HttpUrl, SecretStr, field_validator
+from pydantic import BaseModel, Field, HttpUrl, SecretStr, field_validator
 from pydantic_ai.models import Model, parse_model_id
 from pydantic_ai.providers import Provider
 from pydantic_ai.settings import merge_model_settings
@@ -27,23 +27,32 @@ from octomate.config import (
     VertexProviderConfig,
 )
 from octomate.config.agents import AgentConfig
-from octomate.config.agents.common import AgentStatus
-from octomate.config.providers import ApiFormat, ProviderConfig
+from octomate.config.providers import ProviderConfig
+from octomate.types.providers import (
+    AgentProbeResult,
+    ApiFormat,
+    HostProvider,
+    ProviderAuthType,
+)
 from octomate.utils import require_extra_deps
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
+    from octomate.tentacles.agent import AgentTentacle
 
 
 class ProviderOption(BaseModel):
     """Public provider settings without credentials or URL parameters."""
 
     name: str
+    agent_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    display_name: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     type: str
     api_format: ApiFormat | None = None
     source: Literal["operator", "personal"]
     description: str | None = None
-    auth_type: Literal["api_key", "chatgpt", "codex"] | None
+    auth_type: ProviderAuthType | None
     base_url: str | None
 
     @field_validator("base_url")
@@ -54,46 +63,15 @@ class ProviderOption(BaseModel):
         return str(URL(value).copy_with(userinfo=b"", query=None, fragment=None))
 
 
-async def probe_host_agents(agents: dict[str, AgentConfig]) -> dict[str, AgentStatus]:
+async def probe_host_agents(
+    agents: dict[str, AgentConfig],
+) -> dict[str, AgentProbeResult]:
     async with asyncio.TaskGroup() as group:
-        probes = {
+        tasks = {
             name: group.create_task(asyncio.to_thread(config.probe_host_provider))
             for name, config in agents.items()
         }
-    return {name: probe.result() for name, probe in probes.items()}
-
-
-async def discover_host_providers(app: Octomate) -> list[ProviderOption]:
-    configured = {entry.name for entry in app.config.providers.root}
-    agents = {f"octomate-{key}": agent for key, agent in app.agents.items()}
-    for name in agents:
-        if name in configured:
-            raise ValueError(f"Provider name {name!r} is reserved for the host")
-    statuses = await probe_host_agents(
-        {
-            name: agent.config
-            for name, agent in agents.items()
-            if agent.config.host_provider
-        }
-    )
-    discovered = app.providers.discovered
-    for name, agent in agents.items():
-        if statuses.get(name) == "credentials detected":
-            discovered[agent.id] = name
-        elif discovered.get(agent.id) == name:
-            del discovered[agent.id]
-    return [
-        ProviderOption(
-            name=name,
-            type="host",
-            source="operator",
-            description="Detected on the server host.",
-            auth_type=None,
-            base_url=None,
-        )
-        for name, agent in agents.items()
-        if discovered.get(agent.id) == name
-    ]
+    return {name: task.result() for name, task in tasks.items()}
 
 
 def provider_api_key(auth: ProviderAuth | None) -> SecretStr | None:
@@ -124,12 +102,36 @@ class ProviderRegistry:
 
     def __init__(self, config: ProvidersConfig) -> None:
         self.config = config
-        # Agent ID to display name reported by a host probe or ACP initialization.
-        self.discovered: dict[str, str] = {}
+        self.host_providers: dict[str, str] = {}
+        self.discovered: dict[str, HostProvider] = {}
         self.providers: dict[str, Provider[Any]] = {}
         # Hosts of the built providers' base URLs, kept in step with `providers`;
         # the allowlist behind `ProviderHttpLogFilter` for httpx's LLM request logs.
         self.provider_hosts: set[str] = set()
+
+    async def discover_host_providers(
+        self, agents: dict[str, AgentTentacle[Any, Any]]
+    ) -> None:
+        """Keep stable host keys separate from the names reported by live catalogs."""
+        configured = {entry.name for entry in self.config.root}
+        names = {agent_id: f"octomate-{agent_id}" for agent_id in agents}
+        for name in names.values():
+            if name in configured:
+                raise ValueError(f"Provider name {name!r} is reserved for the host")
+        results = await probe_host_agents(
+            {
+                agent_id: agent.config
+                for agent_id, agent in agents.items()
+                if agent.config.host_provider
+            }
+        )
+        for agent_id in self.host_providers:
+            self.discovered.pop(agent_id, None)
+        self.host_providers.clear()
+        for agent_id, result in results.items():
+            if result.provider is not None:
+                self.host_providers[agent_id] = names[agent_id]
+                self.discovered[agent_id] = result.provider
 
     def resolve(self, name: str, *, configured_only: bool = False) -> ProviderConfig:
         """Look up a configured name before interpreting a built-in model prefix."""

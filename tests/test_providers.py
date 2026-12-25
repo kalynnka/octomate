@@ -49,12 +49,9 @@ from octomate.config import (
     VertexProviderConfig,
 )
 from octomate.config.agents import CodexConfig, InklingConfig
-from octomate.providers import (
-    ProviderHttpLogFilter,
-    ProviderRegistry,
-    discover_host_providers,
-)
+from octomate.providers import ProviderHttpLogFilter, ProviderRegistry
 from octomate.schemas.model import ModelMeta
+from octomate.types.providers import AgentProbeResult, HostProvider
 from tentacles.inkling.build import build_inkling
 from tests.support.agents import FakeAgent
 
@@ -313,19 +310,24 @@ async def test_host_provider_name_uses_the_connected_tentacle_id(
     agent = app.connect(FakeAgent(id="local-cli", octomate=app))
     agent.config = CodexConfig(host_provider=True)
     monkeypatch.setattr(
-        CodexConfig, "probe_host_provider", lambda _: "credentials detected"
+        CodexConfig,
+        "probe_host_provider",
+        lambda _: AgentProbeResult("credentials detected", HostProvider("codex")),
     )
-    providers = await discover_host_providers(app)
-    assert [provider.name for provider in providers] == ["octomate-local-cli"]
-    assert app.invocations.options(agent)["agent_provider"] == "octomate-local-cli"
+    await app.providers.discover_host_providers(app.agents)
+    assert app.providers.host_providers == {"local-cli": "octomate-local-cli"}
+    assert app.invocations.options(agent)["agent_provider"] == "codex"
 
-    monkeypatch.setattr(CodexConfig, "probe_host_provider", lambda _: "signed out")
-    assert await discover_host_providers(app) == []
+    monkeypatch.setattr(
+        CodexConfig, "probe_host_provider", lambda _: AgentProbeResult("signed out")
+    )
+    await app.providers.discover_host_providers(app.agents)
+    assert not app.providers.host_providers
     assert "agent_provider" not in app.invocations.options(agent)
 
     app.connect(FakeAgent(id="codex", octomate=app))
     with pytest.raises(ValueError, match=r"octomate-codex.*reserved for the host"):
-        await discover_host_providers(app)
+        await app.providers.discover_host_providers(app.agents)
 
 
 def test_duplicate_provider_names_are_rejected() -> None:

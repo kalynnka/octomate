@@ -77,6 +77,7 @@ from pydantic_ai.messages import BinaryContent, TextContent, UserContent
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
+from octomate.config.agents.common import public_host_url
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
@@ -454,6 +455,12 @@ class CodexInk(AgentInk):
         )
         provider_id = settings.config.model_provider or "openai"
         namespace = provider_id
+        extra = settings.config.model_extra or {}
+        entries = extra.get("model_providers")
+        entry = entries.get(provider_id) if isinstance(entries, dict) else None
+        endpoint = extra.get("openai_base_url") if provider_id == "openai" else None
+        if isinstance(entry, dict):
+            endpoint = entry.get("base_url", endpoint)
         if client.provider is not None and provider_id == client.provider_id:
             namespace = client.provider.name
         models: list[Model] = []
@@ -478,6 +485,7 @@ class CodexInk(AgentInk):
             models=models,
             default_model=default_model,
             configured_effort=settings.config.model_reasoning_effort,
+            base_url=public_host_url(endpoint) if isinstance(endpoint, str) else None,
         )
 
     async def open_thread(
