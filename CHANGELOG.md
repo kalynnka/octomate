@@ -1,5 +1,127 @@
 # Changelog
 
+## [0.2.0](https://github.com/kalynnka/octomate/compare/octomate-v0.1.0...octomate-v0.2.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **desktop:** share the Octomate app and start a local service in Electron ([#255](https://github.com/kalynnka/octomate/issues/255))
+* modularize tentacles, lazy-load integrations, and split FastAPI and Trunkline tentacles ([#254](https://github.com/kalynnka/octomate/issues/254))
+* **files:** enforce attachment limits and guard channel uploads ([#250](https://github.com/kalynnka/octomate/issues/250))
+* **trunkline:** redesign the thread sidebar and paginate thread listings ([#246](https://github.com/kalynnka/octomate/issues/246))
+* **habitats:** isolate agent profiles and protect credentials across harnesses ([#238](https://github.com/kalynnka/octomate/issues/238))
+* **deepseek:** upgrade DSH to 0.3.0-rc.1 ([#235](https://github.com/kalynnka/octomate/issues/235))
+* **agents:** move todo tools from MCP to Inkling and show native checklists in channels and ACP ([#231](https://github.com/kalynnka/octomate/issues/231))
+* **mcp:** support app callbacks through the unified proxy ([#214](https://github.com/kalynnka/octomate/issues/214))
+* **projects:** simplify projects to persistent volumes ([#210](https://github.com/kalynnka/octomate/issues/210))
+* replace route claims with runtime model metadata ([#198](https://github.com/kalynnka/octomate/issues/198))
+* **projects:** make projects user-owned ([#195](https://github.com/kalynnka/octomate/issues/195))
+* **mcp:** expose installed tools directly through FastMCP ([#186](https://github.com/kalynnka/octomate/issues/186))
+* **habitat:** add named habitats and macOS SRT workspace isolation ([#185](https://github.com/kalynnka/octomate/issues/185))
+* **habitat:** run agent harnesses in user sandboxes ([#181](https://github.com/kalynnka/octomate/issues/181))
+
+### Features
+
+* add habitat SSH access and timeline message search ([#240](https://github.com/kalynnka/octomate/issues/240)) ([a2736cc](https://github.com/kalynnka/octomate/commit/a2736cc30f287950b7505101b02c7dfbd8fe3a0e))
+* add the Trunkline workspace explorer and file previews ([#228](https://github.com/kalynnka/octomate/issues/228)) ([c9e1512](https://github.com/kalynnka/octomate/commit/c9e15124d7e434d12216295ee493528ca7fba78d))
+* add workspace file access over REH ([#224](https://github.com/kalynnka/octomate/issues/224)) ([8d45e28](https://github.com/kalynnka/octomate/commit/8d45e28cfc737f33b31b75ee44331413443ff6a9))
+* **agents:** move todo tools from MCP to Inkling and show native checklists in channels and ACP ([#231](https://github.com/kalynnka/octomate/issues/231)) ([6a9b2a7](https://github.com/kalynnka/octomate/commit/6a9b2a735ce8dc4222ce82002d677dcd17bc5291))
+* **artifacts:** expose upload CRUD and metadata search through MCP ([#223](https://github.com/kalynnka/octomate/issues/223)) ([1b10d89](https://github.com/kalynnka/octomate/commit/1b10d8917e0277d4e58c4983634fba572b2283ce))
+* authorize native harnesses and CLI clients with OAuth ([#184](https://github.com/kalynnka/octomate/issues/184)) ([69936fb](https://github.com/kalynnka/octomate/commit/69936fb0fd9d28a9c867417bf6d4529da096b757))
+* compose owned project workspaces across habitats ([#203](https://github.com/kalynnka/octomate/issues/203)) ([052307e](https://github.com/kalynnka/octomate/commit/052307ee385c72d13cd627900e1204b280ea334c))
+* connect saved MCP Apps to authenticated server operations ([#218](https://github.com/kalynnka/octomate/issues/218)) ([7b3a810](https://github.com/kalynnka/octomate/commit/7b3a810e36520c8977c9cb534f6bdaea6d3f54c4))
+* deliver IM attachments to agents and materialize stored files ([#215](https://github.com/kalynnka/octomate/issues/215)) ([dbe22b9](https://github.com/kalynnka/octomate/commit/dbe22b9e0a1d457d04fd4d12af8d7b5cc1631475))
+* **desktop:** share the Octomate app and start a local service in Electron ([#255](https://github.com/kalynnka/octomate/issues/255)) ([9cd00cb](https://github.com/kalynnka/octomate/commit/9cd00cb9f1512544ae2dad56506355946c4cfded))
+* dispatch agent reflexes through the signal nerve ([#183](https://github.com/kalynnka/octomate/issues/183)) ([839d27d](https://github.com/kalynnka/octomate/commit/839d27d72a69e848527e6d4e75d1365fe482f7df))
+* enforce task ownership and continuous DM sessions ([#202](https://github.com/kalynnka/octomate/issues/202)) ([dbed00c](https://github.com/kalynnka/octomate/commit/dbed00cd46e9357050b5758e2747b5eb571f9e5b))
+* expose habitat lifecycle status in settings ([#193](https://github.com/kalynnka/octomate/issues/193)) ([e306fdc](https://github.com/kalynnka/octomate/commit/e306fdc284072543aa193f90da029332e0577895))
+* **files:** clean up expired uploads and superseded transcripts ([#258](https://github.com/kalynnka/octomate/issues/258)) ([44593ef](https://github.com/kalynnka/octomate/commit/44593efeb5e1f3ab39d31692f5c3ab01a3d02b64))
+* **files:** persist reusable image, video and PDF thumbnails for chat attachments ([#236](https://github.com/kalynnka/octomate/issues/236)) ([e6f6bb9](https://github.com/kalynnka/octomate/commit/e6f6bb9006611b750986fd526230ca9b033b5725))
+* **habitat:** add named habitats and macOS SRT workspace isolation ([#185](https://github.com/kalynnka/octomate/issues/185)) ([6b67720](https://github.com/kalynnka/octomate/commit/6b67720d12427304bc7482200f3bd4fcffa7a238))
+* **habitat:** one habitat mode per service and a provider-agnostic manager ([#166](https://github.com/kalynnka/octomate/issues/166)) ([02d1c8a](https://github.com/kalynnka/octomate/commit/02d1c8ab5f36a8ace25fcd98a2244d978ff4c1cb))
+* **habitat:** replace managed executors with REH RPC ([#211](https://github.com/kalynnka/octomate/issues/211)) ([529422b](https://github.com/kalynnka/octomate/commit/529422bff50c83658828bf2de479c856a950831c))
+* **habitat:** run agent harnesses in user sandboxes ([#181](https://github.com/kalynnka/octomate/issues/181)) ([6e4c720](https://github.com/kalynnka/octomate/commit/6e4c7209bc2bfd2888b2752ebf921881df15e063))
+* **history:** support indexed Chinese message search ([#221](https://github.com/kalynnka/octomate/issues/221)) ([9e15a2b](https://github.com/kalynnka/octomate/commit/9e15a2b173003f55832b01064653e480aa3f1851))
+* **mcp:** capture native Codex and Claude apps for Trunkline replay ([#242](https://github.com/kalynnka/octomate/issues/242)) ([88551c2](https://github.com/kalynnka/octomate/commit/88551c2d6ebcecc7d2354839864e78ae93757801))
+* **mcp:** support app callbacks through the unified proxy ([#214](https://github.com/kalynnka/octomate/issues/214)) ([c99c445](https://github.com/kalynnka/octomate/commit/c99c44525bc892852c6f85722d9473d17dafc584))
+* **nerve:** replay an open kick to a console that opens mid-run ([#178](https://github.com/kalynnka/octomate/issues/178)) ([84d5ad8](https://github.com/kalynnka/octomate/commit/84d5ad8b9b4e28c876c6dc7c5fc570f2bb5b0eb4))
+* persist compactions and effective agent context ([#173](https://github.com/kalynnka/octomate/issues/173)) ([bbd290e](https://github.com/kalynnka/octomate/commit/bbd290edc5fafc248c99029932a3efd26ceccce4))
+* persist user-scoped agent memory across habitats ([#196](https://github.com/kalynnka/octomate/issues/196)) ([5d2dac0](https://github.com/kalynnka/octomate/commit/5d2dac032dedc2f80411050f57fb80eae11a8644))
+* **projects:** make projects user-owned ([#195](https://github.com/kalynnka/octomate/issues/195)) ([6440979](https://github.com/kalynnka/octomate/commit/644097958da30e81f01434927b9a7a2d4cbea94f))
+* reuse dependency environments and preview attachments ([#217](https://github.com/kalynnka/octomate/issues/217)) ([745d342](https://github.com/kalynnka/octomate/commit/745d3422591ebf9aaf1e84625e19eed989456027))
+* reuse persisted runtime API keys with sliding expiry ([#182](https://github.com/kalynnka/octomate/issues/182)) ([5883d1b](https://github.com/kalynnka/octomate/commit/5883d1b223d6c08e9a0142383bfcac8c9a645d01))
+* **sandbox:** add sbx lifecycle and Claude transport ([#169](https://github.com/kalynnka/octomate/issues/169)) ([3048cbd](https://github.com/kalynnka/octomate/commit/3048cbd28c501a9351ff40504d65346c6d590d0f))
+* share Claude memory and qualify habitat execution ([#194](https://github.com/kalynnka/octomate/issues/194)) ([7ee2da8](https://github.com/kalynnka/octomate/commit/7ee2da8b349a6cb0114023ae9fa2c6b98fd63f84))
+* **skills:** add a user-scoped remote skill hub ([#190](https://github.com/kalynnka/octomate/issues/190)) ([e032fe5](https://github.com/kalynnka/octomate/commit/e032fe5d99470149492f909aa19a9ace82e87c75))
+* **skills:** install and manage skill packs ([#227](https://github.com/kalynnka/octomate/issues/227)) ([706b158](https://github.com/kalynnka/octomate/commit/706b158f9cd0a658f9fb600473ec5e959788e8ce))
+* **status:** narrate run status and smooth the live ledger in trunkline ([#177](https://github.com/kalynnka/octomate/issues/177)) ([04d31cf](https://github.com/kalynnka/octomate/commit/04d31cfc4d044037088a773c02637d045f845a39))
+* steer running agent turns from Trunkline ([#249](https://github.com/kalynnka/octomate/issues/249)) ([3ffa648](https://github.com/kalynnka/octomate/commit/3ffa648ab8dd5d1e36b34494d10081bf914a7022))
+* support OAuth API access with read and write scopes ([#204](https://github.com/kalynnka/octomate/issues/204)) ([0532d10](https://github.com/kalynnka/octomate/commit/0532d10f4dc913e9bb56d6394b90a1acd6bca2ac))
+* **trunkline:** add message references and expandable chat controls ([#192](https://github.com/kalynnka/octomate/issues/192)) ([a92d41b](https://github.com/kalynnka/octomate/commit/a92d41b9740ffee0173d08cfad89cebbb3883024))
+* **trunkline:** add project management and agent run quick dial ([#212](https://github.com/kalynnka/octomate/issues/212)) ([11b29a6](https://github.com/kalynnka/octomate/commit/11b29a6faff487995edd38abbcf485fdaa751077))
+* **trunkline:** redesign the thread sidebar and paginate thread listings ([#246](https://github.com/kalynnka/octomate/issues/246)) ([509ce86](https://github.com/kalynnka/octomate/commit/509ce8660e470613e131bfef199cf191c29e9aef))
+* **trunkline:** refine the workbench and load message history incrementally ([#239](https://github.com/kalynnka/octomate/issues/239)) ([58bde51](https://github.com/kalynnka/octomate/commit/58bde5117835cfe822896370b78ef57a724898fe))
+* **trunkline:** restore file browsing across threads and track deferred tool results ([#241](https://github.com/kalynnka/octomate/issues/241)) ([9540d87](https://github.com/kalynnka/octomate/commit/9540d87bf8e5d8aa72af0127b94d0adf1f97fde3))
+* **trunkline:** search workspace files and jump to matching text ([#237](https://github.com/kalynnka/octomate/issues/237)) ([bb507bf](https://github.com/kalynnka/octomate/commit/bb507bf100d755396887c29b66182deb665730ee))
+* **volumes:** one storage root, per-owner slots and sandbox dispatch ([#176](https://github.com/kalynnka/octomate/issues/176)) ([d8c9e87](https://github.com/kalynnka/octomate/commit/d8c9e878d984e183feaebf313d8073b59272bd01))
+* **volumes:** record volumes and prepare each run's workspace in core ([#175](https://github.com/kalynnka/octomate/issues/175)) ([26a478b](https://github.com/kalynnka/octomate/commit/26a478bfd24a76e33e4a17149f6317c224f67971))
+* **workbench:** review Git changes and recorded agent edits ([#230](https://github.com/kalynnka/octomate/issues/230)) ([ea0d29f](https://github.com/kalynnka/octomate/commit/ea0d29ff12f76296e909f0a233d0ed01679e37b9))
+* **workbench:** send inline review comments and manage Git changes ([#234](https://github.com/kalynnka/octomate/issues/234)) ([4c85f65](https://github.com/kalynnka/octomate/commit/4c85f65f8f1586c2f48861b71a956865a0dc08ec))
+
+
+### Bug Fixes
+
+* **acp:** preserve session history and project workspace contracts ([#213](https://github.com/kalynnka/octomate/issues/213)) ([95f0652](https://github.com/kalynnka/octomate/commit/95f0652cb86c5e61abb27aa33e15a75c7922acd0))
+* **agents:** clarify handoffs, reply handles and MCP tool names ([#259](https://github.com/kalynnka/octomate/issues/259)) ([779cec8](https://github.com/kalynnka/octomate/commit/779cec820aa36bdb8d25236e3e9d08d86d668839))
+* **agents:** update Claude, Codex and DSH runtime compatibility ([#248](https://github.com/kalynnka/octomate/issues/248)) ([60cb949](https://github.com/kalynnka/octomate/commit/60cb94910f210a07248f43e787f5ce68d36ea833))
+* bind native callbacks to thread owners ([#191](https://github.com/kalynnka/octomate/issues/191)) ([ec789cf](https://github.com/kalynnka/octomate/commit/ec789cf3cd06606f79560795f1234225ba6a4b88))
+* **channels:** authorize attachment downloads and restrict media destinations ([#253](https://github.com/kalynnka/octomate/issues/253)) ([86d53ff](https://github.com/kalynnka/octomate/commit/86d53ff9655c75d95fa8a91dc4f7f2c0b4495724))
+* **cli:** handle interleaved Codex MCP tables ([#233](https://github.com/kalynnka/octomate/issues/233)) ([8f7b9cd](https://github.com/kalynnka/octomate/commit/8f7b9cd89bab12f6d48e633f19ba16614c6d5e2c))
+* **codex:** resume native tailing after a prompt edit ([#245](https://github.com/kalynnka/octomate/issues/245)) ([2b24ae6](https://github.com/kalynnka/octomate/commit/2b24ae6085b7c3a7f8f6a90331fa83099933c26f))
+* correct tentacle typing and adopt ty in CI ([#207](https://github.com/kalynnka/octomate/issues/207)) ([ee95370](https://github.com/kalynnka/octomate/commit/ee953707f0a708d3edcc6708771e4b5aa9dc3a96))
+* enable Astra 6.2 in Octomate and stabilize release tests ([#180](https://github.com/kalynnka/octomate/issues/180)) ([6ef646c](https://github.com/kalynnka/octomate/commit/6ef646cf05fea2a07dc78f04182571482175bc3b))
+* **files:** enforce attachment limits and guard channel uploads ([#250](https://github.com/kalynnka/octomate/issues/250)) ([5b0dfdf](https://github.com/kalynnka/octomate/commit/5b0dfdfc08ba576877cd859b2399aef65bc480c2))
+* **files:** isolate attachment thumbnail generation ([#256](https://github.com/kalynnka/octomate/issues/256)) ([e63bda4](https://github.com/kalynnka/octomate/commit/e63bda4ecedfa50cab35fc2902563a564fb8c721))
+* **files:** validate attachment filenames and media signatures ([#257](https://github.com/kalynnka/octomate/issues/257)) ([b9a97dc](https://github.com/kalynnka/octomate/commit/b9a97dc536030155bee7a4fea484ffbf57921b21))
+* guard native attachment collection and preserve prompt context in Trunkline ([#247](https://github.com/kalynnka/octomate/issues/247)) ([ece66cd](https://github.com/kalynnka/octomate/commit/ece66cd72403ebdc504aae577593ff3d1a4be263))
+* **habitats:** isolate agent profiles and protect credentials across harnesses ([#238](https://github.com/kalynnka/octomate/issues/238)) ([da18b0d](https://github.com/kalynnka/octomate/commit/da18b0dabd280f1ffe1f9632decc249c3731a7b9))
+* **habitat:** stop commissioned runs and preserve explicit parentage ([#187](https://github.com/kalynnka/octomate/issues/187)) ([9b66f48](https://github.com/kalynnka/octomate/commit/9b66f48dc05ad65a28683803b1e1905f67e13cd4))
+* **mcp:** clarify tool contracts and preserve private delivery ([#209](https://github.com/kalynnka/octomate/issues/209)) ([afca71f](https://github.com/kalynnka/octomate/commit/afca71f42422ce953c6f9532b6c15cf9897cf4a0))
+* **mcp:** integrate artifact proxying and reuse upstream connections ([#216](https://github.com/kalynnka/octomate/issues/216)) ([67d5387](https://github.com/kalynnka/octomate/commit/67d5387f945ca4f406e7300b5c9d7b1f1a6f5261))
+* normalize harness annotations and refine chat rendering ([#171](https://github.com/kalynnka/octomate/issues/171)) ([f21019c](https://github.com/kalynnka/octomate/commit/f21019c7607a4139fef9f74448adfe1fc773872b))
+* refine Trunkline attachments and settings ([#219](https://github.com/kalynnka/octomate/issues/219)) ([9fbb6cf](https://github.com/kalynnka/octomate/commit/9fbb6cfed8660d163ac9b222e61454782293eb64))
+* remove runtime and test resource warnings ([#188](https://github.com/kalynnka/octomate/issues/188)) ([247abad](https://github.com/kalynnka/octomate/commit/247abad19be849b2765419e0584f63c520a8acbb))
+* require an explicit legacy project owner ([#220](https://github.com/kalynnka/octomate/issues/220)) ([2b89e1e](https://github.com/kalynnka/octomate/commit/2b89e1ec8b4565f88064c40a2c9e8d88ada46322))
+* steer active agent runs from IM thread replies ([#252](https://github.com/kalynnka/octomate/issues/252)) ([8ae9b35](https://github.com/kalynnka/octomate/commit/8ae9b35b9933171c019f43e6f2b53327a75e7889))
+* stream agent failures and unify attachment loading ([#225](https://github.com/kalynnka/octomate/issues/225)) ([5395e11](https://github.com/kalynnka/octomate/commit/5395e11ce98a8232dd8b755c5e02e5e9c8d5f838))
+* sync session titles and import native prompt attachments ([#243](https://github.com/kalynnka/octomate/issues/243)) ([f5ac20d](https://github.com/kalynnka/octomate/commit/f5ac20dab4182e48cb7498ea296eacfa9454e78a))
+* update vulnerable sandbox and DNS dependencies ([#189](https://github.com/kalynnka/octomate/issues/189)) ([73c2351](https://github.com/kalynnka/octomate/commit/73c2351fb5824629f8bce05dadaca523ae482ecd))
+* use habitat-local paths for managed sbx workspaces ([#206](https://github.com/kalynnka/octomate/issues/206)) ([1d6b55b](https://github.com/kalynnka/octomate/commit/1d6b55bbc808f983e5ae156e1aa079ccbd7f7556))
+
+
+### Performance Improvements
+
+* reduce MCP discovery overhead and add ranked tool search ([#222](https://github.com/kalynnka/octomate/issues/222)) ([7029340](https://github.com/kalynnka/octomate/commit/7029340caaeb307bbdeb62a09d7896451816fae4))
+* serve MCP discovery from persisted catalogs ([#226](https://github.com/kalynnka/octomate/issues/226)) ([6934355](https://github.com/kalynnka/octomate/commit/6934355ca129c8995b3a91e49de3b8c876a10924))
+
+
+### Documentation
+
+* migrate documentation to bilingual Astro Starlight site ([#251](https://github.com/kalynnka/octomate/issues/251)) ([08ba6cb](https://github.com/kalynnka/octomate/commit/08ba6cb2b21ebf267783ec994681d3157523ff0f))
+
+
+### Miscellaneous Chores
+
+* **deepseek:** upgrade DSH to 0.3.0-rc.1 ([#235](https://github.com/kalynnka/octomate/issues/235)) ([4b5d3a9](https://github.com/kalynnka/octomate/commit/4b5d3a9cc2fcab4292f78ef0575fa23b90ffe1b6))
+
+
+### Code Refactoring
+
+* **mcp:** expose installed tools directly through FastMCP ([#186](https://github.com/kalynnka/octomate/issues/186)) ([69f7416](https://github.com/kalynnka/octomate/commit/69f74167d9c84ee0d525c917d81af3151bb29a13))
+* modularize tentacles, lazy-load integrations, and split FastAPI and Trunkline tentacles ([#254](https://github.com/kalynnka/octomate/issues/254)) ([af66fc1](https://github.com/kalynnka/octomate/commit/af66fc16713c401559cca47442ab673760108b34))
+* **projects:** simplify projects to persistent volumes ([#210](https://github.com/kalynnka/octomate/issues/210)) ([5b04332](https://github.com/kalynnka/octomate/commit/5b043320f02133de8961b9f86a57a9bc99321a5d))
+* replace route claims with runtime model metadata ([#198](https://github.com/kalynnka/octomate/issues/198)) ([5cb74f5](https://github.com/kalynnka/octomate/commit/5cb74f5c40f1b00ac9fbef1e1686f4ef3b68487a))
+
 ## [0.1.0](https://github.com/kalynnka/octomate/compare/octomate-v0.0.6...octomate-v0.1.0) (2026-11-07)
 
 
