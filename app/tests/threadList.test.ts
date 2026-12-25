@@ -153,7 +153,7 @@ test('specific events update known rows and ordering without further reads', asy
   await tick()
   assert.deepEqual(rows()[0], {
     ...thread, title: null, project_id: 'project', handoffs: [handoff],
-    active_agent_tentacle_id: 'codex', updated_at: '2026-10-16T04:00:00Z',
+    active_agent_tentacle_id: 'codex', active_model: 'model', updated_at: '2026-10-16T04:00:00Z',
   })
   assert.equal(rows()[1].id, newer.id)
   assert.equal(snapshot.mock.callCount(), 1)

@@ -13,7 +13,7 @@ from openai_codex.generated.v2_all import ThreadForkParams as SdkThreadForkParam
 from openai_codex.generated.v2_all import ThreadResumeParams as SdkThreadResumeParams
 from openai_codex.generated.v2_all import ThreadStartParams as SdkThreadStartParams
 from openai_codex.generated.v2_all import TurnStartParams as SdkTurnStartParams
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl
 
 from octomate.schemas.commands import CommandDescriptor
 
@@ -75,7 +75,7 @@ class CodexModelCatalog(NamedTuple):
     models: list[Model]
     default_model: str | None
     configured_effort: ReasoningEffort | None
-    base_url: str | None = None
+    base_url: HttpUrl | None = None
 
 
 class CodexThreadTitle(BaseModel, extra="forbid", str_strip_whitespace=True):

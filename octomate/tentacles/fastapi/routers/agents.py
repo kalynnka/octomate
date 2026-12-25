@@ -116,7 +116,7 @@ def build_agents_router(channel: FastapiTentacle) -> APIRouter:
                     description=f"Detected on the server host for {agent_id}.",
                     api_format=detected.api_format,
                     auth_type=detected.auth_type,
-                    base_url=detected.base_url,
+                    base_url=str(detected.base_url) if detected.base_url else None,
                 )
             )
         return providers

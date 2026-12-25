@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from pydantic import HttpUrl
 from pydantic_ai.providers.gateway import APIFlavor
 
 type ProviderAuthType = Literal["api_key", "oauth", "subscription"]
@@ -18,7 +19,7 @@ class HostProvider:
     name: str
     api_format: ApiFormat | None = None
     auth_type: ProviderAuthType | None = None
-    base_url: str | None = None
+    base_url: HttpUrl | None = None
 
 
 type ProbeStatus = Literal[

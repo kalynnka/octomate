@@ -21,7 +21,6 @@ from octomate.config.agents.common import (
     AgentConfig,
     ProtectedPaths,
     probe_cli,
-    public_host_url,
 )
 from octomate.types.permissions import DeepseekPermissionMode
 from octomate.types.providers import AgentProbeResult, HostProvider
@@ -184,27 +183,6 @@ class DeepseekConfig(AgentConfig):
                 "browser_url must be an origin without credentials, path, query, or fragment"
             )
         return value
-
-    def host_base_url(self, section: str) -> str | None:
-        if any(
-            arg == "--patch" or arg.startswith("--patch=") for arg in self.extra_args
-        ):
-            return None
-        try:
-            settings = yaml.safe_load(
-                (self.native.dsh_home / "settings.yaml").read_text()
-            )
-        except FileNotFoundError:
-            settings = None
-        except (OSError, UnicodeError, yaml.YAMLError):
-            return None
-        if settings is not None and not isinstance(settings, dict):
-            return None
-        options = (settings or {}).get(section, {})
-        if not isinstance(options, dict):
-            return None
-        url = options.get("baseURL", os.getenv("DEEPSEEK_BASE_URL"))
-        return public_host_url(url) if isinstance(url, str) else None
 
     def probe_host_provider(self) -> AgentProbeResult:
         executable = shutil.which(self.native.executable)

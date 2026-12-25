@@ -846,17 +846,17 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.default_provider = catalog.default.provider
         if detected := self.providers.discovered.get(self.id):
             detected.name = catalog.default.provider
+            detected.base_url = connection.client.provider_urls.get(detected.name)
             match detected.name:
                 case "deepseek-official" | "deepseek-account":
                     detected.api_format = "anthropic-messages"
-                    official = detected.name == "deepseek-official"
-                    detected.auth_type = "api_key" if official else "subscription"
-                    detected.base_url = await asyncio.to_thread(
-                        self.config.host_base_url,
-                        "llm-deepseek" if official else "llm-deepseek-account",
+                    detected.auth_type = (
+                        "api_key"
+                        if detected.name == "deepseek-official"
+                        else "subscription"
                     )
                 case _:
-                    detected.api_format = detected.auth_type = detected.base_url = None
+                    detected.api_format = detected.auth_type = None
 
     async def discover_permissions(self) -> None:
         connection = await self.ink.acquire()

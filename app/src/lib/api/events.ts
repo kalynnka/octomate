@@ -595,12 +595,34 @@ export interface ApiAgentRoute {
 
 export interface ApiProviderInfo {
   name: string
+  agent_id?: string
+  display_name?: string
   type: string
   api_format: 'openai-responses' | 'responses' | 'openai-chat' | 'chat' | 'anthropic-messages' | 'gemini-generate-content' | 'converse' | null
   source: 'operator' | 'personal'
   description?: string | null
-  auth_type: 'api_key' | 'chatgpt' | 'codex' | null
+  auth_type: 'api_key' | 'oauth' | 'subscription' | null
   base_url: string | null
+}
+
+export interface ApiAgentChoice {
+  model?: string
+  permission_mode?: string
+  efforts?: Record<string, string>
+  provider?: string
+  habitat: { name: string; mode: 'native' | 'workspace' | 'hosted' }
+}
+
+export interface ApiAgentOptions {
+  default: ApiAgentChoice
+  choices: ApiAgentChoice[]
+  agent_provider?: string
+  model_providers?: string[]
+}
+
+export interface ApiUserPreferences {
+  agents?: Record<string, Partial<ApiAgentChoice> & Record<string, unknown>>
+  [key: string]: unknown
 }
 
 /** One registered agent, as the Agents page reads it. `/agents/routes` answers the
@@ -746,6 +768,7 @@ export interface ApiThread {
   nested_session_count?: number
   /** Derived from an explicit handoff or the thread’s own conversation. */
   active_agent_tentacle_id?: string | null
+  active_model?: string | null
   /** thread row id (uuid) — the read key for every /threads/{id} read */
   id: string
   kind: 'dm' | 'group' | 'thread' | 'native_thread'
@@ -840,6 +863,7 @@ export interface ApiConversation {
   parent_conversation_id: string | null
   name: string | null
   status: string
+  model?: string | null
   /** the agent's own approval vocabulary — `agent_tentacle_id` says which;
    *  null is nothing declared, and the agent's configured default decides */
   permission_mode: string | null

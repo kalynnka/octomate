@@ -3,7 +3,7 @@
  * becomes the request. Kept out of the components so it reads without them.
  */
 import { useState, type KeyboardEvent } from 'react'
-import type { ApiAgentInfo, ApiAgentRoute, ChannelAddress, GatewayRequest } from '@/lib/api/events'
+import type { ApiAgentInfo, ApiAgentRoute, ApiUserPreferences, ChannelAddress, GatewayRequest } from '@/lib/api/events'
 import type { ChannelMeta } from '@/lib/api/types'
 import { ApiError } from '@/lib/api/auth'
 import { COMMANDS, readCommand } from './commands'
@@ -100,13 +100,21 @@ export function pickRoute(routes: ApiAgentRoute[], agent: string | null, model: 
 }
 
 /** Match runtime model names to catalog capabilities without changing the selection. */
-export function modelRoute(agent: ApiAgentInfo | undefined, model: string | null) {
-  const name = model ?? agent?.default_model
-  if (!agent || !name) return undefined
-  const exact = agent.routes.find((route) => route.model === name)
-  if (exact || name.includes(':')) return exact
-  const matches = agent.routes.filter((route) => route.model.slice(route.model.indexOf(':') + 1) === name)
-  return matches.length === 1 ? matches[0] : undefined
+export function modelRoute(agent: ApiAgentInfo | undefined, model: string | null, preferences?: ApiUserPreferences) {
+  if (!agent) return undefined
+  const defaults = preferences?.agents?.[agent.id]
+  const name = model ?? defaults?.model ?? agent.default_model
+  if (!name) return undefined
+  let route = agent.routes.find(one => one.model === name)
+  if (!route && !name.includes(':')) {
+    const matches = agent.routes.filter(one => one.model.slice(one.model.indexOf(':') + 1) === name)
+    if (matches.length === 1) route = matches[0]
+  }
+  if (!route) return undefined
+  const effort = defaults?.efforts?.[route.model]
+  return effort && route.meta.efforts.includes(effort)
+    ? { ...route, meta: { ...route.meta, default_effort: effort } }
+    : route
 }
 
 /** One step into a channel: the channel itself, then each place opened in it. */

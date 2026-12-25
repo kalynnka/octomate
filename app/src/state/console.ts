@@ -21,7 +21,7 @@ import type {
   ThreadDetail,
 } from '@/lib/api/types'
 import { api, resolveBatch, sendDirective } from '@/lib/api'
-import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, invalidateThreadRunBriefs, fetchThreadProjects, fetchThreadPage, watchThread } from '@/lib/api/client'
+import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, invalidateThreadRunBriefs, fetchThreadProjects, fetchThreadPage, preferencesQuery, watchThread } from '@/lib/api/client'
 import type {
   ActionBatchAnsweredEvent,
   ActionBatchUpdatedEvent,
@@ -808,19 +808,22 @@ export const useConsole = create<ConsoleState>()((set, get) => {
    * default while the chip claims something else.
    */
   const seedRoutePicker = () => {
-    void queryClient
-      .fetchQuery({ queryKey: ['routes'], queryFn: api.routes, staleTime: 60_000 })
-      .then(({ routes }) => {
-        const first = routes[0]
-        if (!first) return
-        const s = get()
-        if (!s.ntOn || s.ntRouteId !== null) return
-        set({
-          ntAgent: first.agent,
-          ntModel: first.model ?? 'Harness default',
-          ntRouteId: first.id,
-        })
+    void Promise.all([
+      queryClient.fetchQuery({ queryKey: ['routes'], queryFn: api.routes, staleTime: 60_000 }),
+      queryClient.prefetchQuery(preferencesQuery),
+    ]).then(([{ routes }]) => {
+      const entry = routes[0]
+      if (!entry) return
+      const model = queryClient.getQueryData(preferencesQuery.queryKey)?.agents?.[entry.agent]?.model
+      const first = routes.find(route => route.agent === entry.agent && route.model === model) ?? entry
+      const s = get()
+      if (!s.ntOn || s.ntRouteId !== null) return
+      set({
+        ntAgent: first.agent,
+        ntModel: first.model ?? 'Harness default',
+        ntRouteId: first.id,
       })
+    })
   }
 
   // Runs streaming into each thread right now. Answering a feeler opens a second
@@ -2339,7 +2342,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const vocabulary = vocabularies[agent]?.modes.map((mode) => mode.value) ?? []
       if (!vocabulary.length) return
       const declared = s.ntOn ? s.ntPermissionMode : (session?.mode ?? null)
-      const current = declared ?? vocabularies[agent]?.default
+      const preference = queryClient.getQueryData(preferencesQuery.queryKey)?.agents?.[agent]?.permission_mode
+      const current = declared ?? preference ?? vocabularies[agent]?.default
       const next = vocabulary[(vocabulary.indexOf(current ?? '') + 1) % vocabulary.length]
       await actions.setPermissionMode(next)
     },

@@ -12,7 +12,9 @@ import { queryClient } from '../queryClient'
 import { apiFetch, fetchMe, refuse, type ApiRequest } from './auth'
 import type {
   ApiFile,
+  ApiAgentChoice,
   ApiAgentInfo,
+  ApiAgentOptions,
   ApiChannelInfo,
   ApiCommandCatalog,
   ApiConversation,
@@ -35,6 +37,7 @@ import type {
   ApiThread,
   ApiThreadMessage,
   ApiUsage,
+  ApiUserPreferences,
   BatchResponseBody,
   ChannelAddress,
   CommandContextBody,
@@ -180,6 +183,44 @@ export function fetchPermissionModes(): Promise<ApiPermissionModes> {
 /** Every registered agent with its whole catalog — the Agents page's read. */
 export function fetchAgents(): Promise<ApiAgentInfo[]> {
   return getJson<ApiAgentInfo[]>('/api/agents')
+}
+
+export function fetchAgentOptions() {
+  return getJson<Record<string, ApiAgentOptions>>('/api/agents/options')
+}
+
+const preferencesPath = '/api/system/profile/preferences'
+
+async function fetchPreferences(): Promise<ApiUserPreferences> {
+  const response = await apiFetch(preferencesPath)
+  if (!response.ok) return refuse(response)
+  return response.json()
+}
+
+export const preferencesQuery = queryOptions({
+  queryKey: ['profile-preferences'],
+  queryFn: fetchPreferences,
+  retryOnMount: false,
+  staleTime: 60_000,
+  retry: false,
+})
+
+export async function saveAgentPreferences(id: string, changes: Partial<ApiAgentChoice>) {
+  // PUT replaces the entire document. Merge the edited fields into a fresh copy.
+  const preferences = await fetchPreferences()
+  const agents = preferences.agents ?? {}
+  const next = { ...agents[id], ...changes }
+  for (const key of Object.keys(changes) as (keyof ApiAgentChoice)[]) {
+    if (next[key] === undefined) delete next[key]
+  }
+  if (Object.keys(next).length) agents[id] = next
+  else delete agents[id]
+  if (Object.keys(agents).length) preferences.agents = agents
+  else delete preferences.agents
+  const response = await apiFetch(preferencesPath, { method: 'PUT', json: preferences })
+  if (!response.ok) return refuse(response)
+  await queryClient.cancelQueries(preferencesQuery)
+  queryClient.setQueryData(preferencesQuery.queryKey, preferences)
 }
 
 export function fetchProviders() {

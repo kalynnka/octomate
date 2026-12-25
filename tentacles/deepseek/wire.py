@@ -419,6 +419,38 @@ class CatalogModel(BaseModel):
     reasoning: ModelReasoning | None = None
 
 
+class ConfigurableProvider(BaseModel):
+    """A DSH provider's address in the live settings document."""
+
+    provider: str
+    settings_ns: str = Field(alias="settingsNs")
+    settings_path: list[str] = Field(alias="settingsPath")
+    default_base_url: str | None = Field(default=None, alias="defaultBaseURL")
+
+    def endpoint(
+        self, settings: dict[str, JsonValue], deepseek_base_url: str | None
+    ) -> str | None:
+        profile = settings.get(self.settings_ns)
+        for key in self.settings_path:
+            if not isinstance(profile, dict):
+                return None
+            profile = profile.get(key, {})
+        if not isinstance(profile, dict):
+            return None
+        if "baseURL" in profile:
+            value = profile["baseURL"]
+            return value if isinstance(value, str) else None
+        if (
+            self.provider in {"deepseek-official", "deepseek-account"}
+            and deepseek_base_url is not None
+        ):
+            return deepseek_base_url
+        return self.default_base_url
+
+
+configurable_providers_adapter = TypeAdapter(list[ConfigurableProvider])
+
+
 class ModelProviderGroup(BaseModel):
     """One provider's models in dsh's catalog."""
 

@@ -23,7 +23,7 @@ type ProtectedPaths = Annotated[
 ]
 
 
-def public_host_url(value: str | None) -> str | None:
+def public_host_url(value: str | None) -> HttpUrl | None:
     """Host overrides can embed credentials even in the URL path."""
     if not value:
         return None
@@ -34,10 +34,8 @@ def public_host_url(value: str | None) -> str | None:
     path = (url.path or "").rstrip("/")
     if not url.host or path not in {"", "/v1", "/anthropic", "/backend-api/codex"}:
         return None
-    return str(
-        HttpUrl.build(
-            scheme=url.scheme, host=url.host, port=url.port, path=path.lstrip("/")
-        )
+    return HttpUrl.build(
+        scheme=url.scheme, host=url.host, port=url.port, path=path.lstrip("/")
     )
 
 

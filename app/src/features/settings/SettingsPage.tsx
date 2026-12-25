@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useConsole } from '@/state/console'
 import { useAgents, useManagedProjects, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
 import { refusalText } from '@/lib/api/auth'
-import { enableMcp, fetchProviders, uninstallMcp } from '@/lib/api/client'
+import { enableMcp, fetchAgentOptions, fetchProviders, preferencesQuery, uninstallMcp } from '@/lib/api/client'
 import { fetchSkillPacks } from '@/lib/api/skills'
 import { queryClient } from '@/lib/queryClient'
 import type { SettingsSection } from '@/state/console'
@@ -46,7 +46,7 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   },
   agents: {
     title: 'Agents',
-    desc: 'Expand an agent to see its models, effort levels and permissions.',
+    desc: 'Set defaults for each agent across your projects. Choose a thinking level for each model.',
   },
   mcp: {
     title: 'MCP Servers',
@@ -375,8 +375,14 @@ export function SettingsPage() {
   const [skillPackId, setSkillPackId] = useState<string | null>(null)
 
   const agentsQuery = useAgents()
+  const showAgents = mgmtSec === 'agents' && agentView === 'agents'
   const showProviders = mgmtSec === 'agents' && agentView === 'providers'
-  const providersQuery = useQuery({ queryKey: ['providers'], queryFn: fetchProviders, enabled: showProviders })
+  const options = useQuery({ queryKey: ['agent-options'], queryFn: fetchAgentOptions, enabled: showAgents, retry: false })
+  const preferences = useQuery({ ...preferencesQuery, enabled: showAgents })
+  const settingsNotice = preferences.isError
+    ? refusalText(preferences.error) ?? 'Could not load your saved preferences.'
+    : options.isError ? 'Could not load provider and habitat choices.' : undefined
+  const providersQuery = useQuery({ queryKey: ['providers'], queryFn: fetchProviders, enabled: mgmtSec === 'agents' })
   const serversQuery = useMcpServers()
   const tentaclesQuery = useMcpTentacles()
   const profileQuery = useProfile()
@@ -476,14 +482,14 @@ export function SettingsPage() {
       <div id="trk-page" className="lt-entry trk-settings-card">
         <header className="trk-settings-header">
           <Button variant="ghost" onClick={goChat} style={{ padding: '4px 9px', fontSize: 9 }}>
-            ← Back to chat
+            ← Back
           </Button>
           <Masthead
             num={num}
             title={page.title}
             side={`Settings / ${page.title}`}
             menu={menu}
-            desc={showProviders ? 'Providers marked Operator are shared by all users.' : page.desc}
+            desc={showProviders ? 'Config lists providers set up by the operator. Host lists providers detected on the server.' : page.desc}
             meta={showProviders ? 'providers' : settingsHints[mgmtSec]}
           />
         </header>
@@ -502,7 +508,8 @@ export function SettingsPage() {
                 />
               </div>
               <AgentsPanel view={agentView} agents={agents} providers={providersQuery.data}
-                loading={showProviders ? providersQuery.isFetching : agentsQuery.isFetching}
+                options={options.data} preferences={settingsNotice ? undefined : preferences.data} notice={settingsNotice}
+                loading={showProviders ? providersQuery.isFetching : agentsQuery.isFetching || options.isPending || preferences.isPending}
                 error={showProviders ? providersQuery.isError : agentsQuery.isError} />
             </>
           )}

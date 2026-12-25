@@ -16,6 +16,7 @@ import pytest
 from fastapi import UploadFile
 from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 from octomate_protocol.stream import StreamHello, StreamLine, StreamWelcome
+from pydantic import HttpUrl
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
     ModelMessage,
@@ -2403,7 +2404,12 @@ async def test_host_providers_are_discovered_once_at_startup(
         if agent.type == "codex":
             return AgentProbeResult(
                 "credentials detected",
-                HostProvider("codex", "openai-responses", "oauth"),
+                HostProvider(
+                    "codex",
+                    "openai-responses",
+                    "oauth",
+                    HttpUrl("https://proxy.example/v1"),
+                ),
             )
         return AgentProbeResult("signed out")
 
@@ -2446,7 +2452,7 @@ async def test_host_providers_are_discovered_once_at_startup(
         "description": "Detected on the server host for codex.",
         "source": "operator",
         "auth_type": "oauth",
-        "base_url": None,
+        "base_url": "https://proxy.example/v1",
     }
     assert first.json()[1:] == ([host] if "codex" in probed else [])
 

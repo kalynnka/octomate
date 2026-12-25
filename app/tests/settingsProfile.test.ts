@@ -329,7 +329,7 @@ for (const failed of [false, true]) {
   })
 }
 
-test('Agents start collapsed and show permissions and defaults in the expanded detail', async () => {
+test('Expandable agent rows include provider, habitat, models, permissions and defaults', async () => {
   const { AgentsPanel } = await server.ssrLoadModule('/src/features/settings/AgentsPanel.tsx')
   useConsole.getInitialState().mgmtSec = 'agents'
   const agent: ApiAgentInfo = {
@@ -348,12 +348,15 @@ test('Agents start collapsed and show permissions and defaults in the expanded d
   queryClient.setQueryData(['agents'], [agent])
   const page = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.match(page, /aria-expanded="false"/)
+  assert.match(page, />Auditor</)
+  assert.match(page, />Provider</)
+  assert.match(page, />Habitat</)
+  assert.match(page, />Mode</)
   assert.match(page, />Default model</)
+  assert.match(page, /Models &amp; effort/)
   assert.match(page, />Providers</)
   assert.doesNotMatch(page, /Review agent|Model summary|title="Default model"/)
   assert.doesNotMatch(page, /lt-disclose/)
-  assert.match(page, /<tr inert="" aria-hidden="true">/)
-  assert.match(page, /class="lt-fold" data-folded=""/)
   assert.match(page, />Permissions</)
   assert.match(page, />Workspace edits</)
   assert.match(page, /No edits allowed\./)
@@ -365,10 +368,11 @@ test('Agents start collapsed and show permissions and defaults in the expanded d
     view: 'providers', loading: false, error: false,
     providers: [
       { name: 'glm', type: 'openai-chat', api_format: 'openai-chat', source: 'operator', auth_type: 'api_key', base_url: 'https://glm.example/v1' },
-      { name: 'subscription', type: 'openai', api_format: 'openai-responses', source: 'personal', auth_type: 'codex', base_url: null },
+      { name: 'subscription', type: 'openai', api_format: 'openai-responses', source: 'personal', auth_type: 'oauth', base_url: null },
+      { name: 'deepseek-account', type: 'host', api_format: 'anthropic-messages', source: 'operator', auth_type: 'subscription', base_url: 'https://api.deepseek.com/anthropic' },
       { name: 'cloud', type: 'vertex', api_format: 'gemini-generate-content', source: 'operator', auth_type: null, base_url: null },
       { name: 'aws', type: 'bedrock', api_format: 'converse', source: 'operator', auth_type: null, base_url: null },
-      { name: 'octomate-codex', type: 'host', api_format: null, source: 'operator', description: 'Detected on the server host.', auth_type: null, base_url: null },
+      { name: 'octomate-codex', display_name: 'openai', type: 'host', api_format: null, source: 'operator', description: 'Detected on the server host.', auth_type: null, base_url: null },
     ],
   }))
   assert.match(providers, />API format</)
@@ -379,17 +383,20 @@ test('Agents start collapsed and show permissions and defaults in the expanded d
   assert.match(providers, />Amazon Bedrock Converse</)
   assert.match(providers, />Authentication</)
   assert.match(providers, />API key</)
-  assert.match(providers, />Codex OAuth</)
+  assert.match(providers, />OAuth</)
+  assert.match(providers, />Subscription</)
   assert.match(providers, />Base URL</)
   assert.ok(providers.includes('>https://glm.example/v1<'))
   assert.match(providers, />SDK default</)
   assert.match(providers, />Source</)
-  assert.match(providers, />Operator</)
+  assert.match(providers, />Config</)
+  assert.match(providers, />Host</)
   assert.match(providers, />Personal</)
-  assert.match(providers, />octomate-codex</)
-  assert.match(providers, />Detected on the server host\.</)
-  assert.match(providers, />CLI-managed</)
-  assert.match(providers, />Host credentials</)
+  assert.match(providers, />openai</)
+  assert.doesNotMatch(providers, /octomate-codex/)
+  assert.match(providers, /title="openai — Detected on the server host\."/)
+  assert.doesNotMatch(providers, /CLI-managed|CLI credentials/)
+  assert.equal((providers.match(/>—</g) ?? []).length, 3)
 })
 
 test('permission selection and cycling share mode IDs and start from the configured default', async () => {
@@ -410,5 +417,9 @@ test('permission selection and cycling share mode IDs and start from the configu
   assert.equal(useConsole.getState().ntPermissionMode, 'audit-only')
   await useConsole.getState().actions.cyclePermissionMode()
   assert.equal(useConsole.getState().ntPermissionMode, 'workspace-write')
+  queryClient.setQueryData(['profile-preferences'], { agents: { auditor: { permission_mode: 'workspace-write' } } })
+  useConsole.setState({ ntPermissionMode: null })
+  await useConsole.getState().actions.cyclePermissionMode()
+  assert.equal(useConsole.getState().ntPermissionMode, 'audit-only')
   useConsole.setState({ ntOn: false, ntAgent: '', ntPermissionMode: null })
 })

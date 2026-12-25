@@ -182,6 +182,7 @@ class FakeDeepseekApi:
     last_session: ClassVar[str | None] = None
     frame_serial: ClassVar[int] = 0
     tokens: ClassVar[list[SecretStr]] = []
+    provider_urls: ClassVar[dict[str, HttpUrl]] = {}
 
     def __init__(self, base_url: HttpUrl, http_client: object) -> None:
         self.base_url = base_url
@@ -194,7 +195,7 @@ class FakeDeepseekApi:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
-    async def answering(self) -> bool:
+    async def answering(self, *, discover_providers: bool = False) -> bool:
         return not isinstance(await self.call("settings/describe", {}), ErrResult)
 
     async def authenticate(self, token: SecretStr) -> None:

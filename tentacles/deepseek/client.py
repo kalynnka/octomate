@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from types import TracebackType
@@ -26,6 +27,7 @@ from octomate_protocol.deepseek import (
 from pydantic import HttpUrl, SecretStr, ValidationError
 from websockets.asyncio.client import ClientConnection, connect
 
+from octomate.config.agents.common import public_host_url
 from octomate.types.json import JsonObject, JsonValue
 from tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
@@ -43,6 +45,7 @@ from tentacles.deepseek.wire import (
     SessionRecord,
     SessionSnapshot,
     StreamErrorFrame,
+    configurable_providers_adapter,
     remote_event_adapter,
     session_follow_adapter,
 )
@@ -62,6 +65,7 @@ class DeepseekApiClient:
     base_url: HttpUrl
     http_client: httpx2.AsyncClient
     client_id: str | None = field(default=None, init=False)
+    provider_urls: dict[str, HttpUrl] = field(default_factory=dict, init=False)
     subscriptions: dict[str, asyncio.Future[None]] = field(
         default_factory=dict, init=False
     )
@@ -96,10 +100,12 @@ class DeepseekApiClient:
                 f"(HTTP {response.status_code})"
             )
 
-    async def answering(self) -> bool:
+    async def answering(self, *, discover_providers: bool = False) -> bool:
         """Probe readiness without making the optional settings API a launch gate."""
         result = await self.remote("settings/describe", {})
         if isinstance(result, OkResult):
+            if discover_providers:
+                self.provider_urls = await self.discover_provider_urls(result.value)
             return True
         if result.error.code == "connection-refused":
             return False
@@ -115,6 +121,34 @@ class DeepseekApiClient:
             result.error.code,
         )
         return True
+
+    async def discover_provider_urls(self, settings: JsonValue) -> dict[str, HttpUrl]:
+        """Keep only safe URLs from the startup settings and provider directory."""
+        if not isinstance(settings, dict) or not isinstance(
+            namespaces := settings.get("namespaces"), list
+        ):
+            return {}
+        values: JsonObject = {}
+        for namespace in namespaces:
+            if isinstance(namespace, dict) and isinstance(
+                name := namespace.get("ns"), str
+            ):
+                values[name] = namespace.get("value")
+        result = await self.remote("llm/listConfigurableProviders", {})
+        if isinstance(result, ErrResult):
+            logger.warning("dsh provider directory unavailable (%s)", result.error.code)
+            return {}
+        try:
+            providers = configurable_providers_adapter.validate_python(result.value)
+        except ValidationError:
+            logger.warning("dsh returned an invalid provider directory")
+            return {}
+        override = os.getenv("DEEPSEEK_BASE_URL")
+        return {
+            entry.provider: url
+            for entry in providers
+            if (url := public_host_url(entry.endpoint(values, override))) is not None
+        }
 
     async def call(self, method: str, payload: JsonValue) -> RpcResult:
         """One unary method: POST /api/<method>."""

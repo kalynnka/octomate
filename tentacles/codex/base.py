@@ -1397,7 +1397,10 @@ class CodexTentacle(AgentTentacle[str, None]):
         return await super().runtime_api_key(user_id)
 
     async def discover_models(self) -> None:
-        catalog = await self.ink.models()
+        detected = (
+            self.providers.discovered.get(self.id) if not self.config.provider else None
+        )
+        catalog = await self.ink.models(discover_provider=detected is not None)
         models: dict[str, Model | str] = {}
         model_meta: dict[str, ModelMeta] = {}
         for model in catalog.models:
@@ -1418,9 +1421,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 next((effort for effort in efforts if effort == default), None),
             )
         self.set_model_catalog(models, model_meta)
-        if not self.config.provider and (
-            detected := self.providers.discovered.get(self.id)
-        ):
+        if detected:
             detected.name = catalog.namespace
             detected.base_url = catalog.base_url
             if catalog.namespace != "openai":

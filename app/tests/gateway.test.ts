@@ -866,6 +866,7 @@ for (const action of ['model', 'project', 'new_thread', 'worktree'] as const) {
     test(`${action} opens its shared control from ${existing ? 'an existing thread' : 'a draft'} without executing`, async () => {
       const fetch = mock.method(globalThis, 'fetch', async () => { throw new Error('must not execute or create a thread') })
       queryClient.setQueryData(['routes'], { routes: [{ id: 'claude:sonnet', agent: 'claude', model: 'sonnet' }] })
+      queryClient.setQueryData(['profile-preferences'], {})
       const projects: ApiProject[] = [{ id: 'sample-id', name: 'sample', root: '/sample', description: null, enabled: true }]
       useConsole.setState({ ntOn: !existing, ntStarted: false, ntProjects: projects, ntMenu: null, ntRouteId: null, composer: 'keep my draft', detail: existing ? {
         key: 'source', live: true, sendKey: 'source-key', msgCount: 0, sessions: [session], ledger: [], ctxK: 0,
@@ -962,6 +963,23 @@ for (const [text, disabled, model, permission] of [
   })
 }
 
+test('a new draft uses the entry agent’s preferred model without pinning effort or permissions', async () => {
+  queryClient.setQueryData(['routes'], { routes: [
+    { id: 'codex:', agent: 'codex', model: null },
+    { id: 'codex:small', agent: 'codex', model: 'small' },
+    { id: 'other:large', agent: 'other', model: 'large' },
+  ] })
+  queryClient.setQueryData(['profile-preferences'], { agents: {
+    codex: { model: 'small', efforts: { small: 'high' }, permission_mode: 'review' },
+  } })
+  useConsole.getState().actions.startNewThread()
+  await tick()
+  const draft = useConsole.getState()
+  assert.equal(draft.ntRouteId, 'codex:small')
+  assert.equal(draft.ntEffort, 'auto')
+  assert.equal(draft.ntPermissionMode, null)
+})
+
 test('effort choices match the native default and unambiguous runtime model names', () => {
   const route = { ...routes[0], agent_id: 'codex', model: 'openai:test-model' }
   const agent: ApiAgentInfo = {
@@ -972,6 +990,9 @@ test('effort choices match the native default and unambiguous runtime model name
   for (const name of [null, 'test-model', 'openai:test-model']) {
     assert.deepEqual(forms.modelRoute(agent, name)?.meta.efforts, ['low', 'high'])
   }
+  const preferences = { agents: { codex: { model: route.model, efforts: { [route.model]: 'high' } } } }
+  assert.equal(forms.modelRoute({ ...agent, default_model: null }, null, preferences)?.meta.default_effort, 'high')
+  assert.equal(forms.modelRoute(agent, 'test-model', preferences)?.meta.default_effort, 'high')
   assert.equal(forms.modelRoute(agent, 'unknown'), undefined)
   assert.equal(forms.modelRoute({ ...agent, default_model: null }, null), undefined)
   assert.equal(forms.modelRoute({ ...agent, routes: [route, { ...route, model: 'other:test-model' }] }, 'test-model'), undefined)

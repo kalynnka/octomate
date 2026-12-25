@@ -25,7 +25,7 @@ from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex._approval_mode import _approval_mode_settings
 from openai_codex._inputs import _normalize_run_input, _to_wire_input
 from openai_codex.api import ApprovalMode, Sandbox
-from openai_codex.errors import CodexError
+from openai_codex.errors import CodexError, JsonRpcError
 from openai_codex.generated.v2_all import (
     ApprovalsReviewer,
     AskForApproval,
@@ -52,6 +52,7 @@ from openai_codex.generated.v2_all import (
     ModeKind,
     Model,
     ModelListResponse,
+    ModelProviderListResponse,
     NetworkAccessGuardianApprovalReviewAction,
     NotLoadedThreadStatus,
     Personality,
@@ -445,7 +446,7 @@ class CodexInk(AgentInk):
             raise ValueError("Codex returned skills for another workspace")
         return entry
 
-    async def models(self) -> CodexModelCatalog:
+    async def models(self, *, discover_provider: bool = False) -> CodexModelCatalog:
         """Read the configured provider and all advertised, visible models."""
         client = await self.pool.acquire()
         settings = await client._client.request(
@@ -454,13 +455,19 @@ class CodexInk(AgentInk):
             response_model=ConfigReadResponse,
         )
         provider_id = settings.config.model_provider or "openai"
+        endpoint = None
+        if discover_provider:
+            try:
+                providers = await client._client.request(
+                    "modelProvider/list", {}, response_model=ModelProviderListResponse
+                )
+            except JsonRpcError as exc:
+                logger.warning("Codex modelProvider/list failed (code %s)", exc.code)
+            else:
+                endpoint = next(
+                    (p.base_url for p in providers.data if p.id == provider_id), None
+                )
         namespace = provider_id
-        extra = settings.config.model_extra or {}
-        entries = extra.get("model_providers")
-        entry = entries.get(provider_id) if isinstance(entries, dict) else None
-        endpoint = extra.get("openai_base_url") if provider_id == "openai" else None
-        if isinstance(entry, dict):
-            endpoint = entry.get("base_url", endpoint)
         if client.provider is not None and provider_id == client.provider_id:
             namespace = client.provider.name
         models: list[Model] = []
@@ -485,7 +492,7 @@ class CodexInk(AgentInk):
             models=models,
             default_model=default_model,
             configured_effort=settings.config.model_reasoning_effort,
-            base_url=public_host_url(endpoint) if isinstance(endpoint, str) else None,
+            base_url=public_host_url(endpoint),
         )
 
     async def open_thread(

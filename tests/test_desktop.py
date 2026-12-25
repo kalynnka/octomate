@@ -10,6 +10,7 @@ from unittest.mock import patch
 import httpx2
 import pytest
 from octomate_protocol.config import config_home
+from pydantic import HttpUrl
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -185,7 +186,7 @@ def test_agent_status_uses_custom_homes_and_discards_cli_output(
             '{"env":{"ANTHROPIC_BASE_URL":"https://user:private-key@proxy.example/v1?token=private-output#private"}}'
         )
         assert ClaudeCodeConfig().probe_host_provider().provider == HostProvider(
-            "claude", "anthropic-messages", "oauth", "https://proxy.example/v1"
+            "claude", "anthropic-messages", "oauth", HttpUrl("https://proxy.example/v1")
         )
         assert (
             AgentConfig(type="custom", host_provider=True).probe_host_provider().status
