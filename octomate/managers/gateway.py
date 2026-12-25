@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from asyncio import CancelledError
 from collections.abc import AsyncGenerator, Iterable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -22,7 +23,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.tools import DeferredToolRequests
 
 from octomate.config.channels import FastapiChannelConfig
-from octomate.events import WireEvent
+from octomate.events import SubagentActivityStatus, WireEvent
 from octomate.managers.base import Manager
 from octomate.managers.habitat import RunInterrupted
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
@@ -231,7 +232,7 @@ class OctomateSession:
         parent_run_id: str | None,
         parent_tool_call_id: str | None,
         child: Conversation,
-        run_name: str,
+        run_name: Literal["commission", "whisper"],
         prompt: str,
         model: Model | str | None,
         effort: str | None,
@@ -246,6 +247,10 @@ class OctomateSession:
             conversation_address=conversation_address,
             conversation_id=child.id,
         )
+        self.threads.publish_subagent(
+            thread.owner_id, child, invocation_id=parent_tool_call_id, kind=run_name
+        )
+        status: SubagentActivityStatus = "failed"
         deadline = asyncio.timeout(commission_timeout)
         try:
             async with (
@@ -269,27 +274,36 @@ class OctomateSession:
                     effort=effort,
                     instructions=ACCOMPLICE_INSTRUCTION,
                 )
+            await conversations.link_parent_run(
+                result.run_id,
+                parent_run_id=parent_run_id,
+                parent_tool_call_id=parent_tool_call_id,
+            )
+            output = result.output
+            if isinstance(output, DeferredToolRequests):
+                raise GatewayRefusal(
+                    f"The accomplice {child.subagent_id!r} tried to ask the "
+                    "user or defer — an accomplice has no user. Write a "
+                    "self-contained brief that needs no clarification, then "
+                    "commission another."
+                )
+            status = "completed"
+        except CancelledError:
+            status = "cancelled"
+            raise
         except TimeoutError:
             if not deadline.expired():
                 raise
+            status = "timed_out"
             raise GatewayRefusal(
                 f"The accomplice {child.subagent_id!r} exceeded "
                 f"{commission_timeout:.0f}s and was stopped. What it "
                 f"recorded is kept — `{GatewayTool.WHISPER}` to continue "
                 "it, or break the work into smaller briefs."
             ) from None
-        await conversations.link_parent_run(
-            result.run_id,
-            parent_run_id=parent_run_id,
-            parent_tool_call_id=parent_tool_call_id,
-        )
-        output = result.output
-        if isinstance(output, DeferredToolRequests):
-            raise GatewayRefusal(
-                f"The accomplice {child.subagent_id!r} tried to ask the "
-                "user or defer — an accomplice has no user. Write a "
-                "self-contained brief that needs no clarification, then "
-                "commission another."
+        finally:
+            self.threads.publish_subagent(
+                thread.owner_id, child, invocation_id=parent_tool_call_id, status=status
             )
         if isinstance(output, str):
             return output

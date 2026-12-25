@@ -1179,6 +1179,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             user_prompt = self.resumed_prompt(deferred_tool_results)
         children = DrivenSubagents(
             conversations=self.conversations,
+            threads=self.threads,
+            owner_id=invocation.owner_id,
             parent=conversation,
             cwd=Path(invocation.cwd),
         )

@@ -39,6 +39,11 @@ from uuid_utils.compat import NIL
 from octomate.config.agents import AgentRouteModelName
 from octomate.database import async_session
 from octomate.events import (
+    SubagentActivityKind,
+    SubagentActivityStatus,
+    SubagentConversation,
+    SubagentSettledEvent,
+    SubagentStartedEvent,
     ThreadCommandOutcomeRecordedEvent,
     ThreadEvent,
     ThreadHandoffRecordedEvent,
@@ -730,6 +735,33 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         for user_id in user_ids:
             for impulse in impulses:
                 self.nerve.deliver(UserTopic(user_id), impulse)
+
+    def publish_subagent(
+        self,
+        owner_id: UUID7 | None,
+        child: Conversation,
+        *,
+        invocation_id: str | None = None,
+        kind: SubagentActivityKind = "subagent",
+        status: SubagentActivityStatus | None = None,
+    ) -> None:
+        """Only the owner can read conversations. Keep replies on the thread stream."""
+        if owner_id is None:
+            return
+        conversation = SubagentConversation.model_validate(child, from_attributes=True)
+        invocation_id = invocation_id or child.subagent_id
+        if status is None:
+            event = SubagentStartedEvent(
+                invocation_id=invocation_id,
+                kind=kind,
+                name=child.name or child.agent_tentacle_id,
+                conversation=conversation,
+            )
+        else:
+            event = SubagentSettledEvent(
+                invocation_id=invocation_id, status=status, conversation=conversation
+            )
+        self.nerve.deliver(UserTopic(owner_id), Impulse(event))
 
     async def store_messages(
         self, messages: list[ThreadMessage], thread: Thread

@@ -38,7 +38,7 @@ from octomate.events import (
     TodoSnapshotEvent,
     to_wire,
 )
-from octomate.nerve import Impulse, Nerve, ThreadTopic
+from octomate.nerve import Impulse, Nerve, ThreadTopic, UserTopic
 from octomate.schemas.annotations import MessageAgent
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.files import File
@@ -1505,6 +1505,64 @@ async def subagent_runs_of(octomate: Octomate) -> list[ExternalAgentRun]:
     )
     runs = [run for run in child.runs if isinstance(run, ExternalAgentRun)]
     return sorted(runs, key=lambda run: run.start_offset or 0)
+
+
+async def test_child_events_reach_only_the_owner_and_skip_replayed_turns() -> None:
+    app = Octomate()
+    owner = await a_user()
+    sender = an_owned_profile("claude", "lu", user=owner)
+    tailer = ClaudeTranscriptTailer(
+        app.conversations, app.threads, agent_tentacle_id="claude"
+    )
+    nerve = app.nerves.events
+    async with (
+        nerve.subscribe(UserTopic(owner.id)) as events,
+        nerve.subscribe(UserTopic(uuid7())) as other,
+        nerve.publish(SESSION_ADDRESS) as impulses,
+    ):
+        for _ in range(2):
+            state, _ = await tailer.attach_remote(
+                SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
+            )
+            await feed_records(tailer, state, SUB_TURN_ONE, agent_id=AGENT_ID)
+            await tailer.finish_remote(state)
+        started, settled = [impulse.event for impulse in held(events)]
+        assert not held(other)
+    assert isinstance(started, SubagentStartedEvent)
+    assert isinstance(settled, SubagentSettledEvent)
+    assert started.conversation is not None
+    assert started.conversation.subagent_id == AGENT_ID
+    assert started.conversation == settled.conversation
+    assert settled.status == "completed"
+    assert not settled.response
+
+
+async def test_parent_names_an_already_settled_child() -> None:
+    app = Octomate()
+    owner = await a_user()
+    sender = an_owned_profile("claude", "lu", user=owner)
+    tailer = ClaudeTranscriptTailer(
+        app.conversations, app.threads, agent_tentacle_id="claude"
+    )
+    nerve = app.nerves.events
+    async with (
+        nerve.publish(SESSION_ADDRESS) as impulses,
+        nerve.subscribe(UserTopic(owner.id)) as events,
+    ):
+        state, _ = await tailer.attach_remote(
+            SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
+        )
+        await feed_records(tailer, state, SUB_TURN_ONE, agent_id=AGENT_ID)
+        await tailer.close_subagent_turns(state)
+        await feed_records(tailer, state, [TURN_ONE[0], *agent_spawn_records("p1", 2)])
+        await tailer.finish_remote(state)
+        updates = [
+            impulse.event.conversation
+            for impulse in held(events)
+            if isinstance(impulse.event, SubagentSettledEvent)
+        ]
+    assert updates[-1] is not None
+    assert updates[-1].name == "audit"
 
 
 async def test_a_subagent_transcript_becomes_a_child_run() -> None:

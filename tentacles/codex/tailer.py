@@ -811,6 +811,10 @@ class CodexTranscriptTailer:
                         return
                     tail.own_turns_started = True
                 await self.close_subagent_turn(state, tail)
+                if tail.conversation is not None and turn_id not in tail.recorded:
+                    self.thread_manager.publish_subagent(
+                        state.sender.user_id, tail.conversation
+                    )
                 tail.open_turn = OpenTurn(
                     turn_id=turn_id,
                     start_offset=start,
@@ -873,7 +877,9 @@ class CodexTranscriptTailer:
                     fallback = line.payload.get("last_agent_message")
                     if not turn.answer and isinstance(fallback, str):
                         turn.answer = answer_part(fallback).content
-                    await self.close_subagent_turn(state, tail)
+                    await self.close_subagent_turn(
+                        state, tail, aborted=kind == "turn_aborted"
+                    )
 
     async def record_compaction(
         self,
@@ -967,18 +973,26 @@ class CodexTranscriptTailer:
         )
         turn.compaction = None
 
-    async def close_subagent_turn(self, state: TailState, tail: SubagentTail) -> None:
+    async def close_subagent_turn(
+        self, state: TailState, tail: SubagentTail, *, aborted: bool = False
+    ) -> None:
         turn = tail.open_turn
         tail.open_turn = None
-        if turn is None or turn.turn_id in tail.recorded or not turn.messages:
+        if turn is None or turn.turn_id in tail.recorded:
+            return
+        conversation = tail.conversation
+        if conversation is None:
+            raise RuntimeError(f"subagent {tail.thread_id} has no conversation")
+        if not turn.messages:
+            self.thread_manager.publish_subagent(
+                state.sender.user_id, conversation, status="cancelled"
+            )
             return
         for message in reversed(turn.messages):
             if isinstance(message, ModelResponse):
                 if turn.usage is not None:
                     message.usage = turn.usage
                 break
-        conversation = tail.conversation
-        assert conversation is not None
         with codex_logfire.span(
             "codex.tailer.commit_subagent_turn {turn_id} [{session_id}]",
             turn_id=turn.turn_id,
@@ -1030,6 +1044,11 @@ class CodexTranscriptTailer:
                 if run is None:
                     return
                 tail.recorded.add(turn.turn_id)
+                self.thread_manager.publish_subagent(
+                    state.sender.user_id,
+                    conversation,
+                    status="cancelled" if aborted else "completed",
+                )
                 if tail.compactions_pending:
                     await self.conversation_manager.record_native_memberships(
                         conversation, tail.thread_id

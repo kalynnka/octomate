@@ -651,8 +651,8 @@ class ClaudeTranscriptTailer:
                 return
             conversation = tail.conversation or await self.prepare_subagent(state, tail)
             name = state.spawn_names.pop(call_id, None)
-            if name and not conversation.name:
-                await self.conversation_manager.set_name(conversation, name)
+            if name:
+                await self.name_subagent(state, tail, name)
             await self.conversation_manager.record_external_run(
                 conversation,
                 run_id=f"{tail.agent_id}:{prompt_id}",
@@ -716,6 +716,21 @@ class ClaudeTranscriptTailer:
             async for event in self.observe_subagent_calls(state, line):
                 yield event
 
+    async def name_subagent(
+        self, state: TailState, tail: SubagentTail, name: str
+    ) -> None:
+        child = tail.conversation
+        if child is None or child.name:
+            return
+        await self.conversation_manager.set_name(child, name)
+        # The child's file can reach us before its parent names the task.
+        if tail.open_turn is not None or tail.recorded:
+            self.thread_manager.publish_subagent(
+                state.sender.user_id,
+                child,
+                status=None if tail.open_turn is not None else "completed",
+            )
+
     async def observe_subagent_calls(
         self, state: TailState, line: TranscriptAssistantLine
     ) -> AsyncGenerator[StreamEvents[str]]:
@@ -730,9 +745,7 @@ class ClaudeTranscriptTailer:
                 if agent_id is None:
                     state.spawn_names[block.id] = name
                     continue
-                child = state.subagents[agent_id].conversation
-                if child is not None and not child.name:
-                    await self.conversation_manager.set_name(child, name)
+                await self.name_subagent(state, state.subagents[agent_id], name)
             if block.id not in state.known_spawns:
                 continue
             agent_id = state.known_spawns[block.id]
@@ -1064,13 +1077,20 @@ class ClaudeTranscriptTailer:
                 else:
                     await self.close_subagent_turn(state, tail)
                     tail.open_turn = self.begin_subagent_turn(line, start, end)
+                    if (
+                        tail.conversation is not None
+                        and f"{tail.agent_id}:{line.prompt_id}" not in tail.recorded
+                    ):
+                        self.thread_manager.publish_subagent(
+                            state.sender.user_id, tail.conversation
+                        )
                 working = self.working_subagents.get(state.session_id, [])
                 if (
                     prompt_text(line.message).startswith(INTERRUPTED)
                     and tail.agent_id in working
                 ):
                     # Claude writes the marker into the child's own file and fires no hook.
-                    await self.close_subagent_turn(state, tail)
+                    await self.close_subagent_turn(state, tail, interrupted=True)
                     working.remove(tail.agent_id)
                     await state.impulses.send(
                         Impulse(
@@ -1137,7 +1157,9 @@ class ClaudeTranscriptTailer:
         if isinstance(line, TranscriptAssistantLine):
             turn.calls.add(line.uuid)
 
-    async def close_subagent_turn(self, state: TailState, tail: SubagentTail) -> None:
+    async def close_subagent_turn(
+        self, state: TailState, tail: SubagentTail, *, interrupted: bool = False
+    ) -> None:
         """Commit the child's open turn as a child run: keyed `<agentId>:<promptId>`
         (which subagent, which parent turn — a bare `promptId` would collide with the
         parent run it belongs to), linked by `parent_run_id` = that `promptId` and the
@@ -1185,6 +1207,11 @@ class ClaudeTranscriptTailer:
                 if run is None:
                     return
                 tail.recorded.add(run_id)
+                self.thread_manager.publish_subagent(
+                    state.sender.user_id,
+                    conversation,
+                    status="cancelled" if interrupted else "completed",
+                )
                 if tail.compactions_pending:
                     await self.conversation_manager.record_native_memberships(
                         conversation, state.session_id
