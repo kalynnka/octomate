@@ -225,7 +225,8 @@ async def react_context(
 ) -> GraphRunContext[ReflexState, ReflexDeps]:
     tailer, state, _ = attached
     app = Octomate()
-    agent = FakeAgent(id="codex", gateway=False)
+    agent = FakeAgent(id="codex")
+    agent.config.gateway = False
     agent.octomate = app
     for method in ("inhabit", "run_stream_events", "resolve_conversation"):
         monkeypatch.setattr(

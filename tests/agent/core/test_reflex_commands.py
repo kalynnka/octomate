@@ -217,7 +217,8 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
 ) -> None:
     app, agent, channel, signal = scenario
     channel.config.stream = ChannelStreamConfig(enabled=stream)
-    agent.gateway = gateway
+    agent.config.gateway = gateway
+    assert agent.info.gateway is gateway
     capabilities = AsyncMock(return_value=[])
     monkeypatch.setattr(agent, "user_capabilities", capabilities)
     state = ReflexState(

@@ -1317,9 +1317,8 @@ async def test_signal_interrupts_the_model_stream(
             "inkling",
             host,
             auth=host.auth,
-            config=inkling_config("test"),
+            config=inkling_config("test", gateway=False),
             models={"test": FunctionModel(stream_function=stream)},
-            gateway=False,
         )
     )
     agent.capabilities.append(Toolset(FunctionToolset([work])))

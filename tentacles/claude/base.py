@@ -295,7 +295,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         self.mcp = mcp
         self.description = description or self.description
         self.pendings = {}
-        self.gateway = config.gateway
         self.ink = ClaudeInk()
         self.inspection_lock = asyncio.Lock()
         self.models = {}
@@ -953,7 +952,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         )
         backend = habitat.workspace_backend(str(home))
 
-        async def collect(path: PurePosixPath, target: Conversation) -> None:
+        async def collect(path: Path | PurePosixPath, target: Conversation) -> None:
             if await fs.realpath(str(path)) != str(path):
                 raise HabitatError(
                     "Claude transcript must stay in its session directory"

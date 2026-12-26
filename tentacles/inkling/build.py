@@ -112,7 +112,6 @@ def build_inkling(
             else None
         ),
         request_limit=config.request_limit,
-        gateway=config.gateway,
         config=config,
         capabilities=capabilities,
         system_prompt=SYSTEM_PROMPT,

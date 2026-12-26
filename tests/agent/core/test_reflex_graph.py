@@ -943,7 +943,8 @@ async def test_a_second_turn_racing_a_live_conversation_fails_before_it_starts(
     the second at the door: the first arrival keeps its session, the second run
     raises before anything is presented, and the slot frees when the first ends."""
     address = _key()
-    agent = SlowAgent(id="other", reception_output="done", gateway=gateway)
+    agent = SlowAgent(id="other", reception_output="done")
+    agent.config.gateway = gateway
     conversations = FakeConversationManager()
     im = FakeChannelTentacle(config=_two_reception_config(stream=False))
     registry = GatewayManager()
@@ -985,7 +986,8 @@ async def test_an_agent_with_gateway_off_mounts_none_on_any_channel() -> None:
     """Availability is the agent's own: with its flag off, no turn of it on any
     channel mounts a gateway capability."""
     address = _key()
-    agent = FakeAgent(id="other", reception_output="done", gateway=False)
+    agent = FakeAgent(id="other", reception_output="done")
+    agent.config.gateway = False
     conversations = FakeConversationManager()
     im = FakeChannelTentacle(config=_two_reception_config(stream=False))
     target = _source_target(address)
@@ -2957,7 +2959,8 @@ async def test_react_refuses_another_owners_project_before_dispatch(
     address = _key(thread_id="shared")
     thread = await threads.ensure(address, project=project, owner_id=alice.id)
     target = _source_target(address)
-    agent = FakeAgent(id="other", gateway=gateway)
+    agent = FakeAgent(id="other")
+    agent.config.gateway = gateway
     deps = _deps(
         conversations=FakeConversationManager(),
         channels={"im": _channel()},
@@ -3017,7 +3020,8 @@ async def test_react_refuses_an_anonymous_project_before_dispatch(
     address = _key(thread_id="shared")
     thread = await threads.ensure(address, project=project, owner_id=project.owner_id)
     target = _source_target(address)
-    agent = FakeAgent(id="other", gateway=False)
+    agent = FakeAgent(id="other")
+    agent.config.gateway = False
     deps = _deps(
         conversations=FakeConversationManager(),
         channels={"im": _channel()},

@@ -99,11 +99,14 @@ ScriptedOutput = str | DeferredToolRequests
 
 
 def inkling_config(
-    *models: str, permission_mode: InklingPermissionMode = "default"
+    *models: str,
+    permission_mode: InklingPermissionMode = "default",
+    gateway: bool = True,
 ) -> InklingConfig:
     return InklingConfig(
         models=[ModelConfig(name=name) for name in models],
         permission_mode=permission_mode,
+        gateway=gateway,
     )
 
 
@@ -259,9 +262,6 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
             "opusplan[1m]": "fake-model",
         }
     )
-    # The agent's side of the gateway switch, as a real tentacle reads it off its
-    # config block.
-    gateway: bool = True
     # Model metadata supplies effort controls; empty metadata keeps models routable.
     model_meta: Mapping[AgentRouteModelName, ModelMeta] = field(
         default_factory=lambda: {

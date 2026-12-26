@@ -366,7 +366,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         deferred_resolver: DeferredResolver | None = None,
         description: str | None = None,
         request_limit: int = 256,
-        gateway: bool = True,
     ) -> None:
         super().__init__(
             id=id,
@@ -383,7 +382,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         self.mcp = octomate.mcp
         self.workspaces = octomate.workspaces
         self.request_limit = request_limit
-        self.gateway = gateway
         self.models = dict(models or {})
         self.naming_model = naming_model
         self.capabilities = [

@@ -317,9 +317,8 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
         "helper",
         host,
         auth=host.auth,
-        config=inkling_config("test"),
+        config=inkling_config("test", gateway=False),
         models={"test": FunctionModel(stream_function=report)},
-        gateway=False,
     )
     host.connect(child)
     scope = replace(

@@ -262,7 +262,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.ink = DeepseekInk(tentacle=self, commands=self.commands)
         self.bridge_contexts = {}
         self.pendings = {}
-        self.gateway = config.gateway
         self.models = {}
         self.default_provider = None
         # Serializes turns per conversation: dsh queues a second prompt into a
@@ -1123,13 +1122,13 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         mcp = None
-        if self.gateway and invocation.habitat.mode == "hosted":
+        if self.config.gateway and invocation.habitat.mode == "hosted":
             mcp = DeepseekMcpConnection(
                 url=await RehMcpGateway.endpoint(self.octomate, invocation),
                 conversation_id=conversation.id,
             )
         elif (
-            self.gateway
+            self.config.gateway
             and (key := await self.runtime_api_key(invocation.owner_id)) is not None
             and key.bearer is not None
         ):

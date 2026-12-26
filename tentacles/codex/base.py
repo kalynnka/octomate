@@ -376,7 +376,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         self.conversation_locks = SessionLocks()
         self.bridge_contexts = {}
         self.pendings = {}
-        self.gateway = config.gateway
         self.models = {}
         self.providers = octomate.providers
         self.session_locks = SessionLocks()
@@ -1173,7 +1172,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                         invocation.project_context,
                         invocation.habitat.environment_instruction,
                         octomate_instructions()
-                        if self.gateway and invocation.habitat.mode == "hosted"
+                        if self.config.gateway and invocation.habitat.mode == "hosted"
                         else None,
                     )
                     if part
@@ -1385,7 +1384,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         self, invocation: Invocation
     ) -> tuple[str | None, RuntimeApiKey | None]:
         if invocation.habitat.mode == "hosted":
-            if not self.gateway:
+            if not self.config.gateway:
                 return None, None
             return await RehMcpGateway.endpoint(self.octomate, invocation), None
         return None, await self.runtime_api_key(invocation.owner_id)
@@ -1933,7 +1932,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     invocation.project_context,
                     invocation.habitat.environment_instruction,
                     octomate_instructions()
-                    if self.gateway and invocation.habitat.mode == "hosted"
+                    if self.config.gateway and invocation.habitat.mode == "hosted"
                     else None,
                 )
                 if part

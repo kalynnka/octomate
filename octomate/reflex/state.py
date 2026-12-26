@@ -8,7 +8,6 @@ import uuid
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 
 from anyio.abc import ObjectSendStream
@@ -454,12 +453,6 @@ class ReflexDeps:
         state.dispatched = True
         return ReflexResult(decision=decision, target=target, outcome="handed_off")
 
-    @cached_property
-    def gateway_agents(self) -> frozenset[str]:
-        """The agents whose driven turns offer the gateway spells: each agent's own
-        flag, settled at startup and read once."""
-        return frozenset(id for id, agent in self.agents.items() if agent.gateway)
-
     async def octomate_session(
         self,
         agent: AgentTentacle[Any, Any],
@@ -479,7 +472,7 @@ class ReflexDeps:
         a child conversation to live, and the gateway then does not offer them.
         """
         native = self.source is not None
-        if not native and agent.id not in self.gateway_agents:
+        if not native and not agent.config.gateway:
             return None
         session = OctomateSession(
             channel_routes=self.available_routes,

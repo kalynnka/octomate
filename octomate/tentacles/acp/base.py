@@ -131,7 +131,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         )
         self.ink = AcpInk()
         self.providers = octomate.providers
-        self.gateway = config.gateway
         self.pendings = {}
         self.conversations = octomate.conversations
         self.workspaces = octomate.workspaces
@@ -767,7 +766,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         invocation: Invocation,
     ) -> AsyncGenerator[list[schema.HttpMcpServer]]:
         """Supply the MCP endpoint reachable by this harness."""
-        if not self.gateway:
+        if not self.config.gateway:
             yield []
             return
         capabilities = client.initialization.agent_capabilities

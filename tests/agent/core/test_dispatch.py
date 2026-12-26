@@ -1256,7 +1256,7 @@ def _inkling(octomate: Octomate, stream_text: str) -> InklingTentacle:
         "inkling",
         octomate,
         auth=octomate.auth,
-        config=inkling_config("test"),
+        config=inkling_config("test", gateway=False),
         agent=cast(
             Agent[None, InklingOutput],
             Agent(
@@ -1268,7 +1268,6 @@ def _inkling(octomate: Octomate, stream_text: str) -> InklingTentacle:
         ),
         models={"test": model},
         conversation_manager=octomate.conversations,
-        gateway=False,
     )
 
 

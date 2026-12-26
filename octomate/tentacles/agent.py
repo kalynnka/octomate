@@ -196,11 +196,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     # Model metadata supplied by the runtime.
     model_meta: Mapping[AgentRouteModelName, ModelMeta] = MappingProxyType({})
 
-    # Whether this agent's driven turns offer the gateway spells; the only switch,
-    # read by `ReflexDeps.gateway_agents`. Subclasses assign it from their config
-    # in `__init__`.
-    gateway: bool = True
-
     pendings: dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]
 
     permission_modes: tuple[PermissionMode, ...] = ()
@@ -431,7 +426,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             id=self.id,
             icon_url=str(icon_url) if icon_url is not None else None,
             description=self.description,
-            gateway=self.gateway,
+            gateway=self.config.gateway,
             default_model=self.default_model,
             permission_modes=self.permission_modes,
             default_permission_mode=self.default_permission_mode,

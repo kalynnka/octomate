@@ -138,23 +138,23 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         host,
         auth=host.auth,
         config=InklingConfig(
+            gateway=False,
             habitat=AgentHabitatConfig(name="parent"),
             models=[ModelConfig(name="scripted")],
         ),
         models={"scripted": model},
-        gateway=False,
     )
     child = InklingTentacle(
         "child",
         host,
         auth=host.auth,
         config=InklingConfig(
+            gateway=False,
             habitat=AgentHabitatConfig(name=child_name),
             permission_mode="bypassPermissions",
             models=[ModelConfig(name="scripted")],
         ),
         models={"scripted": model},
-        gateway=False,
     )
     host.connect(child)
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
