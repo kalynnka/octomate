@@ -387,15 +387,24 @@ def test_agent_routes_evict_models_the_agent_does_not_serve() -> None:
 def test_installing_a_catalog_refreshes_cached_routes_and_efforts() -> None:
     agent = FakeAgent(models={}, model_meta={})
     assert agent.routes == []
+    assert agent.default_model is None
     claim = ModelMeta("First catalog", efforts=("low",))
-    agent.set_model_catalog({"provider:future": "future"}, {"provider:future": claim})
+    agent.set_model_catalog(
+        {"provider:future": "future"},
+        {"provider:future": claim},
+        default="provider:future",
+    )
+    assert agent.default_model == "provider:future"
     routes = agent.routes
     assert len(routes) == 1
     assert routes[0].meta is claim
     assert agent.routes is routes
 
     updated = ModelMeta("Updated capabilities", efforts=("high",))
-    agent.set_model_catalog({"provider:future": "future"}, {"provider:future": updated})
+    agent.set_model_catalog(
+        {"provider:future": "future"}, {"provider:future": updated}, default=None
+    )
+    assert agent.default_model is None
     assert agent.routes is not routes
     assert agent.routes[0].meta is updated
     assert agent.routes[0].meta.efforts == ("high",)

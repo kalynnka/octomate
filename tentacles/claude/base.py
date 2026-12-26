@@ -229,7 +229,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     providers: ProviderRegistry = field(init=False, repr=False)
     bearers: KnownBearers = field(init=False, repr=False)
     mcp: McpManager = field(init=False, repr=False)
-    default_model: str | None = field(default=None, init=False)
     # Claude Code's own names for models, such as `opus`, to the catalog entry each
     # runs now, so a pin saved under one still finds its model.
     model_aliases: dict[str, str] = field(init=False)
@@ -1095,11 +1094,10 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 model.description or model.display_name,
                 efforts,
             )
-        self.set_model_catalog(models, model_meta)
+        self.set_model_catalog(models, model_meta, default=aliases.get("default"))
         if detected := self.providers.discovered.get(self.id):
             detected.name = provider
         self.model_aliases = aliases
-        self.default_model = aliases.get("default")
 
     def served_model(self, name: str) -> str | None:
         """An entry by its own name, by a name Claude Code itself uses (`opus`,
@@ -1168,7 +1166,12 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         cli_model = model.model_name if isinstance(model, Model) else model
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        effort = await self.resolve_effort(conversation, model=cli_model, effort=effort)
+        effort = await self.resolve_effort(
+            conversation,
+            model=cli_model,
+            effort=effort,
+            preferences=invocation.preferences,
+        )
         if deferred_tool_results is not None:
             # A resumed run. The CLI takes no tool result back, so the graph's
             # resolution of the deferral is this turn's prompt, ledgered as one.

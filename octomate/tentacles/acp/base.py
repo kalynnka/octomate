@@ -174,12 +174,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 self.set_permission_catalog(
                     session.permission_modes, session.permission_mode
                 )
-                self.models = (
+                models: dict[str, Model | str] = (
                     {option.value: option.value for option in session.models}
                     if session.model_option is not None
                     else {"default": "default"}
                 )
-                self.default_model = (
+                default = (
                     session.model_option.current_value
                     if session.model_option is not None
                     else None
@@ -188,14 +188,15 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     option.value: option.description or option.name
                     for option in session.models
                 }
-                self.model_meta = {}
-                for model in self.models:
+                model_meta = {}
+                for model in models:
                     await session.select_model(client.connection, model)
-                    self.model_meta[model] = ModelMeta(
+                    model_meta[model] = ModelMeta(
                         abilities.get(model, self.description),
                         efforts=session.efforts,
                         default_effort=session.recommended_effort,
                     )
+                self.set_model_catalog(models, model_meta, default=default)
                 capabilities = client.initialization.agent_capabilities
                 if (
                     capabilities is not None
@@ -351,7 +352,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        effort = await self.resolve_effort(conversation, model=model, effort=effort)
+        effort = await self.resolve_effort(
+            conversation, model=model, effort=effort, preferences=invocation.preferences
+        )
         sender = await self.octomate.users.profile(
             address.channel_tentacle_id, address.user_id
         )

@@ -50,6 +50,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config import ChannelConfig
 from octomate.config.agents import CodexConfig
+from octomate.config.agents.codex import CodexReasoningEffort
 from octomate.database import async_session
 from octomate.events import RunReadyEvent
 from octomate.managers.habitat import RunInterrupted
@@ -272,6 +273,50 @@ async def test_runs_apply_saved_effort(
         assert FakeCodex.turn_calls[-1].model == model.partition(":")[2]
 
 
+@pytest.mark.parametrize("preferred", [None, "high"])
+async def test_status_and_turn_use_only_supported_effort_defaults(
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+    preferred: str | None,
+) -> None:
+    agent, context, _ = execution
+    monkeypatch.setattr(agent.ink, "account_status", AsyncMock(return_value=""))
+    conversation = context.conversation
+    assert conversation is not None
+    agent.config.effort = CodexReasoningEffort.xhigh
+    monkeypatch.setattr(FakeCodex, "supported_efforts", ("high",))
+    await agent.discover_models()
+    model = next(iter(agent.models))
+    agent.octomate.invocations.register(agent)
+    if preferred:
+        await agent.octomate.users.update_preferences(
+            context.user_id, {"agents": {agent.id: {"efforts": {model: preferred}}}}
+        )
+    async with invocation_for(
+        agent,
+        conversation_address=context.address,
+        thread_id=conversation.thread_id,
+        conversation_id=conversation.id,
+        owner_id=context.user_id,
+    ) as invocation:
+        status = await agent.command_control(
+            replace(context, model=model, preferences=invocation.preferences),
+            CommandIntent(command_id="builtin:status"),
+            invocation=None,
+        )
+        await agent.run(
+            "review",
+            conversation_address=context.address,
+            invocation=invocation,
+            model=agent.models[model],
+        )
+    assert FakeCodex.turn_calls[-1].effort == (
+        ReasoningEffort(preferred) if preferred is not None else None
+    )
+    assert isinstance(status, CommandResult)
+    assert f"Effort: {preferred or 'runtime default'}" in status.model_dump_json()
+
+
 async def test_effort_uses_last_reported_model_instead_of_new_session_default(
     execution: tuple[CodexTentacle, CommandContext, AsyncMock],
 ) -> None:
@@ -284,6 +329,7 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
             "openai:test-model": ModelMeta("Default", efforts=("low",)),
             "openai:previous": ModelMeta("Previous", efforts=("high",)),
         },
+        default="openai:test-model",
     )
     await agent.conversations.record_agent_run(
         conversation,
@@ -906,18 +952,28 @@ async def test_reasoning_saves_host_effort_without_a_run(
 
 
 @pytest.mark.parametrize(
-    ("argument", "mode"), [("", "plan"), ("on", "plan"), ("off", "default")]
+    ("argument", "mode", "effort"),
+    [
+        ("", "plan", "high"),
+        ("on", "plan", "high"),
+        ("off", "default", "high"),
+        ("on", "plan", None),
+    ],
 )
 async def test_plan_uses_native_preset_preserving_model_and_effort(
-    execution: tuple[CodexTentacle, CommandContext, AsyncMock], argument: str, mode: str
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    argument: str,
+    mode: str,
+    effort: str | None,
 ) -> None:
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
+    agent.config.effort = CodexReasoningEffort.xhigh
     agent.model_meta = {model: ModelMeta(description="Test", efforts=("high",))}
     agent.routes = agent.build_routes()
-    await agent.conversations.set_effort(conversation, "high")
+    await agent.conversations.set_effort(conversation, effort)
     await agent.conversations.set_external_id(conversation, "existing")
     conversation = await agent.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
@@ -962,7 +1018,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
                 "mode": mode,
                 "settings": {
                     "model": "test-model",
-                    "reasoning_effort": "high",
+                    "reasoning_effort": effort,
                     "developer_instructions": None,
                 },
             },
@@ -971,7 +1027,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
     )
     assert not FakeCodex.turn_calls
     stored = await agent.conversations.get(conversation.id)
-    assert stored.effort == "high"
+    assert stored.effort == effort
     assert stored.permission_mode is None
     assert not await stored.runs
 

@@ -217,8 +217,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         default_factory=dict, init=False
     )
 
-    default_model: str | None = field(default=None, init=False)
-
     description: str = "WIP DeepSeek Harness coding agent for repository-aware software engineering tasks."
 
     async def apply_permission_mode(
@@ -842,8 +840,11 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 )
         if not models:
             raise ValueError("DeepSeek Harness advertised no available models")
-        self.set_model_catalog(models, model_meta)
-        self.default_model = f"{catalog.default.provider}:{catalog.default.model}"
+        self.set_model_catalog(
+            models,
+            model_meta,
+            default=f"{catalog.default.provider}:{catalog.default.model}",
+        )
         self.default_provider = catalog.default.provider
         if detected := self.providers.discovered.get(self.id):
             detected.name = catalog.default.provider
@@ -1209,7 +1210,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     conversation.id, with_runs=False
                 )
                 effort = await self.resolve_effort(
-                    conversation, model=deepseek_model, effort=effort
+                    conversation,
+                    model=deepseek_model,
+                    effort=effort,
+                    preferences=invocation.preferences,
                 )
                 permission_mode = (
                     conversation.permission_mode

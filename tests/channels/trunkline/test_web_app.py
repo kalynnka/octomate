@@ -2687,6 +2687,7 @@ async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(
     tentacle.set_model_catalog(
         dict(tentacle.models),
         {RECEPTION_MODEL: ModelMeta("triage and reply", efforts=("low", "high"))},
+        default=RECEPTION_MODEL,
     )
 
     transport = httpx2.ASGITransport(app=octomate)

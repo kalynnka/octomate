@@ -144,6 +144,7 @@ APP_COMMANDS: frozenset[CommandDescriptor] = frozenset(
             name="status",
             description="Inspect the conversation and its current settings.",
             requires_conversation=False,
+            requires_preferences=True,
         ),
     }
 )

@@ -288,8 +288,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         default_factory=dict, init=False
     )
 
-    default_model: str | None = field(default=None, init=False)
-
     permission_modes: tuple[PermissionMode, ...] = (
         PermissionMode(
             value="user_review",
@@ -1030,11 +1028,15 @@ class CodexTentacle(AgentTentacle[str, None]):
                 return CommandError(
                     status="unsupported", message="/status takes no arguments."
                 )
-            effort = (conversation.effort if conversation else None) or (
-                self.config.effort.value if self.config.effort is not None else None
+            model = context.model
+            if model is None and conversation is not None:
+                model = await self.conversations.latest_model(conversation.id)
+            model = model or self.default_model
+            effort = await self.resolve_effort(
+                conversation, model=model, preferences=context.preferences
             )
             text = (
-                f"Agent: {self.id}\nModel: {context.model or self.default_model or 'runtime default'}\n"
+                f"Agent: {self.id}\nModel: {model or 'runtime default'}\n"
                 f"Permissions: {context.permission_mode or self.default_permission_mode}\n"
                 f"Effort: {effort or 'runtime default'}\n"
                 f"Conversation: {conversation.id if conversation else 'not created'}\n"
@@ -1228,11 +1230,8 @@ class CodexTentacle(AgentTentacle[str, None]):
                     status="unavailable",
                     message="Select a model before changing planning mode.",
                 )
-            effort = (
-                await self.resolve_effort(
-                    conversation, model=selected, preferences=invocation.preferences
-                )
-                or self.config.effort
+            effort = await self.resolve_effort(
+                conversation, model=selected, preferences=invocation.preferences
             )
             await self.ink.set_plan_mode(
                 thread_id,
@@ -1411,19 +1410,20 @@ class CodexTentacle(AgentTentacle[str, None]):
             model_meta[key] = ModelMeta(
                 model.description or model.display_name,
                 efforts,
-                next((effort for effort in efforts if effort == default), None),
+                default if default in efforts else None,
             )
-        self.set_model_catalog(models, model_meta)
+        self.set_model_catalog(
+            models,
+            model_meta,
+            default=f"{catalog.namespace}:{catalog.default_model}"
+            if catalog.default_model is not None
+            else None,
+        )
         if detected:
             detected.name = catalog.namespace
             detected.base_url = catalog.base_url
             if catalog.namespace != "openai":
                 detected.auth_type = None
-        self.default_model = (
-            f"{catalog.namespace}:{catalog.default_model}"
-            if catalog.default_model is not None
-            else None
-        )
 
     async def __aenter__(self) -> CodexTentacle:
         await self.ink.start(
@@ -1975,9 +1975,11 @@ class CodexTentacle(AgentTentacle[str, None]):
             conversation = await self.conversations.get(
                 conversation.id, with_runs=False
             )
-            turn_effort = (
-                await self.resolve_effort(conversation, model=sdk_model, effort=effort)
-                or self.config.effort
+            turn_effort = await self.resolve_effort(
+                conversation,
+                model=sdk_model,
+                effort=effort,
+                preferences=invocation.preferences,
             )
             permission_mode = (
                 conversation.permission_mode

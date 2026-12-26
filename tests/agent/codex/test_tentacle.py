@@ -362,6 +362,7 @@ def native_thread_handles(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 
 class FakeCodex:
+    supported_efforts: ClassVar[tuple[str, ...]] = ()
     loaded_threads: ClassVar[set[str]] = set()
     thread_models: ClassVar[dict[str, str]] = {}
     thread_providers: ClassVar[dict[str, str]] = {}
@@ -434,7 +435,10 @@ class FakeCodex:
                         "isDefault": True,
                         "hidden": False,
                         "defaultReasoningEffort": "medium",
-                        "supportedReasoningEfforts": [],
+                        "supportedReasoningEfforts": [
+                            {"reasoningEffort": level, "description": level}
+                            for level in self.supported_efforts
+                        ],
                     }
                 ]
             }
@@ -1063,6 +1067,7 @@ async def test_run_resumes_prior_thread_and_applies_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
+    monkeypatch.setattr(FakeCodex, "supported_efforts", ("medium", "xhigh"))
     reset_fake_codex(text_script("done", thread_id="prev-thread"))
     conversations = FakeConversationManager()
     conversations.store[(_THREAD, "codex", "")] = FakeConversation(
@@ -1095,7 +1100,7 @@ async def test_run_resumes_prior_thread_and_applies_config(
             "again",
             conversation_address=KEY,
             invocation=invocation,
-            model="gpt-5.5",
+            model="test-model",
         )
 
     assert result.output == "done"
@@ -1115,7 +1120,7 @@ async def test_run_resumes_prior_thread_and_applies_config(
     assert thread_call.base_instructions == "base"
     assert thread_call.developer_instructions == "dev"
     assert thread_call.ephemeral is None
-    assert thread_call.model == "gpt-5.5"
+    assert thread_call.model == "test-model"
     assert thread_call.model_provider == "openai"
     assert thread_call.personality == Personality.pragmatic
     assert thread_call.sandbox == Sandbox.workspace_write

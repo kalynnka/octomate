@@ -642,8 +642,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             raise ValueError(
                 "The runtime's model is unknown; select a model to set effort"
             )
-        route = next((route for route in self.routes if route.model == model), None)
-        efforts = route.meta.efforts if route is not None else ()
+        meta = self.model_meta.get(model)
+        efforts = meta.efforts if meta is not None else ()
         if effort not in efforts:
             raise ValueError(
                 f"{self.id} ({model}) does not take effort {effort!r}; it supports "
@@ -687,7 +687,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
 
     async def resolve_effort(
         self,
-        conversation: Conversation,
+        conversation: Conversation | None,
         *,
         model: AgentRouteModelName | None,
         effort: str | None = None,
@@ -698,18 +698,17 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         With no explicit model, use the conversation's last reported model, then
         the harness's catalog default for a conversation that has not run yet.
         """
-        selected = effort if effort is not None else conversation.effort
+        if effort is None and conversation is not None:
+            effort = conversation.effort
         defaults = preferences.get("efforts") if preferences else None
-        if selected is None and not defaults:
+        if effort is None and not defaults:
             return None
-        effective_model = (
-            model
-            or await self.conversations.latest_model(conversation.id)
-            or self.default_model
-        )
-        if selected is not None:
-            self.check_effort(effective_model, selected)
-            return selected
+        if model is None and conversation is not None:
+            model = await self.conversations.latest_model(conversation.id)
+        effective_model = model or self.default_model
+        if effort is not None:
+            self.check_effort(effective_model, effort)
+            return effort
         if defaults and effective_model:
             return defaults.get(self.served_model(effective_model) or effective_model)
         return None
@@ -1042,10 +1041,15 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         )
 
     def set_model_catalog(
-        self, models: dict[str, Model | str], model_meta: dict[str, ModelMeta]
+        self,
+        models: dict[str, Model | str],
+        model_meta: dict[str, ModelMeta],
+        *,
+        default: str | None,
     ) -> None:
         self.models = models
         self.model_meta = model_meta
+        self.default_model = default
         self.routes = self.build_routes()
 
     def set_permission_catalog(
