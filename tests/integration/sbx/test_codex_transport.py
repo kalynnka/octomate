@@ -60,7 +60,10 @@ async def test_guest_codex_rpc_notifications_stderr_and_cleanup(
         await sandbox.control("exec", sandbox.id, "mkdir", "-p", "/home/agent/.codex")
         await client.start()
         assert client.metadata.userAgent is not None
-        assert "0.171.0" in client.metadata.userAgent
+        version = await sandbox.control(
+            "exec", sandbox.id, "/usr/local/bin/codex", "--version"
+        )
+        assert version.decode().split()[-1] in client.metadata.userAgent
         started = await client._client.thread_start(
             ThreadStartParams(cwd=config.cwd, ephemeral=True)
         )

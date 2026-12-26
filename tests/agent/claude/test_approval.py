@@ -384,17 +384,14 @@ async def test_permission_mode_drives_the_sdk(
         ("bypassPermissions", "default", "bypassPermissions"),
         # Nothing declared: the agent's configured posture decides.
         (None, "acceptEdits", "acceptEdits"),
-        # A Codex posture is not Claude's to read. `Conversation` already refuses the
-        # pairing; the tentacle falls back rather than handing the SDK a word it has
-        # no meaning for.
-        ("auto_review", "plan", "plan"),
+        ("auto_review", "plan", None),
     ],
 )
 async def test_the_conversations_posture_reaches_the_sdk(
     monkeypatch: pytest.MonkeyPatch,
     stored: str | None,
     configured: ClaudePermissionMode,
-    expected: str,
+    expected: str | None,
 ) -> None:
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", ScriptedClaudeClient)
     monkeypatch.setattr(ScriptedClaudeClient, "mode", "approval")
@@ -411,6 +408,10 @@ async def test_the_conversations_posture_reaches_the_sdk(
         ),
     )
 
+    if expected is None:
+        with pytest.raises(ValueError, match="is not one of claude's modes"):
+            await _drain(tentacle, suspender)
+        return
     await _drain(tentacle, suspender)
 
     assert suspender.paused == []

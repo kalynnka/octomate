@@ -5,6 +5,8 @@ import importlib
 import os
 import platform
 from contextlib import AsyncExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pytest
@@ -32,8 +34,11 @@ async def test_named_habitats_share_isolate_and_expire(
         pytest.skip("Mixed acceptance requires --sbx --srt on macOS")
     image = os.environ.get("SBX_TEST_IMAGE")
     executable = os.environ.get("SRT_TEST_EXECUTABLE")
-    if not image or not executable:
-        pytest.fail("Set SBX_TEST_IMAGE and SRT_TEST_EXECUTABLE for mixed acceptance")
+    reh = os.environ.get("SRT_TEST_REH")
+    if not image or not executable or not reh:
+        pytest.fail(
+            "Set SBX_TEST_IMAGE, SRT_TEST_EXECUTABLE and SRT_TEST_REH for mixed acceptance"
+        )
     application = importlib.import_module("octomate.app")
     config = OctomateConfig.model_validate(
         {
@@ -41,6 +46,7 @@ async def test_named_habitats_share_isolate_and_expire(
                 "local-srt": {
                     "type": "srt",
                     "executable": executable,
+                    "reh_dir": reh,
                     "idle_timeout": 0.1,
                 },
                 "shared-sbx": {"type": "sbx", "image": image, "idle_timeout": 0.1},
@@ -55,6 +61,10 @@ async def test_named_habitats_share_isolate_and_expire(
     monkeypatch.setattr(application, "config", config)
     with patch("logfire.configure"), patch("logging.basicConfig"):
         app = application.create_app()
+    # SRT's owner socket must fit the macOS Unix socket path limit.
+    app.volumes.host_storage.root = Path(
+        sbx_cleanup.enter_context(TemporaryDirectory(dir="/private/tmp"))
+    )
     managers = agent_habitat_managers(app)
     assert managers["codex"] is managers["deepseek"] is app.habitats["shared-sbx"]
     assert managers["claude"] is app.habitats["local-srt"]
@@ -100,7 +110,9 @@ async def test_named_habitats_share_isolate_and_expire(
                 first.habitat.run(
                     ["uname", "-s"], workdir=str(first.habitat.mount_path)
                 ),
-                srt.habitat.run(["uname", "-s"], workdir=str(srt.habitat.host_path)),
+                srt.habitat.run(
+                    ["uname", "-s"], workdir=str(srt.habitat.mounts["home"])
+                ),
             )
             assert linux.exit_code == macos.exit_code == 0, (linux.stderr, macos.stderr)
             assert linux.stdout.strip() == "Linux"

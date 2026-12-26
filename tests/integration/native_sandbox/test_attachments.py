@@ -70,7 +70,7 @@ async def test_resident_attachment_edit_and_reentry(
                 env={"CODEX_HOME": str(home), "HOME": str(home), "OPENAI_API_KEY": ""},
                 config_overrides=(
                     'model_provider="audit"',
-                    'model="gpt-5"',
+                    'model="gpt-6-luna"',
                     "model_providers.audit="
                     + json.dumps(
                         {
@@ -168,6 +168,10 @@ async def test_resident_attachment_edit_and_reentry(
                 if harness == "claude" and write:
                     state.tool = "Write"
                     state.arguments["content"] = "changed"
+                if harness == "codex" and turn == 0:
+                    await host.conversations.set_name(
+                        invocation.conversation, "Attachment test"
+                    )
                 await tentacle.run(
                     prompt,
                     conversation_address=ADDRESS,

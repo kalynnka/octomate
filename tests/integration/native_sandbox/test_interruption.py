@@ -93,7 +93,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 env={"CODEX_HOME": str(home), "HOME": str(home), "OPENAI_API_KEY": ""},
                 config_overrides=(
                     'model_provider="audit"',
-                    'model="gpt-5"',
+                    'model="gpt-6-luna"',
                     "model_providers.audit="
                     + json.dumps(
                         {
@@ -259,9 +259,15 @@ async def test_interrupt_then_resume_preserves_files_and_history(
         assert port is not None
         host.config.port = port
         await resources.enter_async_context(agent)
+        conversation = await host.conversations.ensure(
+            thread.id, agent_tentacle_id=agent.id
+        )
+        if isinstance(agent, CodexTentacle):
+            await host.conversations.set_name(conversation, "Interruption test")
         if isinstance(agent, DeepseekTentacle):
             await host.threads.record_handoff(
                 thread,
+                target_conversation_id=conversation.id,
                 to_agent_tentacle_id=agent.id,
                 to_model="octomate-test:mock",
             )
@@ -409,10 +415,14 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             )  # The second tool reads before appending.
             assert "Continue with the next synthetic tool." in transcript
         elif isinstance(agent, DeepseekTentacle):
-            connection = await agent.ink.acquire()
-            process = agent.ink.processes["core"]
-            assert process.launch_token is not None
             assert saved.external_id is not None
+            connection = await agent.ink.acquire(session_id=saved.external_id)
+            [process] = [
+                agent.ink.processes[name]
+                for name, active in agent.ink.connections.items()
+                if active is connection
+            ]
+            assert process.launch_token is not None
             monkeypatch.setenv(
                 "DSH_LAUNCH_TOKEN", process.launch_token.get_secret_value()
             )

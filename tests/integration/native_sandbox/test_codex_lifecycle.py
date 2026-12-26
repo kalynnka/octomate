@@ -202,6 +202,7 @@ async def test_codex_profile_survives_mode_changes_and_resume(
     conversation = await octomate.conversations.ensure(
         thread.id, agent_tentacle_id="codex"
     )
+    await octomate.conversations.set_name(conversation, "Profile test")
     modes: tuple[CodexPermissionMode, ...] = (
         "user_review",
         "full_access",

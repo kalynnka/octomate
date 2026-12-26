@@ -11,7 +11,7 @@ import pytest
 from tests.integration.native_sandbox.matrix import NativeCall, SandboxTree
 
 
-@pytest.mark.parametrize("native_call", ["claude"], indirect=True)
+@pytest.mark.parametrize("native_harness", ["claude"], indirect=True)
 async def test_claude_private_temp_is_usable_and_removed(
     native_call: NativeCall, sandbox_tree: SandboxTree
 ) -> None:

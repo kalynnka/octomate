@@ -32,6 +32,7 @@ async def inkling_habitat(
         await prepare(self, *volumes)
         scopes.append(self)
 
+    monkeypatch.setattr(SrtHabitat, "path", lambda self, volume: tmp_path / "guest")
     monkeypatch.setattr(SrtHabitat, "prepare", prepare_scope)
     yield habitat
     assert len(scopes) == 2

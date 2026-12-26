@@ -144,7 +144,7 @@ async def codex_runner(
             env={"CODEX_HOME": str(home), "HOME": str(home), "OPENAI_API_KEY": ""},
             config_overrides=(
                 'model_provider="audit"',
-                'model="gpt-5"',
+                'model="gpt-6-luna"',
                 "model_providers.audit="
                 + json.dumps(
                     {
@@ -171,6 +171,7 @@ async def codex_runner(
             auth=octomate.auth,
             gateway_manager=octomate.gateway,
         )
+        octomate.connect(tentacle)
         async with tentacle:
 
             async def call(
@@ -201,7 +202,10 @@ async def codex_runner(
                 )
                 return state.outcome
 
-            yield call
+            try:
+                yield call
+            finally:
+                del octomate.tentacles[tentacle.id]
 
 
 @asynccontextmanager
