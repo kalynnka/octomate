@@ -206,7 +206,10 @@ async def test_workspace_scope_closes_when_the_graph_fails(
     work = tmp_path / "work"
     work.mkdir()
     owner = SrtHabitat(
-        mode="workspace", config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path
+        mode="workspace",
+        config=SrtHabitatConfig(reh_dir=Path("/runtime")),
+        user_id=uuid7(),
+        host_path=tmp_path,
     )
     scopes: list[SrtHabitat] = []
 

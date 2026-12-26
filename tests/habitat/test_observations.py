@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx2
@@ -37,7 +38,7 @@ def app(owner: User) -> Octomate:
             auth=auth_config(),
             habitats={
                 "native": NativeHabitatConfig(),
-                "workspace": SrtHabitatConfig(),
+                "workspace": SrtHabitatConfig(reh_dir=Path("/runtime")),
                 "sandbox": SbxHabitatConfig(image=IMAGE),
                 "other-sandbox": SbxHabitatConfig(image=IMAGE),
             },

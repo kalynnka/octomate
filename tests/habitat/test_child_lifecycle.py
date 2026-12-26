@@ -90,15 +90,14 @@ def commission_timeout() -> float:
 @pytest.mark.parametrize("ending", ["complete", "cancel", "timeout", "failure"])
 async def test_child_lifecycle_preserves_peer_and_parentage(
     host: Octomate,
-    tmp_path: Path,
     commission_config: HabitatConfig,
     commission_timeout: float,
     separate: bool,
     ending: str,
 ) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
     owner = await a_user("commission-owner", profiles={"im": "alice"})
+    source = host.workspaces.root(owner.id) / "projects" / "source"
+    source.mkdir(parents=True)
     project = a_project(source, owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     origin = ChannelAddress("im", "thread", "alice", "alice", channel_thread_id="work")

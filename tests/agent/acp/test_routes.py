@@ -1449,7 +1449,7 @@ async def test_session_paths_use_the_selected_habitat(
         app.habitats["native"],
         name="selected",
         config=(
-            SrtHabitatConfig()
+            SrtHabitatConfig(reh_dir=Path("/runtime"))
             if provider == "srt"
             else SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
         ),

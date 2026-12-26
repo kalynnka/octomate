@@ -769,6 +769,7 @@ def test_prepare_mixed_habitats_share_one_sbx_definition(
         ["claude", "codex", "deepseek"],
         sandbox_image="image@sha256:" + "a" * 64,
         habitat_assignments=[f"claude={claude_habitat}", "codex=sbx", "deepseek=sbx"],
+        reh_dir=Path("/runtime") if claude_habitat == "srt" else None,
     )
     config = OctomateConfig()
     assert set(config.habitats) == {claude_habitat, "sbx"}
@@ -786,6 +787,8 @@ def test_prepare_mixed_habitats_share_one_sbx_definition(
                 str(config.habitats[selected].core_address) == "http://127.0.0.1:8123/"
             )
     payload = yaml.safe_load((preparation / "config/octomate.yaml").read_text())
+    if claude_habitat == "srt":
+        assert payload["habitats"]["srt"]["reh_dir"] == "/runtime"
     assert "habitat" not in payload
     assert "habitats" in payload
     for name, entry in payload["habitats"].items():

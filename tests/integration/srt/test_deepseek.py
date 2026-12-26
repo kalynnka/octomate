@@ -69,8 +69,13 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
     )
     patch = process.driven_patch(process.dsh_home)
     config = next(
-        entry["insert"][0]["config"] for entry in patch.root if "id" not in entry
+        plugin["config"]
+        for entry in patch.root
+        if "id" not in entry
+        for plugin in entry["insert"]
+        if plugin["id"] == "workspace-fs"
     )
+    assert config["node"] == str(dsh_habitat.reh_directory / "node")
     child = await asyncio.create_subprocess_exec(
         "node",
         str(Path(__file__).with_name("fixtures") / "deepseek_workspace.mjs"),

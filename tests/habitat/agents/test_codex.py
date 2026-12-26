@@ -78,7 +78,7 @@ async def test_workspace_preserves_and_rejects_persistent_executor_configuration
         await pool.acquire(
             SrtHabitat(
                 mode="workspace",
-                config=SrtHabitatConfig(),
+                config=SrtHabitatConfig(reh_dir=Path("/runtime")),
                 user_id=uuid7(),
                 host_path=tmp_path,
             ),

@@ -114,7 +114,7 @@ async def test_reap_preserves_permission_failure_for_live_leader(
     ],
 )
 def test_valid_srt_domains_round_trip(domain: str) -> None:
-    config = SrtHabitatConfig(denied_domains=[domain])
+    config = SrtHabitatConfig(reh_dir=Path("/runtime"), denied_domains=[domain])
     assert config.denied_domains == [domain]
     assert SrtHabitatConfig.model_validate_json(config.model_dump_json()) == config
 
@@ -163,28 +163,29 @@ def test_valid_srt_domains_round_trip(domain: str) -> None:
 )
 def test_invalid_srt_domains_are_rejected(domain: str) -> None:
     with pytest.raises(ValidationError):
-        SrtHabitatConfig(denied_domains=[domain])
+        SrtHabitatConfig(reh_dir=Path("/runtime"), denied_domains=[domain])
 
 
 def test_srt_domains_reject_non_strings() -> None:
     with pytest.raises(ValidationError):
-        SrtHabitatConfig.model_validate({"denied_domains": [123]})
+        SrtHabitatConfig.model_validate(
+            {"reh_dir": "/runtime", "denied_domains": [123]}
+        )
 
 
 @pytest.fixture
-def habitat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SrtHabitat:
+def habitat(tmp_path: Path) -> SrtHabitat:
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     (runtime / "index.js").write_text("")
     executable = runtime / "cli.js"
-    executable.write_text("")
-    monkeypatch.setattr(
-        "octomate.habitat.srt.base.shutil.which",
-        lambda value: "/usr/bin/true" if value == "node" else value,
-    )
+    executable.touch(mode=0o755)
+    reh = tmp_path / "reh"
+    reh.mkdir()
+    (reh / "node").touch(mode=0o755)
     return SrtHabitat(
         mode="workspace",
-        config=SrtHabitatConfig(executable=str(executable)),
+        config=SrtHabitatConfig(executable=str(executable), reh_dir=reh),
         user_id=uuid7(),
         host_path=tmp_path / "owner",
     )
@@ -213,6 +214,8 @@ async def test_policy_denies_other_storage_and_host_environment(
             if read_only
             else [str(habitat.host_path)]
         )
+        settings = Path(await anyio.Path(habitat.settings.name).resolve())
+        writable.append(str(settings / "reh"))
         assert policy["filesystem"]["allowWrite"] == [
             {"path": path, "literal": True} for path in writable
         ]
@@ -223,7 +226,6 @@ async def test_policy_denies_other_storage_and_host_environment(
         assert "OPERATOR_SECRET" not in habitat.environment
         assert Path(habitat.environment["HOME"]).is_relative_to(habitat.host_path)
         assert Path(habitat.environment["TMPDIR"]).is_relative_to(habitat.host_path)
-        settings = Path(habitat.settings.name)
         assert not settings.is_relative_to(habitat.host_path)
     finally:
         await habitat.stop()
@@ -251,16 +253,15 @@ async def test_prepare_checks_platform_and_executable(
     with pytest.raises(HabitatError, match="macOS only"):
         await habitat.prepare()
     monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
-    monkeypatch.setattr("octomate.habitat.srt.base.shutil.which", lambda _: None)
-    with pytest.raises(HabitatError, match="Install SRT"):
-        await habitat.prepare()
+    with monkeypatch.context() as missing:
+        missing.setattr("octomate.habitat.srt.base.shutil.which", lambda _: None)
+        with pytest.raises(HabitatError, match="Install SRT"):
+            await habitat.prepare()
     assert habitat.settings is None
-    monkeypatch.setattr(
-        "octomate.habitat.srt.base.shutil.which",
-        lambda value: "/usr/bin/true" if value == "node" else value,
-    )
+    monkeypatch.setenv("PATH", "")
     try:
         await habitat.prepare()
+        assert habitat.command_prefix()[0] == str(habitat.reh_directory / "node")
         assert habitat.settings is not None
         settings = habitat.settings
         volume = Volume(
@@ -273,6 +274,25 @@ async def test_prepare_checks_platform_and_executable(
         run.assert_awaited_once()
     finally:
         await habitat.stop()
+
+
+def test_srt_requires_executable_bundled_node(habitat: SrtHabitat) -> None:
+    (habitat.config.reh_dir / "node").chmod(0o644)
+    with pytest.raises(HabitatError, match="executable Node"):
+        habitat.configure(habitat.config.executable)
+    assert habitat.settings is None
+
+
+def test_srt_rejects_bundled_node_linked_into_owner_storage(
+    habitat: SrtHabitat,
+) -> None:
+    habitat.host_path.mkdir()
+    node = habitat.config.reh_dir / "node"
+    target = node.rename(habitat.host_path / "node")
+    node.symlink_to(target)
+    with pytest.raises(HabitatError, match="outside owner-writable"):
+        habitat.configure(habitat.config.executable)
+    assert habitat.settings is None
 
 
 async def test_resident_rejects_unprepared_and_external_cwd(
@@ -293,7 +313,8 @@ async def test_resident_rejects_unprepared_and_external_cwd(
 async def test_srt_proxy_injects_only_the_assigned_https_request(
     tmp_path: Path,
 ) -> None:
-    if shutil.which("node") is None:
+    node = shutil.which("node")
+    if node is None:
         pytest.skip("Node.js is required to exercise the SRT launcher")
     (tmp_path / "package.json").write_text('{"type":"module"}')
     (tmp_path / "index.js").write_text(
@@ -334,7 +355,7 @@ async def test_srt_proxy_injects_only_the_assigned_https_request(
     )
     habitat = SrtHabitat(
         mode="hosted",
-        config=SrtHabitatConfig(),
+        config=SrtHabitatConfig(reh_dir=Path(node).parent),
         user_id=uuid7(),
         host_path=tmp_path / "owner",
     )
@@ -374,7 +395,6 @@ async def test_resident_accepts_granted_state_cwd(
     state = (tmp_path / "state").resolve()
     state.mkdir()
     habitat.state_paths = (state,)
-    habitat.config = habitat.config.model_copy(update={"reh_dir": tmp_path / "reh"})
     habitat.configure(habitat.config.executable)
     client = Mock(spec=RehClient)
     client.connect.return_value = AsyncMock()

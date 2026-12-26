@@ -938,7 +938,12 @@ async def test_a_followup_steers_the_running_trunkline_turn(
     monkeypatch.setattr(SrtHabitat, "prepare", prepare_mounts)
     octomate = Octomate(
         config=OctomateConfig.model_validate(
-            {"habitats": {"native": {"type": "native"}, "local-srt": {"type": "srt"}}}
+            {
+                "habitats": {
+                    "native": {"type": "native"},
+                    "local-srt": {"type": "srt", "reh_dir": "/runtime"},
+                }
+            }
         )
     )
     octomate.dependency_overrides[current_user] = console_user
@@ -2299,9 +2304,10 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
                 "native": {"type": "native"},
                 "tools": {
                     "type": "srt",
+                    "reh_dir": "/runtime",
                     "modes": ["workspace", "hosted", "workspace", "hosted"],
                 },
-                "isolated": {"type": "srt", "modes": ["hosted"]},
+                "isolated": {"type": "srt", "reh_dir": "/runtime", "modes": ["hosted"]},
             },
             "providers": [
                 {

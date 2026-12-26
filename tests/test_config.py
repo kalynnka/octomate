@@ -434,7 +434,9 @@ def test_codex_accepts_a_named_provider_for_srt_execution(
     config = OctomateConfig.model_validate(
         {
             "providers": [{"type": "openai", "api_key": "private-key"}],
-            "habitats": {"tools": {"type": "srt", "modes": modes}},
+            "habitats": {
+                "tools": {"type": "srt", "reh_dir": "/runtime", "modes": modes}
+            },
             "tentacles": {
                 "codex": {
                     "type": "codex",
@@ -461,7 +463,7 @@ def test_codex_accepts_a_named_provider_for_srt_execution(
     "habitat",
     [
         {"type": "sbx", "image": "example.org/octomate@sha256:" + "a" * 64},
-        {"type": "srt"},
+        {"type": "srt", "reh_dir": "/runtime"},
     ],
 )
 @pytest.mark.parametrize(

@@ -43,6 +43,7 @@ class SandboxRunnerConfig(TypedDict):
 class WorkspaceConfig(TypedDict):
     capability: Literal["sandbox", "shell", "fs"]
     executable: str
+    node: str
     command: list[str]
     root: str
     additional_dirs: tuple[str, ...]

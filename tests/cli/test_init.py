@@ -1157,19 +1157,22 @@ def test_mixed_habitats_compose_setup(
                     "sbx",
                     "--agent-habitat",
                     "claude=srt",
+                    "--reh-dir",
+                    "/runtime",
                     "--sandbox-image",
                     image,
                 ]
             ),
         ],
-        input=f"srt\nsbx\nsbx\n{image}\ny\n" if interactive else "",
+        input=f"srt\nsbx\nsbx\n{image}\n/runtime\ny\n" if interactive else "",
     )
     assert result.exit_code == 0, result.output
     assert setup.call_args_list == [
-        mock_call("srt", check=not interactive),
+        mock_call("srt", check=not interactive, reh_dir=Path("/runtime")),
         mock_call("sbx", check=not interactive),
     ]
     arguments = commands.call_args_list[2].args[0]
+    assert arguments[arguments.index("--reh-dir") + 1] == "/runtime"
     assert [
         arguments[i + 1]
         for i, value in enumerate(arguments)

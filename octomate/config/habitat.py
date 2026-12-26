@@ -103,9 +103,8 @@ class SrtHabitatConfig(BaseHabitatConfig):
         min_length=1,
         description="The srt entry point from the @anthropic-ai/sandbox-runtime npm installation; its adjacent SDK is loaded with Node.js.",
     )
-    reh_dir: Path | None = Field(
-        default=None,
-        description="Shared, service-installed VSCodium REH directory (version 1.143.17232 or newer) containing node and product.json, outside owner-writable storage. Required only when core opens an RPC connection; existing executor paths do not use it.",
+    reh_dir: Path = Field(
+        description="Shared, service-installed VSCodium REH directory (version 1.143.17232 or newer) containing node and product.json, outside owner-writable storage.",
     )
     read_paths: list[Path] = Field(
         default_factory=list,

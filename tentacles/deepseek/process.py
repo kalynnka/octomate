@@ -653,6 +653,7 @@ class DeepseekProcess:
                         config=WorkspaceConfig(
                             capability=capability,
                             executable=executable,
+                            node=str(habitat.reh_directory / "node"),
                             command=habitat.command_prefix(),
                             root=root,
                             additional_dirs=self.additional_dirs,

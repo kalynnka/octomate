@@ -83,7 +83,6 @@ export async function apply(ctx, config) {
       read_paths: [
         installation,
         dirname(require.resolve('@deepseek-ai/dsh/package.json')),
-        dirname(process.execPath),
         dirname(worker),
       ],
     }),
@@ -194,11 +193,7 @@ export async function apply(ctx, config) {
     async *frames(root, method, args, signal, mode = 'read-only') {
       signal?.throwIfAborted();
       const scope = await policy({ mode, workspaceRoot: root });
-      const command = argv(scope, [
-        process.execPath,
-        worker,
-        config.executable,
-      ]);
+      const command = argv(scope, [config.node, worker, config.executable]);
       const child = spawn(command[0], command.slice(1), {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { PATH: process.env.PATH },

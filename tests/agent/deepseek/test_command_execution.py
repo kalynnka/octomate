@@ -72,7 +72,12 @@ async def scenario(
     )
     app = Octomate(
         config=OctomateConfig.model_validate(
-            {"habitats": {"native": {"type": "native"}, "tools": {"type": "srt"}}}
+            {
+                "habitats": {
+                    "native": {"type": "native"},
+                    "tools": {"type": "srt", "reh_dir": "/runtime"},
+                }
+            }
         )
     )
     agent = app.connect(

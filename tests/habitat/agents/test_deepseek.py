@@ -201,13 +201,13 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         (
             SrtHabitat(
                 mode="workspace",
-                config=SrtHabitatConfig(),
+                config=SrtHabitatConfig(reh_dir=Path("/runtime")),
                 user_id=uuid7(),
                 host_path=tmp_path,
             ),
             SrtHabitat(
                 mode="workspace",
-                config=SrtHabitatConfig(),
+                config=SrtHabitatConfig(reh_dir=Path("/runtime")),
                 user_id=uuid7(),
                 host_path=tmp_path,
             ),

@@ -246,10 +246,7 @@ class SrtHabitat(ManagedHabitat):
 
     @property
     def reh_directory(self) -> PurePosixPath:
-        directory = self.config.reh_dir
-        if directory is None:
-            raise HabitatError("Install VSCodium REH and set reh_dir for SRT RPC")
-        return PurePosixPath(directory.resolve())
+        return PurePosixPath(self.config.reh_dir.resolve())
 
     async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths:
         await self.start_runtime()
@@ -261,28 +258,27 @@ class SrtHabitat(ManagedHabitat):
     def configure(self, executable: str) -> None:
         """Build a core-owned policy while keeping trusted runtimes outside its write scope."""
         self.host_path = self.host_path.resolve()
-        node = shutil.which("node")
-        if node is None:
-            raise HabitatError("Install Node.js for the SRT SDK")
+        reh_directory = self.config.reh_dir.resolve()
+        node = reh_directory / "node"
+        srt = Path(executable).resolve()
         runtimes = [Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()]
-        reh_directory = self.config.reh_dir
-        if reh_directory is not None:
-            reh_directory = reh_directory.resolve()
-            if any(
-                reh_directory.is_relative_to(root.resolve())
-                for root in (self.host_path, *self.additional_dirs, *self.state_paths)
-            ):
-                raise HabitatError("Install REH outside owner-writable storage")
+        owner_roots = [
+            root.resolve()
+            for root in (self.host_path, *self.additional_dirs, *self.state_paths)
+        ]
         if any(
-            path.is_relative_to(self.host_path)
-            for path in [Path(executable).resolve(), Path(node).resolve(), *runtimes]
+            path.is_relative_to(root)
+            for path in (reh_directory, node.resolve(), srt, *runtimes)
+            for root in owner_roots
         ):
             raise HabitatError(
-                "Install trusted SRT, Node.js and Python runtimes outside owner-writable storage"
+                "Install SRT, REH and Python outside owner-writable storage"
             )
-        self.executable = str(Path(executable).resolve())
-        self.node = str(Path(node).resolve())
-        if not Path(self.executable).with_name("index.js").is_file():
+        if not node.is_file() or not os.access(node, os.X_OK):
+            raise HabitatError(f"Expected an executable Node.js runtime at {node}")
+        self.executable = str(srt)
+        self.node = str(node)
+        if not srt.with_name("index.js").is_file():
             raise HabitatError(
                 "Configure the srt executable from the @anthropic-ai/sandbox-runtime npm package"
             )
@@ -325,19 +321,18 @@ class SrtHabitat(ManagedHabitat):
         writable.extend(str(path.resolve()) for path in self.state_paths)
         if self.scratch is not None or self.read_only:
             writable.extend(self.environment[key] for key in ("HOME", "TMPDIR"))
+        state = Path(self.settings.name).resolve() / "reh"
+        state.mkdir(mode=0o700)
+        readable.extend((reh_directory, state))
+        writable.append(str(state))
         network = {
             "allowedDomains": [],
             "deniedDomains": self.config.denied_domains,
             "strictAllowlist": False,
             "allowLocalBinding": False,
+            "allowUnixSockets": [str(state)],
+            "allowMachLookup": ["com.apple.FSEvents"],
         }
-        if reh_directory is not None:
-            state = Path(self.settings.name).resolve() / "reh"
-            state.mkdir(mode=0o700)
-            readable.extend((reh_directory, state))
-            writable.append(str(state))
-            network["allowUnixSockets"] = [str(state)]
-            network["allowMachLookup"] = ["com.apple.FSEvents"]
         home = Path(self.environment["HOME"]).resolve()
         if self.protected_paths is None:
             raise HabitatError("SRT requires profile path protections")
@@ -347,7 +342,7 @@ class SrtHabitat(ManagedHabitat):
         ]
         policy = {
             "network": network,
-            "allowPty": reh_directory is not None,
+            "allowPty": True,
             "filesystem": {
                 "denyRead": ["/", *protected],
                 "allowRead": [
@@ -401,9 +396,8 @@ class SrtHabitat(ManagedHabitat):
         if not command:
             raise ValueError("Command must not be empty")
         cwd = await self.resolve_workdir(workdir)
-        if self.config.reh_dir is not None:
-            runtime = await anyio.Path(self.settings.name).resolve() / "reh"
-            env = {"XDG_RUNTIME_DIR": str(runtime)} | (env or {})
+        runtime = await anyio.Path(self.settings.name).resolve() / "reh"
+        env = {"XDG_RUNTIME_DIR": str(runtime)} | (env or {})
         parent, child = socket.socketpair()
         with parent, child:
             async with await SocketStream.from_socket(parent) as stream:
@@ -428,7 +422,12 @@ class SrtHabitat(ManagedHabitat):
                     ),
                     *(["--credential"] if credential is not None else []),
                     cwd=cwd,
-                    env=self.environment | {"PATH": os.environ.get("PATH", os.defpath)},
+                    # Keep the launcher's Unix socket below macOS's path limit.
+                    env=self.environment
+                    | {
+                        "PATH": os.environ.get("PATH", os.defpath),
+                        "TMPDIR": self.settings.name,
+                    },
                     stdin=child.fileno(),
                     stdout=child.fileno(),
                     stderr=asyncio.subprocess.PIPE,

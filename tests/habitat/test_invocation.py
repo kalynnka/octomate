@@ -107,7 +107,7 @@ async def test_named_habitats_share_profiles_only_within_a_provider(
             name="srt",
             user_id=owner.id,
             host_path=root,
-            config=SrtHabitatConfig(),
+            config=SrtHabitatConfig(reh_dir=Path("/runtime")),
         )
         sbx = SbxHabitat(
             mode="hosted",
@@ -176,7 +176,7 @@ async def test_providers_share_home_environments_and_project_mount_contract(
     elif provider == "srt":
         habitat = SrtHabitat(
             mode="workspace",
-            config=SrtHabitatConfig(),
+            config=SrtHabitatConfig(reh_dir=Path("/runtime")),
             user_id=owner_id,
             host_path=tmp_path,
         )
@@ -563,7 +563,7 @@ async def test_disabled_mode_is_rejected_before_creating_a_residence(
         owner_id=owner.id,
     )
     manager = app.habitats["native"]
-    manager.config = SrtHabitatConfig(modes=("workspace",))
+    manager.config = SrtHabitatConfig(reh_dir=Path("/runtime"), modes=("workspace",))
     with pytest.raises(HabitatError, match="does not enable mode 'hosted'"):
         async with app.invocations.invoke(
             FakeAgent(id="codex", octomate=app),

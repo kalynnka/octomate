@@ -167,7 +167,7 @@ def test_native_override_does_not_inherit_sbx() -> None:
     ) == ({"claude": HabitatProvider.native, "codex": HabitatProvider.sbx}, image)
 
 
-@pytest.mark.parametrize("missing", ["srt", "node", "sdk", None])
+@pytest.mark.parametrize("missing", ["srt", "reh_dir", "node", "sdk", None])
 def test_srt_setup_checks_runtime_installation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -178,17 +178,22 @@ def test_srt_setup_checks_runtime_installation(
     monkeypatch.setattr(habitat.subprocess, "run", probe)
     entry = tmp_path / "cli.js"
     entry.touch()
+    if missing != "node":
+        (tmp_path / "node").touch(mode=0o755)
     if missing != "sdk":
         entry.with_name("index.js").touch()
-    monkeypatch.setattr(
-        habitat.shutil, "which", lambda name: None if name == missing else str(entry)
-    )
-    result = runner.invoke(app, ["habitat", "setup", "srt", "--check"])
+    lookup = Mock(return_value=None if missing == "srt" else str(entry))
+    monkeypatch.setattr(habitat.shutil, "which", lookup)
+    args = ["habitat", "setup", "srt", "--check"]
+    if missing != "reh_dir":
+        args.extend(["--reh-dir", str(tmp_path)])
+    result = runner.invoke(app, args)
+    lookup.assert_called_once_with("srt")
     assert result.exit_code == (0 if missing is None else 2), result.output
     if missing is None:
         assert "Runtime isolation is checked when a habitat starts" in result.output
         assert probe.call_args.args[0] == [
-            str(entry),
+            tmp_path.resolve() / "node",
             str(Path(habitat.__file__).with_name("srt.mjs")),
             entry.with_name("index.js").as_uri(),
         ]
@@ -218,6 +223,7 @@ def test_srt_setup_surfaces_sdk_diagnostics(
 ) -> None:
     entry = tmp_path / "cli.js"
     entry.touch()
+    (tmp_path / "node").touch(mode=0o755)
     entry.with_name("index.js").touch()
     monkeypatch.setattr(habitat.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(habitat.shutil, "which", lambda name: str(entry))
@@ -230,7 +236,9 @@ def test_srt_setup_surfaces_sdk_diagnostics(
             )
         ),
     )
-    result = runner.invoke(app, ["habitat", "setup", "srt", "--check"])
+    result = runner.invoke(
+        app, ["habitat", "setup", "srt", "--check", "--reh-dir", str(tmp_path)]
+    )
     assert result.exit_code == (2 if returncode else 0)
     assert "runtime diagnostic" in result.output
     assert ("SRT dependency check failed" in result.output) == bool(returncode)

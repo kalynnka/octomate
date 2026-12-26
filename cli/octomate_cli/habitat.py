@@ -1,5 +1,6 @@
 """Prepare a habitat backend independently of agent credentials."""
 
+import os
 import platform
 import shutil
 import subprocess
@@ -55,6 +56,9 @@ def setup(
         bool,
         typer.Option("--check", help="Verify host setup without prompts or changes."),
     ] = False,
+    reh_dir: Annotated[
+        Path | None, typer.Option(help="VSCodium REH installation directory for SRT.")
+    ] = None,
 ) -> None:
     """Check SRT installation or sbx host access independently of credentials."""
     if backend == "srt":
@@ -67,9 +71,13 @@ def setup(
             raise typer.BadParameter(
                 "Install @anthropic-ai/sandbox-runtime with npm and put srt on the service account's PATH."
             )
-        node = shutil.which("node")
-        if node is None:
-            raise typer.BadParameter("Install Node.js on the service account's PATH.")
+        if reh_dir is None:
+            raise typer.BadParameter("SRT requires --reh-dir.")
+        node = reh_dir.expanduser().resolve() / "node"
+        if not node.is_file() or not os.access(node, os.X_OK):
+            raise typer.BadParameter(
+                f"Expected an executable Node.js runtime at {node}"
+            )
         sdk = Path(executable).resolve().with_name("index.js")
         if not sdk.is_file():
             raise typer.BadParameter(
@@ -95,6 +103,8 @@ def setup(
             "SRT dependencies checked. Runtime isolation is checked when a habitat starts."
         )
         return
+    if reh_dir is not None:
+        raise typer.BadParameter("--reh-dir applies only to SRT.")
     executable = sbx.executable()
     console.print(f"sbx host setup for {Path.home()}")
     if not check and Confirm.ask(

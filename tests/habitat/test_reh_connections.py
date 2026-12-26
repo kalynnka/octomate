@@ -46,7 +46,7 @@ async def habitat(
         case "srt":
             owner = SrtHabitat(
                 mode="workspace",
-                config=SrtHabitatConfig(),
+                config=SrtHabitatConfig(reh_dir=Path("/runtime")),
                 user_id=uuid7(),
                 host_path=tmp_path,
             )

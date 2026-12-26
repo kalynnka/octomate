@@ -180,6 +180,11 @@ async def codex_runner(
                     thread_id=thread_id,
                     owner_id=owner_id,
                 ) as invocation:
+                    # Title generation repeats the probe prompt without the shell tool.
+                    if not invocation.conversation.name:
+                        await octomate.conversations.set_name(
+                            invocation.conversation, "Sandbox probe"
+                        )
                     await tentacle.run(
                         "Execute the synthetic probe once.",
                         conversation_address=ADDRESS,
