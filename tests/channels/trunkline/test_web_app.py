@@ -2269,12 +2269,16 @@ async def test_codex_options_match_sbx_credentials_at_dispatch() -> None:
     ) as client:
         response = await client.get("/api/agents/options")
     assert response.status_code == 200
-    assert response.json()["codex"]["choices"] == [
-        {"habitat": {"name": "managed", "mode": "hosted"}},
-        {"habitat": {"name": "managed", "mode": "workspace"}},
-        {"habitat": {"name": "managed", "mode": "hosted"}, "provider": "team"},
-        {"habitat": {"name": "managed", "mode": "workspace"}, "provider": "team"},
-    ]
+    choices = response.json()["codex"]["choices"]
+    assert len(choices) == 4
+    assert {
+        (c["habitat"]["name"], c["habitat"]["mode"], c.get("provider")) for c in choices
+    } == {
+        ("managed", "hosted", None),
+        ("managed", "workspace", None),
+        ("managed", "hosted", "team"),
+        ("managed", "workspace", "team"),
+    }
     app.invocations.validate(
         app.agents["codex"],
         AgentPreferences(habitat=HabitatPreferences(name="managed", mode="hosted")),
@@ -2297,7 +2301,10 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
         {
             "habitats": {
                 "native": {"type": "native"},
-                "tools": {"type": "srt"},
+                "tools": {
+                    "type": "srt",
+                    "modes": ["workspace", "hosted", "workspace", "hosted"],
+                },
                 "isolated": {"type": "srt", "modes": ["hosted"]},
             },
             "providers": [
@@ -2351,9 +2358,19 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
     workspace = {"habitat": {"name": "tools", "mode": "workspace"}}
     hosted = {"habitat": {"name": "tools", "mode": "hosted"}}
     isolated = {"habitat": {"name": "isolated", "mode": "hosted"}}
-    assert response.json() == {
+    expected = {
         "codex": {
             "default": {**native, "permission_mode": "user_review"},
+            "unavailable": [
+                {
+                    **hosted,
+                    "reason": "Hosted codex requires nested OS sandbox support in 'tools'",
+                },
+                {
+                    **isolated,
+                    "reason": "Hosted codex requires nested OS sandbox support in 'isolated'",
+                },
+            ],
             "choices": [
                 native,
                 {**native, "provider": "team"},
@@ -2365,6 +2382,22 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
         },
         "claude": {
             "default": {**native, "permission_mode": "default"},
+            "unavailable": [
+                {
+                    **workspace,
+                    "reason": "Agent 'claude' does not support workspace mode.",
+                },
+                {
+                    **hosted,
+                    "provider": "local",
+                    "reason": "claude hosted providers require HTTPS",
+                },
+                {
+                    **isolated,
+                    "provider": "local",
+                    "reason": "claude hosted providers require HTTPS",
+                },
+            ],
             "choices": [
                 native,
                 {**native, "provider": "messages"},
@@ -2377,6 +2410,16 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
         },
         "deepseek": {
             "default": {**native, "permission_mode": "workspace-write"},
+            "unavailable": [
+                {
+                    **hosted,
+                    "reason": "Hosted deepseek requires TCP port publishing in 'tools'",
+                },
+                {
+                    **isolated,
+                    "reason": "Hosted deepseek requires TCP port publishing in 'isolated'",
+                },
+            ],
             "choices": [
                 native,
                 {**native, "provider": "dsh-key"},
@@ -2384,7 +2427,24 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
                 {**workspace, "provider": "dsh-key"},
             ],
         },
-        "external": {"default": native, "choices": [native]},
+        "external": {
+            "default": native,
+            "choices": [native],
+            "unavailable": [
+                {
+                    **workspace,
+                    "reason": "Agent 'external' does not support workspace mode.",
+                },
+                {
+                    **hosted,
+                    "reason": "Hosted external requires nested OS sandbox support in 'tools'",
+                },
+                {
+                    **isolated,
+                    "reason": "Hosted external requires nested OS sandbox support in 'isolated'",
+                },
+            ],
+        },
         "inkling": {
             "default": {
                 **native,
@@ -2392,9 +2452,21 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
                 "permission_mode": "default",
             },
             "choices": [native, workspace],
+            "unavailable": [
+                {**hosted, "reason": "Agent 'inkling' does not support hosted mode."},
+                {**isolated, "reason": "Agent 'inkling' does not support hosted mode."},
+            ],
             "model_providers": ["team", "deepseek", "openai"],
         },
     }
+    actual = response.json()
+    for name, options in expected.items():
+        for field in ("choices", "unavailable"):
+            entries = options[field]
+            assert isinstance(entries, list)
+            entries.sort(key=json.dumps)
+            actual[name][field].sort(key=json.dumps)
+    assert actual == expected
     with pytest.raises(ValueError, match="Update or clear your saved preferences"):
         await app.invocations.resolve(app.agents["codex"], CONSOLE_USER_ID)
     assert await app.users.saved_preferences(CONSOLE_USER_ID) == {

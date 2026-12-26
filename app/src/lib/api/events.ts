@@ -613,9 +613,14 @@ export interface ApiAgentChoice {
   habitat: { name: string; mode: 'native' | 'workspace' | 'hosted' }
 }
 
+export interface ApiUnavailableChoice extends ApiAgentChoice {
+  reason: string
+}
+
 export interface ApiAgentOptions {
   default: ApiAgentChoice
   choices: ApiAgentChoice[]
+  unavailable: ApiUnavailableChoice[]
   agent_provider?: string
   model_providers?: string[]
 }

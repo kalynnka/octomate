@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from itertools import product
 from typing import TYPE_CHECKING, Any
 
 from pydantic import UUID7
@@ -12,7 +11,7 @@ from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.user import UserManager
 from octomate.providers import ProviderRegistry
-from octomate.schemas.agent import AgentOptions
+from octomate.schemas.agent import AgentChoice, AgentOptions, UnavailableChoice
 from octomate.schemas.user import (
     AgentPreferenceMap,
     AgentPreferences,
@@ -60,23 +59,41 @@ class InvocationManager(Manager):
         self.users.defaults["agents"][agent.id] = defaults
 
     def options(self, agent: AgentTentacle[Any, Any]) -> AgentOptions:
-        """Offer only combinations accepted by the same checks used at dispatch."""
+        """Report valid choices and explain disabled modes using the dispatch checks."""
         default = self.users.defaults["agents"][agent.id]
         providers = [None, *(entry.name for entry in self.providers.config.root)]
-        choices: list[AgentPreferences] = []
-        for (name, manager), provider in product(self.habitats.items(), providers):
-            for mode in dict.fromkeys(manager.config.modes):
-                choice = AgentPreferences(
-                    habitat=HabitatPreferences(name=name, mode=mode)
-                )
+        choices: set[AgentChoice] = set()
+        unavailable: set[UnavailableChoice] = set()
+        habitats = {
+            HabitatPreferences(name=name, mode=mode)
+            for name, manager in self.habitats.items()
+            for mode in manager.config.modes
+        }
+        for habitat in habitats:
+            for provider in providers:
+                choice = AgentPreferences(habitat=habitat)
                 if provider is not None:
                     choice["provider"] = provider
                 try:
                     self.validate(agent, choice, saved=False)
-                except ValueError:
+                except ValueError as error:
+                    unavailable.add(
+                        UnavailableChoice(
+                            habitat=habitat, provider=provider, reason=str(error)
+                        )
+                    )
+                else:
+                    choices.add(AgentChoice(habitat=habitat, provider=provider))
                     continue
-                choices.append(choice)
-        options = AgentOptions(default=default, choices=choices)
+                if provider is None:
+                    break
+        # Only providers offered on at least one route have a card in Settings.
+        offered = {choice.provider for choice in choices}
+        options = AgentOptions(
+            default=default,
+            choices=choices,
+            unavailable={item for item in unavailable if item.provider in offered},
+        )
         if detected := self.providers.discovered.get(agent.id):
             options["agent_provider"] = detected.name
         if (names := agent.config.model_providers) is not None:

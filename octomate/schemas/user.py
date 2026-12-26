@@ -84,9 +84,9 @@ class UserProfile(BaseTransmuter):
     )
 
 
-class HabitatPreferences(BaseModel, extra="allow", validate_assignment=True):
-    name: HabitatName = Field(frozen=True)
-    mode: HabitatMode = Field(frozen=True)
+class HabitatPreferences(BaseModel, extra="allow", frozen=True):
+    name: HabitatName
+    mode: HabitatMode
 
 
 @with_config(ConfigDict(extra="allow"))

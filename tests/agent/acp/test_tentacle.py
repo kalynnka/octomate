@@ -179,7 +179,7 @@ async def test_native_acp_reopens_the_same_session_with_the_current_provider(
         )
     )
     assert all(
-        "provider" not in choice for choice in app.invocations.options(agent)["choices"]
+        choice.provider is None for choice in app.invocations.options(agent)["choices"]
     )
 
     async def run(thread: Thread, sender: UserProfile) -> None:
@@ -199,7 +199,7 @@ async def test_native_acp_reopens_the_same_session_with_the_current_provider(
 
     async with agent:
         choices = app.invocations.options(agent)["choices"]
-        assert {(c.get("provider"), c["habitat"].mode) for c in choices} == {
+        assert {(c.provider, c.habitat.mode) for c in choices} == {
             (None, "native"),
             (None, "hosted"),
             ("one", "native"),
@@ -329,7 +329,7 @@ async def test_acp_requires_unambiguous_format_and_slot(
         with pytest.raises(ValueError, match=r"multiple routes.*Update or clear"):
             app.invocations.validate(agent, saved)
         assert all(
-            "provider" not in choice
+            choice.provider is None
             for choice in app.invocations.options(agent)["choices"]
         )
     custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
@@ -338,8 +338,7 @@ async def test_acp_requires_unambiguous_format_and_slot(
     async with agent:
         assert app.invocations.validate(agent, saved) is app.habitats["native"]
         assert {
-            choice.get("provider")
-            for choice in app.invocations.options(agent)["choices"]
+            choice.provider for choice in app.invocations.options(agent)["choices"]
         } == {None, "chat", "deepseek"}
 
 

@@ -270,6 +270,8 @@ class HabitatManager:
             raise ValueError(
                 f"Hosted {agent.id} requires {requirement} in {manager.name!r}"
             )
+        if requested in modes:
+            raise ValueError(f"Agent {agent.id!r} does not support {requested} mode.")
         raise ValueError(
             f"Agent {agent.id!r} supports {agent.habitable}, "
             f"habitat {manager.name!r} enables {modes}, requested {requested!r}"

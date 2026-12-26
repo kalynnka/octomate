@@ -6,16 +6,29 @@ from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
 from octomate.config.agents import AgentRouteModelName
+from octomate.config.providers import ProviderName
 from octomate.schemas.triage import AgentRoute
-from octomate.schemas.user import AgentPreferences
+from octomate.schemas.user import AgentPreferences, HabitatPreferences
 from octomate.types.permissions import PermissionMode
+
+
+class AgentChoice(BaseModel, frozen=True):
+    habitat: HabitatPreferences
+    provider: ProviderName | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class UnavailableChoice(AgentChoice):
+    reason: str
 
 
 class AgentOptions(TypedDict):
     """Deployment default and valid execution choices for one registered agent."""
 
     default: AgentPreferences
-    choices: list[AgentPreferences]
+    choices: set[AgentChoice]
+    unavailable: set[UnavailableChoice]
     # The detected provider's display name, never a credential override.
     agent_provider: NotRequired[str]
     # Providers chosen by the model, in catalog order, separate from user overrides.

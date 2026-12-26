@@ -41,6 +41,7 @@ from octomate.config.channels import SLACK_MCP_SCOPES, FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.observability import LogfireConfig
 from octomate.config.trunkline import TrunklineConfig
+from octomate.schemas.agent import AgentChoice
 from octomate.schemas.model import ModelMeta
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
@@ -448,9 +449,10 @@ def test_codex_accepts_a_named_provider_for_srt_execution(
     assert isinstance(tentacle, CodexTentacle)
     options = host.invocations.options(tentacle)
     assert options["default"]["habitat"].mode == "workspace"
-    assert {"habitat": options["default"]["habitat"], "provider": "openai"} in options[
-        "choices"
-    ]
+    assert (
+        AgentChoice(habitat=options["default"]["habitat"], provider="openai")
+        in options["choices"]
+    )
 
 
 @pytest.mark.parametrize(

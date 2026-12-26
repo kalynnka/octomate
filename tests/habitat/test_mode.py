@@ -253,7 +253,7 @@ def test_config_rejects_explicit_modes_disabled_by_the_habitat(
     ("habitat", "settings", "agent", "mode", "reason"),
     [
         ("srt", {"modes": ["workspace"]}, "claude", None, "enables.*workspace"),
-        ("srt", {}, "claude", "workspace", "requested.*workspace"),
+        ("srt", {}, "claude", "workspace", "does not support workspace"),
         ("srt", {}, "codex", "hosted", "nested OS sandbox"),
         ("srt", {"modes": ["hosted"]}, "codex", None, "nested OS sandbox"),
         ("srt", {}, "deepseek", "hosted", "TCP port publishing"),
@@ -393,7 +393,7 @@ def test_habitat_override_must_be_enabled_and_supported_by_the_agent() -> None:
         HabitatManager.resolve(
             app.habitats, agent, HabitatPreferences(name="native", mode="hosted")
         )
-    with pytest.raises(ValueError, match=r"supports.*requested.*workspace"):
+    with pytest.raises(ValueError, match="does not support workspace"):
         HabitatManager.resolve(
             app.habitats, agent, HabitatPreferences(name="tools", mode="workspace")
         )
@@ -516,10 +516,10 @@ def test_acp_rejects_hosted_execution_without_nested_sandboxing() -> None:
     app.connect(application.build_tentacle("custom", config.tentacles["custom"], app))
     agent = app.agents["custom"]
     choices = app.invocations.options(agent)["choices"]
-    assert [(c["habitat"].name, c["habitat"].mode) for c in choices] == [
+    assert {(c.habitat.name, c.habitat.mode) for c in choices} == {
         ("native", "native"),
         ("vm", "hosted"),
-    ]
+    }
     with pytest.raises(ValueError, match="OS sandbox"):
         HabitatManager.resolve(
             app.habitats, agent, AgentHabitatConfig(name="workspace")

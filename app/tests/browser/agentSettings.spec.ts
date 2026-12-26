@@ -13,13 +13,22 @@ test('agent execution choices preserve unrelated settings and require explicit r
     permission_modes: [{ value: 'review', name: 'Review' }, { value: 'allow', name: 'Allow' }], default_permission_mode: 'review',
     routes: [{ agent_id: id, model: 'model-one', meta: { efforts: ['low', 'high'], default_effort: 'high' } }],
   }))
+  const requiresHttps = 'codex hosted providers require HTTPS'
+  const requiresSandbox = "Hosted codex requires nested OS sandbox support in 'isolated'"
   const options: Record<string, ApiAgentOptions> = {
     codex: {
       agent_provider: 'openai',
       default: { habitat: native },
+      unavailable: [
+        { habitat: hosted, provider: 'team', reason: requiresHttps },
+        { habitat: { name: 'isolated', mode: 'hosted' }, reason: requiresSandbox },
+      ],
       choices: [{ habitat: native }, { habitat: hosted }, { habitat: workspace }, ...[native, workspace].map(habitat => ({ provider: 'team', habitat }))],
     },
-    external: { agent_provider: 'custom-acp', default: { habitat: hosted }, choices: [{ habitat: native }, { habitat: hosted }] },
+    external: {
+      agent_provider: 'custom-acp', default: { habitat: hosted }, choices: [{ habitat: native }, { habitat: hosted }],
+      unavailable: [{ habitat: workspace, reason: "Agent 'external' does not support workspace mode." }],
+    },
   }
   const stale = { provider: 'removed', habitat: { name: 'tools', mode: 'workspace' as const } }
   const refusal = 'The operator changed the available providers while you were editing these settings. '
@@ -50,7 +59,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
         { name: 'octomate-external', agent_id: 'external', display_name: 'custom-acp', type: 'host', source: 'operator', api_format: null, auth_type: null, base_url: null },
         { name: 'openai', type: 'openai', source: 'operator', api_format: 'responses', auth_type: 'api_key', base_url: 'https://api.openai.com/v1' },
         { name: 'glm', type: 'openai-chat', source: 'operator', api_format: 'chat', auth_type: 'api_key', base_url: longUrl },
-        { name: 'team', type: 'openai', source: 'operator', api_format: 'responses', auth_type: 'api_key', base_url: 'https://team.example/v1' },
+        { name: 'team', type: 'openai', source: 'operator', api_format: 'responses', auth_type: 'api_key', base_url: 'http://team.example/v1' },
       ] })
       case '/api/agents/options': return route.fulfill({ json: options })
       case '/api/system/profile/preferences':
@@ -109,6 +118,10 @@ test('agent execution choices preserve unrelated settings and require explicit r
   }
   const tools = panel.getByRole('group', { name: 'tools', exact: true })
   const hostedChoice = tools.getByRole('radio', { name: /Hosted/ })
+  const isolated = panel.getByRole('radio', { name: 'isolated Hosted' })
+  await expect(isolated).toBeDisabled()
+  await expect(isolated).toHaveAccessibleDescription(requiresSandbox)
+  await expect(isolated.locator('..')).toHaveAttribute('title', requiresSandbox)
   await expect(tools).toHaveCount(1)
   await expect(tools.locator('label')).toHaveText(['Workspace', 'Hosted'])
   await expect(external).toContainText('Unavailable')
@@ -116,10 +129,10 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await expect(provider).toContainText('openai')
   await expect(provider).toContainText('Detected on the server host for codex.')
   await expect(provider).toContainText('Host · OAuth')
-  await expect(provider).toContainText('https://team.example/v1')
+  await expect(provider).toContainText('http://team.example/v1')
   await expect(provider).toContainText('Config · API key')
   await expect(provider).toContainText('OpenAI Responses')
-  await expect(table).toHaveJSProperty('scrollWidth', await table.evaluate(el => el.clientWidth))
+  expect(await table.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
   const nativeChoice = panel.getByRole('radio', { name: 'native Host', exact: true })
   await expect(nativeChoice).toBeChecked()
   await workspaceChoice.check()
@@ -141,7 +154,9 @@ test('agent execution choices preserve unrelated settings and require explicit r
   const blocked = actions.getByRole('button', { name: 'Blocked' })
   await expect(blocked).toBeDisabled()
   await expect(blocked).toHaveJSProperty('clientWidth', saveWidth)
-  await expect(actions.getByRole('alert')).toHaveText('Hosted uses its own login. Use Host or Workspace.')
+  await expect(actions.getByRole('alert')).toHaveText(requiresHttps)
+  await expect(hostedChoice).toHaveAccessibleDescription(requiresHttps)
+  await expect(isolated).toHaveAccessibleDescription(requiresSandbox)
   await expect(actions.getByRole('button', { name: 'Show full message' })).toHaveCount(0)
   await expect(actions).toHaveJSProperty('clientHeight', actionHeight)
   await expect(cancel).toBeEnabled()
@@ -215,10 +230,11 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await expect(codex).toHaveAttribute('aria-expanded', 'false')
   const other = table.getByRole('region', { name: 'External' })
   await expect(other.getByRole('alert')).toContainText('removed')
-  await expect(other.getByRole('radio', { name: /Workspace/ })).toHaveCount(0)
+  await expect(other.getByRole('radio', { name: /Workspace/ })).toBeDisabled()
   await other.getByRole('radio', { name: 'custom-acp(host) (default provider)' }).check()
   const otherSave = other.getByRole('button', { name: 'Save', exact: true })
   await expect(other.getByRole('button', { name: 'Blocked' })).toBeDisabled()
+  await expect(other.getByRole('alert')).toHaveText("Agent 'external' does not support workspace mode.")
   await other.getByRole('radio', { name: 'tools Hosted' }).check()
   await otherSave.click()
   await expect(external).not.toContainText('Unavailable')
@@ -278,6 +294,9 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await page.reload()
   await codex.click()
   await expect(panel.getByRole('alert')).toContainText('model-two')
+  await panel.evaluate(async el => {
+    await Promise.all(el.closest('.lt-fold')!.getAnimations().map(animation => animation.finished))
+  })
   await panel.getByRole('button', { name: 'Reset unavailable' }).click()
   await save.click()
   await expect(unsaved).toHaveCount(0)
@@ -308,7 +327,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await cancel.click()
   await expect(lastProvider).toBeInViewport()
 
-  options.codex = { default: { provider: 'team', habitat: native }, choices: options.codex.choices.filter(choice => choice.provider) }
+  options.codex = { default: { provider: 'team', habitat: native }, choices: options.codex.choices.filter(choice => choice.provider), unavailable: [] }
   preferences = {}
   await page.reload()
   await codex.click()
@@ -322,10 +341,10 @@ test('agent execution choices preserve unrelated settings and require explicit r
 
   for (const [id, name] of Object.entries({ claude: 'anthropic', deepseek: 'deepseek-official' })) {
     agents.push({ ...agents[0], id })
-    options[id] = { agent_provider: name, default: { habitat: hosted }, choices: [{ habitat: hosted }] }
+    options[id] = { agent_provider: name, default: { habitat: hosted }, choices: [{ habitat: hosted }], unavailable: [] }
   }
   agents.push({ ...agents[0], id: 'writer' })
-  options.writer = { default: { habitat: native }, choices: [{ habitat: native }], model_providers: ['team', 'deepseek'] }
+  options.writer = { default: { habitat: native }, choices: [{ habitat: native }], unavailable: [], model_providers: ['team', 'deepseek'] }
   await page.reload()
   for (const name of ['anthropic(host)', 'deepseek-official(host)']) {
     const row = table.getByRole('row').filter({ has: page.getByRole('cell', { name }) })
@@ -341,7 +360,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
   const modelProviders = table.getByRole('group', { name: 'Provider', exact: true })
   await expect(modelProviders.locator('strong')).toHaveText(['team', 'deepseek'])
   await expect(modelProviders.locator('mark')).toHaveText('team')
-  await expect(modelProviders).toContainText('https://team.example/v1')
+  await expect(modelProviders).toContainText('http://team.example/v1')
   await expect(modelProviders.getByRole('radio')).toHaveCount(0)
   await expect(page.getByRole('group', { name: 'Workspace', exact: true }).getByRole('button', { name: /Habitats/ })).toBeVisible()
   await expect(page.getByRole('group', { name: 'Execution', exact: true })).toHaveCount(0)

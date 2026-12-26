@@ -99,7 +99,9 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
   const byModel = modelProviders.length > 0
   const providerNames = byModel
     ? modelProviders
-    : [options.default.provider, ...Array.from(available).filter(name => name !== options.default.provider)]
+    : [options.default.provider, ...Array.from(available)
+        .filter(name => name !== options.default.provider)
+        .sort((a, b) => (a ?? '').localeCompare(b ?? '', undefined, { numeric: true }))]
   const selectedCard = useRef<HTMLLabelElement>(null)
   useLayoutEffect(() => {
     const card = selectedCard.current
@@ -112,15 +114,21 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
   }, [open, provider, providers])
 
   const habitat = draft.habitat ?? options.default.habitat
-  const habitats = new Map<string, Map<HabitatMode, boolean>>()
-  const enabledModes = new Set<HabitatMode>()
+  const habitats = new Map<string, Map<HabitatMode, string | null>>()
   for (const { habitat: { name, mode }, provider: candidate } of options.choices) {
-    if (candidate === provider) enabledModes.add(mode)
-    const modes = habitats.get(name) ?? new Map<HabitatMode, boolean>()
-    modes.set(mode, modes.get(mode) || candidate === provider)
+    const modes = habitats.get(name) ?? new Map<HabitatMode, string | null>()
+    if (candidate === provider) modes.set(mode, null)
+    else if (!modes.has(mode)) modes.set(mode, 'Choose a compatible provider.')
     habitats.set(name, modes)
   }
-  const habitatMissing = !habitats.get(habitat.name)?.get(habitat.mode)
+  for (const { habitat: { name, mode }, provider: candidate, reason } of options.unavailable) {
+    if (candidate !== undefined && candidate !== provider) continue
+    const modes = habitats.get(name) ?? new Map<HabitatMode, string | null>()
+    modes.set(mode, reason)
+    habitats.set(name, modes)
+  }
+  const reason = habitats.get(habitat.name)?.get(habitat.mode)
+  const habitatMissing = reason !== null
   const dirty = Object.keys(changes).length > 0
   const staleModel = draft.model !== undefined && !agent.routes.some(route => route.model === draft.model)
   const staleMode = draft.permission_mode !== undefined && !agent.permission_modes.some(mode => mode.value === draft.permission_mode)
@@ -133,7 +141,7 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
   let hint = dirty ? 'Explicit conversation choices take priority.' : 'Blue dots mark server defaults. Select a value again to reset it.'
   if (!habitats.size) hint = 'No habitats available. Contact the operator.'
   else if (providerMissing) hint = `Provider “${provider}” unavailable. Choose another.`
-  else if (habitatMissing) hint = unavailableReason(habitat.name, habitat.mode)
+  else if (habitatMissing) hint = reason ?? `Habitat “${habitat.name}” no longer offers ${habitat.mode} mode. Choose another.`
   else if (staleModel) hint = `Model “${draft.model}” unavailable. Choose another or reset.`
   else if (staleMode) hint = `Permission “${draft.permission_mode}” unavailable. Choose another or reset.`
   else if (staleEfforts.length) hint = `Thinking level “${staleEfforts[0][1]}” unavailable for ${staleEfforts[0][0]}.`
@@ -150,17 +158,6 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
     observer.observe(text)
     return () => observer.disconnect()
   }, [open, hint])
-
-  function unavailableReason(name: string, mode: HabitatMode) {
-    const label = name === 'native' && mode === 'native' ? name : `${name} · ${mode}`
-    if (!habitats.get(name)?.has(mode)) return `${label} unavailable. Choose another habitat.`
-    if (provider && mode === 'hosted' && enabledModes.size && !enabledModes.has('hosted')) {
-      const alternatives = habitatModes.filter(([key]) => enabledModes.has(key))
-        .map(([, title]) => title)
-      return `Hosted uses its own login. Use ${alternatives.join(' or ')}.`
-    }
-    return `${label} does not support ${provider ?? 'the agent default'}.`
-  }
 
   function change(next: Partial<ApiAgentChoice>) {
     save.reset()
@@ -225,22 +222,29 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
         <fieldset className="trk-setting" disabled={save.isPending}>
           <legend>Habitat</legend>
           <div className="trk-agent-habitats">
-            {Array.from(habitats, ([name, modes]) => (
+            {Array.from(habitats).sort(([a, left], [b, right]) =>
+              Number(right.has('native')) - Number(left.has('native')) || a.localeCompare(b)
+            ).map(([name, modes]) => (
               <div className="trk-agent-habitat" key={name} role="group" aria-label={name}
                 data-selected={name === habitat.name && !habitatMissing}>
                 <strong>{name}</strong>
-                {habitatModes.map(([mode, label]) => modes.has(mode) && (
-                  <label key={mode} data-mode={mode} title={modes.get(mode) ? undefined : unavailableReason(name, mode)}>
-                    <input type="radio" name={`habitat-${id}`} aria-label={`${name} ${label}`}
-                      disabled={!modes.get(mode)} checked={name === habitat.name && mode === habitat.mode}
-                      onChange={() => change({ ...changes, habitat: { name, mode } })} />
-                    <span>
-                      {name === options.default.habitat.name && mode === options.default.habitat.mode
-                        ? <DefaultValue value={label} kind="habitat mode" />
-                        : label}
-                    </span>
-                  </label>
-                ))}
+                {habitatModes.map(([mode, label]) => {
+                  const reason = modes.get(mode)
+                  if (reason === undefined) return null
+                  return (
+                    <label key={mode} data-mode={mode} title={reason ?? undefined}>
+                      <input type="radio" name={`habitat-${id}`} aria-label={`${name} ${label}`}
+                        aria-description={reason ?? undefined} disabled={reason !== null}
+                        checked={name === habitat.name && mode === habitat.mode}
+                        onChange={() => change({ ...changes, habitat: { name, mode } })} />
+                      <span>
+                        {name === options.default.habitat.name && mode === options.default.habitat.mode
+                          ? <DefaultValue value={label} kind="habitat mode" />
+                          : label}
+                      </span>
+                    </label>
+                  )
+                })}
               </div>
             ))}
           </div>
