@@ -23,7 +23,7 @@ from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
 if TYPE_CHECKING:
     from octomate.base import Octomate
     from octomate.managers.gateway import OctomateSession
-    from octomate.managers.habitat import Invocation
+    from octomate.managers.invocation import Invocation
 
 logger = logging.getLogger(__name__)
 

@@ -29,7 +29,7 @@ from octomate.config.file import FileConfig
 from octomate.database import async_session
 from octomate.habitat import Habitat, ManagedHabitat
 from octomate.managers.base import Locks, Manager
-from octomate.managers.habitat import Interruption, Invocation
+from octomate.managers.invocation import Interruption, Invocation
 from octomate.schemas.artifacts import FileArtifact, HtmlArtifact, McpAppArtifact
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import (

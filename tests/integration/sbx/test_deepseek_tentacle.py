@@ -24,7 +24,7 @@ from octomate.config.agents import DeepseekConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.sbx.base import published_ports_adapter
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey

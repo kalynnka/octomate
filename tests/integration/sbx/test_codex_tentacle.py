@@ -32,7 +32,7 @@ from octomate.config.habitat import SbxHabitatConfig
 from octomate.config.providers import ProvidersConfig
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey

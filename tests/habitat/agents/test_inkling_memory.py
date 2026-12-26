@@ -27,7 +27,7 @@ from octomate import Octomate
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat import NativeHabitat
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.managers.storages import HostStorageManager
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey

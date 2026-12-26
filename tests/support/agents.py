@@ -67,7 +67,7 @@ from octomate.config.habitat import HabitatMode
 from octomate.config.models import ModelConfig
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.managers.project import ProjectManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves

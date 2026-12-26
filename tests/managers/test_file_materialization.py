@@ -27,7 +27,7 @@ from octomate.habitat.reh.filesystem import FileType
 from octomate.habitat.reh.workspace import RehFileStream
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.files import FileManager, prefetch
-from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation

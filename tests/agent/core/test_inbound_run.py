@@ -29,7 +29,7 @@ from octomate.events import (
 )
 from octomate.fibers import FiberError, MemoryFiber
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.habitat import Interruption, Invocation
+from octomate.managers.invocation import Interruption, Invocation
 from octomate.nerve import AgentTopic, Impulse, InvocationTopic, ThreadTopic, Topic
 from octomate.reflex.state import (
     ActiveReflex,

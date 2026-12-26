@@ -78,7 +78,7 @@ from octomate.events import (
     MessageSentEvent,
     RunReadyEvent,
 )
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.mcp.base import OCTOMATE_MCP_PATH
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import octomate_instructions

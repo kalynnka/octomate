@@ -17,7 +17,7 @@ from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat import HabitatError
 from octomate.habitat.reh.client import RehError
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.mcp.reh import RehMcpGateway
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume

@@ -84,7 +84,7 @@ from octomate.habitat import (
     ManagedHabitat,
 )
 from octomate.habitat.base import Habitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.schemas.mcp import McpAppResource
 from octomate.schemas.messages import ModelRequest, ModelResponse

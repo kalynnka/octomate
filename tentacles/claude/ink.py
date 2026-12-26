@@ -32,7 +32,7 @@ from octomate.habitat import (
     ManagedHabitat,
 )
 from octomate.habitat.base import Habitat, ProxidCredential
-from octomate.managers.habitat import Interruption, Invocation
+from octomate.managers.invocation import Interruption, Invocation
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.tentacles.agent import AgentInk
 from octomate.types.json import JsonObject

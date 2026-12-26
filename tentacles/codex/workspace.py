@@ -19,7 +19,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
 from octomate.habitat.base import ManagedHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from tentacles.codex.client import SharedCodex
 from tentacles.codex.schemas import EnvironmentAddResponse
 

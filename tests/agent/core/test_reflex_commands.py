@@ -31,8 +31,7 @@ from octomate.events import (
     RunResultEvent,
     RunStartedEvent,
 )
-from octomate.managers.habitat import Interruption
-from octomate.managers.invocation import ResolvedPreferences
+from octomate.managers.invocation import Interruption, ResolvedPreferences
 from octomate.nerve import ThreadTopic
 from octomate.reflex.graph import driven_reflex_graph
 from octomate.reflex.nodes.awake import Awake

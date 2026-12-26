@@ -19,7 +19,7 @@ from octomate.auth import current_user
 from octomate.config.channels import ChannelConfig, FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import RunEndedEvent
-from octomate.managers.habitat import Interruption
+from octomate.managers.invocation import Interruption
 from octomate.mcp.dependencies import native_session
 from octomate.mcp.gateway import NATIVE_TELEPORT_STARTED, gateway_mcp
 from octomate.nerve import ChannelTopic, ThreadTopic

@@ -17,7 +17,8 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager, Invocation
+from octomate.managers.habitat import HabitatManager
+from octomate.managers.invocation import Invocation
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import InvocationScope

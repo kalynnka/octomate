@@ -19,7 +19,7 @@ from pydantic_ai.workspaces import (
 
 from octomate.habitat.base import Habitat
 from octomate.habitat.reh.workspace import RehWorkspaceBackend
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 
 
 @dataclass

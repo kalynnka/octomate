@@ -58,12 +58,8 @@ from octomate.fibers import MemoryFiber
 from octomate.habitat import Habitat, HabitatError
 from octomate.managers.conversation import ConversationNotFound
 from octomate.managers.files import FileOffsetConflict
-from octomate.managers.habitat import (
-    HabitatManager,
-    Interruption,
-    Invocation,
-    RunInterrupted,
-)
+from octomate.managers.habitat import HabitatManager
+from octomate.managers.invocation import Interruption, Invocation, RunInterrupted
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.agent import AgentInfo
 from octomate.schemas.auth import ApiKey, RuntimeApiKey

@@ -15,8 +15,7 @@ from octomate.config.channels import FastapiChannelConfig
 from octomate.managers.base import Manager
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
-from octomate.managers.habitat import Interruption
-from octomate.managers.invocation import InvocationManager
+from octomate.managers.invocation import Interruption, InvocationManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager

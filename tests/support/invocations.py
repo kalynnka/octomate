@@ -12,7 +12,7 @@ from octomate.config.habitat import NativeHabitatConfig
 from octomate.database import async_session
 from octomate.habitat import NativeHabitat
 from octomate.habitat.base import Habitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.thread import Thread

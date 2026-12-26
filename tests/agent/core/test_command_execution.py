@@ -23,7 +23,7 @@ from octomate.database import async_session
 from octomate.events import MessageSentEvent
 from octomate.managers.commands import CommandManager, ValidatedCommand
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.nerve import Nerves
 from octomate.schemas.commands import (
     CommandContext,

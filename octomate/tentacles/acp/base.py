@@ -52,7 +52,7 @@ from octomate.events import (
     ActionBatchEvent,
     RunReadyEvent,
 )
-from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import (

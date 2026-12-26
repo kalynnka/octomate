@@ -16,7 +16,7 @@ from pydantic_graph import BaseNode, End, GraphRunContext
 
 from octomate.events import HabitatPreparationEvent, RunEndedEvent, RunReadyEvent
 from octomate.fibers import MemoryFiber
-from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.nerve import InvocationTopic
 from octomate.reflex.state import (
     ReflexDeps,

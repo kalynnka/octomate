@@ -31,8 +31,12 @@ from octomate.events import (
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
-from octomate.managers.habitat import Interruption, RunInterrupted
-from octomate.managers.invocation import InvocationManager, ResolvedPreferences
+from octomate.managers.invocation import (
+    Interruption,
+    InvocationManager,
+    ResolvedPreferences,
+    RunInterrupted,
+)
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager

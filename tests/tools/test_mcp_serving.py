@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.base import Octomate
+from octomate.config.agents import AgentConfig
 from octomate.config.base import OctomateConfig
 from octomate.config.channels import ChannelConfig
 from octomate.dependencies import http_client
@@ -38,7 +39,7 @@ from octomate.events import (
     RunEndedEvent,
 )
 from octomate.managers.gateway import GatewayManager, GatewayRefusal, OctomateSession
-from octomate.managers.habitat import Interruption
+from octomate.managers.invocation import Interruption
 from octomate.mcp.dependencies import native_session
 from octomate.mcp.gateway import CLIENT_HEADER, CONVERSATION_HEADER
 from octomate.mcp.history import HISTORY_TOOLS
@@ -755,7 +756,9 @@ async def test_identified_native_scheme_runs_before_observation_ends(
     driven_gateway: bool,
 ) -> None:
     host = await a_driven_deployment()
-    agent = host.connect(FakeAgent(id="codex", gateway=driven_gateway))
+    agent = host.connect(
+        FakeAgent(id="codex", config=AgentConfig(type="fake", gateway=driven_gateway))
+    )
     receiver = host.connect(FakeAgent(id="other"))
     channel = host.connect(
         FakeChannelTentacle(

@@ -18,7 +18,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.files import FileManager
-from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve

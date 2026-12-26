@@ -18,7 +18,7 @@ from octomate.events import (
     ReflexAwakeEvent,
     ReflexPhaseChangedEvent,
 )
-from octomate.managers.habitat import RunInterrupted
+from octomate.managers.invocation import RunInterrupted
 from octomate.nerve import Impulse
 from octomate.reflex.nodes import (
     Awake,

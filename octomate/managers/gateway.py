@@ -24,7 +24,7 @@ from octomate.config.agents.common import AgentRouteModelName
 from octomate.config.channels import FastapiChannelConfig
 from octomate.events import WireEvent
 from octomate.managers.base import Manager
-from octomate.managers.habitat import RunInterrupted
+from octomate.managers.invocation import RunInterrupted
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.operations import (
@@ -63,8 +63,7 @@ from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
-    from octomate.managers.habitat import Invocation
-    from octomate.managers.invocation import InvocationManager
+    from octomate.managers.invocation import Invocation, InvocationManager
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
     from octomate.managers.workspaces import WorkspaceManager

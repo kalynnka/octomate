@@ -64,7 +64,7 @@ from octomate.config.agents import AgentRouteModelName, InklingConfig
 from octomate.config.habitat import HabitatMode
 from octomate.events import RunReadyEvent
 from octomate.managers.conversation import ConversationStore
-from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH
 from octomate.schemas.commands import (

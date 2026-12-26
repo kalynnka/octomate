@@ -119,7 +119,7 @@ from octomate.events import (
     ArtifactAvailableEvent,
     RunReadyEvent,
 )
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import OCTOMATE_MCP_PATH, octomate_instructions
 from octomate.nerve import Impulse

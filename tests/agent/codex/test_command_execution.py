@@ -53,7 +53,7 @@ from octomate.config.agents import CodexConfig
 from octomate.config.agents.codex import CodexReasoningEffort
 from octomate.database import async_session
 from octomate.events import RunReadyEvent
-from octomate.managers.habitat import RunInterrupted
+from octomate.managers.invocation import RunInterrupted
 from octomate.schemas.commands import (
     CommandContext,
     CommandError,

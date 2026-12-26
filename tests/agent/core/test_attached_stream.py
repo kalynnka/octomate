@@ -25,7 +25,7 @@ from octomate.events import (
     RunResultEvent,
     RunStartedEvent,
 )
-from octomate.managers.habitat import Interruption, RunInterrupted
+from octomate.managers.invocation import Interruption, RunInterrupted
 from octomate.nerve import AgentTopic, Impulse, ThreadTopic
 from octomate.reflex.graph import React, ReflexDeps, ReflexResult, ReflexState
 from octomate.reflex.state import ActiveReflex

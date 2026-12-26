@@ -19,7 +19,7 @@ from octomate.habitat import HabitatError, NativeHabitat
 from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import Interruption, Invocation
+from octomate.managers.invocation import Interruption, Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import HabitatPreferences

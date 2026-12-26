@@ -25,7 +25,7 @@ from uuid_utils.compat import uuid7
 from octomate.config.agents import CodexConfig
 from octomate.habitat import NativeHabitat
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory

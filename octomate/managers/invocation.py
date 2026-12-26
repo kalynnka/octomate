@@ -1,31 +1,191 @@
-"""Resolve agent execution preferences against the current deployment."""
+"""Resolve agent execution preferences and manage the lifetime of each invocation."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import json
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents.common import AgentRouteModelName
+from octomate.habitat import Habitat, ManagedHabitat
 from octomate.managers.base import Manager
-from octomate.managers.habitat import HabitatManager, Interruption, Invocation
+from octomate.managers.habitat import HabitatManager
 from octomate.managers.user import UserManager
 from octomate.providers import ProviderRegistry
 from octomate.schemas.agent import AgentChoice, AgentOptions, UnavailableChoice
 from octomate.schemas.conversation import Conversation
+from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
 from octomate.schemas.user import (
     AgentPreferenceMap,
     AgentPreferences,
     HabitatPreferences,
 )
+from octomate.schemas.volumes import Volume
+from octomate.schemas.workspaces import Workspace
 
 if TYPE_CHECKING:
+    from pydantic_ai.models import Model
+    from pydantic_ai.providers import Provider
+
     from octomate.tentacles.agent import AgentTentacle
+
+
+class RunInterrupted(Exception):
+    """A requested stop reached a boundary before starting or after settling a run."""
+
+
+@dataclass
+class Interruption:
+    """A run-owned stop request, retained until its harness is ready to handle it."""
+
+    requested: bool = False
+    handler: Callable[[], Awaitable[None]] | None = None
+
+    async def request(self) -> None:
+        if self.requested:
+            return
+        self.requested = True
+        if self.handler is not None:
+            await self.handler()
+
+    def check(self) -> None:
+        if self.requested:
+            raise RunInterrupted
+
+    @asynccontextmanager
+    async def handling(
+        self, handler: Callable[[], Awaitable[None]]
+    ) -> AsyncGenerator[None]:
+        self.handler = handler
+        try:
+            if self.requested:
+                await handler()
+            yield
+        finally:
+            self.handler = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class Invocation:
+    """Core-authorized resources, valid only inside the core's owning contexts.
+
+    Core prepares the storage and acquires any habitat before yielding this
+    value. Adapters borrow them for the call; core owns their lifetime and the
+    cleanup required on completion, failure, or cancellation.
+    """
+
+    id: UUID7  # Allocated by core before acquisition, shared with lifecycle events.
+    conversation: Conversation  # Resolved by core; the run's history and settings.
+    workspace: Workspace  # Prepared volume composition, owned by core for this call.
+    habitat: Habitat  # Prepared environment, owned by core for this call.
+    provider: Provider[Any] | None = field(default=None, repr=False)
+    model: Model | str | None = field(default=None, repr=False)
+    effort: str | None = None
+    permission_mode: str | None = None
+    interruption: Interruption = field(default_factory=Interruption)
+    parent_run_id: str | None = None  # The parent turn commissioning this invocation.
+    parent_tool_call_id: str | None = None  # The commission or whisper call it answers.
+
+    def __post_init__(self) -> None:
+        if isinstance(self.habitat, ManagedHabitat):
+            if self.owner_id is None:
+                raise ValueError("Habitat execution requires a registered user")
+            if self.habitat.user_id != self.owner_id:
+                raise ValueError("Habitat and volume owners do not match")
+
+    @property
+    def owner_id(self) -> UUID7 | None:
+        return self.workspace.owner_id
+
+    @property
+    def host_profile(self) -> Path | None:
+        """Local agent state when the executor uses a separate filesystem."""
+        habitat = self.habitat
+        if (
+            isinstance(habitat, ManagedHabitat)
+            and habitat.mode == "workspace"
+            and not habitat.host_executables
+        ):
+            return habitat.workspace_home
+        return None
+
+    @property
+    def home(self) -> Path | PurePosixPath | None:
+        return self.host_profile or self.habitat.mounts["home"]
+
+    @property
+    def environment(self) -> dict[str, str]:
+        """Only the executor uses the guest's home and dependency caches."""
+        if home := self.host_profile:
+            return {"HOME": str(home)}
+        return self.habitat.environment
+
+    @property
+    def attachments(self) -> PurePosixPath | None:
+        """Writable attachment copies belonging to this thread inside the habitat."""
+        root = self.habitat.mounts["attachments"]
+        return root / str(self.thread_id) if root is not None else None
+
+    @property
+    def writable_dirs(self) -> list[Path | PurePosixPath]:
+        """Extra projects, shared dependencies and this thread's attachment copies."""
+        attachments = self.attachments
+        return [
+            *self.additional_dirs,
+            *self.habitat.writable_dirs,
+            *([attachments] if attachments is not None else []),
+        ]
+
+    @property
+    def cwd(self) -> Path | PurePosixPath:
+        """The harness's working directory; `workspace.path` remains host-side."""
+        return self.habitat.path(self.volume) / self.workspace.directory
+
+    @property
+    def additional_dirs(self) -> list[Path | PurePosixPath]:
+        """Additional project volumes, resolved inside this invocation's habitat."""
+        return [
+            self.habitat.path(volume) / self.workspace.directory
+            for volume in self.workspace.additional_volumes
+        ]
+
+    @property
+    def project_context(self) -> str:
+        """Selected project names and guest paths, primary first, for the harness."""
+        if not self.additional_dirs:
+            return ""
+        return (
+            "Workspace projects (the first is the primary working directory):\n"
+            + json.dumps(
+                [
+                    {"name": project.name, "path": str(path)}
+                    for project, path in zip(
+                        self.workspace.projects,
+                        [self.cwd, *self.additional_dirs],
+                        strict=True,
+                    )
+                ]
+            )
+        )
+
+    @property
+    def thread_id(self) -> UUID7:
+        return self.workspace.thread_id
+
+    @property
+    def project(self) -> Project | None:
+        return self.workspace.project
+
+    @property
+    def volume(self) -> Volume:
+        return self.workspace.volume
 
 
 @dataclass

@@ -100,7 +100,7 @@ from octomate.events import (
 )
 from octomate.habitat import HabitatError, ManagedHabitat
 from octomate.habitat.reh.filesystem import FileType, RemoteFileSystem
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_instructions
 from octomate.nerve import Impulse
 from octomate.schemas.commands import (
