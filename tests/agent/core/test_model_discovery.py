@@ -42,6 +42,7 @@ from tentacles.inkling import InklingTentacle
 from tests.agent.deepseek.test_tentacle import (
     KEY,
     FakeDeepseekApi,
+    calls_of,
     patch_gateway,
     turn_events,
 )
@@ -525,6 +526,47 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
         "model": "future-model",
         "reasoningEffort": "plugin-effort",
     }
+
+
+async def test_deepseek_resolves_bare_models_before_starting_a_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_gateway(monkeypatch)
+    FakeDeepseekApi.reset(turn_events())
+    host = host_with_conversations(conversations=FakeConversationManager())
+    agent = DeepseekTentacle(host, auth=host.auth, config=DeepseekConfig())
+    async with agent:
+        agent.set_model_catalog(
+            {name: name for name in ("first:shared", "second:shared", "second:unique")},
+            {"second:unique": ModelMeta("Unique", efforts=("high",))},
+            default="first:shared",
+        )
+        async with invocation_for(
+            agent, conversation_address=KEY, thread_id=uuid7()
+        ) as invocation:
+            with pytest.raises(ValueError, match="unambiguous provider"):
+                await agent.run(
+                    "hello",
+                    conversation_address=KEY,
+                    invocation=invocation,
+                    model="shared",
+                )
+            assert not calls_of("session/create")
+            await agent.run(
+                "hello",
+                conversation_address=KEY,
+                invocation=invocation,
+                model="unique",
+                effort="high",
+            )
+    assert calls_of("session/selectModel") == [
+        {
+            "sessionId": "sess-1",
+            "provider": "second",
+            "model": "unique",
+            "reasoningEffort": "high",
+        }
+    ]
 
 
 @pytest.mark.parametrize(

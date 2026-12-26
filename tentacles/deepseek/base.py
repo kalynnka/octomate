@@ -205,7 +205,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
 
     id: str = field(default=type, init=False)
     config: DeepseekConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
-    default_provider: str | None = field(init=False)
     ink: DeepseekInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
     conversations: ConversationManager = field(init=False, repr=False)
     workspaces: WorkspaceManager = field(init=False, repr=False)
@@ -257,7 +256,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.bridge_contexts = {}
         self.pendings = {}
         self.models = {}
-        self.default_provider = None
         # Serializes turns per conversation: dsh queues a second prompt into a
         # live turn as steering, which would interleave two runs' frames.
         self.conversation_locks = SessionLocks()
@@ -628,6 +626,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             line += f" {intent.arguments}"
         if invocation is None:
             raise ValueError("This command requires a prepared invocation")
+        model = self.resolve_model(context.model or invocation.preferences.get("model"))
         connection = await self.ink.acquire(
             invocation.habitat,
             provider=self.providers.get(invocation.preferences.get("provider")),
@@ -652,7 +651,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 raise ValueError(
                     "DeepSeek cannot resume a session in a different or unverified workspace"
                 )
-            model = context.model or invocation.preferences.get("model")
             effort = await self.resolve_effort(
                 conversation, model=model, preferences=invocation.preferences
             )
@@ -664,7 +662,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 await connection.select_model(
                     session_id,
                     model,
-                    default_provider=self.default_provider,
                     reasoning_effort=effort,
                 )
             if permission_mode is not None:
@@ -845,7 +842,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             model_meta,
             default=f"{catalog.default.provider}:{catalog.default.model}",
         )
-        self.default_provider = catalog.default.provider
         if detected := self.providers.discovered.get(self.id):
             detected.name = catalog.default.provider
             detected.base_url = connection.client.provider_urls.get(detected.name)
@@ -1115,9 +1111,11 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         capabilities: Sequence[AgentCapability[None]] | None = None,
         deferred_suspender: DeferredSuspender | None = None,
     ) -> AsyncGenerator[ReactStreamEvent[str], None]:
-        deepseek_model = model.model_name if isinstance(model, Model) else model
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
+        deepseek_model = self.resolve_model(
+            model.model_name if isinstance(model, Model) else model
+        )
         mcp = None
         if self.config.gateway and invocation.habitat.mode == "hosted":
             mcp = DeepseekMcpConnection(
@@ -1261,7 +1259,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         await connection.select_model(
                             session_id,
                             deepseek_model,
-                            default_provider=self.default_provider,
                             reasoning_effort=effort,
                         )
                     if permission_mode is not None:

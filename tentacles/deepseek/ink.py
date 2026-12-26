@@ -275,17 +275,14 @@ class DeepseekConnection:
         session_id: str,
         model: str,
         *,
-        default_provider: str | None,
         reasoning_effort: str | None = None,
     ) -> None:
         """Apply the selected provider/model and optional native reasoning effort."""
         provider, separator, model_id = model.partition(":")
         if not separator:
-            provider, model_id = default_provider, model
+            raise ValueError("A DeepSeek model selection must include its provider")
         if self.provider is not None:
             provider = "deepseek-official"
-        if provider is None:
-            raise ValueError("A DeepSeek model selection must include its provider")
         payload: JsonObject = {
             "sessionId": session_id,
             "provider": provider,
