@@ -10,10 +10,11 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from copy import copy
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 import anyio
 from anyio.abc import ByteStream
+from octomate_protocol.config import HabitatType
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
@@ -22,14 +23,13 @@ from octomate.config.habitat import (
     HabitatConfig,
     HabitatMode,
     NativeHabitatConfig,
-    SbxHabitatConfig,
-    SrtHabitatConfig,
 )
 from octomate.events import HabitatEvent, HabitatFailedEvent, HabitatProgressEvent
 from octomate.habitat import HabitatError as HabitatError
 from octomate.habitat import (
     ManagedHabitat,
     NativeHabitat,
+    PublishedHabitat,
 )
 from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
@@ -120,8 +120,27 @@ class Invocation:
         return self.workspace.owner_id
 
     @property
-    def home(self) -> PurePosixPath | None:
-        return self.habitat.mounts["home"]
+    def host_profile(self) -> Path | None:
+        """Local agent state when the executor uses a separate filesystem."""
+        habitat = self.habitat
+        if (
+            isinstance(habitat, ManagedHabitat)
+            and habitat.mode == "workspace"
+            and not habitat.host_executables
+        ):
+            return habitat.workspace_home
+        return None
+
+    @property
+    def home(self) -> Path | PurePosixPath | None:
+        return self.host_profile or self.habitat.mounts["home"]
+
+    @property
+    def environment(self) -> dict[str, str]:
+        """Only the executor uses the guest's home and dependency caches."""
+        if home := self.host_profile:
+            return {"HOME": str(home)}
+        return self.habitat.environment
 
     @property
     def attachments(self) -> PurePosixPath | None:
@@ -203,6 +222,11 @@ class Residence:
 
 @dataclass
 class HabitatManager:
+    managed_types: ClassVar[dict[HabitatType, type[ManagedHabitat]]] = {
+        SrtHabitat.type: SrtHabitat,
+        SbxHabitat.type: SbxHabitat,
+    }
+
     config: HabitatConfig
     nerve: Nerve
     workspaces: WorkspaceManager
@@ -225,22 +249,27 @@ class HabitatManager:
             )
         requested = selection.mode
         modes = manager.config.modes
+        requirement = None
         for mode in modes:
             if mode not in agent.habitable or (
                 requested is not None and requested != mode
             ):
                 continue
-            if (
-                mode == "hosted"
-                and agent.requires_publishing
-                and not manager.config.supports_publishing
+            if mode != "hosted":
+                return manager, mode
+            implementation = cls.managed_types[manager.config.type]
+            if agent.requires_os_sandbox and not implementation.os_sandbox:
+                requirement = "nested OS sandbox support"
+            elif agent.requires_publishing and not issubclass(
+                implementation, PublishedHabitat
             ):
-                if requested or len(modes) == 1:
-                    raise ValueError(
-                        f"Hosted {agent.id} requires TCP port publishing in {manager.name!r}"
-                    )
-                continue
-            return manager, mode
+                requirement = "TCP port publishing"
+            else:
+                return manager, mode
+        if requirement:
+            raise ValueError(
+                f"Hosted {agent.id} requires {requirement} in {manager.name!r}"
+            )
         raise ValueError(
             f"Agent {agent.id!r} supports {agent.habitable}, "
             f"habitat {manager.name!r} enables {modes}, requested {requested!r}"
@@ -460,23 +489,13 @@ class HabitatManager:
             )
         if owner_id is None:
             raise HabitatError("Running in a sandbox requires a registered user")
-        match self.config:
-            case SrtHabitatConfig() as config:
-                return SrtHabitat(
-                    config=config,
-                    mode=mode,
-                    user_id=owner_id,
-                    host_path=self.workspaces.root(owner_id),
-                    name=self.name,
-                )
-            case SbxHabitatConfig() as config:
-                return SbxHabitat(
-                    config=config,
-                    mode=mode,
-                    user_id=owner_id,
-                    host_path=self.workspaces.root(owner_id),
-                    name=self.name,
-                )
+        return self.managed_types[self.config.type](
+            config=self.config,
+            mode=mode,
+            user_id=owner_id,
+            host_path=self.workspaces.root(owner_id),
+            name=self.name,
+        )
 
     def path(self, volume: Volume) -> Path | PurePosixPath:
         return self.create_habitat(volume.owner_id).path(volume)

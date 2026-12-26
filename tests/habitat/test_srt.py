@@ -623,18 +623,20 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
     application = importlib.import_module("octomate.app")
     config = OctomateConfig.model_validate(
         {
-            "habitats": {"native": habitat.config},
+            "habitats": {"native": habitat.config, "local": {"type": "native"}},
             "tentacles": {
                 "codex": {"type": "codex"},
                 "claude": {"type": "claude"},
                 "deepseek": {"type": "deepseek"},
                 "first": {
                     "type": "acp_agent",
+                    "habitat": {"name": "local"},
                     "provider": {"command": "wrapper"},
                     "protected_paths": [".first/token"],
                 },
                 "second": {
                     "type": "acp_agent",
+                    "habitat": {"name": "local"},
                     "provider": {"command": "wrapper"},
                     "protected_paths": [".second/token"],
                 },

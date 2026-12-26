@@ -32,16 +32,18 @@ async def execution(
     owner = invocation.habitat
     if not isinstance(owner, ManagedHabitat) or invocation.habitat.mode != "workspace":
         raise ValueError("Codex workspace execution requires a workspace habitat")
-    binary = Path(
-        await anyio.Path(
-            client.transport.config.codex_bin or bundled_codex_path()
-        ).resolve()
-    )
+    binary = Path("codex")
+    if owner.host_executables:
+        binary = Path(
+            await anyio.Path(
+                client.transport.config.codex_bin or bundled_codex_path()
+            ).resolve()
+        )
     async with owner.scope(
         Path(invocation.cwd),
-        read_only=sandbox == Sandbox.read_only,
+        read_only=not owner.os_sandbox and sandbox == Sandbox.read_only,
         additional_dirs=tuple(Path(path) for path in invocation.writable_dirs),
-        read_paths=(binary.parent,),
+        read_paths=(binary.parent,) if owner.host_executables else (),
     ) as habitat:
         token = token_urlsafe(32)
 
@@ -63,6 +65,7 @@ async def execution(
                 "--listen",
                 "stdio",
                 workdir=str(invocation.cwd),
+                env=habitat.environment,
             ) as stream:
                 reader = BufferedByteReceiveStream(stream)
 

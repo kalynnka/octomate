@@ -51,6 +51,7 @@ from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.acp.client import AcpProvider
 from tests.agent.acp.test_client import adapter_environment as adapter_environment
 from tests.agent.acp.test_routes import initialize, new_session, rpc
+from tests.habitat.test_contracts import IMAGE
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project, a_registry
 from tests.support.nerve import listening, publish_signal, settled
@@ -73,13 +74,17 @@ def custom_provider(tmp_path: Path) -> AcpProvider:
 
 
 @pytest.mark.parametrize("supports_close", [False, True])
-@pytest.mark.parametrize("habitat", ["native", "srt"])
+@pytest.mark.parametrize(
+    "habitat",
+    [{"type": "native"}, {"type": "sbx", "image": IMAGE}],
+    ids=["native", "sbx"],
+)
 async def test_catalog_discovery_closes_its_temporary_session_when_supported(
     custom_provider: AcpProvider,
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
     supports_close: bool,
-    habitat: str,
+    habitat: dict[str, str],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     provider = AcpProvider.model_validate(
@@ -92,9 +97,7 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
         }
     )
     host = Octomate(
-        config=OctomateConfig.model_validate(
-            {"habitats": {"selected": {"type": habitat}}}
-        )
+        config=OctomateConfig.model_validate({"habitats": {"selected": habitat}})
     )
     agent = AcpAgentTentacle(
         "custom",

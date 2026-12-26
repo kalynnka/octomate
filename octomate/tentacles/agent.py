@@ -158,6 +158,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     """Base class for Octomate agents wrapping pydantic-ai run entrypoints."""
 
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native",)
+    requires_os_sandbox: ClassVar[bool] = False  # Nested sandbox when hosted.
     requires_publishing: ClassVar[bool] = False  # Hosted control port.
     # Whether the agent keeps a live in-process run that can park on a human
     # deferral (approval/question) and resume by delivering the response to its
@@ -1216,7 +1217,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             cwd=invocation.cwd,
             habitat=invocation.habitat,
             home=invocation.home,
-            env=invocation.habitat.environment,
+            env=invocation.environment,
         )
 
     async def fork_transcript(

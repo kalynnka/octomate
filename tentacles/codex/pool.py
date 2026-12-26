@@ -131,7 +131,8 @@ class CodexClientPool:
         thread_id: str | None = None,
         provider: Provider[AsyncOpenAI] | None = None,
     ) -> SharedCodex:
-        """Select an existing thread's client, a habitat client, or core discovery."""
+        """Select a client without claiming the source thread of a provider fork."""
+        owner = self.thread_routes.get(thread_id) if thread_id is not None else None
         if home is not None:
             # The CLI initializes its default home; an explicit missing CODEX_HOME
             # is rejected before startup. Clear inherited host overrides.
@@ -142,15 +143,19 @@ class CodexClientPool:
             else None
         )
         if not isinstance(habitat, ManagedHabitat) and native_home is None:
-            client = self.core_client
-            if habitat is None and thread_id is not None:
-                client = self.thread_routes.get(thread_id, client)
+            client = (
+                owner if habitat is None and owner is not None else self.core_client
+            )
             if (
                 habitat is not None or provider is not None
             ) and provider != client.provider:
                 raise ValueError("Codex client belongs to another provider")
-            if habitat is not None and thread_id is not None:
-                self.bind_thread(client, thread_id)
+            if (
+                owner is not None
+                and owner is not client
+                and not owner.transport.closing
+            ):
+                raise ValueError("Codex thread is already open in another habitat")
             return client
         if self.watch_notifications is None:
             raise RuntimeError("Codex runtime is not running")
@@ -162,6 +167,11 @@ class CodexClientPool:
         mode = habitat.mode if habitat is not None else "native"
         key = (name, mode, provider.name if provider is not None else None)
         async with self.creation_lock:
+            if owner is not None and not owner.transport.closing:
+                # A provider fork may read the source only within the same profile and mode.
+                source = (name, mode, owner.provider.name if owner.provider else None)
+                if self.habitat_clients.get(source) is not owner:
+                    raise ValueError("Codex thread is already open in another habitat")
             existing = self.habitat_clients.get(key)
             codex_logfire.info(
                 "Acquire Codex client in {habitat}",
@@ -170,8 +180,6 @@ class CodexClientPool:
                 thread_id=thread_id,
             )
             if existing is not None and not existing.transport.closing:
-                if thread_id is not None:
-                    self.bind_thread(existing, thread_id)
                 return existing
             if existing is not None:
                 await self.notification_readers[existing]
@@ -240,6 +248,4 @@ class CodexClientPool:
             self.habitat_clients[key] = client
             if existing is not None:
                 self.notification_readers.pop(existing)
-            if thread_id is not None:
-                self.bind_thread(client, thread_id)
             return client

@@ -64,8 +64,6 @@ class BaseHabitatConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    supports_publishing: ClassVar[bool] = False
-
     core_address: HttpUrl = Field(
         default=HttpUrl("http://127.0.0.1:8000"),
         description="Core API origin (scheme, host and port), translated by the habitat for its network. Independent of core's listening host and port.",
@@ -122,7 +120,6 @@ class SrtHabitatConfig(BaseHabitatConfig):
 class SbxHabitatConfig(BaseHabitatConfig):
     """Each registered user's agents run in one persistent sbx VM."""
 
-    supports_publishing: ClassVar[bool] = True
     type: Literal["sbx"] = "sbx"
     modes: HabitatModes = ("hosted", "workspace")
     executable: str = Field(default="sbx", min_length=1)

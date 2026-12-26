@@ -1,14 +1,16 @@
 """The native workspace profile survives warm turns and app-server restarts."""
 
+import importlib
 from pathlib import Path
 from shlex import quote
 
 import httpx2
 import pytest
+from openai_codex import AsyncThread
 from sqlalchemy.ext.asyncio import AsyncEngine
+from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.app import build_tentacle
 from octomate.auth import current_user
 from octomate.config.base import OctomateConfig
 from octomate.config.channels import FastapiChannelConfig
@@ -54,7 +56,6 @@ async def test_codex_uses_the_provider_saved_through_settings(
                 "tentacles": {
                     "codex": {
                         "type": "codex",
-                        "provider": "default",
                         "runtime": {
                             "env": {
                                 "CODEX_HOME": str(tmp_path),
@@ -69,7 +70,10 @@ async def test_codex_uses_the_provider_saved_through_settings(
         app = Octomate(config=config)
         app.volumes.host_storage.root = tmp_path / "volumes"
         app.dependency_overrides[current_user] = lambda: owner
-        agent = app.connect(build_tentacle("codex", config.tentacles["codex"], app))
+        application = importlib.import_module("octomate.app")
+        agent = app.connect(
+            application.build_tentacle("codex", config.tentacles["codex"], app)
+        )
         assert isinstance(agent, CodexTentacle)
         app.connect(
             FastapiTentacle("web", app, config=FastapiChannelConfig(agents=[agent.id]))
@@ -86,11 +90,15 @@ async def test_codex_uses_the_provider_saved_through_settings(
             ) as client,
         ):
             options = (await client.get("/api/agents/options")).json()["codex"]
-            choice = next(
-                item for item in options["choices"] if item["provider"] == "selected"
-            )
+            choices = {
+                item["provider"]: item
+                for item in options["choices"]
+                if item.get("provider")
+            }
             path = "/api/system/profile/preferences"
-            response = await client.put(path, json={"agents": {"codex": choice}})
+            response = await client.put(
+                path, json={"agents": {"codex": choices["selected"]}}
+            )
             assert response.status_code == 204
             async with invocation_for(
                 agent,
@@ -117,6 +125,45 @@ async def test_codex_uses_the_provider_saved_through_settings(
             assert selected.outcome is not None
             assert "selected" in selected.outcome.text
             assert default.outcome is None
+            previous = source.external_id
+            for turn, (name, state) in enumerate(
+                (("default", default), ("selected", selected)), start=2
+            ):
+                state.outcome = None
+                state.call_id = str(uuid7())
+                state.tool = "exec_command"
+                state.arguments = {"cmd": f"printf {name}"}
+                response = await client.put(
+                    path, json={"agents": {"codex": choices[name]}}
+                )
+                assert response.status_code == 204
+                async with invocation_for(
+                    agent,
+                    conversation_address=ADDRESS,
+                    thread_id=thread.id,
+                    owner_id=owner.id,
+                ) as invocation:
+                    assert invocation.conversation.id == source.id
+                    await agent.run(
+                        prompt,
+                        conversation_address=ADDRESS,
+                        invocation=invocation,
+                        interactive=False,
+                    )
+                saved = await app.conversations.get(source.id)
+                assert saved.external_id is not None
+                assert saved.external_id != previous
+                assert state.outcome is not None
+                assert name in state.outcome.text
+                active = await agent.ink.pool.acquire(thread_id=saved.external_id)
+                assert active.provider is app.providers.get(name)
+                history = await AsyncThread(active, saved.external_id).read(
+                    include_turns=True
+                )
+                assert len(history.thread.turns) == turn
+                previous = saved.external_id
+            assert len(agent.ink.pool.habitat_clients) == 2
+            assert await agent.ink.pool.acquire(thread_id=source.external_id) is runtime
             assert (await client.put(path, json={})).status_code == 204
             assert (
                 await app.invocations.resolve(agent, owner.id)

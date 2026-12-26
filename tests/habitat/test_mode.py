@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.base import Octomate
-from octomate.config.acp import AcpAgentConfig
 from octomate.config.agents import AgentConfig
+from octomate.config.agents.common import AgentHabitatConfig
 from octomate.config.base import OctomateConfig
 from octomate.config.habitat import (
     NativeHabitatConfig,
@@ -60,9 +60,14 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
     inkling: str,
 ) -> None:
     application = importlib.import_module("octomate.app")
+    acp_habitat = "local" if habitat and habitat["type"] == "srt" else "native"
     config = OctomateConfig.model_validate(
         {
-            **({} if habitat is None else {"habitats": {"native": habitat}}),
+            **(
+                {}
+                if habitat is None
+                else {"habitats": {"native": habitat, "local": {"type": "native"}}}
+            ),
             "tentacles": {
                 "claude": {"type": "claude"},
                 "codex": {"type": "codex"},
@@ -74,6 +79,7 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
                 "external": {
                     "type": "acp_agent",
                     "provider": {"command": "unused-agent"},
+                    "habitat": {"name": acp_habitat},
                 },
             },
         }
@@ -97,7 +103,7 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
         "claude": claude,
         "deepseek": codex,
         "assistant": inkling,
-        "external": claude,
+        "external": "native" if acp_habitat == "local" else claude,
     }
     assert AgentTentacle.habitable == ("native",)
     assert app.agents["codex"].habitable == ("native", "workspace", "hosted")
@@ -110,7 +116,7 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
     for agent in app.agents.values():
         assert (
             HabitatManager.resolve(app.habitats, agent, agent.config.habitat)[0]
-            is app.habitats["native"]
+            is app.habitats[agent.config.habitat.name]
         )
     assert app.habitats["native"].residences == {}
     cli.assert_not_called()
@@ -248,6 +254,7 @@ def test_config_rejects_explicit_modes_disabled_by_the_habitat(
     [
         ("srt", {"modes": ["workspace"]}, "claude", None, "enables.*workspace"),
         ("srt", {}, "claude", "workspace", "requested.*workspace"),
+        ("srt", {}, "deepseek", "hosted", "TCP port publishing"),
     ],
 )
 def test_tentacle_rejects_disabled_or_unimplemented_modes(
@@ -286,6 +293,8 @@ def test_managed_habitats_support_hosting_independently_of_transport() -> None:
     )
     for habitat in (srt, sbx):
         assert isinstance(habitat, HostedHabitat)
+    assert not SrtHabitat.os_sandbox
+    assert SbxHabitat.os_sandbox
     assert not isinstance(srt, PublishedHabitat)
     assert isinstance(sbx, PublishedHabitat)
 
@@ -484,22 +493,39 @@ def test_srt_accepts_supported_agents(agent: str) -> None:
     assert config.tentacles[agent].enabled
 
 
-def test_srt_accepts_an_independent_acp_provider() -> None:
+def test_acp_rejects_hosted_execution_without_nested_sandboxing() -> None:
+    application = importlib.import_module("octomate.app")
     config = OctomateConfig.model_validate(
         {
-            "habitats": {"workspace": {"type": "srt"}},
+            "habitats": {
+                "native": {"type": "native"},
+                "workspace": {"type": "srt"},
+                "vm": {"type": "sbx", "image": IMAGE},
+            },
             "tentacles": {
                 "custom": {
                     "type": "acp_agent",
-                    "habitat": {"name": "workspace"},
                     "provider": {"command": "custom-acp"},
                 }
             },
         }
     )
-    agent = config.tentacles["custom"]
-    assert isinstance(agent, AcpAgentConfig)
-    assert agent.habitat.name == "workspace"
+    app = Octomate(config=config)
+    app.connect(application.build_tentacle("custom", config.tentacles["custom"], app))
+    agent = app.agents["custom"]
+    choices = app.invocations.options(agent)["choices"]
+    assert [(c["habitat"].name, c["habitat"].mode) for c in choices] == [
+        ("native", "native"),
+        ("vm", "hosted"),
+    ]
+    with pytest.raises(ValueError, match="OS sandbox"):
+        HabitatManager.resolve(
+            app.habitats, agent, AgentHabitatConfig(name="workspace")
+        )
+    with pytest.raises(ValueError, match=r"OS sandbox.*saved preferences"):
+        app.invocations.validate(
+            agent, {"habitat": HabitatPreferences(name="workspace", mode="hosted")}
+        )
 
 
 @pytest.mark.parametrize("field", ["os_sandbox", "builtin_sandbox"])

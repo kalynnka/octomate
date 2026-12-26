@@ -2320,7 +2320,6 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
                 "external": {
                     "type": "acp_agent",
                     "provider": {"command": "unused-agent"},
-                    "habitat": {"name": "tools"},
                 },
             },
         }
@@ -2384,7 +2383,7 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
                 {**workspace, "provider": "dsh-key"},
             ],
         },
-        "external": {"default": hosted, "choices": [native, hosted, isolated]},
+        "external": {"default": native, "choices": [native]},
         "inkling": {
             "default": {
                 **native,

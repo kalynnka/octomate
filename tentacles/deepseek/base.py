@@ -639,7 +639,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             invocation.habitat,
             provider=self.providers.get(invocation.preferences.get("provider")),
             home=invocation.home,
-            env=invocation.habitat.environment,
+            env=invocation.environment,
+            cwd=str(invocation.cwd),
             conversation_id=conversation.id,
             session_id=session_id,
         )
@@ -1140,7 +1141,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             invocation.habitat,
             provider=self.providers.get(invocation.preferences.get("provider")),
             home=invocation.home,
-            env=invocation.habitat.environment,
+            env=invocation.environment,
+            cwd=str(invocation.cwd),
             conversation_id=conversation.id,
             session_id=conversation.external_id,
             mcp=mcp,
@@ -1224,7 +1226,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         "DeepSeek cannot resume a session in a different or unverified workspace"
                     )
                 if not session_id:
-                    create_payload: JsonObject = {"cwd": run_cwd}
+                    # DSH creates the directory locally before resolving it through the FS plugin.
+                    create_payload: JsonObject = {
+                        "cwd": str(invocation.host_profile or run_cwd)
+                    }
                     if self.config.agent_preset is not None:
                         create_payload["agentPreset"] = self.config.agent_preset
                     created = SessionCreateValue.model_validate(
@@ -1243,7 +1248,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                             invocation.preferences.get("provider")
                         ),
                         home=invocation.home,
-                        env=invocation.habitat.environment,
+                        env=invocation.environment,
+                        cwd=str(invocation.cwd),
                         conversation_id=conversation.id,
                         session_id=session_id,
                         mcp=mcp,

@@ -102,6 +102,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     type: ClassVar[str] = "acp"
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "hosted")
+    requires_os_sandbox: ClassVar[bool] = True
     in_process: ClassVar[bool] = True
 
     config: AcpAgentConfig  # ty: ignore[incompatible-mutable-override]

@@ -318,7 +318,7 @@ class CodexInk(AgentInk):
         client = await self.pool.acquire(
             invocation.habitat,
             home=invocation.home,
-            env=invocation.habitat.environment,
+            env=invocation.environment,
             provider=provider,
         )
         async with execution(client, invocation, sandbox) as environment:
@@ -521,6 +521,9 @@ class CodexInk(AgentInk):
         """Reuse a loaded thread only while its workspace and MCP identity match."""
         if not self.running:
             raise RuntimeError("Codex runtime is not running")
+        source = (
+            self.pool.thread_routes.get(thread_id) if thread_id is not None else None
+        )
         client = await self.pool.acquire(
             habitat,
             home=home,
@@ -543,9 +546,12 @@ class CodexInk(AgentInk):
         )
         provider_changed = False
         if thread_id is not None:
-            thread = AsyncThread(client, thread_id)
+            # Only the source app-server knows whether its loaded thread is idle.
+            if source is None or source.transport.closing:
+                source = client
+            thread = AsyncThread(source, thread_id)
             metadata = await thread.read(include_turns=False)
-            provider_changed = (
+            provider_changed = source is not client or (
                 model_provider is not None
                 and model_provider != metadata.thread.model_provider
             )
@@ -569,6 +575,7 @@ class CodexInk(AgentInk):
                         response_model=ThreadSettingsUpdateResponse,
                     )
                 metadata.thread.model = model or metadata.thread.model
+                self.pool.bind_thread(client, thread_id)
                 return thread, metadata.thread
             if loaded and not isinstance(metadata.thread.status.root, IdleThreadStatus):
                 raise RuntimeError(
@@ -922,7 +929,7 @@ class CodexInk(AgentInk):
         metadata.payload["session_id"] = imported_id
         imported = metadata.model_dump_json().encode() + b"\n" + remainder
         name = f"rollout-{metadata.timestamp:%Y-%m-%dT%H-%M-%S}-{imported_id}.jsonl"
-        if isinstance(habitat, ManagedHabitat):
+        if isinstance(habitat, ManagedHabitat) and habitat.mode == "hosted":
             client = await self.pool.acquire(habitat, env=env, provider=provider)
             home = PurePosixPath(env["CODEX_HOME"])
             path = home / "sessions" / "users" / owner_id.hex / name

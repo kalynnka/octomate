@@ -91,6 +91,8 @@ class SbxHabitat(ManagedHabitat):
 
     @property
     def core_url(self) -> str:
+        if self.mode == "workspace":
+            return super().core_url
         if not self.config.internet_access:
             raise HabitatError(
                 "Core HTTP access is blocked by this sandbox's deny-all network policy"
@@ -382,6 +384,39 @@ class SbxHabitat(ManagedHabitat):
             if scope:
                 with anyio.CancelScope(shield=True):
                     await self.control("secret", "rm", "--force", *scope)
+
+    def workspace_command(
+        self, command: tuple[str, ...], *, cwd: str
+    ) -> tuple[str, ...]:
+        """Run workspace tools in a fresh mount namespace inside the VM."""
+        return (
+            "bwrap",
+            "--die-with-parent",
+            "--unshare-pid",
+            "--new-session",
+            *(arg for path in ("/usr", "/etc") for arg in ("--ro-bind", path, path)),
+            *(
+                arg
+                for name in ("bin", "lib", "lib64")
+                for arg in ("--symlink", f"usr/{name}", f"/{name}")
+            ),
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--setenv",
+            "HOME",
+            "/tmp",
+            "--bind",
+            cwd,
+            cwd,
+            "--chdir",
+            cwd,
+            "--",
+            *command,
+        )
 
     @property
     def reh_directory(self) -> PurePosixPath:

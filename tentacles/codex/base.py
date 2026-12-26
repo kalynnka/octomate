@@ -767,7 +767,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             cwd=invocation.cwd,
             habitat=invocation.habitat,
             home=invocation.home,
-            env=invocation.habitat.environment,
+            env=invocation.environment,
             provider=self.providers.get(invocation.preferences.get("provider")),
         )
 
@@ -826,7 +826,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     owner_id=owner_id,
                     habitat=invocation.habitat,
                     home=invocation.home,
-                    env=invocation.habitat.environment,
+                    env=invocation.environment,
                 ) as imported_id,
             ):
                 external_id = await self.ink.fork_session(
@@ -835,7 +835,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
                     home=invocation.home,
-                    env=invocation.habitat.environment,
+                    env=invocation.environment,
                     last_turn_id=completed_run.id,
                 )
                 await conversations.fork(
@@ -1151,7 +1151,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 provider=provider,
                 habitat=invocation.habitat,
                 home=invocation.home,
-                env=invocation.habitat.environment,
+                env=invocation.environment,
                 thread_id=thread_id,
                 conversation_id=conversation.id,
                 gateway_url=gateway_url,
@@ -2010,7 +2010,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 provider=provider,
                 habitat=invocation.habitat,
                 home=invocation.home,
-                env=invocation.habitat.environment,
+                env=invocation.environment,
                 thread_id=conversation.external_id,
                 conversation_id=conversation.id,
                 gateway_url=gateway_url,

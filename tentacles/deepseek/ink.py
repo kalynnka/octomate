@@ -406,6 +406,7 @@ class DeepseekInk(AgentInk):
         *,
         home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
+        cwd: str | None = None,
         session_id: str | None = None,
         conversation_id: UUID7 | None = None,
         provider: Provider[AsyncOpenAI] | None = None,
@@ -462,7 +463,7 @@ class DeepseekInk(AgentInk):
                 connection = None
             if connection is None:
                 connection = await self.open(
-                    name, habitat, env, provider=provider, mcp=mcp
+                    name, habitat, env, cwd=cwd, provider=provider, mcp=mcp
                 )
             elif not connection.running:
                 raise AgentRunError("DSH event stream is closed")
@@ -483,6 +484,7 @@ class DeepseekInk(AgentInk):
         habitat: Habitat | None,
         env: dict[str, str] | None,
         *,
+        cwd: str | None = None,
         provider: Provider[AsyncOpenAI] | None = None,
         mcp: DeepseekMcpConnection | None = None,
     ) -> DeepseekConnection:
@@ -492,7 +494,7 @@ class DeepseekInk(AgentInk):
         config = self.tentacle.config
         process = DeepseekProcess(
             executable="dsh"
-            if isinstance(habitat, ManagedHabitat)
+            if isinstance(habitat, ManagedHabitat) and habitat.mode == "hosted"
             else config.native.executable,
             port=config.native.port if name == "core" else 0,
             extra_args=list(config.extra_args),
@@ -505,6 +507,7 @@ class DeepseekInk(AgentInk):
             ready_timeout=config.ready_timeout,
             browser_url=config.browser_url,
             habitat=habitat if isinstance(habitat, ManagedHabitat) else None,
+            cwd=cwd,
             env=env or {},
             provider=provider,
             mcp=mcp,

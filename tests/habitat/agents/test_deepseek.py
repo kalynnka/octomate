@@ -28,6 +28,7 @@ from octomate.config.habitat import (
     SbxHabitatConfig,
     SrtHabitatConfig,
 )
+from octomate.habitat import HabitatError
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from tentacles.deepseek import DeepseekTentacle
@@ -36,6 +37,7 @@ from tentacles.deepseek.client import DeepseekApiClient
 from tentacles.deepseek.process import DeepseekProcess
 from tentacles.deepseek.schema import DeepseekMcpConnection
 from tentacles.deepseek.wire import MuxFrame
+from tests.agent.deepseek.test_process import fake_dsh
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
 
@@ -53,6 +55,28 @@ def habitat(tmp_path: Path, executable: str = "sbx") -> SbxHabitat:
             "working": {},
         },
     )
+
+
+async def test_workspace_refuses_a_web_server_without_the_guest_plugin(
+    tmp_path: Path,
+) -> None:
+    sandbox = habitat(tmp_path)
+    sandbox.mode = "workspace"
+    binary, _ = fake_dsh(tmp_path)
+    process = DeepseekProcess(
+        executable=str(binary),
+        port=0,
+        extra_args=[],
+        dsh_home=sandbox.workspace_home / ".dsh",
+        ready_timeout=10,
+        habitat=sandbox,
+        cwd="/volumes/projects/isolated",
+    )
+    with pytest.raises(HabitatError, match="without its remote workspace"):
+        await process.start()
+    assert process.process is None
+    assert process.runtime_home is None
+    assert not process.relays
 
 
 @pytest.mark.parametrize("named", [False, True])
@@ -233,7 +257,7 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         assert processes[0].port == 4090
         assert processes[0].dsh_home == tmp_path / "native-dsh"
         for process in processes[1:]:
-            assert process.executable == "dsh"
+            assert process.executable == ("/native/bin/dsh" if srt else "dsh")
             assert process.port == 0
             assert process.dsh_home == tmp_path / ".dsh"
         del host.habitats["local"]

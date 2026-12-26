@@ -202,6 +202,9 @@ async def test_one_habitat_keeps_workspace_and_hosted_clients_separate(
         assert hosted.habitat is guest
         assert await pool.acquire(habitat) is workspace
         assert await pool.acquire(guest) is hosted
+        pool.bind_thread(workspace, "active")
+        with pytest.raises(ValueError, match="another habitat"):
+            await pool.acquire(guest, thread_id="active")
     finally:
         await pool.close()
 
@@ -314,9 +317,17 @@ async def test_native_clients_isolate_providers_in_one_home(
             await pool.acquire(thread_id="active", provider=second)
         with pytest.raises(ValueError, match="another provider"):
             await pool.acquire(provider=second)
-        with pytest.raises(ValueError, match="already open"):
+        assert (
             await pool.acquire(
                 habitat, home=tmp_path, provider=second, thread_id="active"
+            )
+            is b
+        )
+        with pytest.raises(ValueError, match="already open"):
+            pool.bind_thread(b, "active")
+        with pytest.raises(ValueError, match="another habitat"):
+            await pool.acquire(
+                habitat, home=tmp_path / "other", provider=second, thread_id="active"
             )
         assert await pool.acquire(thread_id="active") is a
     finally:
@@ -394,7 +405,7 @@ async def test_ink_reuses_and_isolates_habitat_clients(
         ink.thread_bindings[core_thread] = ThreadBinding(uuid7())
         peer_thread = str(uuid7())
         ink.thread_bindings[peer_thread] = ThreadBinding(uuid7())
-        assert await ink.pool.acquire(other, thread_id=peer_thread) is sibling
+        ink.pool.bind_thread(sibling, peer_thread)
         with pytest.raises(ValueError, match="no thread in this habitat"):
             await sibling.transport.handler("approve", {"threadId": thread_id})
         handler.assert_not_called()

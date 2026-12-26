@@ -515,6 +515,11 @@ class ManagedHabitat(Habitat, ABC):
     def host_home(self) -> Path:
         return self.host_path.resolve() / PROFILE_DIRECTORY / self.type
 
+    @property
+    def workspace_home(self) -> Path:
+        """The host agent's private profile, outside the VM's writable mounts."""
+        return self.host_home.with_name(f"{self.type}-workspace")
+
     def prepare_profile(self, volume: Volume) -> None:
         home = self.host_home
         if (
@@ -525,6 +530,11 @@ class ManagedHabitat(Habitat, ABC):
         ):
             raise HabitatError("Profile must use its own directory without symlinks")
         home.mkdir(parents=True, exist_ok=True)
+        if not self.host_executables and "workspace" in self.config.modes:
+            profile = self.workspace_home
+            if profile.resolve() != profile:
+                raise HabitatError("Workspace profile must not be a symlink")
+            profile.mkdir(mode=0o700, exist_ok=True)
 
     async def prepare(self, *volumes: Volume) -> None:
         shared: list[Volume] = []
@@ -542,6 +552,12 @@ class ManagedHabitat(Habitat, ABC):
     def command_prefix(self) -> list[str]:
         """Launch confined commands from a host-side workspace plugin."""
         raise HabitatError("This habitat does not support a workspace command launcher")
+
+    def workspace_command(
+        self, command: tuple[str, ...], *, cwd: str
+    ) -> tuple[str, ...]:
+        """Confine a remote workspace tool to the invocation's project."""
+        raise HabitatError("This habitat does not support remote workspace commands")
 
     def workspace_backend(self, cwd: str) -> RehWorkspaceBackend:
         return RehWorkspaceBackend(self, cwd)

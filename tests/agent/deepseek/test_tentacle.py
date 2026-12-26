@@ -143,6 +143,7 @@ class FakeDeepseekProcess:
         browser_url: HttpUrl | None,
         settings_home: Path | None = None,
         habitat: SbxHabitat | None = None,
+        cwd: str | None = None,
         env: dict[str, str] | None = None,
         provider: DeepSeekProvider | None = None,
         mcp: DeepseekMcpConnection | None = None,

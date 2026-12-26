@@ -13,6 +13,7 @@ RUN --mount=type=cache,target=/root/.npm \
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && npm ci --prefix /opt/dsh --no-audit --no-fund \
+    && install -Dm444 /opt/dsh/node_modules/@deepseek-ai/dsh-exec-host/lib/daemon.js /usr/local/lib/octomate/dsh-exec-host.mjs \
     && ln -s /opt/dsh/node_modules/.bin/codex-acp /usr/local/bin/codex-acp
 
 WORKDIR /opt/octomate/images/sandbox
