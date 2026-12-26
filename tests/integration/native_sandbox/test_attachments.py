@@ -2,6 +2,7 @@
 
 import json
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from shlex import quote
@@ -156,9 +157,11 @@ async def test_resident_attachment_edit_and_reentry(
                 await tentacle.run(
                     prompt,
                     conversation_address=ADDRESS,
-                    invocation=invocation,
+                    invocation=replace(
+                        invocation,
+                        model="claude-sonnet-4-6" if harness == "claude" else None,
+                    ),
                     interactive=False,
-                    model="claude-sonnet-4-6" if harness == "claude" else None,
                 )
                 assert state.outcome is not None
                 if turn == 0:

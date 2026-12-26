@@ -4,6 +4,7 @@ import json
 import os
 from base64 import b64decode
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from shlex import quote
@@ -231,11 +232,13 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 result = await tentacle.run(
                     prompt,
                     conversation_address=address,
-                    invocation=invocation,
+                    invocation=replace(
+                        invocation,
+                        model=os.environ.get("SBX_TEST_CODEX_MODEL", "gpt-6.2-sol")
+                        if live
+                        else None,
+                    ),
                     interactive=False,
-                    model=os.environ.get("SBX_TEST_CODEX_MODEL", "gpt-6.2-sol")
-                    if live
-                    else None,
                 )
                 if live:
                     assert memory_token in result.output

@@ -80,7 +80,7 @@ from pydantic_ai.agent.abstract import (
     RunOutputDataT,
 )
 from pydantic_ai.messages import ToolCallPart, UserContent
-from pydantic_ai.models import KnownModelName, Model
+from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
@@ -1114,8 +1114,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
@@ -1125,16 +1123,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        selected = model if model is not None else invocation.model
-        cli_model = selected.model_name if isinstance(selected, Model) else selected
-        if model is not None or effort is not None:
-            effort = await self.resolve_effort(
-                conversation,
-                model=cli_model,
-                effort=effort if effort is not None else invocation.effort,
-            )
-        else:
-            effort = invocation.effort
+        cli_model = invocation.model_name
         if deferred_tool_results is not None:
             # A resumed run. The CLI takes no tool result back, so the graph's
             # resolution of the deferral is this turn's prompt, ledgered as one.
@@ -1395,8 +1384,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             settings=settings,
             add_dirs=list(map(str, invocation.writable_dirs)),
             model=cli_model,
-            effort=claude_effort_adapter.validate_python(effort)
-            if effort is not None
+            effort=claude_effort_adapter.validate_python(invocation.effort)
+            if invocation.effort is not None
             else None,
             permission_mode=claude_permission_adapter.validate_python(permission_mode)
             if permission_mode is not None
@@ -1640,8 +1629,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1669,8 +1656,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1697,8 +1682,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1721,8 +1704,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             source_thread_message_ids=source_thread_message_ids,
             run_name=run_name,
             output_type=output_type,
-            model=model,
-            effort=effort,
             interactive=interactive,
             instructions=instructions,
             capabilities=capabilities,
@@ -1752,8 +1733,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1780,8 +1759,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1807,8 +1784,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1829,8 +1804,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             source_thread_message_ids=source_thread_message_ids,
             run_name=run_name,
             output_type=output_type,
-            model=model,
-            effort=effort,
             interactive=interactive,
             instructions=instructions,
             capabilities=capabilities,

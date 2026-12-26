@@ -5,7 +5,7 @@ import contextlib
 import gc
 import json
 from collections.abc import AsyncIterator, Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import gettempdir
 from types import SimpleNamespace, TracebackType
@@ -922,7 +922,7 @@ async def test_run_honors_per_run_model(
         tentacle, conversation_address=KEY, thread_id=_THREAD
     ) as invocation:
         await tentacle.run(
-            "hi", conversation_address=KEY, invocation=invocation, model=model
+            "hi", conversation_address=KEY, invocation=replace(invocation, model=model)
         )
 
     assert getattr(FakeClaudeClient.last_options, "model", None) == model

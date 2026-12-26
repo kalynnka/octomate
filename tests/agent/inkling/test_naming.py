@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -216,8 +217,9 @@ async def test_naming_model_override_and_active_model_default(
         await tentacle.run(
             "Investigate this",
             conversation_address=ADDRESS,
-            invocation=invocation,
-            model=TestModel() if configured else naming_model,
+            invocation=replace(
+                invocation, model=TestModel() if configured else naming_model
+            ),
             output_type=str,
         )
     assert len(naming_requests) == 1
@@ -277,8 +279,9 @@ async def test_naming_and_foreground_stream_run_concurrently(
             tentacle.run_stream_events(
                 "New question",
                 conversation_address=ADDRESS,
-                invocation=invocation,
-                model=FunctionModel(stream_function=reply),
+                invocation=replace(
+                    invocation, model=FunctionModel(stream_function=reply)
+                ),
                 output_type=str,
             ) as stream,
         ):
@@ -449,11 +452,12 @@ async def test_a_prompt_names_a_deferred_turn_but_its_resume_does_not(
     ) as invocation:
         await tentacle.run(
             conversation_address=ADDRESS,
-            invocation=invocation,
+            invocation=replace(
+                invocation, model=TestModel(call_tools=[], custom_output_text="Done")
+            ),
             deferred_tool_results=DeferredToolResults(
                 calls={call.tool_call_id: "Proceed" for call in result.output.calls}
             ),
-            model=TestModel(call_tools=[], custom_output_text="Done"),
             output_type=str,
         )
     assert len(naming_requests) == 1

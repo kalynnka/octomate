@@ -46,7 +46,7 @@ from pydantic_ai.messages import (
     UserContent,
     UserPromptPart,
 )
-from pydantic_ai.models import KnownModelName, Model
+from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings, ThinkingEffort, merge_model_settings
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
@@ -614,8 +614,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -643,8 +641,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -671,8 +667,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -697,8 +691,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             output_type=output_type,
             deferred_tool_results=deferred_tool_results,
             deferred_suspender=deferred_suspender,
-            model=model,
-            effort=effort,
             interactive=interactive,
             instructions=instructions,
             deps=deps,
@@ -727,8 +719,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         conversation_address: ChannelAddress,
         invocation: Invocation,
         run_name: str | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         instructions: str | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
     ) -> AgentRunResult[InklingOutput]:
@@ -746,8 +736,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             invocation=invocation,
             interactive=False,
             run_name=run_name,
-            model=model,
-            effort=effort,
             instructions=instructions,
             capabilities=[*self.capabilities, *(capabilities or [])],
         ):
@@ -769,8 +757,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -797,8 +783,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -824,8 +808,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -849,8 +831,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 output_type=output_type,
                 deferred_tool_results=deferred_tool_results,
                 deferred_suspender=deferred_suspender,
-                model=model,
-                effort=effort,
                 interactive=interactive,
                 instructions=instructions,
                 deps=deps,
@@ -878,8 +858,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -906,8 +884,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         output_type: OutputSpec[RunOutputDataT] | None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -933,8 +909,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -954,20 +928,18 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         resolved_run_name = run_name or "react"
-        if model is None:
-            model = invocation.model
-        if effort is None:
-            effort = invocation.effort
         # Inkling exposes Pydantic AI's unified scale; the adapter translates it
         # to native effort settings or token budgets for the selected model.
-        if effort is not None:
+        if invocation.effort is not None:
             if callable(model_settings):
                 raise ValueError(
                     "effort cannot be combined with callable model_settings"
                 )
             model_settings = merge_model_settings(
                 model_settings,
-                ModelSettings(thinking=thinking_effort_adapter.validate_python(effort)),
+                ModelSettings(
+                    thinking=thinking_effort_adapter.validate_python(invocation.effort)
+                ),
             )
         react_output_type: OutputSpec[InklingOutput | RunOutputDataT] = (
             [str, list[MessageSegment], DeferredToolRequests]
@@ -1052,7 +1024,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             parent_run_id=invocation.parent_run_id,
             parent_tool_call_id=invocation.parent_tool_call_id,
             cwd=Path(invocation.cwd),
-            model=model,
+            model=invocation.model,
             permission_mode=permission_mode,
             instructions=instructions,
             model_settings=model_settings,
@@ -1083,7 +1055,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         ):
             naming_task: asyncio.Task[None] | None = None
             if user_prompt and deferred_tool_results is None:
-                naming_model = self.naming_model or model or self.agent.model
+                naming_model = self.naming_model or invocation.model or self.agent.model
                 if naming_model is None:
                     raise ValueError("session naming requires a model")
                 naming_task = asyncio.create_task(

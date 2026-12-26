@@ -39,7 +39,7 @@ from pydantic_ai.agent.abstract import (
     RunOutputDataT,
 )
 from pydantic_ai.messages import ToolCallPart, UserContent
-from pydantic_ai.models import KnownModelName, Model
+from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
@@ -212,8 +212,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -241,8 +239,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             output_type=output_type,
             deferred_tool_results=deferred_tool_results,
             deferred_suspender=deferred_suspender,
-            model=model,
-            effort=effort,
             interactive=interactive,
             instructions=instructions,
             deps=deps,
@@ -276,8 +272,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -313,9 +307,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             raise ValueError(
                 "Outbound ACP accepts text prompts, model and effort selection"
             )
-        if model is None:
-            model = invocation.model
-        if model is not None and not isinstance(model, str):
+        if invocation.model is not None and not isinstance(invocation.model, str):
             raise ValueError("Outbound ACP requires a model identifier")
         return ReactEventStream(
             self.stream(
@@ -325,8 +317,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 source_thread_message_ids,
                 run_name,
                 deferred_suspender if interactive else None,
-                self.resolve_model(model),
-                effort,
             )
         )
 
@@ -338,16 +328,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         source_message_ids: Sequence[UUID7] | None,
         run_name: str | None,
         suspender: DeferredSuspender | None,
-        model: str | None,
-        effort: str | None,
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        effort = await self.resolve_effort(
-            conversation,
-            model=model,
-            effort=effort if effort is not None else invocation.effort,
-        )
         sender = await self.users.profile(address.channel_tentacle_id, address.user_id)
         if sender is None or invocation.owner_id is None:
             raise ValueError("Outbound ACP requires a registered user")
@@ -498,8 +481,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 )
             if client_workspace is not None:
                 client_workspace.session_id = session_id
-            selected_model = await native.select_model(client.connection, model)
-            await native.select_effort(client.connection, effort)
+            selected_model = await native.select_model(
+                client.connection, invocation.model_name
+            )
+            await native.select_effort(client.connection, invocation.effort)
             await native.select_mode(
                 client.connection,
                 conversation.permission_mode or invocation.permission_mode,

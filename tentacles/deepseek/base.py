@@ -62,7 +62,7 @@ from pydantic_ai.agent.abstract import (
 )
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import BinaryContent, TextContent, ToolCallPart, UserContent
-from pydantic_ai.models import KnownModelName, Model
+from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
@@ -603,7 +603,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             line += f" {intent.arguments}"
         if invocation is None:
             raise ValueError("This command requires a prepared invocation")
-        model = invocation.model
+        model = invocation.model_name
         connection = await self.ink.acquire(
             invocation.habitat,
             provider=invocation.provider,
@@ -632,7 +632,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             if model is not None:
                 await connection.select_model(
                     session_id,
-                    model.model_name if isinstance(model, Model) else model,
+                    model,
                     reasoning_effort=invocation.effort,
                 )
             if permission_mode is not None:
@@ -1075,8 +1075,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
@@ -1084,11 +1082,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
     ) -> AsyncGenerator[ReactStreamEvent[str], None]:
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        if model is None:
-            model = invocation.model
-        deepseek_model = self.resolve_model(
-            model.model_name if isinstance(model, Model) else model
-        )
+        deepseek_model = invocation.model_name
         mcp = None
         if self.config.gateway and invocation.habitat.mode == "hosted":
             mcp = DeepseekMcpConnection(
@@ -1180,11 +1174,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 conversation = await self.conversations.get(
                     conversation.id, with_runs=False
                 )
-                effort = await self.resolve_effort(
-                    conversation,
-                    model=deepseek_model,
-                    effort=effort if effort is not None else invocation.effort,
-                )
                 permission_mode = (
                     conversation.permission_mode or invocation.permission_mode
                 )
@@ -1228,7 +1217,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         await connection.select_model(
                             session_id,
                             deepseek_model,
-                            reasoning_effort=effort,
+                            reasoning_effort=invocation.effort,
                         )
                     if permission_mode is not None:
                         await connection.set_permission_mode(
@@ -1380,8 +1369,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1409,8 +1396,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1437,8 +1422,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1462,8 +1445,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 source_thread_message_ids=source_thread_message_ids,
                 run_name=run_name,
                 output_type=output_type,
-                model=model,
-                effort=effort,
                 interactive=interactive,
                 instructions=instructions,
                 capabilities=capabilities,
@@ -1489,8 +1470,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1517,8 +1496,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1544,8 +1521,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1568,8 +1543,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     source_thread_message_ids=source_thread_message_ids,
                     run_name=run_name,
                     output_type=output_type,
-                    model=model,
-                    effort=effort,
                     interactive=interactive,
                     instructions=instructions,
                     capabilities=capabilities,

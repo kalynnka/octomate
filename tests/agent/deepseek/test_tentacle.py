@@ -633,15 +633,17 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
         async with (
             tentacle,
             invocation_for(
-                tentacle, conversation_address=KEY, thread_id=_THREAD
+                tentacle,
+                conversation_address=KEY,
+                thread_id=_THREAD,
+                model="deepseek-v4-pro",
+                effort=None if saved_effort else "max",
             ) as invocation,
             tentacle.run_stream_events(
                 "fix it",
                 conversation_address=KEY,
                 invocation=invocation,
                 run_name="react",
-                model="deepseek-v4-pro",
-                effort=None if saved_effort else "max",
             ) as stream,
         ):
             async for event in stream:

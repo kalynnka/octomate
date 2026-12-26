@@ -246,20 +246,44 @@ async def test_runs_apply_saved_effort(
             thread_id=conversation.thread_id,
             conversation_id=conversation.id,
             owner_id=context.user_id,
+            model=selected,
         ) as invocation:
             await agent.run(
                 "review",
                 conversation_address=context.address,
                 invocation=invocation,
-                model=selected,
             )
     assert FakeCodex.turn_calls[-1].effort == (
         ReasoningEffort(effort) if effort is not None else None
     )
     if model_selection == "default":
         assert FakeCodex.turn_calls[-1].model is None
-    elif command:
+    else:
         assert FakeCodex.turn_calls[-1].model == model.partition(":")[2]
+
+
+async def test_turn_keeps_the_effort_selected_before_the_conversation_changes(
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+) -> None:
+    agent, context, _ = execution
+    conversation = context.conversation
+    assert conversation is not None
+    model = next(iter(agent.models))
+    agent.model_meta = {model: ModelMeta("Test model", efforts=("high",))}
+    async with invocation_for(
+        agent,
+        conversation_address=context.address,
+        thread_id=conversation.thread_id,
+        conversation_id=conversation.id,
+        owner_id=context.user_id,
+        model=model,
+    ) as invocation:
+        assert invocation.effort is None
+        await agent.conversations.set_effort(conversation, "high")
+        await agent.run(
+            "review", conversation_address=context.address, invocation=invocation
+        )
+    assert FakeCodex.turn_calls[-1].effort is None
 
 
 @pytest.mark.parametrize("preferred", [None, "high"])
@@ -287,6 +311,7 @@ async def test_status_and_turn_use_only_supported_effort_defaults(
         thread_id=conversation.thread_id,
         conversation_id=conversation.id,
         owner_id=context.user_id,
+        model=model,
     ) as invocation:
         status = await agent.command_control(
             replace(
@@ -303,7 +328,6 @@ async def test_status_and_turn_use_only_supported_effort_defaults(
             "review",
             conversation_address=context.address,
             invocation=invocation,
-            model=agent.models[model],
         )
     assert FakeCodex.turn_calls[-1].effort == (
         ReasoningEffort(preferred) if preferred is not None else None

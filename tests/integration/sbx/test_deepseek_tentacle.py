@@ -193,6 +193,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 conversation_address=address,
                 thread_id=thread.id,
                 owner_id=owner.id,
+                model="octomate-test:mock",
             ) as invocation:
                 assert invocation.habitat.reh is sandbox.reh
                 if boot is not None:
@@ -219,7 +220,6 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                     prompt,
                     conversation_address=address,
                     invocation=invocation,
-                    model="octomate-test:mock",
                 )
                 assert result.output == "Octomate Remote API works"
                 assert (

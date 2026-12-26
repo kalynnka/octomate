@@ -193,8 +193,6 @@ class FakeRunOptions(TypedDict):
     invocation: Invocation
     source_thread_message_ids: NotRequired[Sequence[UUID7] | None]
     run_name: NotRequired[str | None]
-    model: NotRequired[Model | str | None]
-    effort: NotRequired[str | None]
     interactive: NotRequired[bool]
     deferred_tool_results: NotRequired[DeferredToolResults | None]
     deferred_suspender: NotRequired[DeferredSuspender | None]
@@ -346,8 +344,8 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 ),
                 run_name=options.get("run_name"),
                 deferred_results=deferred_tool_results,
-                model=options.get("model") or invocation.model,
-                effort=options.get("effort") or invocation.effort,
+                model=invocation.model,
+                effort=invocation.effort,
                 interactive=options.get("interactive", True),
                 instructions=options.get("instructions"),
                 capabilities=list(options.get("capabilities") or []),
@@ -413,8 +411,8 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 ),
                 run_name=options.get("run_name"),
                 deferred_results=deferred_tool_results,
-                model=options.get("model") or invocation.model,
-                effort=options.get("effort") or invocation.effort,
+                model=invocation.model,
+                effort=invocation.effort,
                 capabilities=list(options.get("capabilities") or []),
                 session=session,
             )

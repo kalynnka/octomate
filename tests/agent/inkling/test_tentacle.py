@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, cast
 from unittest.mock import AsyncMock, Mock
 
@@ -246,9 +246,11 @@ async def test_run_records_the_resolved_models_context_capacity(
         await tentacle.run(
             "go",
             conversation_address=_test_conversation_address(),
-            invocation=invocation,
+            invocation=replace(
+                invocation,
+                model=TestModel(call_tools=[], profile={"context_window": window}),
+            ),
             output_type=STR_OUTPUT,
-            model=TestModel(call_tools=[], profile={"context_window": window}),
         )
     [conversation] = conversations.store.values()
     run = conversation.runs[-1]
@@ -272,9 +274,8 @@ async def test_inkling_keeps_pydantic_ai_effort_names(effort: str) -> None:
         result = await tentacle.run(
             "go",
             conversation_address=_test_conversation_address(),
-            invocation=invocation,
+            invocation=replace(invocation, effort=effort),
             output_type=STR_OUTPUT,
-            effort=effort,
         )
 
     assert result.output == "done"
@@ -294,9 +295,8 @@ async def test_inkling_rejects_other_harness_efforts(effort: str) -> None:
             await tentacle.run(
                 "go",
                 conversation_address=_test_conversation_address(),
-                invocation=invocation,
+                invocation=replace(invocation, effort=effort),
                 output_type=STR_OUTPUT,
-                effort=effort,
             )
 
     assert script.cursor == 0
@@ -1176,12 +1176,14 @@ async def test_inkling_default_output_is_segments() -> None:
         result = await tentacle.run(
             "hi octomate",
             conversation_address=_test_conversation_address(),
-            invocation=invocation,
-            model=TestModel(
-                call_tools=[],
-                custom_output_args=[
-                    {"type": "markdown", "data": {"text": "hello from the reef"}}
-                ],
+            invocation=replace(
+                invocation,
+                model=TestModel(
+                    call_tools=[],
+                    custom_output_args=[
+                        {"type": "markdown", "data": {"text": "hello from the reef"}}
+                    ],
+                ),
             ),
         )
 
@@ -1212,9 +1214,8 @@ async def test_inkling_applies_its_configured_request_limit() -> None:
         await tentacle.run(
             "hi octomate",
             conversation_address=_test_conversation_address(),
-            invocation=invocation,
+            invocation=replace(invocation, model=TestModel(call_tools=[])),
             output_type=STR_OUTPUT,
-            model=TestModel(call_tools=[]),
         )
 
     assert probe.request_limit == 17
@@ -1346,12 +1347,12 @@ async def test_signal_interrupts_the_model_stream(
         conversation_address=address,
         thread_id=saved.thread_id,
         conversation_id=saved.id,
+        model="test",
     ) as invocation:
         result = await agent.run(
             "Continue",
             conversation_address=address,
             invocation=invocation,
-            model=agent.models["test"],
             output_type=str,
         )
     assert result.output == "Working"

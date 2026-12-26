@@ -413,6 +413,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
                 conversation_address=thread.key.address(sender.channel_user_id),
                 thread_id=thread.id,
                 owner_id=sender.user_id,
+                model=model,
             ) as invocation:
                 result = await agent.run(
                     ["hello", BinaryContent(data=b"image", media_type="image/png")]
@@ -420,7 +421,6 @@ async def test_custom_harness_discovers_selects_and_reopens(
                     else "hello",
                     conversation_address=thread.key.address(sender.channel_user_id),
                     invocation=invocation,
-                    model=model,
                     interactive=False,
                 )
             assert result.output == "custom harness answer"
@@ -638,8 +638,6 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
                     "hello",
                     conversation_address=thread.key.address(sender.channel_user_id),
                     invocation=invocation,
-                    model=model,
-                    effort=explicit,
                     interactive=False,
                 )
             assert result.output == "custom harness answer"
@@ -671,13 +669,13 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
                 conversation_address=thread.key.address(sender.channel_user_id),
                 thread_id=thread.id,
                 owner_id=sender.user_id,
+                model="fast",
+                effort="max",
             ) as invocation:
                 await agent.run(
                     "hello",
                     conversation_address=thread.key.address(sender.channel_user_id),
                     invocation=invocation,
-                    model="fast",
-                    effort="max",
                     interactive=False,
                 )
 

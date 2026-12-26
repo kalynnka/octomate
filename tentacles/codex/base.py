@@ -103,7 +103,7 @@ from pydantic_ai.agent.abstract import (
 )
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import TextContent, ToolCallPart, UserContent
-from pydantic_ai.models import KnownModelName, Model
+from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
@@ -1798,8 +1798,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
@@ -1809,9 +1807,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         review: ReviewTarget | None = None,
         approval: ItemGuardianApprovalReviewCompletedNotification | None = None,
     ) -> AsyncGenerator[ReactStreamEvent[str], None]:
-        if model is None:
-            model = invocation.model
-        sdk_model = model.model_name if isinstance(model, Model) else model
+        sdk_model = invocation.model_name
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         if not self.ink.running:
@@ -1927,11 +1923,6 @@ class CodexTentacle(AgentTentacle[str, None]):
             conversation = await self.conversations.get(
                 conversation.id, with_runs=False
             )
-            turn_effort = await self.resolve_effort(
-                conversation,
-                model=sdk_model,
-                effort=effort if effort is not None else invocation.effort,
-            )
             permission_mode = conversation.permission_mode or invocation.permission_mode
             sandbox = (
                 Sandbox.full_access
@@ -2000,7 +1991,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 approval_mode=approval_mode,
                 sandbox=sandbox,
                 cwd=run_cwd,
-                effort=turn_effort,
+                effort=invocation.effort,
                 model=sdk_model,
                 output_schema=output_schema,
                 personality=personality,
@@ -2405,8 +2396,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -2434,8 +2423,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -2462,8 +2449,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -2487,8 +2472,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 source_thread_message_ids=source_thread_message_ids,
                 run_name=run_name,
                 output_type=output_type,
-                model=model,
-                effort=effort,
                 interactive=interactive,
                 instructions=instructions,
                 capabilities=capabilities,
@@ -2517,8 +2500,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -2545,8 +2526,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -2572,8 +2551,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -2596,8 +2573,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                     source_thread_message_ids=source_thread_message_ids,
                     run_name=run_name,
                     output_type=output_type,
-                    model=model,
-                    effort=effort,
                     interactive=interactive,
                     instructions=instructions,
                     capabilities=capabilities,

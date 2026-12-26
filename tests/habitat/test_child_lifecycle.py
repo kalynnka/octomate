@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
@@ -282,8 +283,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             result = await parent.run(
                 "parent continues",
                 conversation_address=origin,
-                invocation=invocation,
-                model=model,
+                invocation=replace(invocation, model=model),
             )
             parent_history = await host.conversations.get(invocation.conversation.id)
             [parent_run] = parent_history.runs

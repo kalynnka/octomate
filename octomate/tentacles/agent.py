@@ -43,7 +43,7 @@ from pydantic_ai.agent.abstract import (
     RunOutputDataT,
 )
 from pydantic_ai.messages import UserContent
-from pydantic_ai.models import KnownModelName, Model
+from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
@@ -1267,8 +1267,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,
@@ -1296,8 +1294,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,
@@ -1325,8 +1321,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,
@@ -1350,8 +1344,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         conversation_address: ChannelAddress,
         invocation: Invocation,
         run_name: str | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         instructions: str | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
     ) -> AgentRunResult[AgentOutputT]:
@@ -1373,8 +1365,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 invocation=invocation,
                 interactive=False,
                 run_name=run_name,
-                model=model,
-                effort=effort,
                 instructions=instructions,
                 capabilities=capabilities,
             )
@@ -1417,8 +1407,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,
@@ -1445,8 +1433,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,
@@ -1473,8 +1459,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,

@@ -3,6 +3,7 @@
 import json
 import os
 from contextlib import AsyncExitStack
+from dataclasses import replace
 
 import pytest
 from pydantic import HttpUrl
@@ -69,9 +70,8 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
             tentacle.run_stream_events(
                 prompt,
                 conversation_address=ADDRESS,
-                invocation=invocation,
+                invocation=replace(invocation, model=model),
                 run_name="react",
-                model=model,
                 interactive=False,
             ) as stream,
         ):

@@ -6,6 +6,7 @@ import os
 import socket
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -245,8 +246,7 @@ async def claude_runner(
                     await tentacle.run(
                         "Execute the synthetic probe once.",
                         conversation_address=ADDRESS,
-                        invocation=invocation,
-                        model="claude-sonnet-4-6",
+                        invocation=replace(invocation, model="claude-sonnet-4-6"),
                     )
                 assert state.outcome is not None, (
                     "Claude never returned its native tool result"
@@ -352,13 +352,13 @@ async def deepseek_runner(
                 conversation_address=ADDRESS,
                 thread_id=thread_id,
                 owner_id=owner_id,
+                model="octomate-test:mock",
             ) as invocation,
         ):
             await tentacle.run(
                 "Execute the synthetic probe once.",
                 conversation_address=ADDRESS,
                 invocation=invocation,
-                model="octomate-test:mock",
                 interactive=False,
             )
         return TypeAdapter(ToolOutcome).validate_json(

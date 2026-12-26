@@ -101,6 +101,12 @@ class Invocation:
                 raise ValueError("Habitat and volume owners do not match")
 
     @property
+    def model_name(self) -> str | None:
+        if self.model is None or isinstance(self.model, str):
+            return self.model
+        return self.model.model_name
+
+    @property
     def owner_id(self) -> UUID7 | None:
         return self.workspace.owner_id
 

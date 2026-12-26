@@ -431,14 +431,16 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
             for route in tentacle.routes
         )
         async with invocation_for(
-            tentacle, conversation_address=KEY, thread_id=uuid7()
+            tentacle,
+            conversation_address=KEY,
+            thread_id=uuid7(),
+            model="first:future-model",
+            effort="plugin-effort",
         ) as invocation:
             await tentacle.run(
                 "hello",
                 conversation_address=KEY,
                 invocation=invocation,
-                model="first:future-model",
-                effort="plugin-effort",
             )
 
     [selected] = [
@@ -467,24 +469,20 @@ async def test_deepseek_resolves_bare_models_before_starting_a_session(
             {"second:unique": ModelMeta("Unique", efforts=("high",))},
             default="first:shared",
         )
+        with pytest.raises(ValueError, match="unambiguous provider"):
+            async with invocation_for(
+                agent, conversation_address=KEY, thread_id=uuid7(), model="shared"
+            ):
+                pytest.fail("An ambiguous model must fail before the run starts")
+        assert not calls_of("session/create")
         async with invocation_for(
-            agent, conversation_address=KEY, thread_id=uuid7()
+            agent,
+            conversation_address=KEY,
+            thread_id=uuid7(),
+            model="unique",
+            effort="high",
         ) as invocation:
-            with pytest.raises(ValueError, match="unambiguous provider"):
-                await agent.run(
-                    "hello",
-                    conversation_address=KEY,
-                    invocation=invocation,
-                    model="shared",
-                )
-            assert not calls_of("session/create")
-            await agent.run(
-                "hello",
-                conversation_address=KEY,
-                invocation=invocation,
-                model="unique",
-                effort="high",
-            )
+            await agent.run("hello", conversation_address=KEY, invocation=invocation)
     assert calls_of("session/selectModel") == [
         {
             "sessionId": "sess-1",

@@ -947,9 +947,8 @@ async def test_run_stream_events_starts_thread_proxies_events_and_persists(
         tentacle.run_stream_events(
             "fix it",
             conversation_address=KEY,
-            invocation=invocation,
+            invocation=replace(invocation, model="gpt-5.3-codex"),
             run_name="react",
-            model="gpt-5.3-codex",
         ) as stream,
     ):
         async for event in stream:
@@ -1022,8 +1021,7 @@ async def test_instructions_join_the_developer_instructions(
         await tentacle.run(
             "work the brief",
             conversation_address=KEY,
-            invocation=invocation,
-            model="gpt-5.3-codex",
+            invocation=replace(invocation, model="gpt-5.3-codex"),
             instructions="You are an accomplice.",
         )
 
@@ -1069,8 +1067,7 @@ async def test_run_resumes_prior_thread_and_applies_config(
         result = await tentacle.run(
             "again",
             conversation_address=KEY,
-            invocation=invocation,
-            model="test-model",
+            invocation=replace(invocation, model="test-model"),
         )
 
     assert result.output == "done"
@@ -2301,7 +2298,9 @@ async def test_a_warm_thread_retains_the_reported_model(
                 tentacle, conversation_address=KEY, thread_id=_THREAD
             ) as invocation:
                 await tentacle.run(
-                    "go", conversation_address=KEY, invocation=invocation, model=model
+                    "go",
+                    conversation_address=KEY,
+                    invocation=replace(invocation, model=model),
                 )
 
     assert len(FakeCodex.thread_calls) == 1
@@ -2443,12 +2442,13 @@ async def test_provider_change_forks_history_and_only_persists_a_successful_fork
                 await tentacle.run(
                     "go",
                     conversation_address=KEY,
-                    invocation=invocation,
-                    model="gpt-5.5",
+                    invocation=replace(invocation, model="gpt-5.5"),
                 )
         else:
             result = await tentacle.run(
-                "go", conversation_address=KEY, invocation=invocation, model="gpt-5.5"
+                "go",
+                conversation_address=KEY,
+                invocation=replace(invocation, model="gpt-5.5"),
             )
             assert result.output == "done"
             assert tentacle.ink.thread_bindings["thread-fork"] == binding

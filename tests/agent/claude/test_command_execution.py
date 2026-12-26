@@ -622,12 +622,12 @@ async def test_runs_apply_saved_effort(
             thread_id=conversation.thread_id,
             conversation_id=conversation.id,
             owner_id=context.user_id,
+            model=model,
         ) as invocation:
             await agent.run(
                 "review",
                 conversation_address=context.address,
                 invocation=invocation,
-                model=model,
             )
     assert options[-1].effort == ("max" if saved else None)
 

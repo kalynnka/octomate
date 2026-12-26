@@ -149,13 +149,15 @@ async def test_real_harness_drives_resumes_and_reads_native_history(
     async with asyncio.timeout(90), tentacle:
         async with (
             invocation_for(
-                tentacle, conversation_address=address, thread_id=thread
+                tentacle,
+                conversation_address=address,
+                thread_id=thread,
+                model="octomate-test:mock",
             ) as invocation,
             tentacle.run_stream_events(
                 "Test integration",
                 conversation_address=address,
                 invocation=invocation,
-                model="octomate-test:mock",
             ) as stream,
         ):
             events = [event async for event in stream]
@@ -172,13 +174,15 @@ async def test_real_harness_drives_resumes_and_reads_native_history(
         assert stored_thread is not None
         assert stored_thread.title == conversation.name
         async with invocation_for(
-            tentacle, conversation_address=address, thread_id=thread
+            tentacle,
+            conversation_address=address,
+            thread_id=thread,
+            model="octomate-test:mock",
         ) as invocation:
             resumed = await tentacle.run(
                 "Continue. " + "Disposable integration context. " * 500,
                 conversation_address=address,
                 invocation=invocation,
-                model="octomate-test:mock",
             )
         assert resumed.output == "Octomate Remote API works"
         conversation = await conversations.get(conversation.id)
