@@ -67,10 +67,6 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     fixture = (
         Path(__file__).parents[2] / "agent/deepseek/fixtures/dsh_remote_mock.mjs"
     ).read_text()
-    fixture = fixture.replace(
-        "printf OCTOMATE_SMOKE",
-        "uname -s; printf habitat-proof > proof.txt; cat proof.txt; xargs cat < attachment-path.txt > attachment-read.txt",
-    )
     host = Octomate(
         config=OctomateConfig(
             auth=auth_config(),
@@ -96,9 +92,17 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     (core_home / "settings.yaml").write_text(settings)
     address = ChannelAddress("im", "thread", "dsh-owner", user_id="dsh-owner")
     project = await host.projects.create(owner.id, name="dsh-habitat")
+    extra = await host.projects.create(owner.id, name="additional")
+    fixture = fixture.replace(
+        "printf OCTOMATE_SMOKE",
+        "uname -s; printf habitat-proof > proof.txt; cat proof.txt; "
+        "xargs cat < attachment-path.txt > attachment-read.txt; "
+        f"printf extra-proof > ../{extra.id}/proof.txt",
+    )
     thread = await host.threads.ensure(
         ThreadKey.model_validate(address),
         project=project,
+        additional_projects=[extra],
         owner_id=project.owner_id,
     )
 
@@ -224,6 +228,9 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 assert (
                     invocation.workspace.path / "proof.txt"
                 ).read_text() == "habitat-proof"
+                assert (
+                    sandbox.host_path / "projects" / str(extra.id) / "proof.txt"
+                ).read_text() == "extra-proof"
                 current = await tentacle.ink.acquire(
                     sandbox,
                     home=invocation.home,

@@ -15,11 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
+from octomate.config.agents import ClaudeCodeConfig, CodexConfig
 from octomate.schemas.thread import ThreadKey
+from octomate.schemas.user import HabitatPreferences
 from tentacles.claude import ClaudeTentacle
 from tentacles.codex import CodexTentacle
-from tentacles.deepseek import DeepseekTentacle
 from tests.integration.native_sandbox.matrix import SandboxTree
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
 from tests.integration.native_sandbox.runners import ADDRESS, deepseek_runner
@@ -217,25 +217,29 @@ async def test_deepseek_attachment_file_read_after_reentry(
     owner = await a_user("attachment-owner")
     host = Octomate()
     project = a_project(sandbox_tree.workspace, owner_id=owner.id)
-    host.workspaces.projects = await a_registry(project)
+    extra = sandbox_tree.workspace.parent / "additional"
+    extra.mkdir()
+    additional = a_project(extra, owner_id=owner.id)
+    host.workspaces.projects = await a_registry(project, additional)
     host.volumes.host_storage.root = sandbox_tree.workspace.parent / "volumes"
     thread = await host.threads.ensure(
-        ThreadKey.model_validate(ADDRESS), project=project, owner_id=owner.id
+        ThreadKey.model_validate(ADDRESS),
+        project=project,
+        additional_projects=[additional],
+        owner_id=owner.id,
     )
     stored = await host.files.write(
         UploadFile(BytesIO(b"retained-attachment-proof"), filename="notes.txt"),
         owner_id=owner.id,
     )
-    tentacle = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        config=DeepseekConfig(),
+    conversation = await host.conversations.ensure(
+        thread.id, agent_tentacle_id="deepseek"
     )
     try:
-        async with invocation_for(
-            tentacle,
-            conversation_address=ADDRESS,
-            thread_id=thread.id,
+        async with host.habitats["native"].invoke(
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+            thread=thread,
+            conversation=conversation,
             owner_id=owner.id,
         ) as invocation:
             prompt = await host.threads.prepare_prompt(
@@ -248,6 +252,8 @@ async def test_deepseek_attachment_file_read_after_reentry(
         async with deepseek_runner(
             host, thread.id, tmp_path, monkeypatch, owner_id=owner.id
         ) as call:
+            await call("shell", "printf extra-proof > ../additional/proof.txt")
+            assert (extra / "proof.txt").read_text() == "extra-proof"
             for _ in range(2):
                 outcome = await call("file", path)
                 assert "retained-attachment-proof" in outcome.text, outcome

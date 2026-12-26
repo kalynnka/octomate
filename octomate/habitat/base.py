@@ -554,9 +554,13 @@ class ManagedHabitat(Habitat, ABC):
         raise HabitatError("This habitat does not support a workspace command launcher")
 
     def workspace_command(
-        self, command: tuple[str, ...], *, cwd: str
+        self,
+        command: tuple[str, ...],
+        *,
+        cwd: str,
+        additional_dirs: tuple[str, ...] = (),
     ) -> tuple[str, ...]:
-        """Confine a remote workspace tool to the invocation's project."""
+        """Confine a remote workspace tool to the invocation's selected projects."""
         raise HabitatError("This habitat does not support remote workspace commands")
 
     def workspace_backend(self, cwd: str) -> RehWorkspaceBackend:

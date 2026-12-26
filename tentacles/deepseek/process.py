@@ -107,6 +107,7 @@ class DeepseekProcess:
     browser_url: HttpUrl | None = None
     habitat: ManagedHabitat | None = None
     cwd: str | None = None
+    additional_dirs: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
     provider: Provider[AsyncOpenAI] | None = field(default=None, repr=False)
     mcp: DeepseekMcpConnection | None = field(default=None, repr=False)
@@ -340,6 +341,7 @@ class DeepseekProcess:
                 "/usr/bin/rg",
             ),
             cwd=cwd,
+            additional_dirs=self.additional_dirs,
         )
         loop = asyncio.get_running_loop()
         endpoint.setblocking(False)
@@ -475,6 +477,11 @@ class DeepseekProcess:
         self, shared_home: Path, fd: int | None = None
     ) -> DrivenConfigPatch:
         """Isolate extensions while keeping durable data in the runtime home."""
+        remote = (
+            self.habitat is not None
+            and self.habitat.mode == "workspace"
+            and not self.habitat.host_executables
+        )
         patch = DrivenConfigPatch(
             [
                 {
@@ -495,7 +502,12 @@ class DeepseekProcess:
                     "id": "sandbox-policy",
                     "name": "@deepseek-ai/dsh-sandbox-policy",
                     "disabled": False,
-                    "config": {"mode": "workspace-write"},
+                    "config": {
+                        "mode": "workspace-write",
+                        "additionalWritableRoots": []
+                        if remote
+                        else list(self.additional_dirs),
+                    },
                 },
                 {
                     "id": "bash-sandbox",
@@ -590,34 +602,39 @@ class DeepseekProcess:
             )
         if self.habitat is not None and self.habitat.mode == "workspace":
             habitat = self.habitat
-            if not habitat.host_executables:
+            executable = shutil.which(self.executable)
+            if executable is None:
+                raise RuntimeError("Configured DSH executable was not found")
+            executable = str(Path(executable).resolve())
+            if remote:
                 if fd is None or self.cwd is None:
                     raise HabitatError("Remote workspace requires a DSH execution host")
                 patch.root.append(
                     {
                         "insert": [
-                            {"id": "exec-host", "name": "@deepseek-ai/dsh-exec-host"},
                             {
                                 "id": "remote-workspace",
                                 "name": Path(__file__).with_name(
                                     "workspace-client.mjs"
                                 ),
-                                "config": {"fd": fd},
+                                "config": {
+                                    "fd": fd,
+                                    "executable": executable,
+                                    "additional_dirs": self.additional_dirs,
+                                },
                             },
                         ]
                     }
                 )
                 return patch
-            executable = shutil.which(self.executable)
-            if executable is None:
-                raise RuntimeError("Configured DSH executable was not found")
+            root = self.cwd or str(habitat.host_path)
             plugin = Path(__file__).with_name("workspace.mjs")
             plugins: DrivenInsertPatch = {"insert": []}
             for entry in patch.root:
                 if "insert" in entry:
                     continue
                 if entry["id"] == "sandbox-policy":
-                    entry["config"]["workspaceRoot"] = str(habitat.host_path)
+                    entry["config"]["workspaceRoot"] = root
                 if (
                     entry["id"] == "sandbox"
                     or entry["id"] == "bash-sandbox"
@@ -635,9 +652,10 @@ class DeepseekProcess:
                         name=plugin,
                         config=WorkspaceConfig(
                             capability=capability,
-                            executable=str(Path(executable).resolve()),
+                            executable=executable,
                             command=habitat.command_prefix(),
-                            root=str(habitat.host_path),
+                            root=root,
+                            additional_dirs=self.additional_dirs,
                         ),
                     )
                 )

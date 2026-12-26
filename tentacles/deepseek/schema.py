@@ -45,6 +45,7 @@ class WorkspaceConfig(TypedDict):
     executable: str
     command: list[str]
     root: str
+    additional_dirs: tuple[str, ...]
 
 
 class SandboxRunnerPatch(TypedDict):
@@ -57,6 +58,7 @@ class SandboxRunnerPatch(TypedDict):
 class SandboxPolicyConfig(TypedDict):
     mode: Literal["workspace-write"]
     workspaceRoot: NotRequired[str]
+    additionalWritableRoots: list[str]
 
 
 class SandboxPolicyPatch(TypedDict):
@@ -76,13 +78,10 @@ class SandboxedBackendPatch(TypedDict):
     disabled: bool
 
 
-class ExecHostPlugin(TypedDict):
-    id: Literal["exec-host"]
-    name: Literal["@deepseek-ai/dsh-exec-host"]
-
-
 class RemoteWorkspaceConfig(TypedDict):
     fd: int
+    executable: str
+    additional_dirs: tuple[str, ...]
 
 
 class RemoteWorkspacePlugin(TypedDict):
@@ -121,9 +120,7 @@ class McpClientPlugin(TypedDict):
 
 
 class DrivenInsertPatch(TypedDict):
-    insert: list[
-        WorkspacePlugin | McpClientPlugin | ExecHostPlugin | RemoteWorkspacePlugin
-    ]
+    insert: list[WorkspacePlugin | McpClientPlugin | RemoteWorkspacePlugin]
 
 
 class ApprovalConfig(TypedDict):

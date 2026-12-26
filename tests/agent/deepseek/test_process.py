@@ -77,6 +77,7 @@ async def test_launches_with_patch_before_web_app_options(
 ) -> None:
     binary, argv = fake_dsh(tmp_path)
     dsh = process(binary, tmp_path, ["--patch", "overlay.yml"])
+    dsh.additional_dirs = (str(tmp_path),)
 
     try:
         assert await dsh.start() == BASE_URL
@@ -93,12 +94,17 @@ async def test_launches_with_patch_before_web_app_options(
                 "credentials",
                 "session-persistence-jsonl",
                 "attachment-local",
+                "sandbox-policy",
             }
         } == {
             "settings": {"path": str(dsh.dsh_home / "settings.yaml")},
             "credentials": {"path": str(dsh.dsh_home / ".credentials.yaml")},
             "session-persistence-jsonl": {"root": str(dsh.dsh_home / "sessions")},
             "attachment-local": {"dshHome": str(dsh.dsh_home)},
+            "sandbox-policy": {
+                "mode": "workspace-write",
+                "additionalWritableRoots": [str(tmp_path)],
+            },
         }
         assert next(
             patch for patch in patches if patch["id"] == "agent-preset-registry"

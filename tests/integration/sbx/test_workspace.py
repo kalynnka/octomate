@@ -44,8 +44,12 @@ async def test_host_agents_share_only_guest_workspace(
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
     sbx_cleanup.push_async_callback(manager.close)
     project = await host.projects.create(owner.id, name="shared")
+    extra = await host.projects.create(owner.id, name="additional")
     thread = await host.threads.ensure(
-        ThreadKey.model_validate(ADDRESS), project=project, owner_id=owner.id
+        ThreadKey.model_validate(ADDRESS),
+        project=project,
+        additional_projects=[extra],
+        owner_id=owner.id,
     )
     monkeypatch.setattr(
         CodexInk, "generate_thread_title", AsyncMock(return_value="Probe")
@@ -74,8 +78,11 @@ async def test_host_agents_share_only_guest_workspace(
             'test -z "$DEEPSEEK_API_KEY" && test ! -e /tmp/daemon.mjs '
             "&& test ! -w /usr/local/lib/octomate/dsh-exec-host.mjs "
             "&& test ! -r ../sibling/secret.txt "
-            "&& test ! -r alias/secret.txt && uname -s",
+            "&& test ! -r alias/secret.txt "
+            f"&& printf extra-proof > ../{extra.id}/extra.txt && uname -s",
         )
         assert "Linux" in shell.text
+        additional = await deepseek("file", f"../{extra.id}/extra.txt")
+        assert "extra-proof" in additional.text
         assert (sandbox.workspace_home / ".dsh").is_dir()
         assert not (sandbox.host_home / ".dsh").exists()

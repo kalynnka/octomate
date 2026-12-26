@@ -1,15 +1,39 @@
+import { createRequire } from 'node:module';
 import { Socket } from 'node:net';
+import { pathToFileURL } from 'node:url';
 
-export const inject = ['tools', 'execHosts'];
+export const inject = ['tools'];
 
 export async function apply(ctx, config) {
+  const require = createRequire(config.executable);
+  const { ExecHostRegistry } = await import(
+    pathToFileURL(require.resolve('@deepseek-ai/dsh-exec-host')).href
+  );
+  class WorkspaceHosts extends ExecHostRegistry {
+    define(fn, options) {
+      const run = super.define(fn, options);
+      return (id, args, call) => {
+        // DSH drops host-local grants on remote calls. These paths are guest mounts.
+        if (id !== handle || call.sandbox?.mode !== 'workspace-write')
+          return run(id, args, call);
+        return run(id, args, {
+          ...call,
+          sandbox: {
+            ...call.sandbox,
+            additionalWritableRoots: config.additional_dirs,
+          },
+        });
+      };
+    }
+  }
+  const hosts = new WorkspaceHosts(ctx, ExecHostRegistry.Config({}));
   const socket = new Socket({ fd: config.fd, readable: true, writable: true });
   const ended = new Promise((resolve) => {
     socket.once('error', resolve);
     socket.once('close', () => resolve(new Error('Workspace disconnected')));
   });
-  const handle = ctx.execHosts.handle('workspace');
-  const unregister = ctx.execHosts.register(
+  const handle = hosts.handle('workspace');
+  const unregister = hosts.register(
     { handle, displayName: 'Workspace' },
     {
       async open() {
@@ -32,7 +56,7 @@ export async function apply(ctx, config) {
 
   // Pin every session, including children. DSH compares tool identities between
   // declaration and execution, so each definition needs a stable bound view.
-  const { cwd } = await ctx.execHosts.capabilities(handle, {
+  const { cwd } = await hosts.capabilities(handle, {
     signal: controller.signal,
   });
   const target = { id: handle, cwd };

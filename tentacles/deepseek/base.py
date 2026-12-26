@@ -641,6 +641,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             home=invocation.home,
             env=invocation.environment,
             cwd=str(invocation.cwd),
+            additional_dirs=tuple(map(str, invocation.additional_dirs)),
             conversation_id=conversation.id,
             session_id=session_id,
         )
@@ -1143,6 +1144,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             home=invocation.home,
             env=invocation.environment,
             cwd=str(invocation.cwd),
+            additional_dirs=tuple(map(str, invocation.additional_dirs)),
             conversation_id=conversation.id,
             session_id=conversation.external_id,
             mcp=mcp,
@@ -1250,6 +1252,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         home=invocation.home,
                         env=invocation.environment,
                         cwd=str(invocation.cwd),
+                        additional_dirs=tuple(map(str, invocation.additional_dirs)),
                         conversation_id=conversation.id,
                         session_id=session_id,
                         mcp=mcp,

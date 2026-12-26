@@ -407,6 +407,7 @@ class DeepseekInk(AgentInk):
         home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         cwd: str | None = None,
+        additional_dirs: tuple[str, ...] = (),
         session_id: str | None = None,
         conversation_id: UUID7 | None = None,
         provider: Provider[AsyncOpenAI] | None = None,
@@ -431,7 +432,9 @@ class DeepseekInk(AgentInk):
             if isinstance(habitat, ManagedHabitat)
             else "core"
         )
-        if conversation_id is not None and (home is not None or provider is not None):
+        if conversation_id is not None and (
+            home is not None or provider is not None or additional_dirs
+        ):
             name = f"{name}:{conversation_id}"
         async with self.lock:
             previous = self.sessions.get(session_id) if session_id else None
@@ -453,17 +456,33 @@ class DeepseekInk(AgentInk):
             connection = self.connections.get(name)
             if connection is not None and (
                 connection.provider is not provider
+                or (
+                    cwd is not None
+                    and self.processes[name].additional_dirs != additional_dirs
+                )
+                or (
+                    cwd is not None
+                    and habitat is not None
+                    and habitat.mode == "workspace"
+                    and self.processes[name].cwd != cwd
+                )
                 or (mcp is not None and self.processes[name].mcp != mcp)
             ):
                 if connection.subscribers:
                     raise ValueError(
-                        "Cannot change provider or MCP identity during an active DSH turn"
+                        "Cannot change provider, workspace or MCP identity during an active DSH turn"
                     )
                 await self.close(name)
                 connection = None
             if connection is None:
                 connection = await self.open(
-                    name, habitat, env, cwd=cwd, provider=provider, mcp=mcp
+                    name,
+                    habitat,
+                    env,
+                    cwd=cwd,
+                    additional_dirs=additional_dirs,
+                    provider=provider,
+                    mcp=mcp,
                 )
             elif not connection.running:
                 raise AgentRunError("DSH event stream is closed")
@@ -485,6 +504,7 @@ class DeepseekInk(AgentInk):
         env: dict[str, str] | None,
         *,
         cwd: str | None = None,
+        additional_dirs: tuple[str, ...] = (),
         provider: Provider[AsyncOpenAI] | None = None,
         mcp: DeepseekMcpConnection | None = None,
     ) -> DeepseekConnection:
@@ -508,6 +528,7 @@ class DeepseekInk(AgentInk):
             browser_url=config.browser_url,
             habitat=habitat if isinstance(habitat, ManagedHabitat) else None,
             cwd=cwd,
+            additional_dirs=additional_dirs,
             env=env or {},
             provider=provider,
             mcp=mcp,

@@ -296,15 +296,41 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
             mcp=mcp,
         )
         peer_mcp = replace(mcp, conversation_id=uuid7())
+        cwd = str(tmp_path / "primary")
+        extra = str(tmp_path / "extra")
         peer = await ink.acquire(
             first,
             home=tmp_path,
             conversation_id=peer_mcp.conversation_id,
             session_id="peer",
+            cwd=cwd,
+            additional_dirs=(extra,),
             mcp=peer_mcp,
         )
         assert processes[-2].mcp == mcp
         assert processes[-1].mcp == peer_mcp
+        assert processes[-1].additional_dirs == (extra,)
+        await peer.subscribe("peer")
+        with pytest.raises(ValueError, match="workspace"):
+            await ink.acquire(
+                first,
+                home=tmp_path,
+                conversation_id=peer_mcp.conversation_id,
+                cwd=cwd,
+                mcp=peer_mcp,
+            )
+        await peer.unsubscribe("peer")
+        previous = peer
+        peer = await ink.acquire(
+            first,
+            home=tmp_path,
+            conversation_id=peer_mcp.conversation_id,
+            session_id="peer",
+            cwd=cwd,
+            mcp=peer_mcp,
+        )
+        assert not previous.running
+        assert not processes[-1].additional_dirs
         assert (
             await ink.acquire(
                 first,
@@ -364,7 +390,7 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         assert await ink.acquire(session_id="peer") is peer
     await first.resources.aclose()
     await second.resources.aclose()
-    assert len(stopped) == 9
+    assert len(stopped) == 10
     for mock in clients:
         mock.__aexit__.assert_awaited_once()
 

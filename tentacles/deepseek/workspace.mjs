@@ -62,7 +62,9 @@ export async function apply(ctx, config) {
     }
     if (
       input.additionalWritableRoots?.some(
-        (path) => !inside(root, resolve(path)),
+        (path) =>
+          !inside(root, resolve(path)) &&
+          !config.additional_dirs.includes(resolve(path)),
       )
     ) {
       throw new FsError(
@@ -76,6 +78,7 @@ export async function apply(ctx, config) {
     ...config.command,
     JSON.stringify({
       cwd: scope.workspaceRoot,
+      additional_dirs: config.additional_dirs,
       read_only: scope.mode === 'read-only',
       read_paths: [
         installation,

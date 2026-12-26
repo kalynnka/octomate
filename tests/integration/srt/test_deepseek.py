@@ -55,6 +55,8 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
         pytest.fail("Set DSH_TEST_EXECUTABLE to the supported DSH executable")
     workspace = dsh_habitat.host_path / "workspace"
     workspace.mkdir()
+    additional = dsh_habitat.host_path / "additional"
+    additional.mkdir()
     process = DeepseekProcess(
         executable=executable,
         port=0,
@@ -62,6 +64,8 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
         dsh_home=dsh_habitat.host_path / "home" / ".dsh",
         ready_timeout=30,
         habitat=dsh_habitat,
+        cwd=str(workspace),
+        additional_dirs=(str(additional),),
     )
     patch = process.driven_patch(process.dsh_home)
     config = next(
@@ -83,7 +87,7 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
             child.kill()
         await child.wait()
     assert child.returncode == 0, stderr.decode()
-    assert json.loads(stdout)["passed"] == 18
+    assert json.loads(stdout)["passed"] == 21
 
 
 @pytest.fixture
@@ -111,7 +115,10 @@ async def native_call(
     projects.mkdir(parents=True)
     sandbox_tree.workspace = sandbox_tree.workspace.rename(projects / "sandbox-audit")
     project = a_project(sandbox_tree.workspace, owner_id=owner.id)
-    octomate.workspaces.projects = await a_registry(project)
+    additional = projects / "additional"
+    additional.mkdir()
+    extra = a_project(additional, owner_id=owner.id)
+    octomate.workspaces.projects = await a_registry(project, extra)
     thread = await octomate.threads.ensure(
         ThreadKey(
             channel_tentacle_id="sandbox-audit",
@@ -120,6 +127,7 @@ async def native_call(
             channel_thread_id="audit",
         ),
         project=project,
+        additional_projects=[extra],
         owner_id=project.owner_id,
     )
     workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
@@ -140,6 +148,15 @@ async def native_call(
         assert any(isinstance(process.habitat, SrtHabitat) for process in started)
     finally:
         await octomate.habitats["native"].close()
+
+
+async def test_additional_project(native_call: NativeCall) -> None:
+    written = await native_call(
+        "shell", "printf extra-proof > ../additional/proof.txt && echo done"
+    )
+    assert "done" in written.text
+    result = await native_call("file", "../additional/proof.txt")
+    assert "extra-proof" in result.text
 
 
 @pytest.mark.parametrize("check", SHELL_CHECKS)

@@ -144,6 +144,7 @@ class FakeDeepseekProcess:
         settings_home: Path | None = None,
         habitat: SbxHabitat | None = None,
         cwd: str | None = None,
+        additional_dirs: tuple[str, ...] = (),
         env: dict[str, str] | None = None,
         provider: DeepSeekProvider | None = None,
         mcp: DeepseekMcpConnection | None = None,
@@ -154,6 +155,8 @@ class FakeDeepseekProcess:
         self.dsh_home = dsh_home
         self.ready_timeout = ready_timeout
         self.browser_url = browser_url
+        self.cwd = cwd
+        self.additional_dirs = additional_dirs
         self.provider = provider
         self.mcp = mcp
 

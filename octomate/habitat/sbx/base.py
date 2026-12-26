@@ -386,7 +386,11 @@ class SbxHabitat(ManagedHabitat):
                     await self.control("secret", "rm", "--force", *scope)
 
     def workspace_command(
-        self, command: tuple[str, ...], *, cwd: str
+        self,
+        command: tuple[str, ...],
+        *,
+        cwd: str,
+        additional_dirs: tuple[str, ...] = (),
     ) -> tuple[str, ...]:
         """Run workspace tools in a fresh mount namespace inside the VM."""
         return (
@@ -409,9 +413,11 @@ class SbxHabitat(ManagedHabitat):
             "--setenv",
             "HOME",
             "/tmp",
-            "--bind",
-            cwd,
-            cwd,
+            *(
+                arg
+                for path in (cwd, *additional_dirs)
+                for arg in ("--bind", path, path)
+            ),
             "--chdir",
             cwd,
             "--",
