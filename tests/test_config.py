@@ -423,7 +423,6 @@ def test_codex_rejects_invalid_assignments(entry: dict[str, str], reason: str) -
         (["workspace", "hosted"], None),
         (["hosted", "workspace"], "workspace"),
         (["hosted", "workspace"], None),
-        (["workspace", "hosted"], "hosted"),
     ],
 )
 def test_codex_accepts_a_named_provider_for_srt_execution(
@@ -441,11 +440,14 @@ def test_codex_accepts_a_named_provider_for_srt_execution(
             },
         }
     )
-    agent = config.tentacles["codex"]
-    assert isinstance(agent, CodexConfig)
+    application = importlib.import_module("octomate.app")
     host = Octomate(config=config)
-    tentacle = host.connect(FakeAgent(id="codex", config=agent, octomate=host))
+    tentacle = host.connect(
+        application.build_tentacle("codex", config.tentacles["codex"], host)
+    )
+    assert isinstance(tentacle, CodexTentacle)
     options = host.invocations.options(tentacle)
+    assert options["default"]["habitat"].mode == "workspace"
     assert {"habitat": options["default"]["habitat"], "provider": "openai"} in options[
         "choices"
     ]

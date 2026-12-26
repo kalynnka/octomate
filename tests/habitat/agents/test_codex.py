@@ -189,8 +189,11 @@ async def test_one_habitat_keeps_workspace_and_hosted_clients_separate(
     pool = codex_pool.CodexClientPool(
         CodexConfig(), handler=AsyncMock(), instrument=False, handle_request=AsyncMock()
     )
-    habitat = SrtHabitat(
-        mode="workspace", config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path
+    habitat = SbxHabitat(
+        mode="workspace",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=tmp_path,
     )
     await pool.start(watch_notifications=AsyncMock())
     try:
@@ -227,8 +230,11 @@ async def test_hosted_codex_logs_in_with_only_the_proxy_placeholder(
             [{"type": "openai", "api_key": "synthetic-private-key"}]
         )
     )
-    habitat = SrtHabitat(
-        mode="hosted", config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path
+    habitat = SbxHabitat(
+        mode="hosted",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=tmp_path,
     )
     client = SharedCodex(
         CodexConfig(cwd=str(tmp_path)),

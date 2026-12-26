@@ -2282,8 +2282,16 @@ async def test_codex_options_match_sbx_credentials_at_dispatch() -> None:
     assert all(not manager.residences for manager in app.habitats.values())
 
 
+@pytest.mark.parametrize(
+    "stale",
+    [
+        AgentPreferences(provider="removed"),
+        AgentPreferences(habitat=HabitatPreferences(name="tools", mode="hosted")),
+    ],
+)
 async def test_agent_options_list_deployment_choices_independently_of_saved_preferences(
     in_memory_engine: AsyncEngine,
+    stale: AgentPreferences,
 ) -> None:
     config = OctomateConfig.model_validate(
         {
@@ -2332,7 +2340,6 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
     app.agents["inkling"].config = inkling_config(
         "team:first", "team:second", RECEPTION_MODEL, "openai-chat:third"
     )
-    stale = AgentPreferences(provider="removed")
     await app.users.update_preferences(CONSOLE_USER_ID, {"agents": {"codex": stale}})
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
@@ -2352,14 +2359,8 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
                 {**native, "provider": "team"},
                 {**native, "provider": "other"},
                 workspace,
-                hosted,
                 {**workspace, "provider": "team"},
-                {**hosted, "provider": "team"},
                 {**workspace, "provider": "other"},
-                {**hosted, "provider": "other"},
-                isolated,
-                {**isolated, "provider": "team"},
-                {**isolated, "provider": "other"},
             ],
         },
         "claude": {
@@ -2394,6 +2395,8 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
             "model_providers": ["team", "deepseek", "openai"],
         },
     }
+    with pytest.raises(ValueError, match="Update or clear your saved preferences"):
+        await app.invocations.resolve(app.agents["codex"], CONSOLE_USER_ID)
     assert await app.users.saved_preferences(CONSOLE_USER_ID) == {
         "agents": {"codex": stale}
     }

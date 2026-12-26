@@ -830,7 +830,11 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             assert invocation.cwd == (
                 PurePosixPath("/volumes/tree") / invocation.workspace.path.name
             )
-            assert invocation.home == PurePosixPath("/volumes/profiles/sbx")
+            assert invocation.home == (
+                habitat.host_path / "profiles/sbx-workspace"
+                if kind == "inkling"
+                else PurePosixPath("/volumes/profiles/sbx")
+            )
             residence = app.habitats["native"].residences[owner.id]
             assert residence.invocations == {invocation.id}
             if kind == "acp":

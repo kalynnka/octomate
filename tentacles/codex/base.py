@@ -262,6 +262,7 @@ class CodexTentacle(AgentTentacle[str, None]):
 
     type: ClassVar[str] = "codex"
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
+    requires_os_sandbox: ClassVar[bool] = True
     # Codex approvals/questions are answered in-process through SDK callbacks while
     # the turn stays live. `pending` parks the card response futures.
     in_process: ClassVar[bool] = True

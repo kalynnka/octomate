@@ -254,6 +254,8 @@ def test_config_rejects_explicit_modes_disabled_by_the_habitat(
     [
         ("srt", {"modes": ["workspace"]}, "claude", None, "enables.*workspace"),
         ("srt", {}, "claude", "workspace", "requested.*workspace"),
+        ("srt", {}, "codex", "hosted", "nested OS sandbox"),
+        ("srt", {"modes": ["hosted"]}, "codex", None, "nested OS sandbox"),
         ("srt", {}, "deepseek", "hosted", "TCP port publishing"),
     ],
 )
@@ -617,15 +619,15 @@ async def test_each_user_gets_one_habitat_shared_by_their_invocations(
 @pytest.mark.parametrize(
     ("settings", "expected"),
     [
-        ({"type": "srt", "modes": ["hosted", "workspace"]}, "hosted"),
+        ({"type": "srt", "modes": ["hosted", "workspace"]}, "workspace"),
         (
             {"type": "sbx", "image": IMAGE, "modes": ["workspace", "hosted"]},
             "workspace",
         ),
-        ({"type": "srt", "modes": ["hosted"]}, "hosted"),
+        ({"type": "sbx", "image": IMAGE, "modes": ["hosted"]}, "hosted"),
     ],
 )
-def test_first_configured_mode_selects_agent_mode(
+def test_agent_uses_first_compatible_configured_mode(
     settings: dict[str, str | list[str]], expected: str
 ) -> None:
     application = importlib.import_module("octomate.app")
@@ -643,8 +645,9 @@ def test_first_configured_mode_selects_agent_mode(
     app = Octomate(config=config)
     agent = application.build_tentacle("codex", config.tentacles["codex"], app)
     assert isinstance(agent, AgentTentacle)
-    assert app.habitats["execution"].create_habitat(uuid7()).mode == expected
+    manager = app.habitats["execution"]
+    assert manager.create_habitat(uuid7()).mode == manager.config.modes[0]
     assert HabitatManager.resolve(app.habitats, agent, agent.config.habitat) == (
-        app.habitats["execution"],
+        manager,
         expected,
     )

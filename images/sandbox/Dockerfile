@@ -43,7 +43,7 @@ RUN groupadd --gid 1000 agent \
     && chown -R agent:agent /home/agent \
     && printf 'agent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/agent \
     && chmod 0440 /etc/sudoers.d/agent
-ENV PATH="/usr/local/share/octomate/bin:/opt/dsh/node_modules/.bin:$PATH" \
+ENV PATH="/usr/local/share/octomate/bin:$PATH:/opt/dsh/node_modules/.bin" \
     HOME=/home/agent
 USER agent
 WORKDIR /home/agent/workspace
