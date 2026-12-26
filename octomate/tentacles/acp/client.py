@@ -254,6 +254,7 @@ class NativeAcpSession[
 
 @dataclass(frozen=True)
 class AcpProviderRoute:
+    api_format: ApiFormat
     slot: str
     protocol: str
     id_field: Literal["id", "providerId"]
@@ -285,7 +286,9 @@ class NativeAcpClient:
         env: dict[str, str] | None = None,
         habitat: Habitat | None = None,
         cwd: str | None = None,
-        override: tuple[ApiFormat, Provider[AsyncOpenAI] | Provider[AsyncAnthropic]]
+        override: tuple[
+            AcpProviderRoute, Provider[AsyncOpenAI] | Provider[AsyncAnthropic]
+        ]
         | None = None,
     ) -> AsyncGenerator[Self]:
         """Start an installed adapter and negotiate ACP v1 before yielding.
@@ -304,12 +307,12 @@ class NativeAcpClient:
             raise ValueError("The native ACP client requires protocol version 1")
         credential = None
         if override is not None and habitat is not None:
-            api_format, selected = override
+            route, selected = override
             key = selected.client.api_key
             if not key:
                 raise ValueError("ACP provider requires an API key")
             base_url = selected.base_url.rstrip("/")
-            match api_format:
+            match route.api_format:
                 case "anthropic-messages":
                     paths = ("/v1/messages", "/v1/messages/count_tokens")
                 case "openai-responses":
@@ -317,7 +320,7 @@ class NativeAcpClient:
                 case "openai-chat":
                     paths = ("/chat/completions",)
                 case _:
-                    raise ValueError(f"Unsupported ACP API format {api_format!r}")
+                    raise ValueError(f"Unsupported ACP API format {route.api_format!r}")
             credential = ProxidCredential(
                 endpoints=tuple(HttpUrl(base_url + path) for path in paths),
                 key=SecretStr(key),
@@ -395,13 +398,13 @@ class NativeAcpClient:
                     routes[api_format] = (
                         None
                         if api_format in routes
-                        else AcpProviderRoute(info.id, protocol, field)
+                        else AcpProviderRoute(api_format, info.id, protocol, field)
                     )
         return routes
 
     async def set_provider(
         self,
-        api_format: ApiFormat,
+        route: AcpProviderRoute,
         provider: Provider[AsyncOpenAI] | Provider[AsyncAnthropic],
         *,
         credential: ProxidCredential | None,
@@ -411,8 +414,8 @@ class NativeAcpClient:
         key = credential.placeholder if credential else provider.client.api_key
         if not key:
             raise ValueError("ACP provider requires an API key")
-        route = (await self.provider_routes()).get(api_format)
-        if route is None or route != self.provider.routes.get(api_format):
+        api_format = route.api_format
+        if (await self.provider_routes()).get(api_format) != route:
             raise ValueError(
                 f"ACP adapter no longer offers the same unique {api_format} route"
             )

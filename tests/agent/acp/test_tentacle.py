@@ -340,6 +340,12 @@ async def test_acp_requires_unambiguous_format_and_slot(
         assert {
             choice.provider for choice in app.invocations.options(agent)["choices"]
         } == {None, "chat", "deepseek"}
+        other = app.connect(
+            AcpAgentTentacle("other", app, config=agent.config, **app.managers)
+        )
+        assert other.config is agent.config
+        with pytest.raises(ValueError, match="does not support openai-chat"):
+            app.invocations.validate(other, saved)
 
 
 @pytest.mark.parametrize("catalog", ["grouped", "flat", "none"])

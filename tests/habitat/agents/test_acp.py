@@ -128,16 +128,14 @@ async def test_hosted_acp_sends_only_the_installed_placeholder(
     custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
         json.dumps([{"id": "slot", "supported": ["openai-chat"], "required": True}])
     )
-    custom_provider.routes["openai-chat"] = AcpProviderRoute(
-        "slot", "openai-chat", "id"
-    )
+    route = AcpProviderRoute("openai-chat", "slot", "openai-chat", "id")
     async with NativeAcpClient.connect(
         custom_provider,
         Callbacks(),
         schema.InitializeRequest(protocol_version=1),
         habitat=habitat,
         cwd=str(tmp_path),
-        override=("openai-chat", DeepSeekProvider(api_key="synthetic-private")),
+        override=(route, DeepSeekProvider(api_key="synthetic-private")),
     ):
         cleanup.assert_not_called()
         install.communicate.assert_awaited_once_with(b"synthetic-private")

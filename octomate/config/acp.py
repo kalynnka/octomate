@@ -2,18 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from anyio import Path as AsyncPath
-from pydantic import BaseModel, Field, PrivateAttr, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 
 from octomate.config.agents.common import AgentConfig
-from octomate.config.habitat import HabitatMode
-from octomate.config.providers import ProviderConfig
-from octomate.types.providers import ApiFormat
-
-if TYPE_CHECKING:
-    from octomate.tentacles.acp.client import AcpProviderRoute
 
 
 class AcpProvider(BaseModel):
@@ -36,19 +30,6 @@ class AcpProvider(BaseModel):
         description="Advertised ACP authentication method to invoke after initialization. "
         "Authenticate the harness on the server beforehand; interactive login is not relayed.",
     )
-
-    _routes: dict[ApiFormat, AcpProviderRoute | None] = PrivateAttr(
-        default_factory=dict
-    )
-
-    @property
-    def routes(self) -> dict[ApiFormat, AcpProviderRoute | None]:
-        """Discovered adapter routes by API format. None marks an ambiguous format."""
-        return self._routes
-
-    @routes.setter
-    def routes(self, value: dict[ApiFormat, AcpProviderRoute | None]) -> None:
-        self._routes = value
 
     @staticmethod
     async def resolve_workspace(
@@ -110,16 +91,3 @@ class AcpAgentConfig(AgentConfig):
         description="Seconds to wait for an ACP permission or form answer before "
         "expiring its batch and cancelling the request. None waits indefinitely.",
     )
-
-    def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None:
-        if mode == "workspace":
-            raise ValueError(
-                "ACP provider overrides require native or hosted execution"
-            )
-        if provider.api_format not in self.provider.routes:
-            raise ValueError(f"ACP adapter does not support {provider.api_format}")
-        if self.provider.routes[provider.api_format] is None:
-            raise ValueError(
-                f"ACP adapter has multiple routes for {provider.api_format}. Use the adapter's own credentials."
-            )
-        super().validate_provider(provider, mode)

@@ -102,6 +102,7 @@ from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.base import Managers, Octomate
+    from octomate.config.providers import ProviderConfig
     from octomate.managers.artifacts import ArtifactManager
     from octomate.managers.auth import AuthManager
     from octomate.managers.commands import CommandManager
@@ -651,6 +652,11 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             if len(matches) == 1:
                 return matches[0]
         return None
+
+    def check_provider(self, name: str, mode: HabitatMode) -> ProviderConfig:
+        provider = self.providers.resolve(name, configured_only=True)
+        self.config.validate_provider(provider, mode)
+        return provider
 
     def check_permission_mode(
         self, mode: str | None, *, catalog: tuple[PermissionMode, ...] | None = None

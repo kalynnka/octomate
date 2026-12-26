@@ -401,8 +401,7 @@ class InvocationManager(Manager):
                     raise ValueError(f"{agent.id} no longer serves model {route!r}.")
                 agent.check_effort(route, effort)
             if (provider := preferences.get("provider")) is not None:
-                configured = self.providers.resolve(provider, configured_only=True)
-                agent.config.validate_provider(configured, mode)
+                agent.check_provider(provider, mode)
         except ValueError as error:
             if not saved:
                 raise
