@@ -16,7 +16,7 @@ from glob import escape
 from os.path import commonpath
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, ClassVar, Self, get_args, overload
+from typing import TYPE_CHECKING, ClassVar, Self, Unpack, get_args, overload
 
 from httpx2 import URL
 from opentelemetry.trace import get_tracer
@@ -63,7 +63,7 @@ from rich.style import Style
 from octomate.config.agents import AgentRouteModelName, InklingConfig
 from octomate.config.habitat import HabitatMode
 from octomate.events import RunReadyEvent
-from octomate.managers.conversation import ConversationManager, ConversationStore
+from octomate.managers.conversation import ConversationStore
 from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH
@@ -120,9 +120,7 @@ from tentacles.inkling.workspace import (
 )
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
-    from octomate.managers.auth import AuthManager
-    from octomate.managers.mcp import McpManager
+    from octomate.base import Managers, Octomate
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +154,7 @@ class InklingDeferrals:
     # what puts the catch-all on the end rather than what silences the posture.
     interactive: bool
     # The prepared default applies until the conversation overrides it.
-    configured: AgentPermissionMode
+    configured: AgentPermissionMode | None
     # What `default` falls back on — the tentacle's injected resolver, normally None,
     # which is the deferral reaching a human through the suspender.
     fallback: DeferredResolver | None
@@ -206,7 +204,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
 
     ink: AgentInk = field(init=False)
     agent: Agent[None, InklingOutput] = field(init=False)
-    mcp: McpManager = field(init=False)
     # Held on the tentacle, not baked into the Agent: every run decides what to
     # mount — an accomplice run gets none of them.
     capabilities: list[AgentCapability[None]] = field(init=False)
@@ -214,7 +211,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     # themselves; held apart from `capabilities` so a run never mounts the unbound
     # original beside the copy.
     user_scoped_capabilities: list[UserScopedCapability[None]] = field(init=False)
-    conversation_manager: ConversationManager = field(init=False)
     deferred_resolver: DeferredResolver | None = None
     request_limit: int = 256
     # Separate auxiliary model; None follows the model chosen for the turn.
@@ -349,7 +345,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         id: str,
         octomate: Octomate,
         *,
-        auth: AuthManager | None,
         config: InklingConfig,
         agent: Agent[None, InklingOutput] | None = None,
         models: Mapping[AgentRouteModelName, Model | str] | None = None,
@@ -358,25 +353,18 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         toolsets: Sequence[AbstractToolset[None]] | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
         system_prompt: str = SYSTEM_PROMPT,
-        conversation_manager: ConversationManager | None = None,
         deferred_resolver: DeferredResolver | None = None,
         description: str | None = None,
         request_limit: int = 256,
+        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            auth=auth,
             config=config,
+            **managers,
         )
         self.ink = AgentInk()
-        self.mcp = octomate.mcp
-        self.workspaces = octomate.workspaces
         self.request_limit = request_limit
         self.models = dict(models or {})
         self.naming_model = naming_model
@@ -403,11 +391,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 system_prompt=system_prompt,
             )
         self.agent = agent
-        # Default to the project-level manager so every agent conversation shares
-        # one source of truth with the thread ledger and the rest of Octomate; an
-        # explicit manager still wins.
-        self.conversation_manager = conversation_manager or octomate.conversations
-        self.conversations = self.conversation_manager
         self.deferred_resolver = deferred_resolver
         self.description = description or self.description
         self.model_meta = {
@@ -971,6 +954,10 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         resolved_run_name = run_name or "react"
+        if model is None:
+            model = invocation.model
+        if effort is None:
+            effort = invocation.effort
         # Inkling exposes Pydantic AI's unified scale; the adapter translates it
         # to native effort settings or token budgets for the selected model.
         if effort is not None:
@@ -1011,7 +998,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 )
             )
         # The core owns the session; the agent receives only its MCP connection.
-        octomate_session = self.octomate.gateway.get(conversation.id)
+        octomate_session = self.gateway.get(conversation.id)
         profile = (
             octomate_session.user_profile if octomate_session is not None else None
         )
@@ -1047,10 +1034,10 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         async def interrupt() -> None:
             cancellation.cancel()
 
-        permission_mode = invocation.preferences["permission_mode"]
+        permission_mode = invocation.permission_mode
         graph_deps = ReactDeps[InklingOutput | RunOutputDataT, None](
             agent=self.agent,
-            conversation_manager=self.conversation_manager,
+            conversation_manager=self.conversations,
             thread_manager=self.threads,
             agent_deps=deps,
             cancellation_token=cancellation,
@@ -1185,7 +1172,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             )
             return
         title = " ".join(named.title.split()[:8])
-        await self.conversation_manager.set_name(conversation, title)
+        await self.conversations.set_name(conversation, title)
         if conversation.parent_conversation_id is not None:
             return
         await self.threads.rename(thread, title)

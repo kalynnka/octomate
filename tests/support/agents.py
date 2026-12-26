@@ -16,7 +16,6 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, field
 from typing import ClassVar, Never, NotRequired, Unpack, cast, overload
 
@@ -281,18 +280,16 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     turns: list[RecordedRun] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.default_permission_mode = self.config.permission_mode
-        self.resources = AsyncExitStack()
-        self.reflexes = {}
-        self.invocations = {}
-        self.nerves = self.octomate.nerves
-        self.workspaces = self.octomate.workspaces
-        self.habitats = self.octomate.habitats
+        managers = self.octomate.managers.copy()
+        managers["projects"] = self.projects
+        managers["conversations"] = self.conversations
+        super().__init__(self.id, self.octomate, config=self.config, **managers)
 
     def adopt(self, workspaces: WorkspaceManager) -> None:
         """Use the graph's workspace manager when preparing test invocations."""
         self.workspaces = workspaces
         self.habitats = self.octomate.habitats
+        self.invocations = self.octomate.invocations
         self.habitats["native"].workspaces = workspaces
 
     def resolve_model(
@@ -349,8 +346,8 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 ),
                 run_name=options.get("run_name"),
                 deferred_results=deferred_tool_results,
-                model=options.get("model"),
-                effort=options.get("effort"),
+                model=options.get("model") or invocation.model,
+                effort=options.get("effort") or invocation.effort,
                 interactive=options.get("interactive", True),
                 instructions=options.get("instructions"),
                 capabilities=list(options.get("capabilities") or []),
@@ -416,8 +413,8 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 ),
                 run_name=options.get("run_name"),
                 deferred_results=deferred_tool_results,
-                model=options.get("model"),
-                effort=options.get("effort"),
+                model=options.get("model") or invocation.model,
+                effort=options.get("effort") or invocation.effort,
                 capabilities=list(options.get("capabilities") or []),
                 session=session,
             )

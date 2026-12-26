@@ -117,7 +117,7 @@ class ProviderRegistry:
         self, agents: dict[str, AgentTentacle[Any, Any]]
     ) -> None:
         """Keep stable host keys separate from the names reported by live catalogs."""
-        configured = {entry.name for entry in self.config.root}
+        configured = {entry.name for entry in self.config}
         for agent_id in agents:
             name = f"octomate-{agent_id}"
             if name in configured:
@@ -137,7 +137,7 @@ class ProviderRegistry:
 
     def resolve(self, name: str, *, configured_only: bool = False) -> ProviderConfig:
         """Look up a configured name before interpreting a built-in model prefix."""
-        for entry in self.config.root:
+        for entry in self.config:
             if entry.name == name:
                 return entry
         if configured_only:
@@ -159,7 +159,7 @@ class ProviderRegistry:
                 raise ValueError(f"unsupported model provider {name!r}")
 
         # Legacy model prefixes can share an endpoint with another provider name.
-        for entry in self.config.root:
+        for entry in self.config:
             if entry.name != default.name:
                 continue
             if isinstance(entry, type(default)):
@@ -175,6 +175,13 @@ class ProviderRegistry:
         if name is None:
             return None
         return self.build_provider(self.resolve(name, configured_only=True))
+
+    def api_format(self, provider: Provider[Any]) -> ApiFormat:
+        """Look up the configured format by identity since SDK names and types can overlap."""
+        for entry in self.config:
+            if self.providers.get(entry.name) is provider:
+                return entry.api_format
+        raise ValueError("Provider is not configured in this registry")
 
     def build_model(self, model: ModelConfig) -> Model:
         provider_name = model.provider

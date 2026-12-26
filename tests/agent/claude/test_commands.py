@@ -51,21 +51,7 @@ def client(payload: JsonObject, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 @pytest.fixture
 def agent(client: AsyncMock) -> ClaudeTentacle:
     host = Octomate()
-    return ClaudeTentacle(
-        host,
-        auth=host.auth,
-        config=ClaudeCodeConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        mcp=host.mcp,
-    )
+    return ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
 
 
 @pytest.fixture

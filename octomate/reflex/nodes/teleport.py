@@ -177,7 +177,8 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 f"Agent {agent.id!r} does not support session forking"
             )
         source_session_id = (source_conversation or conversation).external_id
-        async with agent.inhabit(
+        async with ctx.deps.invocations.invoke(
+            agent,
             thread=state.thread,
             preferences=preferences,
             conversation=conversation,

@@ -229,10 +229,11 @@ async def interrupt_and_wait(
         await ready.wait()
         deadline.reschedule(asyncio.get_running_loop().time() + 5)
         tasks = list(agent.reflexes[thread])
+        [(_, invocation_id)] = host.invocations.interruptions
         interruption = (
             AsleepSignal(thread=thread)
             if target == "thread"
-            else AsleepSignal(invocation_id=next(iter(agent.invocations)))
+            else AsleepSignal(invocation_id=invocation_id)
         )
         await publish_signal(host, interruption)
         await publish_signal(host, interruption)
@@ -243,7 +244,7 @@ async def interrupt_and_wait(
         await publish_signal(host, interruption)
         await asyncio.gather(*tasks)
         assert all(not task.cancelling() for task in tasks)
-    assert not agent.invocations
+    assert not host.invocations.interruptions
     assert not agent.reflexes
     assert thread not in host.active_reflexes
 

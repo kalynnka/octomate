@@ -205,9 +205,9 @@ async def test_inkling_file_tools_edit_only_the_owning_threads_attachments(
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
         config=inkling_config("scripted"),
         agent=Scripted().agent(),
+        **host.managers,
     )
     assert invocation.workspace.attachments is not None
     attachments_root = invocation.habitat.path(invocation.workspace.attachments)

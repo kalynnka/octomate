@@ -53,9 +53,9 @@ async def test_failed_child_keeps_its_parent_and_tool_call_links(
     child = InklingTentacle(
         "helper",
         host,
-        auth=host.auth,
         config=inkling_config("scripted", gateway=False),
         models={"scripted": FunctionModel(stream_function=respond)},
+        **host.managers,
     )
     host.connect(child)
     gate.agents = {child.id: child}
@@ -162,7 +162,8 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
             [run] = conversation.runs
             assert run.parent_run_id == context["parent_run_id"]
             assert run.parent_tool_call_id == context["parent_tool_call_id"]
-            assert not child.invocations
+            assert gate.invocations is not None
+            assert not gate.invocations.interruptions
             assert not child.driven_sessions
             assert not child.run_tasks
         finally:

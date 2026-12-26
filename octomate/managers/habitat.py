@@ -46,12 +46,15 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import HabitatScope, InvocationScope
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
-from octomate.schemas.user import AgentPreferences, HabitatPreferences
+from octomate.schemas.user import HabitatPreferences
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.workspaces import Workspace
 from octomate.telemetry import habitat_logfire
 
 if TYPE_CHECKING:
+    from pydantic_ai.models import Model
+    from pydantic_ai.providers import Provider
+
     from octomate.tentacles.agent import AgentTentacle
 
 
@@ -103,7 +106,10 @@ class Invocation:
     conversation: Conversation  # Resolved by core; the run's history and settings.
     workspace: Workspace  # Prepared volume composition, owned by core for this call.
     habitat: Habitat  # Prepared environment, owned by core for this call.
-    preferences: AgentPreferences = field(repr=False)
+    provider: Provider[Any] | None = field(default=None, repr=False)
+    model: Model | str | None = field(default=None, repr=False)
+    effort: str | None = None
+    permission_mode: str | None = None
     interruption: Interruption = field(default_factory=Interruption)
     parent_run_id: str | None = None  # The parent turn commissioning this invocation.
     parent_tool_call_id: str | None = None  # The commission or whisper call it answers.
@@ -278,32 +284,25 @@ class HabitatManager:
         )
 
     @asynccontextmanager
-    async def invoke(
+    async def acquire(
         self,
         *,
+        invocation_id: UUID7,
         thread: Thread,
-        conversation: Conversation,
+        conversation_id: UUID7,
         owner_id: UUID7 | None,
-        preferences: AgentPreferences,
-        interruption: Interruption | None = None,
-    ) -> AsyncGenerator[Invocation]:
-        """Own one call's resources for the full consumption of its events.
-
-        A sandbox runs for a registered user; an unregistered sender is refused
-        before anything is prepared.
-        """
-        mode = preferences["habitat"].mode
+        mode: HabitatMode,
+    ) -> AsyncGenerator[tuple[Workspace, Habitat]]:
+        """Hold the workspace and selected habitat for one invocation."""
         if mode not in self.config.modes:
             raise HabitatError(f"Habitat {self.name!r} does not enable mode {mode!r}")
-        invocation_id = uuid7()
-        control = interruption or Interruption()
         async with AsyncExitStack() as resources:
             resources.enter_context(
                 habitat_logfire.span(
                     "habitat.invoke",
                     invocation_id=invocation_id,
                     thread_id=thread.id,
-                    conversation_id=conversation.id,
+                    conversation_id=conversation_id,
                     user_id=owner_id,
                     provider=self.config.type,
                     mode=mode,
@@ -330,7 +329,7 @@ class HabitatManager:
             else:
                 scope = InvocationScope(
                     user_id=owner_id,
-                    conversation_id=conversation.id,
+                    conversation_id=conversation_id,
                     thread_id=thread.id,
                 )
                 habitat = self.residence(scope).habitat
@@ -362,14 +361,7 @@ class HabitatManager:
                     tasks.create_task(
                         self.workspaces.worktree(habitat, volume, thread.id)
                     )
-            yield Invocation(
-                id=invocation_id,
-                conversation=conversation,
-                workspace=workspace,
-                habitat=habitat,
-                preferences=preferences,
-                interruption=control,
-            )
+            yield workspace, habitat
 
     def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool:
         """Whether an invocation of the conversation is inside the user's sandbox now."""

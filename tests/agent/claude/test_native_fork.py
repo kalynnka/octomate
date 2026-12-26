@@ -67,21 +67,7 @@ async def a_native_session(
         config.habitats["native"] = habitat
     octomate = Octomate(config=config)
     tentacle = octomate.connect(
-        ClaudeTentacle(
-            octomate,
-            auth=octomate.auth,
-            config=ClaudeCodeConfig(),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            mcp=octomate.mcp,
-        )
+        ClaudeTentacle(octomate, config=ClaudeCodeConfig(), **octomate.managers)
     )
     user = await a_user(profiles={SESSION_KEY.channel_tentacle_id: "lu"})
     await octomate.threads.ensure(SESSION_KEY, native=True, owner_id=user.id)
@@ -357,7 +343,8 @@ async def test_native_compaction_reads_the_mounted_owner_home(
     )
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     session_id, summary_id = str(uuid7()), str(uuid7())
-    async with agent.inhabit(
+    async with app.invocations.invoke(
+        agent,
         preferences=await app.invocations.resolve(agent, sender.user_id),
         thread=thread,
         conversation=conversation,

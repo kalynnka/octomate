@@ -12,7 +12,7 @@ from contextlib import (
 )
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, ClassVar, Self
+from typing import TYPE_CHECKING, ClassVar, Self, Unpack
 
 import acp
 from acp import schema
@@ -60,7 +60,6 @@ from octomate.mcp.server import (
     OCTOMATE_SERVER_NAME,
     octomate_instructions,
 )
-from octomate.providers import ProviderRegistry
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, DeferredActionBatch
 from octomate.schemas.model import ModelMeta
@@ -80,8 +79,7 @@ from octomate.types.providers import HostProvider
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
-    from octomate.managers.auth import AuthManager
+    from octomate.base import Managers, Octomate
 
 
 logger = logging.getLogger(__name__)
@@ -107,7 +105,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     config: AcpAgentConfig  # ty: ignore[incompatible-mutable-override]
     ink: AcpInk  # ty: ignore[incompatible-mutable-override]
-    providers: ProviderRegistry
 
     def __init__(
         self,
@@ -115,24 +112,16 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         octomate: Octomate,
         *,
         config: AcpAgentConfig,
-        auth: AuthManager | None,
+        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            auth=auth,
             config=config.model_copy(update={"provider": config.provider.model_copy()}),
+            **managers,
         )
         self.ink = AcpInk()
-        self.providers = octomate.providers
         self.pendings = {}
-        self.conversations = octomate.conversations
-        self.workspaces = octomate.workspaces
         self.models = {}
 
     async def __aenter__(self) -> Self:
@@ -324,6 +313,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             raise ValueError(
                 "Outbound ACP accepts text prompts, model and effort selection"
             )
+        if model is None:
+            model = invocation.model
         if model is not None and not isinstance(model, str):
             raise ValueError("Outbound ACP requires a model identifier")
         return ReactEventStream(
@@ -353,11 +344,11 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         effort = await self.resolve_effort(
-            conversation, model=model, effort=effort, preferences=invocation.preferences
+            conversation,
+            model=model,
+            effort=effort if effort is not None else invocation.effort,
         )
-        sender = await self.octomate.users.profile(
-            address.channel_tentacle_id, address.user_id
-        )
+        sender = await self.users.profile(address.channel_tentacle_id, address.user_id)
         if sender is None or invocation.owner_id is None:
             raise ValueError("Outbound ACP requires a registered user")
         updates: asyncio.Queue[
@@ -412,12 +403,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             )
 
         override = None
-        if provider_name := invocation.preferences.get("provider"):
-            configured = self.providers.resolve(provider_name, configured_only=True)
-            override = (
-                configured.api_format,
-                self.providers.build_provider(configured),
-            )
+        if (provider := invocation.provider) is not None:
+            override = self.providers.api_format(provider), provider
         async with (
             workspace(
                 invocation.habitat if invocation.habitat.mode == "workspace" else None,
@@ -515,8 +502,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             await native.select_effort(client.connection, effort)
             await native.select_mode(
                 client.connection,
-                conversation.permission_mode
-                or invocation.preferences.get("permission_mode"),
+                conversation.permission_mode or invocation.permission_mode,
             )
             request = schema.PromptRequest(
                 session_id=session_id,
@@ -660,7 +646,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             return schema.CancelElicitationResponse(action="cancel")
         decision = form.decision(batch)
         if decision in {"Decline", "Cancel"}:
-            await self.octomate.deferred_actions.mark_batch(
+            await self.deferred_actions.mark_batch(
                 batch.id, "completed", completed=True
             )
             return (
@@ -669,12 +655,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 else schema.CancelElicitationResponse(action="cancel")
             )
         if decision != "Submit":
-            await self.octomate.deferred_actions.mark_batch(batch.id, "failed")
+            await self.deferred_actions.mark_batch(batch.id, "failed")
             raise ValueError("Select Submit, Decline, or Cancel for the ACP form")
         try:
             content = form.content(batch)
         except ValueError:
-            await self.octomate.deferred_actions.mark_batch(batch.id, "failed")
+            await self.deferred_actions.mark_batch(batch.id, "failed")
             raise
         return schema.AcceptElicitationResponse(action="accept", content=content)
 
@@ -708,7 +694,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     response = await future
                     future = asyncio.get_running_loop().create_future()
                     self.pendings[batch_id] = future
-                    batch = await self.octomate.deferred_actions.resolve_batch(
+                    batch = await self.deferred_actions.resolve_batch(
                         response, finalize=form is None
                     )
                     complete = await self.review_response(
@@ -717,7 +703,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             return batch
         except (TimeoutError, asyncio.CancelledError) as error:
             await complete_on_cancel(
-                self.octomate.deferred_actions.mark_batch(batch_id, "expired")
+                self.deferred_actions.mark_batch(batch_id, "expired")
             )
             if isinstance(error, asyncio.CancelledError):
                 raise
@@ -743,17 +729,17 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         if decision in {"Decline", "Cancel"}:
             return True
         if decision != "Submit":
-            await self.octomate.deferred_actions.publish_update(batch)
+            await self.deferred_actions.publish_update(batch)
             return False
         try:
             form.content(batch)
         except AcpFormValidationError as error:
             control = max(batch.questions, key=lambda action: action.position)
-            await self.octomate.deferred_actions.review_questions(
+            await self.deferred_actions.review_questions(
                 batch.id, errors=error.errors, reset=control.id
             )
             return False
-        await self.octomate.deferred_actions.submit_questions(batch.id)
+        await self.deferred_actions.submit_questions(batch.id)
         return True
 
     @asynccontextmanager
@@ -786,7 +772,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             return
         user_id = invocation.owner_id
         conversation_id = invocation.conversation.id
-        auth = self.octomate.auth
+        auth = self.auth
         if auth is None or user_id is None:
             raise ValueError(
                 "ACP MCP access requires a registered user and authentication"

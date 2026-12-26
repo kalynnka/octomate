@@ -781,21 +781,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     host.habitats["native"].config = SbxHabitatConfig(
         executable=str(executable), image=IMAGE
     )
-    tentacle = ClaudeTentacle(
-        host,
-        auth=host.auth,
-        config=ClaudeCodeConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        mcp=host.mcp,
-    )
+    tentacle = ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
     owner = await a_user()
     address = ChannelAddress(
         channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"

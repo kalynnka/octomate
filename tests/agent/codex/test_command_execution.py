@@ -118,19 +118,7 @@ async def execution(
     )
     agent = app.connect(
         CodexTentacle(
-            app,
-            config=CodexConfig(permission_mode="auto_review"),
-            commands=app.commands,
-            projects=app.projects,
-            threads=app.threads,
-            files=app.files,
-            conversations=app.conversations,
-            deferred_actions=app.deferred_actions,
-            workspaces=app.workspaces,
-            users=app.users,
-            bearers=app.bearers,
-            auth=app.auth,
-            gateway_manager=app.gateway,
+            app, config=CodexConfig(permission_mode="auto_review"), **app.managers
         )
     )
     user = await a_user("alice", profiles={KEY.channel_tentacle_id: KEY.user_id})
@@ -246,6 +234,7 @@ async def test_runs_apply_saved_effort(
             conversation_address=context.address,
             thread_id=conversation.thread_id,
             conversation_id=conversation.id,
+            model=context.model,
             owner_id=context.user_id,
         ) as prepared:
             async for _ in agent.execute_command(context, intent, invocation=prepared):
@@ -300,7 +289,13 @@ async def test_status_and_turn_use_only_supported_effort_defaults(
         owner_id=context.user_id,
     ) as invocation:
         status = await agent.command_control(
-            replace(context, model=model, preferences=invocation.preferences),
+            replace(
+                context,
+                model=model,
+                preferences=await agent.octomate.invocations.resolve(
+                    agent, context.user_id
+                ),
+            ),
             CommandIntent(command_id="builtin:status"),
             invocation=None,
         )
@@ -355,24 +350,19 @@ async def test_command_rejects_effort_unsupported_by_current_model(
     model = next(iter(agent.models))
     agent.model_meta = {model: ModelMeta(description="Test model", efforts=("low",))}
     agent.routes = agent.build_routes()
-    context = replace(context, model=model)
     await agent.conversations.set_effort(conversation, "high")
-    catalog = await agent.discover_commands(context)
-    intent = CommandIntent(
-        command_id=next(
-            item for item in catalog.descriptors if item.id.startswith("skill:")
-        ).id
-    )
-    async with invocation_for(
-        agent,
-        conversation_address=context.address,
-        thread_id=conversation.thread_id,
-        conversation_id=conversation.id,
-        owner_id=context.user_id,
-    ) as prepared:
+    async with AsyncExitStack() as stack:
         with pytest.raises(ValueError, match="does not take effort 'high'"):
-            async for _ in agent.execute_command(context, intent, invocation=prepared):
-                pass
+            await stack.enter_async_context(
+                invocation_for(
+                    agent,
+                    conversation_address=context.address,
+                    thread_id=conversation.thread_id,
+                    conversation_id=conversation.id,
+                    owner_id=context.user_id,
+                    model=model,
+                )
+            )
     assert not FakeCodex.thread_calls
     assert not FakeCodex.turn_calls
 
@@ -985,6 +975,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
         agent,
         conversation_address=context.address,
         thread_id=conversation.thread_id,
+        model=model,
         conversation_id=conversation.id,
         owner_id=context.user_id,
     ) as prepared:
@@ -1619,6 +1610,7 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
         conversation_address=context.address,
         thread_id=conversation.thread_id,
         conversation_id=conversation.id,
+        model=context.model,
         owner_id=context.user_id,
     ) as prepared:
         events = [

@@ -234,21 +234,18 @@ class OctomateSession:
             conversation_address=self.conversation_address,
             conversation_id=child.id,
         )
-        model = model or agent.resolve_model(
-            conversation.model or preferences.get("model")
-        )
-        effort = await agent.resolve_effort(
-            conversation, model=model, effort=effort, preferences=preferences
-        )
         deadline = asyncio.timeout(commission_timeout)
         try:
             async with (
                 deadline,
-                agent.inhabit(
+                self.invocations.invoke(
+                    agent,
                     preferences=preferences,
+                    owner_id=self.owner_id,
+                    model=model,
+                    effort=effort,
                     thread=thread,
                     conversation=conversation,
-                    owner_id=self.owner_id,
                 ) as invocation,
             ):
                 result = await agent.subagent_run(
@@ -260,8 +257,6 @@ class OctomateSession:
                         parent_tool_call_id=parent_tool_call_id,
                     ),
                     run_name=run_name,
-                    model=agent.models[model] if model is not None else None,
-                    effort=effort,
                     instructions=ACCOMPLICE_INSTRUCTION,
                 )
         except TimeoutError:

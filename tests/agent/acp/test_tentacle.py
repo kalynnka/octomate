@@ -102,10 +102,10 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
     agent = AcpAgentTentacle(
         "custom",
         host,
-        auth=host.auth,
         config=AcpAgentConfig(
             provider=provider, habitat=AgentHabitatConfig(name="selected")
         ),
+        **host.managers,
     )
     host.connect(agent)
     async with agent:
@@ -174,8 +174,8 @@ async def test_native_acp_reopens_the_same_session_with_the_current_provider(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
             config=AcpAgentConfig(provider=custom_provider),
+            **app.managers,
         )
     )
     assert all(
@@ -310,8 +310,8 @@ async def test_acp_requires_unambiguous_format_and_slot(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
             config=AcpAgentConfig(provider=custom_provider),
+            **app.managers,
         )
     )
     saved = app.invocations.options(agent)["default"].copy()
@@ -374,8 +374,8 @@ async def test_custom_harness_discovers_selects_and_reopens(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
             config=AcpAgentConfig(provider=provider),
+            **app.managers,
         )
     )
     user = await a_user("alice")
@@ -516,8 +516,8 @@ async def test_required_roots_rejected_before_provider_session_request(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
             config=AcpAgentConfig(provider=provider),
+            **app.managers,
         )
     )
     user = await a_user("alice")
@@ -590,8 +590,8 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
             config=AcpAgentConfig(provider=provider),
+            **app.managers,
         )
     )
     user = await a_user("alice")
@@ -628,6 +628,8 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
             await app.conversations.set_effort(conversation, stored)
             async with invocation_for(
                 agent,
+                model=model,
+                effort=explicit,
                 conversation_address=thread.key.address(sender.channel_user_id),
                 thread_id=thread.id,
                 owner_id=sender.user_id,
@@ -690,8 +692,8 @@ async def test_public_endpoint_drives_custom_harness(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
             config=AcpAgentConfig(provider=custom_provider),
+            **app.managers,
         )
     )
     app.connect(AcpChannelTentacle("entry", app))
@@ -778,8 +780,8 @@ async def test_harness_without_http_mcp(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
             config=AcpAgentConfig(provider=provider, gateway=gateway),
+            **app.managers,
         )
     )
     user = await a_user("alice")
@@ -849,10 +851,10 @@ async def agent(
     )
     tentacle = app.connect(
         AcpAgentTentacle(
-            auth=app.auth,
             id="acp",
             octomate=app,
             config=AcpAgentConfig(provider=provider),
+            **app.managers,
         )
     )
     sender = await app.users.link_verified_profile(tentacle.id, user.username, user)
@@ -1113,11 +1115,12 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
         async for impulse in stream:
             if isinstance(impulse.event, ActionBatchEvent):
                 break
+        [(_, invocation_id)] = app.invocations.interruptions
         await publish_signal(
             app,
             AsleepSignal(thread=thread.key)
             if target == "thread"
-            else AsleepSignal(invocation_id=next(iter(tentacle.invocations))),
+            else AsleepSignal(invocation_id=invocation_id),
         )
         await settled(stream)
     assert not app.active_reflexes

@@ -468,21 +468,7 @@ async def test_a_driven_claude_run_records_where_it_dispatched(
     octomate = Octomate()
     octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     thread = await a_thread(octomate, "inky")
-    tentacle = ClaudeTentacle(
-        octomate,
-        auth=octomate.auth,
-        config=ClaudeCodeConfig(),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        mcp=octomate.mcp,
-    )
+    tentacle = ClaudeTentacle(octomate, config=ClaudeCodeConfig(), **octomate.managers)
 
     async with (
         invocation_for(
@@ -519,17 +505,7 @@ async def test_a_driven_codex_run_records_where_it_dispatched() -> None:
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
 
     async with (

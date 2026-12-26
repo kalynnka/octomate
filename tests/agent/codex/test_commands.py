@@ -86,21 +86,7 @@ async def agent(
 ) -> AsyncGenerator[CodexTentacle]:
     client, _ = inspector
     host = Octomate()
-    tentacle = CodexTentacle(
-        host,
-        config=CodexConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        auth=host.auth,
-        gateway_manager=host.gateway,
-    )
+    tentacle = CodexTentacle(host, config=CodexConfig(), **host.managers)
     client.request.side_effect = [
         ConfigReadResponse.model_validate({"config": {}, "origins": {}}),
         ModelListResponse(data=[codex_model("test-model")]),
@@ -129,21 +115,7 @@ async def test_models_and_skills_share_client(
         models,
     ]
     host = Octomate()
-    agent = CodexTentacle(
-        host,
-        config=CodexConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        auth=host.auth,
-        gateway_manager=host.gateway,
-    )
+    agent = CodexTentacle(host, config=CodexConfig(), **host.managers)
     shared = agent.ink.pool.core_client
     client.start.assert_not_awaited()
 
@@ -506,21 +478,7 @@ async def test_cancelled_startup_is_drained_before_close(
 
     client.start.side_effect = start
     host = Octomate()
-    agent = CodexTentacle(
-        host,
-        config=CodexConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        auth=host.auth,
-        gateway_manager=host.gateway,
-    )
+    agent = CodexTentacle(host, config=CodexConfig(), **host.managers)
     shared = agent.ink.pool.core_client
     startup = asyncio.create_task(agent.__aenter__())
     await asyncio.wait_for(entered.wait(), 1)

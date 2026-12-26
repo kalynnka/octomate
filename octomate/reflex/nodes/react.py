@@ -135,9 +135,6 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state.selection = decision.key
         state.conversation_id = conversation.id
         session, suspender, capabilities = await deps.resources(state)
-        effort = await agent.resolve_effort(
-            conversation, model=model, effort=decision.effort, preferences=preferences
-        )
         await deps.prepare_user(
             state,
             state.user_profile,
@@ -159,12 +156,15 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
             yield HabitatPreparationEvent(phase="preparing")
             async with (
-                agent.inhabit(
+                deps.invocations.invoke(
+                    agent,
                     thread=thread,
                     preferences=preferences,
                     interruption=state.interruption,
-                    conversation=conversation,
                     owner_id=state.user_profile.user_id,
+                    model=model,
+                    effort=decision.effort,
+                    conversation=conversation,
                 ) as invocation,
                 deps.gateway.bind_invocation(invocation),
                 agent.run_stream_events(
@@ -184,8 +184,6 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     invocation=invocation,
                     source_thread_message_ids=source_ids,
                     run_name=state.run_name,
-                    model=agent.models[model] if model is not None else None,
-                    effort=effort,
                     deferred_tool_results=deferred_results,
                     deferred_suspender=suspender,
                     capabilities=capabilities,

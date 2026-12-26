@@ -151,21 +151,7 @@ def _tentacle(
     config: ClaudeCodeConfig | None = None,
 ) -> ClaudeTentacle:
     host = host_with_conversations(conversations=conversations)
-    return ClaudeTentacle(
-        host,
-        auth=host.auth,
-        config=config or ClaudeCodeConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        mcp=host.mcp,
-    )
+    return ClaudeTentacle(host, config=config or ClaudeCodeConfig(), **host.managers)
 
 
 async def test_a_registered_owners_run_points_package_managers_at_their_cache(

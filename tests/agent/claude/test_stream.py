@@ -308,21 +308,7 @@ async def test_a_new_attach_replaces_a_lingering_registration(
 def stream_client() -> tuple[TestClient, ClaudeTentacle]:
     octomate = Octomate(config=OctomateConfig(auth=auth_config()))
     tentacle = octomate.connect(
-        ClaudeTentacle(
-            octomate,
-            auth=octomate.auth,
-            config=ClaudeCodeConfig(),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            mcp=octomate.mcp,
-        )
+        ClaudeTentacle(octomate, config=ClaudeCodeConfig(), **octomate.managers)
     )
 
     @asynccontextmanager

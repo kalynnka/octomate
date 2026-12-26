@@ -75,66 +75,30 @@ def build_tentacle(
 
             return AcpAgentTentacle(
                 id=id,
-                auth=octomate.auth,
                 octomate=octomate,
                 config=tentacle_config,
+                **octomate.managers,
             )
         case InklingConfig():
             with require_extra_deps("inkling", f"Tentacle {id!r}"):
                 from tentacles.inkling import build_inkling
 
-                return build_inkling(
-                    id,
-                    tentacle_config,
-                    octomate,
-                    auth=octomate.auth,
-                    registry=octomate.providers,
-                )
+                return build_inkling(id, tentacle_config, octomate, **octomate.managers)
         case ClaudeCodeConfig():
             with require_extra_deps("claude", f"Tentacle {id!r}"):
                 from tentacles.claude import ClaudeTentacle
 
-            return ClaudeTentacle(
-                octomate,
-                auth=octomate.auth,
-                config=tentacle_config,
-                commands=octomate.commands,
-                projects=octomate.projects,
-                threads=octomate.threads,
-                files=octomate.files,
-                conversations=octomate.conversations,
-                deferred_actions=octomate.deferred_actions,
-                workspaces=octomate.workspaces,
-                users=octomate.users,
-                bearers=octomate.bearers,
-                mcp=octomate.mcp,
-            )
+            return ClaudeTentacle(octomate, config=tentacle_config, **octomate.managers)
         case CodexConfig():
             with require_extra_deps("codex", f"Tentacle {id!r}"):
                 from tentacles.codex import CodexTentacle
 
-            return CodexTentacle(
-                octomate,
-                config=tentacle_config,
-                commands=octomate.commands,
-                projects=octomate.projects,
-                threads=octomate.threads,
-                files=octomate.files,
-                conversations=octomate.conversations,
-                deferred_actions=octomate.deferred_actions,
-                workspaces=octomate.workspaces,
-                users=octomate.users,
-                bearers=octomate.bearers,
-                auth=octomate.auth,
-                gateway_manager=octomate.gateway,
-            )
+            return CodexTentacle(octomate, config=tentacle_config, **octomate.managers)
         case DeepseekConfig():
             from tentacles.deepseek import DeepseekTentacle
 
             return DeepseekTentacle(
-                octomate,
-                auth=octomate.auth,
-                config=tentacle_config,
+                octomate, config=tentacle_config, **octomate.managers
             )
         case SlackChannelConfig():
             with require_extra_deps("slack", f"Tentacle {id!r}"):

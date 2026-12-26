@@ -157,19 +157,7 @@ async def test_driven_html_reaches_the_owned_viewer_and_channel_card(
         )
     )
     tentacle = CodexTentacle(
-        host,
-        config=CodexConfig(permission_mode="auto_review"),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        auth=host.auth,
-        gateway_manager=host.gateway,
+        host, config=CodexConfig(permission_mode="auto_review"), **host.managers
     )
     workspace = (await host.workspaces.resolve(thread.id, None, owner.id)).path
     source = workspace / "chart.html"

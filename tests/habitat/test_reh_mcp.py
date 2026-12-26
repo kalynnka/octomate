@@ -67,7 +67,6 @@ async def test_gateway_reuse_requires_a_new_invocation_grant(
     )
     thread_id = uuid7()
     invocation = Invocation(
-        preferences={},
         id=uuid7(),
         conversation=Conversation(
             id=session.conversation_id, thread_id=thread_id, agent_tentacle_id="codex"

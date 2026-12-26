@@ -167,10 +167,10 @@ async def _register(
         InklingTentacle(
             "inkling",
             octomate,
-            auth=octomate.auth,
             config=inkling_config(RECEPTION_MODEL, permission_mode=permission_mode),
             agent=agent,
             models={RECEPTION_MODEL: agent.model},
+            **octomate.managers,
         )
     )
     channel = octomate.connect(
@@ -978,8 +978,7 @@ async def test_a_followup_steers_the_running_trunkline_turn(
         assert followup.status_code == 202, followup.text
         invocation, prompt = await agent.received.get()
         assert invocation is agent.turns[0].invocation
-        assert invocation.preferences is not None
-        assert invocation.preferences["habitat"].model_dump() == preferences["habitat"]
+        assert invocation.habitat.config is octomate.habitats["local-srt"].config
         assert isinstance(invocation.habitat, SrtHabitat)
         assert invocation.habitat.mode == "hosted"
         assert isinstance(prompt, str)
@@ -996,10 +995,8 @@ async def test_a_followup_steers_the_running_trunkline_turn(
         assert next_turn.status_code == 202, next_turn.text
         await settled(live)
     assert len(agent.turns) == 2
-    assert agent.turns[1].invocation.preferences == {
-        "habitat": HabitatPreferences(name="native", mode="native"),
-        "model": "test",
-    }
+    assert agent.turns[1].invocation.model == agent.models["test"]
+    assert agent.turns[1].invocation.habitat.mode == "native"
     assert isinstance(agent.turns[1].invocation.habitat, NativeHabitat)
 
 
@@ -1418,10 +1415,10 @@ async def _register_routes(
             InklingTentacle(
                 agent_id,
                 octomate,
-                auth=octomate.auth,
                 config=inkling_config(RECEPTION_MODEL),
                 agent=agent,
                 models={RECEPTION_MODEL: agent.model},
+                **octomate.managers,
             )
         )
         receptions.append(agent_id)
@@ -1817,11 +1814,7 @@ async def test_an_agent_that_did_not_start_leaves_the_others_listed(
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
     octomate.connect(
-        DeepseekTentacle(
-            octomate,
-            auth=octomate.auth,
-            config=DeepseekConfig(),
-        )
+        DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
     )
 
     transport = httpx2.ASGITransport(app=octomate)
@@ -2384,7 +2377,7 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
             ],
         },
         "claude": {
-            "default": {**native, "permission_mode": "default"},
+            "default": native,
             "unavailable": [
                 {
                     **workspace,
@@ -2412,7 +2405,7 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
             ],
         },
         "deepseek": {
-            "default": {**native, "permission_mode": "workspace-write"},
+            "default": native,
             "unavailable": [
                 {
                     **hosted,
@@ -2624,7 +2617,7 @@ async def test_host_providers_are_discovered_once_at_startup(
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json()
     assert len(calls) == len(probed)
-    assert [item.name for item in config.providers.root] == ["work"]
+    assert [item.name for item in config.providers] == ["work"]
     assert first.json()[0]["name"] == "work"
     assert first.json()[0]["type"] == "openai"
     host = {

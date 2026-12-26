@@ -185,10 +185,9 @@ def _tentacle(
     return InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
         config=inkling_config("test", permission_mode=permission_mode),
         agent=cast(Agent[None, InklingOutput], agent),
-        conversation_manager=conversations,
+        **host.managers,
     )
 
 
@@ -535,9 +534,9 @@ async def test_a_teleport_follows_the_approval_posture(
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
         config=inkling_config("test"),
         agent=cast(Agent[None, InklingOutput], agent),
+        **host.managers,
     )
     suspender = StubSuspender()
     profile = await host.users.profile("im", "alice")
@@ -1050,11 +1049,10 @@ async def test_subagent_run_mounts_the_tentacle_capabilities_too() -> None:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
         config=inkling_config("test"),
         agent=cast(Agent[None, InklingOutput], agent),
-        conversation_manager=conversations,
         capabilities=[AskCapability()],
+        **host.managers,
     )
 
     async with invocation_for(
@@ -1167,10 +1165,9 @@ async def test_inkling_default_output_is_segments() -> None:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
         config=inkling_config("test"),
         agent=agent,
-        conversation_manager=conversations,
+        **host.managers,
     )
 
     async with invocation_for(
@@ -1202,12 +1199,11 @@ async def test_inkling_applies_its_configured_request_limit() -> None:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
         config=inkling_config("test"),
         agent=agent,
-        conversation_manager=conversations,
         capabilities=[probe],
         request_limit=17,
+        **host.managers,
     )
 
     async with invocation_for(
@@ -1317,9 +1313,9 @@ async def test_signal_interrupts_the_model_stream(
         InklingTentacle(
             "inkling",
             host,
-            auth=host.auth,
             config=inkling_config("test", gateway=False),
             models={"test": FunctionModel(stream_function=stream)},
+            **host.managers,
         )
     )
     agent.capabilities.append(Toolset(FunctionToolset([work])))

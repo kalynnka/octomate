@@ -73,8 +73,7 @@ async def client(
         )
         app.connect(
             InklingTentacle(
-                auth=app.auth,
-                config=inkling_config("test", "alternate"),
+                config=inkling_config("test", "alternate", gateway=False),
                 id=name,
                 octomate=app,
                 models={
@@ -85,7 +84,7 @@ async def client(
                         )
                     ),
                 },
-                gateway=False,
+                **app.managers,
             )
         )
     app.connect(AcpChannelTentacle(id="bridge", octomate=app))
@@ -851,13 +850,12 @@ async def test_questions_resume_or_cancel_through_reflex(
     )
     app.connect(
         InklingTentacle(
-            auth=app.auth,
-            config=inkling_config("test"),
+            config=inkling_config("test", gateway=False),
             id="questions",
             octomate=app,
             models={"test": model},
             capabilities=[AskCapability()],
-            gateway=False,
+            **app.managers,
         )
     )
     assert client.portal is not None
@@ -961,12 +959,12 @@ async def test_agent_permissions_and_cancellation(
     model = FunctionModel(stream_function=reply)
     app.connect(
         InklingTentacle(
-            auth=app.auth,
             config=inkling_config("test"),
             id="tools",
             octomate=app,
             models={"test": model},
             capabilities=[Toolset(toolset)],
+            **app.managers,
         )
     )
     assert client.portal is not None
@@ -1284,21 +1282,7 @@ async def test_native_live_approval_returns_to_existing_run(
     assert isinstance(app, Octomate)
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", ApprovingClaudeClient)
     agent = app.connect(
-        ClaudeTentacle(
-            app,
-            auth=app.auth,
-            config=ClaudeCodeConfig(gateway=False),
-            commands=app.commands,
-            projects=app.projects,
-            threads=app.threads,
-            files=app.files,
-            conversations=app.conversations,
-            deferred_actions=app.deferred_actions,
-            workspaces=app.workspaces,
-            users=app.users,
-            bearers=app.bearers,
-            mcp=app.mcp,
-        )
+        ClaudeTentacle(app, config=ClaudeCodeConfig(gateway=False), **app.managers)
     )
     agent.models = {"anthropic:sonnet": "sonnet"}
     assert client.portal is not None
@@ -1390,15 +1374,16 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
         ]
 
         async def use_workspace() -> None:
-            async with app.habitats["native"].invoke(
+            async with app.invocations.invoke(
+                app.agents["first"],
                 preferences={
                     "habitat": HabitatPreferences(name="native", mode="native")
                 },
+                owner_id=thread.owner_id,
                 thread=thread,
                 conversation=Conversation(
                     thread_id=thread.id, agent_tentacle_id="first"
                 ),
-                owner_id=thread.owner_id,
             ) as invocation:
                 assert str(invocation.cwd) == cwd
                 assert invocation.additional_dirs == [extra_workspaces[0].path]
@@ -1440,11 +1425,12 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
     ]
 
     async def use_reopened_workspace() -> None:
-        async with app.habitats["native"].invoke(
+        async with app.invocations.invoke(
+            app.agents["first"],
             preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+            owner_id=reopened.owner_id,
             thread=reopened,
             conversation=Conversation(thread_id=reopened.id, agent_tentacle_id="first"),
-            owner_id=reopened.owner_id,
         ) as invocation:
             assert str(invocation.cwd) == cwd
             assert invocation.workspace.volume.id == primary.id
@@ -1698,15 +1684,16 @@ async def test_session_resolves_current_additional_projects_before_each_run(
             await session.commit()
 
         async def use_current_workspace() -> None:
-            async with app.habitats["native"].invoke(
+            async with app.invocations.invoke(
+                app.agents["first"],
                 preferences={
                     "habitat": HabitatPreferences(name="native", mode="native")
                 },
+                owner_id=thread.owner_id,
                 thread=thread,
                 conversation=Conversation(
                     thread_id=thread.id, agent_tentacle_id="first"
                 ),
-                owner_id=thread.owner_id,
             ) as invocation:
                 expected = (
                     []

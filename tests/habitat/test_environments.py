@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from octomate import Octomate
 from octomate.config.habitat import HabitatConfig, NativeHabitatConfig, SbxHabitatConfig
 from octomate.database import async_session
 from octomate.habitat.sbx import SbxHabitat
@@ -16,6 +17,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import Thread
 from octomate.schemas.user import HabitatPreferences
 from tests.integration.sbx import remove_sandbox
+from tests.support.agents import FakeAgent
 from tests.support.managers import a_thread, a_workspace_manager
 from tests.support.users import a_user
 
@@ -70,15 +72,18 @@ async def test_installed_package_survives_fresh_sessions_and_is_owner_scoped(
             thread = await session.get(Thread, thread_id)
         assert thread is not None
         conversation = Conversation(thread_id=thread_id, agent_tentacle_id="test")
-        async with manager.invoke(
+        app = Octomate()
+        app.habitats[manager.name] = manager
+        async with app.invocations.invoke(
+            FakeAgent(id=conversation.agent_tentacle_id, octomate=app),
             preferences={
                 "habitat": HabitatPreferences(
                     name=manager.name, mode=manager.config.modes[0]
                 )
             },
+            owner_id=owner.id,
             thread=thread,
             conversation=conversation,
-            owner_id=owner.id,
         ) as invocation:
             habitat = invocation.habitat
             if isinstance(habitat, SbxHabitat):

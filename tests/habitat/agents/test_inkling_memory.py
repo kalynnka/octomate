@@ -90,7 +90,11 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
         output_type=[str, DeferredToolRequests],
     )
     tentacle = InklingTentacle(
-        "inkling", app, auth=app.auth, config=inkling_config("scripted"), agent=agent
+        "inkling",
+        app,
+        config=inkling_config("scripted"),
+        agent=agent,
+        **app.managers,
     )
     for index, owner in enumerate([alice, alice, bob]):
         root = tmp_path / str(owner)
@@ -128,7 +132,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
         )
         invocation = Invocation(
             id=uuid7(),
-            preferences={"permission_mode": "default"},
+            permission_mode="default",
             conversation=conversation,
             habitat=habitat,
             workspace=Workspace(

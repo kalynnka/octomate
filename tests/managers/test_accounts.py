@@ -54,10 +54,10 @@ async def app(
         InklingTentacle(
             "inkling",
             application,
-            auth=application.auth,
             config=inkling_config("test"),
             agent=agent,
             models={"test": agent.model},
+            **application.managers,
         )
     )
     channel = application.connect(

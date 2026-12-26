@@ -237,13 +237,14 @@ def an_inkling(
         output_type=[str, list[MessageSegment], DeferredToolRequests],
         toolsets=list(toolsets),
     )
+    managers = octomate.managers.copy()
+    managers["conversations"] = FakeConversationManager()
     return InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
         config=inkling_config("test"),
         agent=agent,
-        conversation_manager=FakeConversationManager(),
+        **managers,
     )
 
 

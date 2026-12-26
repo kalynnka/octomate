@@ -12,7 +12,7 @@ harness, and importing this module must not cost that.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Unpack
 
 from octomate.config.agents import (
     InklingConfig,
@@ -23,18 +23,14 @@ from octomate.config.agents import (
 from tentacles.inkling.base import InklingTentacle
 
 if TYPE_CHECKING:
-    from octomate import Octomate
-    from octomate.managers.auth import AuthManager
-    from octomate.providers import ProviderRegistry
+    from octomate.base import Managers, Octomate
 
 
 def build_inkling(
     id: str,
     config: InklingConfig,
     octomate: Octomate,
-    *,
-    registry: ProviderRegistry,
-    auth: AuthManager | None,
+    **managers: Unpack[Managers],
 ) -> InklingTentacle:
     """The inkling tentacle, with its models and capability stack.
 
@@ -100,12 +96,12 @@ def build_inkling(
             )
         )
 
+    registry = managers["providers"]
     models = {model.name: registry.build_model(model) for model in config.models}
     return InklingTentacle(
         id,
         octomate,
         models=models,
-        auth=auth,
         naming_model=(
             registry.build_model(config.naming_model)
             if config.naming_model is not None
@@ -115,4 +111,5 @@ def build_inkling(
         config=config,
         capabilities=capabilities,
         system_prompt=SYSTEM_PROMPT,
+        **managers,
     )

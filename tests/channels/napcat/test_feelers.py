@@ -238,12 +238,12 @@ async def test_inkling_output_reaches_napcat(
     inkling = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
         config=inkling_config("scripted"),
         models={
             "scripted": FunctionModel(stream_function=respond, model_name="scripted")
         },
         system_prompt=SYSTEM_PROMPT,
+        **host.managers,
     )
 
     await drive(channel, address, inkling.agent.stream_events("Reply to Alice."))

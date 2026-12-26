@@ -103,7 +103,7 @@ def test_provider_log_output_hides_configuration(
     assert "providers=" not in repr(config)
     logger = logging.getLogger(__name__)
     logger.warning("%r", config.providers)
-    for provider in config.providers.root:
+    for provider in config.providers:
         logger.warning("%s %r", provider, provider.auth)
     assert "OpenAIProviderConfig" in caplog.text
     assert "auth=" not in caplog.text
@@ -120,7 +120,7 @@ def test_registry_resolves_configured_names_without_adding_defaults() -> None:
     assert registry.resolve("companyxx") is first
     assert registry.resolve("other") is second
     assert registry.resolve("openai").auth is None
-    assert config.root == [first, second]
+    assert list(config) == [first, second]
 
 
 def test_explicit_assignment_cannot_resolve_a_builtin_model_alias() -> None:
@@ -168,13 +168,10 @@ async def test_named_providers_can_share_an_api_type(
     host = Octomate(config=config)
     agent = config.tentacles["inkling"]
     assert isinstance(agent, InklingConfig)
-    inkling = build_inkling(
-        "inkling",
-        agent,
-        host,
-        auth=host.auth,
-        registry=registry,
-    )
+    managers = host.managers.copy()
+    managers["providers"] = registry
+    inkling = build_inkling("inkling", agent, host, **managers)
+    assert inkling.providers is registry
     glm = inkling.models["glm:glm-5"]
     work = inkling.models["work:glm-5"]
     naming = inkling.naming_model
@@ -276,7 +273,7 @@ def test_provider_oauth_aliases_fill_yaml_auth(
         monkeypatch.setenv(f"{prefix}REFRESH_TOKEN", f"private-refresh-{name}")
     monkeypatch.setenv("OCTOMATE__PROVIDERS__PERSONAL__OAUTH_ID_TOKEN", "private-id")
     providers = OctomateConfig().providers
-    auth = {provider.name: provider.auth for provider in providers.root}
+    auth = {provider.name: provider.auth for provider in providers}
     assert auth["personal"] == OpenAIChatGPTOAuthConfig(
         client_id="client",
         access_token=SecretStr("private-access-PERSONAL"),
@@ -356,7 +353,7 @@ def test_chatgpt_override_from_deployment_environment(
         "SCOPE": "openid offline_access",
     }.items():
         monkeypatch.setenv(f"OCTOMATE__PROVIDERS__OPENAI__AUTH__{name}", value)
-    (provider,) = OctomateConfig().providers.root
+    (provider,) = OctomateConfig().providers
     assert isinstance(provider, OpenAIProviderConfig)
     assert isinstance(provider.auth, OpenAIChatGPTOAuthConfig)
     assert provider.auth.client_id == "client"
@@ -449,13 +446,9 @@ def test_inkling_derives_metadata_without_configured_claims() -> None:
     )
 
     host = Octomate()
-    tentacle = build_inkling(
-        "inkling",
-        config,
-        host,
-        auth=host.auth,
-        registry=make_registry(),
-    )
+    managers = host.managers.copy()
+    managers["providers"] = make_registry()
+    tentacle = build_inkling("inkling", config, host, **managers)
 
     assert tentacle.model_meta["openai:gpt-5.2"].default_effort == "medium"
     assert tentacle.model_meta["openai:gpt-5-mini"].default_effort == "xhigh"
@@ -562,13 +555,9 @@ def test_inkling_build_keeps_configured_icon(icon_url: str | None) -> None:
         {"models": [{"name": "openai:gpt-5.2"}], "icon_url": icon_url}
     )
     host = Octomate()
-    tentacle = build_inkling(
-        "inkling",
-        config,
-        host,
-        auth=host.auth,
-        registry=make_registry(),
-    )
+    managers = host.managers.copy()
+    managers["providers"] = make_registry()
+    tentacle = build_inkling("inkling", config, host, **managers)
     assert tentacle.info.icon_url == icon_url
     config.icon_url = "/updated-agent.svg"
     assert tentacle.info.icon_url == "/updated-agent.svg"
@@ -628,13 +617,9 @@ def test_inkling_naming_model_uses_registry_settings_without_adding_a_route(
         }
     )
     host = Octomate()
-    tentacle = build_inkling(
-        "inkling",
-        config,
-        host,
-        auth=host.auth,
-        registry=registry,
-    )
+    managers = host.managers.copy()
+    managers["providers"] = registry
+    tentacle = build_inkling("inkling", config, host, **managers)
     assert list(tentacle.models) == ["test"]
     if not configured:
         assert tentacle.naming_model is None
@@ -673,13 +658,9 @@ def test_inkling_selects_responses_alongside_other_providers() -> None:
         }
     )
     host = Octomate()
-    tentacle = build_inkling(
-        "inkling",
-        config,
-        host,
-        auth=host.auth,
-        registry=make_registry(),
-    )
+    managers = host.managers.copy()
+    managers["providers"] = make_registry()
+    tentacle = build_inkling("inkling", config, host, **managers)
 
     assert tentacle.resolve_model() == "deepseek:deepseek-chat"
     for configured in config.models:
@@ -841,6 +822,26 @@ def test_codex_and_inkling_share_the_named_responses_provider(
             responses.model_name, provider=OpenAIProvider(openai_client=provider.client)
         ).profile
     )
+
+
+def test_api_format_follows_the_configured_provider_instance() -> None:
+    config = ProvidersConfig.model_validate(
+        [
+            {"name": "work", "type": "openai", "api_key": "work-key"},
+            {"name": "chat", "type": "openai-chat", "api_key": "chat-key"},
+            {"name": "team", "type": "anthropic", "api_key": "team-key"},
+        ]
+    )
+    registry = ProviderRegistry(config)
+    for entry in config:
+        provider = registry.get(entry.name)
+        assert provider is not None
+        assert registry.api_format(provider) == entry.api_format
+
+    other = ProviderRegistry(config).get("work")
+    assert other is not None
+    with pytest.raises(ValueError, match="not configured"):
+        registry.api_format(other)
 
 
 def test_chat_alias_reuses_the_client_without_becoming_a_configured_provider() -> None:

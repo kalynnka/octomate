@@ -19,6 +19,7 @@ from types import TracebackType
 from typing import (
     TYPE_CHECKING,
     ClassVar,
+    Unpack,
     cast,
     overload,
 )
@@ -102,7 +103,6 @@ from octomate.habitat.reh.filesystem import FileType, RemoteFileSystem
 from octomate.managers.habitat import Invocation
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_instructions
 from octomate.nerve import Impulse
-from octomate.providers import ProviderRegistry
 from octomate.schemas.commands import (
     CommandCatalog,
     CommandContext,
@@ -161,18 +161,7 @@ from tentacles.claude.transcript import (
 )
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
-    from octomate.managers.auth import AuthManager
-    from octomate.managers.commands import CommandManager
-    from octomate.managers.conversation import ConversationManager
-    from octomate.managers.deferred import DeferredActionManager
-    from octomate.managers.files import FileManager
-    from octomate.managers.mcp import McpManager
-    from octomate.managers.project import ProjectManager
-    from octomate.managers.thread import ThreadManager
-    from octomate.managers.user import UserManager
-    from octomate.managers.workspaces import WorkspaceManager
-    from octomate.mcp.base import KnownBearers
+    from octomate.base import Managers, Octomate
 
 logger = logging.getLogger(__name__)
 
@@ -222,13 +211,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     ink: ClaudeInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
     server_info: ClaudeServerInfo | None = field(default=None, init=False, repr=False)
     inspection_lock: asyncio.Lock = field(init=False, repr=False)
-    conversations: ConversationManager = field(init=False, repr=False)
-    deferred_actions: DeferredActionManager = field(init=False, repr=False)
-    workspaces: WorkspaceManager = field(init=False, repr=False)
-    users: UserManager = field(init=False, repr=False)
-    providers: ProviderRegistry = field(init=False, repr=False)
-    bearers: KnownBearers = field(init=False, repr=False)
-    mcp: McpManager = field(init=False, repr=False)
     # Claude Code's own names for models, such as `opus`, to the catalog entry each
     # runs now, so a pin saved under one still finds its model.
     model_aliases: dict[str, str] = field(init=False)
@@ -254,37 +236,15 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         octomate: Octomate,
         *,
         config: ClaudeCodeConfig,
-        auth: AuthManager | None,
-        commands: CommandManager,
-        projects: ProjectManager,
-        threads: ThreadManager,
-        files: FileManager,
-        conversations: ConversationManager,
-        deferred_actions: DeferredActionManager,
-        workspaces: WorkspaceManager,
-        users: UserManager,
-        bearers: KnownBearers,
-        mcp: McpManager,
         description: str | None = None,
+        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=self.id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            commands=commands,
-            projects=projects,
-            threads=threads,
-            files=files,
-            auth=auth,
             config=config,
+            **managers,
         )
-        self.conversations = conversations
-        self.deferred_actions = deferred_actions
-        self.workspaces = workspaces
-        self.users = users
-        self.providers = octomate.providers
-        self.bearers = bearers
-        self.mcp = mcp
         self.description = description or self.description
         self.pendings = {}
         self.ink = ClaudeInk()
@@ -773,7 +733,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             thread = await self.threads.get(target.thread_id, with_messages=False)
             if thread is None:
                 raise FileNotFoundError("No destination thread")
-            async with self.inhabit(
+            async with self.invocations.invoke(
+                self,
                 thread=thread,
                 conversation=target,
                 owner_id=owner_id,
@@ -1056,7 +1017,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 conversation_address=context.address,
                 invocation=invocation,
                 run_name=descriptor.name,
-                model=context.model,
                 deferred_suspender=deferred_suspender,
                 capabilities=capabilities,
             )
@@ -1163,15 +1123,18 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         deferred_suspender: DeferredSuspender | None = None,
         command: ClaudeCommandDescriptor | None = None,
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
-        cli_model = model.model_name if isinstance(model, Model) else model
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        effort = await self.resolve_effort(
-            conversation,
-            model=cli_model,
-            effort=effort,
-            preferences=invocation.preferences,
-        )
+        selected = model if model is not None else invocation.model
+        cli_model = selected.model_name if isinstance(selected, Model) else selected
+        if model is not None or effort is not None:
+            effort = await self.resolve_effort(
+                conversation,
+                model=cli_model,
+                effort=effort if effort is not None else invocation.effort,
+            )
+        else:
+            effort = invocation.effort
         if deferred_tool_results is not None:
             # A resumed run. The CLI takes no tool result back, so the graph's
             # resolution of the deferral is this turn's prompt, ledgered as one.
@@ -1370,7 +1333,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             else None
         )
         run_cwd = str(invocation.cwd)
-        octomate_session = self.octomate.gateway.get(conversation.id)
+        octomate_session = self.gateway.get(conversation.id)
         # The turn's server, mounted in process with the session closed over —
         # identity by closure, nothing on the wire names it. Its tools take the
         # normal tool-approval route like any other MCP tool; deliberately
@@ -1382,8 +1345,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 self.threads,
                 manager=self.mcp,
                 conversations=self.conversations,
-                skills=self.octomate.skills,
-                artifacts=self.octomate.artifacts,
+                skills=self.skills,
+                artifacts=self.artifacts,
             )
         appended = "\n\n".join(
             part
@@ -1426,9 +1389,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     CLAUDE_CODE_ENABLE_TELEMETRY="1",
                     CLAUDE_CODE_ENHANCED_TELEMETRY_BETA="1",
                 )
-        permission_mode = conversation.permission_mode or invocation.preferences.get(
-            "permission_mode"
-        )
+        permission_mode = conversation.permission_mode or invocation.permission_mode
         options = ClaudeAgentOptions(
             cwd=run_cwd,
             settings=settings,
@@ -1503,9 +1464,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         user_prompt,
                         options=options,
                         habitat=invocation.habitat,
-                        provider=self.providers.get(
-                            invocation.preferences.get("provider")
-                        ),
+                        provider=invocation.provider,
                         memory_dir=memory_dir,
                         conversation_id=conversation.id,
                         should_interrupt=lambda: (

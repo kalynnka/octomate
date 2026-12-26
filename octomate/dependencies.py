@@ -4,7 +4,7 @@ import httpx2
 from fastapi import Depends, HTTPException
 from starlette.requests import HTTPConnection
 
-from octomate.base import Octomate
+from octomate.base import Managers, Octomate
 from octomate.managers.artifacts import ArtifactManager
 from octomate.managers.auth import AuthManager
 from octomate.managers.conversation import ConversationManager
@@ -50,6 +50,10 @@ def channel_tentacles(
 
 def http_client(app: Annotated[Octomate, Depends(application)]) -> httpx2.AsyncClient:
     return app.http_client
+
+
+def managers(app: Annotated[Octomate, Depends(application)]) -> Managers:
+    return app.managers
 
 
 def user_manager(app: Annotated[Octomate, Depends(application)]) -> UserManager:

@@ -208,7 +208,7 @@ class OctomateConfig(BaseSettings):
 
     @model_validator(mode="after")
     def validate_model_providers(self) -> Self:
-        configured = {entry.name for entry in self.providers.root}
+        configured = {entry.name for entry in self.providers}
         for agent in self.tentacles.values():
             if not isinstance(agent, InklingConfig):
                 continue

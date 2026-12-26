@@ -76,11 +76,7 @@ async def scenario(
         )
     )
     agent = app.connect(
-        DeepseekTentacle(
-            app,
-            auth=app.auth,
-            config=DeepseekConfig(type="deepseek"),
-        )
+        DeepseekTentacle(app, config=DeepseekConfig(type="deepseek"), **app.managers)
     )
     channel = app.connect(
         FakeChannelTentacle(

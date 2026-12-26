@@ -37,7 +37,6 @@ async def prepare_mounts(habitat: Habitat, *volumes: Volume) -> None:
 def a_native_invocation(conversation: Conversation, cwd: Path) -> Invocation:
     """Describe native resources for a direct operation without opening storage."""
     return Invocation(
-        preferences={},
         id=uuid7(),
         conversation=conversation,
         habitat=NativeHabitat(mode="native", config=NativeHabitatConfig()),
@@ -57,6 +56,8 @@ async def invocation_for(
     conversation_id: UUID7 | None = None,
     conversation: Conversation | None = None,
     owner_id: UUID7 | None = None,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> AsyncGenerator[Invocation]:
     if agent.id not in agent.octomate.tentacles:
         agent.octomate.connect(agent)
@@ -83,7 +84,10 @@ async def invocation_for(
             async with async_session() as database:
                 database.add(thread)
                 await database.commit()
-    async with agent.inhabit(
+    async with agent.invocations.invoke(
+        agent,
+        model=model,
+        effort=effort,
         preferences=await agent.octomate.invocations.resolve(agent, owner_id),
         thread=thread,
         conversation=conversation,

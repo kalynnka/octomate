@@ -5,12 +5,13 @@ import httpx2
 from fastapi import Depends, FastAPI
 from uuid_utils.compat import uuid7
 
-from octomate import Octomate
+from octomate.base import Managers, Octomate
 from octomate.dependencies import (
     application,
     conversation_manager,
     deferred_action_manager,
     gateway_manager,
+    managers,
     oauth_manager,
     project_manager,
     thread_manager,
@@ -49,9 +50,14 @@ async def test_dependency_reuses_the_configured_manager_across_requests() -> Non
     @octomate.get("/manager")
     def get_manager(
         app: Annotated[Octomate, Depends(application)],
+        group: Annotated[Managers, Depends(managers)],
         manager: Annotated[OAuthManager, Depends(oauth_manager)],
     ) -> int:
         assert app is octomate
+        assert group is app.managers
+        assert group["oauth"] is manager
+        for name, instance in group.items():
+            assert instance is getattr(app, name)
         assert manager.users is octomate.users
         assert manager.lock(key) is lock
         return id(manager)
@@ -69,6 +75,7 @@ async def test_dependency_reuses_the_configured_manager_across_requests() -> Non
 
 def test_separate_apps_keep_their_own_configured_managers() -> None:
     first, second = Octomate(), Octomate()
+    assert first.managers is not second.managers
     assert oauth_manager(first) is first.oauth
     assert oauth_manager(second) is second.oauth
     assert first.oauth is not second.oauth
@@ -111,7 +118,8 @@ async def test_dependencies_share_the_hosts_manager_graph() -> None:
         assert threads is octomate.threads
         assert oauth is octomate.oauth
         assert workspaces is octomate.workspaces
-        assert projects is workspaces.projects is octomate.projects
+        assert projects is workspaces.projects is threads.projects is octomate.projects
+        assert projects.volumes is octomate.volumes
         assert conversations is octomate.conversations
         assert actions is octomate.deferred_actions
         assert gateway is octomate.gateway

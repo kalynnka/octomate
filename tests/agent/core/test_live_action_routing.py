@@ -46,43 +46,11 @@ async def live_agent(
 ) -> AsyncGenerator[tuple[LiveAgent, Conversation]]:
     app = Octomate(tentacles={"im": FakeChannelTentacle()})
     if request.param == "claude":
-        agent = ClaudeTentacle(
-            app,
-            auth=app.auth,
-            config=ClaudeCodeConfig(),
-            commands=app.commands,
-            projects=app.projects,
-            threads=app.threads,
-            files=app.files,
-            conversations=app.conversations,
-            deferred_actions=app.deferred_actions,
-            workspaces=app.workspaces,
-            users=app.users,
-            bearers=app.bearers,
-            mcp=app.mcp,
-        )
+        agent = ClaudeTentacle(app, config=ClaudeCodeConfig(), **app.managers)
     elif request.param == "codex":
-        agent = CodexTentacle(
-            app,
-            config=CodexConfig(),
-            commands=app.commands,
-            projects=app.projects,
-            threads=app.threads,
-            files=app.files,
-            conversations=app.conversations,
-            deferred_actions=app.deferred_actions,
-            workspaces=app.workspaces,
-            users=app.users,
-            bearers=app.bearers,
-            auth=app.auth,
-            gateway_manager=app.gateway,
-        )
+        agent = CodexTentacle(app, config=CodexConfig(), **app.managers)
     else:
-        agent = DeepseekTentacle(
-            app,
-            auth=app.auth,
-            config=DeepseekConfig(),
-        )
+        agent = DeepseekTentacle(app, config=DeepseekConfig(), **app.managers)
     app.connect(agent)
     conversation = await app.conversations.ensure(
         await a_thread(), agent_tentacle_id=agent.id
@@ -246,21 +214,7 @@ async def test_missing_waiter_does_not_determine_response_routing(
 ) -> None:
     app = Octomate()
     await app.users.ensure_profile("im", UserProfile(channel_user_id="alice"))
-    agent = CodexTentacle(
-        app,
-        config=CodexConfig(),
-        commands=app.commands,
-        projects=app.projects,
-        threads=app.threads,
-        files=app.files,
-        conversations=app.conversations,
-        deferred_actions=app.deferred_actions,
-        workspaces=app.workspaces,
-        users=app.users,
-        bearers=app.bearers,
-        auth=app.auth,
-        gateway_manager=app.gateway,
-    )
+    agent = CodexTentacle(app, config=CodexConfig(), **app.managers)
     app.connect(agent)
     conversation = await app.conversations.ensure(
         await a_thread(), agent_tentacle_id=agent.id

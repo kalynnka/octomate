@@ -44,7 +44,6 @@ async def invocation(
     root.mkdir()
     volume = Volume(owner_id=owner, storage=HostDirectory(root))
     prepared = Invocation(
-        preferences={},
         id=uuid7(),
         habitat=SbxHabitat(
             mode="workspace",

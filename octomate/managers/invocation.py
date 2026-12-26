@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from pydantic import UUID7
+from uuid_utils.compat import uuid7
 
+from octomate.config.agents.common import AgentRouteModelName
 from octomate.managers.base import Manager
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatManager, Interruption, Invocation
 from octomate.managers.user import UserManager
 from octomate.providers import ProviderRegistry
 from octomate.schemas.agent import AgentChoice, AgentOptions, UnavailableChoice
+from octomate.schemas.conversation import Conversation
+from octomate.schemas.thread import Thread
 from octomate.schemas.user import (
     AgentPreferenceMap,
     AgentPreferences,
@@ -35,6 +41,9 @@ class InvocationManager(Manager):
     users: UserManager
     habitats: dict[str, HabitatManager]
     providers: ProviderRegistry
+    interruptions: dict[tuple[str, UUID7], Interruption] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     def register(self, agent: AgentTentacle[Any, Any]) -> None:
         """Derive in-memory defaults when the agent connects."""
@@ -61,7 +70,7 @@ class InvocationManager(Manager):
     def options(self, agent: AgentTentacle[Any, Any]) -> AgentOptions:
         """Report valid choices and explain disabled modes using the dispatch checks."""
         default = self.users.defaults["agents"][agent.id]
-        providers = [None, *(entry.name for entry in self.providers.config.root)]
+        providers = [None, *(entry.name for entry in self.providers.config)]
         choices: set[AgentChoice] = set()
         unavailable: set[UnavailableChoice] = set()
         habitats = {
@@ -148,6 +157,64 @@ class InvocationManager(Manager):
             agent.id: self.validate(agent, preferences["agents"][agent.id])
             for agent in agents
         }
+
+    @asynccontextmanager
+    async def invoke(
+        self,
+        agent: AgentTentacle[Any, Any],
+        *,
+        thread: Thread,
+        conversation: Conversation,
+        owner_id: UUID7 | None,
+        preferences: AgentPreferences,
+        model: AgentRouteModelName | None = None,
+        effort: str | None = None,
+        interruption: Interruption | None = None,
+    ) -> AsyncGenerator[Invocation]:
+        """Own the selected agent's resources and stop control for one run."""
+        control = interruption or Interruption()
+        control.check()
+        agent.check_permission_mode(conversation.permission_mode)
+        selected = model or conversation.model or preferences.get("model")
+        model = agent.resolve_model(selected) if selected is not None else None
+        effort = await agent.resolve_effort(
+            conversation, model=model, effort=effort, preferences=preferences
+        )
+        runtime_model = agent.models[model] if model is not None else None
+        selection = preferences["habitat"]
+        manager = self.habitats[selection.name]
+        provider = self.providers.get(preferences.get("provider"))
+        invocation_id = uuid7()
+        async with manager.acquire(
+            invocation_id=invocation_id,
+            thread=thread,
+            conversation_id=conversation.id,
+            owner_id=owner_id,
+            mode=selection.mode,
+        ) as (workspace, habitat):
+            invocation = Invocation(
+                id=invocation_id,
+                conversation=conversation,
+                workspace=workspace,
+                habitat=habitat,
+                provider=provider,
+                model=runtime_model,
+                effort=effort,
+                permission_mode=conversation.permission_mode
+                or preferences.get("permission_mode"),
+                interruption=control,
+            )
+            control.check()
+            key = (agent.id, invocation.id)
+            self.interruptions[key] = control
+            try:
+                yield invocation
+            finally:
+                del self.interruptions[key]
+
+    async def interrupt(self, agent_id: str, invocation_id: UUID7) -> None:
+        if control := self.interruptions.get((agent_id, invocation_id)):
+            await control.request()
 
     def validate(
         self,

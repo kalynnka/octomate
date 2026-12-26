@@ -51,7 +51,6 @@ def invocation(habitat: SrtHabitat, tmp_path: Path) -> Invocation:
     root.mkdir()
     thread = uuid7()
     return Invocation(
-        preferences={},
         id=uuid7(),
         habitat=habitat,
         workspace=Workspace(

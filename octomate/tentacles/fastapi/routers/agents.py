@@ -101,7 +101,7 @@ def build_agents_router(channel: FastapiTentacle) -> APIRouter:
                 if isinstance(provider, OpenAIProviderConfig | AnthropicProviderConfig)
                 else None,
             )
-            for provider in app.config.providers.root
+            for provider in app.config.providers
         ]
         for agent_id, name in app.providers.host_providers.items():
             detected = app.providers.discovered[agent_id]

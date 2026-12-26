@@ -747,7 +747,11 @@ async def test_handoff_uses_the_linked_senders_preferences_for_the_receiver(
         owner_id, {"agents": {"second": {"habitat": selected}}}
     )
     async with running_turn(host, signal) as receiver:
-        assert receiver.turns[0].invocation.preferences["habitat"] == selected
+        assert (
+            receiver.turns[0].invocation.habitat.config
+            is host.habitats[selected.name].config
+        )
+        assert receiver.turns[0].invocation.habitat.mode == selected.mode
 
 
 @pytest.mark.parametrize("handoff", [False, True])
@@ -834,7 +838,11 @@ async def test_receiver_owns_execution_and_handoff(
         assert not hasattr(host, "awakes")
         assert not hasattr(host, "kick")
         await receiver.entered.wait()
-        assert receiver.turns[0].invocation.preferences["habitat"] == selected
+        assert (
+            receiver.turns[0].invocation.habitat.config
+            is host.habitats[selected.name].config
+        )
+        assert receiver.turns[0].invocation.habitat.mode == selected.mode
         assert receiver.reflexes
         assert not host.agents["first"].reflexes
         if ending != "completed":
@@ -846,7 +854,7 @@ async def test_receiver_owns_execution_and_handoff(
                 host,
                 AsleepSignal(thread=ThreadKey.model_validate(ADDRESS))
                 if target == "thread"
-                else AsleepSignal(invocation_id=next(iter(receiver.invocations))),
+                else AsleepSignal(invocation_id=receiver.turns[0].invocation.id),
             )
         else:
             receiver.release.set()
@@ -859,7 +867,7 @@ async def test_receiver_owns_execution_and_handoff(
     assert recipients == ["first", "second"]
     assert len(receiver.turns) == 1
     assert receiver.closed.is_set()
-    assert not receiver.invocations
+    assert not host.invocations.interruptions
     assert not host.nerves.signals.subscribers
     assert not host.nerves.events.retained
     assert sum(isinstance(event, ReflexAwakeEvent) for event in observed) == 1
@@ -1292,7 +1300,9 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
             DrivenAwakeSignal(signal.messages, agent_id=agent.id),
         )
         await agent.entered.wait()
-        invocation_id = next(iter(agent.invocations))
+        invocation = agent.turns[0].invocation
+        await host.agents["first"].sense(AsleepSignal(invocation_id=invocation.id))
+        assert not invocation.interruption.requested
         [first_task] = agent.reflexes[first]
         agent.entered.clear()
         host.nerves.signals.dispatch(
@@ -1307,7 +1317,7 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
         interruption = (
             AsleepSignal(thread=first)
             if target == "thread"
-            else AsleepSignal(invocation_id=invocation_id)
+            else AsleepSignal(invocation_id=invocation.id)
         )
         host.nerves.signals.dispatch(AgentTopic(agent.id), interruption)
         host.nerves.signals.dispatch(AgentTopic(agent.id), interruption)
@@ -1318,7 +1328,7 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
         await asyncio.gather(first_task, return_exceptions=True)
         assert not other_task.done()
         assert not other_task.cancelling()
-        assert invocation_id not in agent.invocations
+        assert (agent.id, invocation.id) not in host.invocations.interruptions
         host.nerves.signals.dispatch(AgentTopic(agent.id), interruption)
         agent.release.set()
         await other_task
@@ -1334,4 +1344,4 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
                 break
         await asyncio.gather(*agent.reflexes.get(first, set()))
     assert not agent.reflexes
-    assert not agent.invocations
+    assert not host.invocations.interruptions

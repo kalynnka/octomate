@@ -50,7 +50,10 @@ def wired(octomate: Octomate) -> tuple[DeepseekHookIngest, DeepseekEventTailer]:
         octomate.threads,
         agent_tentacle_id="deepseek",
     )
-    return DeepseekHookIngest(octomate, tailer), tailer
+    ingest = DeepseekHookIngest(
+        tailer, conversations=octomate.conversations, threads=octomate.threads
+    )
+    return ingest, tailer
 
 
 def ev(seq: int, kind: str, data: JsonValue) -> JsonObject:

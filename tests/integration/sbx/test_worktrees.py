@@ -18,6 +18,7 @@ from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
 from octomate.schemas.user import HabitatPreferences
 from tests.integration.sbx import remove_sandbox
+from tests.support.agents import FakeAgent
 from tests.workspaces.test_worktree_preparation import git
 from tests.workspaces.test_worktree_sessions import project_session as project_session
 
@@ -74,18 +75,20 @@ async def test_worktree_continues_across_habitats(
         ).habitat
         assert isinstance(sandbox, SbxHabitat)
         sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
+    app.habitats[manager.name] = manager
     sbx_cleanup.push_async_callback(manager.close)
     identities = []
     for turn, current in enumerate((native, manager, native)):
-        async with current.invoke(
+        async with app.invocations.invoke(
+            FakeAgent(id=conversation.agent_tentacle_id, octomate=app),
             preferences={
                 "habitat": HabitatPreferences(
                     name=current.name, mode=current.config.modes[0]
                 )
             },
+            owner_id=owner,
             thread=thread,
             conversation=conversation,
-            owner_id=owner,
         ) as invocation:
             volumes = [invocation.volume, *invocation.workspace.additional_volumes]
             identities.append([volume.id for volume in volumes])

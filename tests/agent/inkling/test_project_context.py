@@ -121,9 +121,9 @@ async def inkling_run(octomate: Octomate, thread: Thread, scripted: Scripted) ->
         tentacle = InklingTentacle(
             "inkling",
             octomate,
-            auth=octomate.auth,
             config=inkling_config("scripted"),
             agent=scripted.agent(),
+            **octomate.managers,
         )
     assert isinstance(tentacle, InklingTentacle)
     async with invocation_for(
@@ -259,9 +259,9 @@ async def test_project_file_calls_defer_for_user_approval(tmp_path: Path) -> Non
     tentacle = InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
         config=inkling_config("scripted"),
         agent=agent,
+        **octomate.managers,
     )
 
     async with invocation_for(
@@ -343,9 +343,9 @@ async def test_attachment_read_approval_and_thread_reentry(
     tentacle = InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
         config=inkling_config("scripted"),
         agent=agent,
+        **octomate.managers,
     )
     invocation_ids = set()
     for turn in range(2):
@@ -430,9 +430,9 @@ def test_every_capability_is_rooted_at_the_workspace(tmp_path: Path) -> None:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
         config=inkling_config("scripted"),
         agent=Scripted().agent(),
+        **host.managers,
     )
 
     local_workspace, repo_context, files, shell = tentacle.workspace_capabilities(

@@ -84,7 +84,6 @@ async def test_codex_acp_tools_and_fresh_process_resume(
             AcpAgentTentacle(
                 "codex-acp",
                 host,
-                auth=host.auth,
                 config=AcpAgentConfig(
                     gateway=False,
                     provider=AcpProvider(
@@ -101,6 +100,7 @@ async def test_codex_acp_tools_and_fresh_process_resume(
                         },
                     ),
                 ),
+                **host.managers,
             )
         )
         sender = await host.users.link_verified_profile(agent.id, owner.username, owner)

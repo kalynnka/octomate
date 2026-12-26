@@ -402,23 +402,7 @@ async def execution(
             octomate=app, config=ChannelConfig(type="fake", agents=["claude"])
         )
     )
-    agent = app.connect(
-        ClaudeTentacle(
-            app,
-            auth=app.auth,
-            config=ClaudeCodeConfig(),
-            commands=app.commands,
-            projects=app.projects,
-            threads=app.threads,
-            files=app.files,
-            conversations=app.conversations,
-            deferred_actions=app.deferred_actions,
-            workspaces=app.workspaces,
-            users=app.users,
-            bearers=app.bearers,
-            mcp=app.mcp,
-        )
-    )
+    agent = app.connect(ClaudeTentacle(app, config=ClaudeCodeConfig(), **app.managers))
     await agent.discover_models()
     app.invocations.register(agent)
     client.reset_mock()
@@ -626,6 +610,7 @@ async def test_runs_apply_saved_effort(
             conversation_address=context.address,
             thread_id=conversation.thread_id,
             conversation_id=conversation.id,
+            model=context.model,
             owner_id=context.user_id,
         ) as prepared:
             async for _ in agent.execute_command(context, intent, invocation=prepared):

@@ -59,19 +59,7 @@ async def case(
     home = tmp_path / "codex"
     runtime = RuntimeConfig(env={"CODEX_HOME": str(home)})
     tentacle = CodexTentacle(
-        octomate,
-        config=CodexConfig(runtime=runtime),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        octomate, config=CodexConfig(runtime=runtime), **octomate.managers
     )
     octomate.connect(tentacle)
     client = await tentacle.ink.pool.acquire()

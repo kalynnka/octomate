@@ -10,7 +10,6 @@ import pytest
 
 from octomate import Octomate
 from octomate.config import InklingConfig, OctomateConfig
-from octomate.providers import ProviderRegistry
 from octomate.schemas.segments import AtSegment, ReplySegment
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.prompts import SYSTEM_PROMPT
@@ -27,15 +26,15 @@ async def test_inkling_deepseek_returns_segments(live_config: OctomateConfig) ->
     )
     if model_config is None:
         pytest.skip("inkling has no configured DeepSeek model")
-    model = ProviderRegistry(live_config.providers).build_model(model_config)
     host = Octomate(config=live_config)
+    model = host.providers.build_model(model_config)
     inkling = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
         config=config,
         models={model_config.name: model},
         system_prompt=SYSTEM_PROMPT,
+        **host.managers,
     )
 
     result = await inkling.agent.run(

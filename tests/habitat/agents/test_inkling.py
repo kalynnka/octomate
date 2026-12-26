@@ -110,7 +110,7 @@ async def test_approved_project_tools_run_in_the_habitat(
     )
     invocation = Invocation(
         id=uuid7(),
-        preferences={"permission_mode": "default"},
+        permission_mode="default",
         conversation=conversation,
         workspace=Workspace(
             thread_id=thread.id,
@@ -156,7 +156,11 @@ async def test_approved_project_tools_run_in_the_habitat(
         output_type=[str, DeferredToolRequests],
     )
     tentacle = InklingTentacle(
-        "inkling", app, auth=app.auth, config=inkling_config("scripted"), agent=agent
+        "inkling",
+        app,
+        config=inkling_config("scripted"),
+        agent=agent,
+        **app.managers,
     )
     address = ChannelAddress(
         channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
@@ -234,12 +238,12 @@ async def test_workspace_scope_closes_when_the_graph_fails(
         TestModel(), deps_type=type(None), output_type=[str, DeferredToolRequests]
     )
     tentacle = InklingTentacle(
-        "inkling", app, auth=app.auth, config=inkling_config("test"), agent=agent
+        "inkling", app, config=inkling_config("test"), agent=agent, **app.managers
     )
     thread = uuid7()
     invocation = Invocation(
         id=uuid7(),
-        preferences={"permission_mode": "default"},
+        permission_mode="default",
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
         workspace=Workspace(
             thread_id=thread,

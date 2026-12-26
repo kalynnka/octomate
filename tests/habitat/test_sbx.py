@@ -71,7 +71,6 @@ def test_volume_paths_and_invocation_context_are_guest_local(
     )
     projects = [a_project(tmp_path / name) for name in ("primary", "additional")]
     invocation = Invocation(
-        preferences={},
         id=uuid7(),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="codex"),
         habitat=habitat,

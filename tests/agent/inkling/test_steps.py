@@ -28,12 +28,11 @@ from pydantic_ai.toolsets import FunctionToolset
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import ModelConfig, ProvidersConfig
+from octomate.config import ModelConfig
 from octomate.config.agents import InklingConfig
 from octomate.database import async_session
 from octomate.managers.conversation import ConversationStore
 from octomate.managers.steps import StepStore
-from octomate.providers import ProviderRegistry
 from octomate.schemas.commands import CommandContext, CommandIntent, CommandResult
 from octomate.schemas.compactions import Compaction, CompactionMembership
 from octomate.schemas.conversation import ChannelAddress, Conversation, ConversationRun
@@ -67,8 +66,7 @@ def inkling() -> InklingTentacle:
         "inkling",
         InklingConfig(models=[ModelConfig(name="test")], gateway=False),
         host,
-        registry=ProviderRegistry(ProvidersConfig()),
-        auth=host.auth,
+        **host.managers,
     )
 
 

@@ -23,6 +23,7 @@ from tentacles.codex import CodexTentacle
 from tests.integration.native_sandbox.matrix import SandboxTree
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
 from tests.integration.native_sandbox.runners import ADDRESS, deepseek_runner
+from tests.support.agents import FakeAgent
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project, a_registry
 from tests.support.users import a_user
@@ -85,17 +86,7 @@ async def test_resident_attachment_edit_and_reentry(
             tentacle = CodexTentacle(
                 host,
                 config=CodexConfig(runtime=runtime, permission_mode="user_review"),
-                commands=host.commands,
-                projects=host.projects,
-                threads=host.threads,
-                files=host.files,
-                conversations=host.conversations,
-                deferred_actions=host.deferred_actions,
-                workspaces=host.workspaces,
-                users=host.users,
-                bearers=host.bearers,
-                auth=host.auth,
-                gateway_manager=host.gateway,
+                **host.managers,
             )
             await resources.enter_async_context(tentacle)
         else:
@@ -106,18 +97,8 @@ async def test_resident_attachment_edit_and_reentry(
             monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             tentacle = ClaudeTentacle(
                 host,
-                auth=host.auth,
                 config=ClaudeCodeConfig(permission_mode="acceptEdits"),
-                commands=host.commands,
-                projects=host.projects,
-                threads=host.threads,
-                files=host.files,
-                conversations=host.conversations,
-                deferred_actions=host.deferred_actions,
-                workspaces=host.workspaces,
-                users=host.users,
-                bearers=host.bearers,
-                mcp=host.mcp,
+                **host.managers,
             )
             resources.push_async_callback(tentacle.session_tailer.shutdown)
             resources.push_async_callback(tentacle.ink.close)
@@ -240,11 +221,12 @@ async def test_deepseek_attachment_file_read_after_reentry(
         thread.id, agent_tentacle_id="deepseek"
     )
     try:
-        async with host.habitats["native"].invoke(
+        async with host.invocations.invoke(
+            FakeAgent(id=conversation.agent_tentacle_id, octomate=host),
             preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+            owner_id=owner.id,
             thread=thread,
             conversation=conversation,
-            owner_id=owner.id,
         ) as invocation:
             prompt = await host.threads.prepare_prompt(
                 "Read the attachment",

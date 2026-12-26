@@ -121,7 +121,6 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     patch.write_text(f"- insert:\n    - id: octomate-smoke\n      name: {plugin}\n")
     tentacle = DeepseekTentacle(
         host,
-        auth=host.auth,
         config=DeepseekConfig.model_validate(
             {
                 "habitat": {"name": "shared-sbx"},
@@ -129,6 +128,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 "extra_args": ["--patch", str(patch)],
             }
         ),
+        **host.managers,
     )
     approval = AsyncMock(return_value=OkResult(value="allowed-once"))
     question = AsyncMock(

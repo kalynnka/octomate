@@ -80,7 +80,6 @@ async def scenario(
     home.mkdir()
     thread_id = uuid7()
     invocation = Invocation(
-        preferences={},
         id=uuid7(),
         habitat=habitat,
         workspace=Workspace(
@@ -122,11 +121,14 @@ async def scenario(
                 ).replace(": ", " = "),
             ),
         )
+        if key:
+            provider = OpenAICompatibleProvider(
+                "work", base_url=url + "/v1", api_key=key
+            )
+            invocation = replace(invocation, provider=provider)
         ink = CodexInk(
             CodexConfig(runtime=runtime),
-            provider=OpenAICompatibleProvider("work", base_url=url + "/v1", api_key=key)
-            if key
-            else None,
+            provider=invocation.provider,
             agent_id="codex",
             mcp_url=URL("http://127.0.0.1/mcp"),
             handler=AsyncMock(
@@ -259,7 +261,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider],
 ) -> None:
     ink, invocation, state = scenario
-    provider = ink.pool.core_client.provider
+    provider = invocation.provider
     thread_id = None
     executor_pids = []
     client = await ink.pool.acquire(
@@ -286,9 +288,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             )
             assert fork_id != thread_id
             thread_id = fork_id
-        async with ink.workspace(
-            invocation, Sandbox.workspace_write, provider=provider
-        ) as environment:
+        async with ink.workspace(invocation, Sandbox.workspace_write) as environment:
             if turn_number == 1:
                 assert thread_id is not None
                 await ink.resume_thread(

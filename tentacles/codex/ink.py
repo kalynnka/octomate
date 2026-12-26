@@ -308,8 +308,6 @@ class CodexInk(AgentInk):
         self,
         invocation: Invocation,
         sandbox: Sandbox,
-        *,
-        provider: Provider[AsyncOpenAI] | None = None,
     ) -> AsyncGenerator[TurnEnvironmentParams | None]:
         """Retain the harness while a run owns its workspace execution boundary."""
         if invocation.habitat.mode != "workspace":
@@ -319,7 +317,7 @@ class CodexInk(AgentInk):
             invocation.habitat,
             home=invocation.home,
             env=invocation.environment,
-            provider=provider,
+            provider=invocation.provider,
         )
         async with execution(client, invocation, sandbox) as environment:
             yield environment

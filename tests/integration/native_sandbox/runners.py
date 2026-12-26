@@ -107,9 +107,9 @@ async def inkling_runner(
         tentacle = InklingTentacle(
             "inkling",
             octomate,
-            auth=octomate.auth,
             config=inkling_config("test", permission_mode="bypassPermissions"),
             agent=agent,
+            **octomate.managers,
         )
         async with invocation_for(
             tentacle,
@@ -157,19 +157,7 @@ async def codex_runner(
             ),
         )
         tentacle = CodexTentacle(
-            octomate,
-            config=CodexConfig(runtime=runtime),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            auth=octomate.auth,
-            gateway_manager=octomate.gateway,
+            octomate, config=CodexConfig(runtime=runtime), **octomate.managers
         )
         octomate.connect(tentacle)
         async with tentacle:
@@ -228,18 +216,8 @@ async def claude_runner(
         monkeypatch.setenv("ANTHROPIC_BASE_URL", url)
         tentacle = ClaudeTentacle(
             octomate,
-            auth=octomate.auth,
             config=ClaudeCodeConfig(permission_mode="bypassPermissions"),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            mcp=octomate.mcp,
+            **octomate.managers,
         )
         try:
 
@@ -338,7 +316,6 @@ async def deepseek_runner(
         port = reservation.getsockname()[1]
     tentacle = DeepseekTentacle(
         octomate,
-        auth=octomate.auth,
         config=DeepseekConfig.model_validate(
             {
                 "native": {
@@ -349,6 +326,7 @@ async def deepseek_runner(
                 "extra_args": ["--patch", str(patch)],
             }
         ),
+        **octomate.managers,
     )
 
     async def call(kind: Literal["shell", "file"], argument: str) -> ToolOutcome:

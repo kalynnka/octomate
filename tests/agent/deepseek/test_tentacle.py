@@ -366,11 +366,7 @@ def _tentacle(
     octomate: Octomate | None = None,
 ) -> DeepseekTentacle:
     host = octomate or host_with_conversations(conversations=conversations)
-    return DeepseekTentacle(
-        host,
-        auth=host.auth,
-        config=config or DeepseekConfig(),
-    )
+    return DeepseekTentacle(host, config=config or DeepseekConfig(), **host.managers)
 
 
 def bridge_context(
@@ -405,9 +401,7 @@ async def test_driven_mcp_binds_the_current_owner_and_conversation(
     owner = await a_user("alice")
     thread = await host.threads.enter(KEY, owner_id=owner.id)
     agent = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        config=DeepseekConfig(gateway=gateway),
+        host, config=DeepseekConfig(gateway=gateway), **host.managers
     )
     async with agent:
         async with invocation_for(
@@ -499,11 +493,7 @@ async def test_driven_names_are_persisted_and_revised(
             assert stored is not None
             stored.external_id = session_id
             await session.commit()
-    tentacle = DeepseekTentacle(
-        octomate,
-        auth=octomate.auth,
-        config=DeepseekConfig(),
-    )
+    tentacle = DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
     names = [None, "", "  ", " First name ", "修复会话名称", "修复会话名称", None, " "]
     expected = None
     async with tentacle:
@@ -563,11 +553,7 @@ async def test_driven_child_name_does_not_rename_parent_thread(
         subagent_id="child",
         parent_conversation_id=parent.id,
     )
-    tentacle = DeepseekTentacle(
-        octomate,
-        auth=octomate.auth,
-        config=DeepseekConfig(),
-    )
+    tentacle = DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
     async with (
         tentacle,
         invocation_for(
@@ -2075,9 +2061,7 @@ async def test_shared_thread_cannot_resume_dsh_in_the_previous_owners_tree(
     first, second = await a_user("alice"), await a_user("bob")
     thread = await app.threads.ensure(KEY, owner_id=first.id)
     agent = DeepseekTentacle(
-        app,
-        auth=app.auth,
-        config=DeepseekConfig(type="deepseek"),
+        app, config=DeepseekConfig(type="deepseek"), **app.managers
     )
     async with agent:
         async with invocation_for(
@@ -2124,11 +2108,7 @@ async def test_signal_interrupts_the_native_turn(
     monkeypatch.setattr(FakeDeepseekApi, "call", call)
     host = Octomate()
     agent = host.connect(
-        DeepseekTentacle(
-            host,
-            auth=host.auth,
-            config=DeepseekConfig(gateway=False),
-        )
+        DeepseekTentacle(host, config=DeepseekConfig(gateway=False), **host.managers)
     )
     host.connect(
         MainOnlyChannelTentacle(config=ChannelConfig(type="fake", agents=[agent.id]))

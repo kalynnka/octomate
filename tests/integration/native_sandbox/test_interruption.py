@@ -108,17 +108,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             agent = CodexTentacle(
                 host,
                 config=CodexConfig(runtime=runtime, permission_mode="full_access"),
-                commands=host.commands,
-                projects=host.projects,
-                threads=host.threads,
-                files=host.files,
-                conversations=host.conversations,
-                deferred_actions=host.deferred_actions,
-                workspaces=host.workspaces,
-                users=host.users,
-                bearers=host.bearers,
-                auth=host.auth,
-                gateway_manager=host.gateway,
+                **host.managers,
             )
         elif harness == "acp":
             executable = os.environ.get("CODEX_ACP_TEST_EXECUTABLE")
@@ -142,7 +132,6 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             agent = AcpAgentTentacle(
                 "codex-acp",
                 host,
-                auth=host.auth,
                 config=AcpAgentConfig(
                     gateway=False,
                     provider=AcpProvider(
@@ -159,6 +148,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                         },
                     ),
                 ),
+                **host.managers,
             )
         elif harness == "deepseek":
             executable = os.environ.get("DSH_TEST_EXECUTABLE")
@@ -207,7 +197,6 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 port = reservation.getsockname()[1]
             agent = DeepseekTentacle(
                 host,
-                auth=host.auth,
                 config=DeepseekConfig.model_validate(
                     {
                         "native": {
@@ -218,6 +207,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                         "extra_args": ["--patch", str(patch)],
                     }
                 ),
+                **host.managers,
             )
         else:
 
@@ -243,9 +233,9 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             agent = InklingTentacle(
                 "inkling",
                 host,
-                auth=host.auth,
                 config=inkling_config("test", permission_mode="bypassPermissions"),
                 models={"test": FunctionModel(stream_function=respond)},
+                **host.managers,
             )
         host.connect(agent)
         host.connect(
@@ -305,11 +295,12 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                         f"run finished without writing its checkpoint: {await task}"
                     )
                 await asyncio.sleep(0.02)
+            [(_, invocation_id)] = host.invocations.interruptions
             host.nerves.signals.dispatch(
                 AgentTopic(agent.id),
                 AsleepSignal(thread=thread.key)
                 if target == "thread"
-                else AsleepSignal(invocation_id=next(iter(agent.invocations))),
+                else AsleepSignal(invocation_id=invocation_id),
             )
             interrupted = await task
         assert isinstance(interrupted, CommandError)
@@ -318,7 +309,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
         assert await checkpoint.read_text() == "before"
         assert not (workspace / "late.txt").exists()
         saved = await host.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
-        assert not agent.invocations
+        assert not host.invocations.interruptions
         # Inkling first defers approval, then executes the approved native tool.
         expected_runs = 2 if harness == "inkling" else 1
         assert len(saved.runs) == expected_runs
@@ -372,7 +363,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 run.native_session_id == saved.external_id for run in resumed.runs
             )
         assert len({run.id for run in resumed.runs}) == expected_runs * 2
-        assert not agent.invocations
+        assert not host.invocations.interruptions
         assert not agent.reflexes
         assert not host.active_reflexes
         async with async_session() as session:

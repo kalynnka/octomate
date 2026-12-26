@@ -69,49 +69,21 @@ async def a_driven_turn(
     tentacle: ClaudeTentacle | CodexTentacle | DeepseekTentacle | InklingTentacle
     if agent_id == "claude":
         tentacle = ClaudeTentacle(
-            octomate,
-            auth=octomate.auth,
-            config=ClaudeCodeConfig(),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            mcp=octomate.mcp,
+            octomate, config=ClaudeCodeConfig(), **octomate.managers
         )
     elif agent_id == "codex":
-        tentacle = CodexTentacle(
-            octomate,
-            auth=octomate.auth,
-            config=CodexConfig(),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            gateway_manager=octomate.gateway,
-        )
+        tentacle = CodexTentacle(octomate, config=CodexConfig(), **octomate.managers)
     elif agent_id == "deepseek":
         tentacle = DeepseekTentacle(
-            octomate,
-            auth=octomate.auth,
-            config=DeepseekConfig(),
+            octomate, config=DeepseekConfig(), **octomate.managers
         )
     else:
         tentacle = InklingTentacle(
             "inkling",
             octomate,
-            auth=octomate.auth,
             config=inkling_config("test"),
             models={"test": TestModel()},
+            **octomate.managers,
         )
     octomate.connect(tentacle)
     user = await a_user()

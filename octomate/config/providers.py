@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import (
@@ -235,6 +236,9 @@ class ProvidersConfig(RootModel[list[ProviderConfig]], hide_input_in_errors=True
 
     root: list[ProviderConfig] = Field(default_factory=list)
 
+    def __iter__(self) -> Iterator[ProviderConfig]:  # type: ignore[ty:incompatible-method-override]
+        return iter(self.root)
+
     @model_validator(mode="before")
     @classmethod
     def from_mapping[T](cls, value: T) -> T | list[dict[str, JsonValue]]:
@@ -252,7 +256,7 @@ class ProvidersConfig(RootModel[list[ProviderConfig]], hide_input_in_errors=True
     @model_validator(mode="after")
     def unique_names(self) -> Self:
         names: set[str] = set()
-        for entry in self.root:
+        for entry in self:
             if entry.name in names:
                 raise ValueError(f"Duplicate provider name {entry.name!r}")
             names.add(entry.name)

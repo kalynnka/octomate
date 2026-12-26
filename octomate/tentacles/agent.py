@@ -18,7 +18,7 @@ from functools import cached_property
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType, TracebackType
-from typing import TYPE_CHECKING, ClassVar, Self, overload
+from typing import TYPE_CHECKING, ClassVar, Self, Unpack, overload
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -105,14 +105,25 @@ from octomate.types.permissions import PermissionMode
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
+    from octomate.base import Managers, Octomate
+    from octomate.managers.artifacts import ArtifactManager
     from octomate.managers.auth import AuthManager
     from octomate.managers.commands import CommandManager
     from octomate.managers.conversation import ConversationManager
+    from octomate.managers.deferred import DeferredActionManager
     from octomate.managers.files import FileManager
+    from octomate.managers.gateway import GatewayManager
+    from octomate.managers.invocation import InvocationManager
+    from octomate.managers.mcp import McpManager
+    from octomate.managers.oauth import OAuthManager
     from octomate.managers.project import ProjectManager
+    from octomate.managers.skills import SkillManager
     from octomate.managers.thread import ThreadManager
+    from octomate.managers.user import UserManager
+    from octomate.managers.volumes import VolumeManager
     from octomate.managers.workspaces import WorkspaceManager
+    from octomate.mcp.base import KnownBearers
+    from octomate.providers import ProviderRegistry
     from octomate.reflex.state import ReflexGraphResult
     from octomate.tentacles.channel import ChannelOutput
     from octomate.tentacles.deferred import DeferredSuspender
@@ -169,24 +180,34 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     default_icon_url: ClassVar[URL | None] = None
 
     resources: AsyncExitStack  # Closed after the receiver and active reflexes.
-    nerves: Nerves
     signals: MemoryFiber[Signal] | None = None
     sensing_task: asyncio.Task[None] | None = None
     closing: bool = False
     reflexes: dict[
         ThreadKey, dict[asyncio.Task[ReflexGraphResult | None], Interruption]
     ]  # Owned execution tasks and their stop controls.
-    invocations: dict[UUID7, Interruption]
 
     ink: AgentInk  # Runtime operations, including a no-op adapter for Octomate history.
+    nerves: Nerves
     commands: CommandManager
+    providers: ProviderRegistry
+    invocations: InvocationManager
     habitats: dict[str, HabitatManager]
     projects: ProjectManager
     threads: ThreadManager
     files: FileManager
     conversations: ConversationManager
+    deferred_actions: DeferredActionManager
     workspaces: WorkspaceManager
+    volumes: VolumeManager
+    users: UserManager
     auth: AuthManager | None
+    oauth: OAuthManager
+    bearers: KnownBearers
+    mcp: McpManager
+    gateway: GatewayManager
+    skills: SkillManager
+    artifacts: ArtifactManager
     config: AgentConfig
 
     # Capability blurb the triage agent reads when routing to a reception agent.
@@ -208,24 +229,32 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         id: str,
         octomate: Octomate,
         *,
-        nerves: Nerves,
-        commands: CommandManager,
-        projects: ProjectManager,
-        threads: ThreadManager,
-        files: FileManager,
-        auth: AuthManager | None,
         config: AgentConfig,
+        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(id=id, octomate=octomate)
         self.resources = AsyncExitStack()
-        self.nerves = nerves
         self.reflexes = {}
-        self.invocations = {}
-        self.commands = commands
-        self.projects = projects
-        self.threads = threads
-        self.files = files
-        self.auth = auth
+        self.nerves = managers["nerves"]
+        self.commands = managers["commands"]
+        self.providers = managers["providers"]
+        self.invocations = managers["invocations"]
+        self.habitats = managers["habitats"]
+        self.projects = managers["projects"]
+        self.threads = managers["threads"]
+        self.files = managers["files"]
+        self.conversations = managers["conversations"]
+        self.deferred_actions = managers["deferred_actions"]
+        self.workspaces = managers["workspaces"]
+        self.volumes = managers["volumes"]
+        self.users = managers["users"]
+        self.auth = managers["auth"]
+        self.oauth = managers["oauth"]
+        self.bearers = managers["bearers"]
+        self.mcp = managers["mcp"]
+        self.gateway = managers["gateway"]
+        self.skills = managers["skills"]
+        self.artifacts = managers["artifacts"]
         self.config = config
         self.default_permission_mode = config.permission_mode
         if self.permission_modes:
@@ -789,35 +818,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             message=f"{self.id} does not expose command discovery.",
         )
 
-    @asynccontextmanager
-    async def inhabit(
-        self,
-        *,
-        thread: Thread,
-        conversation: Conversation,
-        owner_id: UUID7 | None,
-        preferences: AgentPreferences,
-        interruption: Interruption | None = None,
-    ) -> AsyncGenerator[Invocation]:
-        """Own invocation resources and expose its harness stop control while active."""
-        control = interruption or Interruption()
-        control.check()
-        self.check_permission_mode(conversation.permission_mode)
-        manager = self.habitats[preferences["habitat"].name]
-        async with manager.invoke(
-            preferences=preferences,
-            thread=thread,
-            conversation=conversation,
-            owner_id=owner_id,
-            interruption=control,
-        ) as invocation:
-            control.check()
-            self.invocations[invocation.id] = control
-            try:
-                yield invocation
-            finally:
-                self.invocations.pop(invocation.id, None)
-
     async def sensing(self, signals: MemoryFiber[Signal]) -> None:
         """Receive signals, apply controls and live answers, and start reflexes."""
         async for signal in signals:
@@ -836,11 +836,11 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                     await control.request()
                 return
             case AsleepSignal(invocation_id=invocation_id):
-                if invocation_id is not None and invocation_id in self.invocations:
-                    await self.invocations[invocation_id].request()
+                if invocation_id is not None:
+                    await self.invocations.interrupt(self.id, invocation_id)
                 return
             case DeferredActionBatchResponse():
-                batch = await self.octomate.deferred_actions.get_batch(signal.batch_id)
+                batch = await self.deferred_actions.get_batch(signal.batch_id)
                 origin = batch.source_address
                 if batch.response_mode != "resume":
                     pending = self.pendings.get(batch.id)
@@ -947,8 +947,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         ):
             profile = signal.user_profile
         elif isinstance(signal, DeferredActionBatchResponse):
-            batch = await host.deferred_actions.get_batch(signal.batch_id)
-            profile = await host.users.profile(
+            batch = await self.deferred_actions.get_batch(signal.batch_id)
+            profile = await self.users.profile(
                 batch.source_address.channel_tentacle_id, batch.source_address.user_id
             )
             if profile is None:
@@ -963,14 +963,14 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         async with self.nerves.events.publish(source_address, retain=True) as impulses:
             state = ReflexState(user_profile=profile, interruption=interruption)
             deps = ReflexDeps(
-                workspaces=host.workspaces,
+                workspaces=self.workspaces,
                 tentacles=host.tentacles,
-                conversation_manager=host.conversations,
-                thread_manager=host.threads,
-                action_manager=host.deferred_actions,
-                users=host.users,
-                invocations=host.invocations,
-                gateway=host.gateway,
+                conversation_manager=self.conversations,
+                thread_manager=self.threads,
+                action_manager=self.deferred_actions,
+                users=self.users,
+                invocations=self.invocations,
+                gateway=self.gateway,
                 impulses=impulses,
                 executor=self.id,
                 origin=origin,
@@ -1153,7 +1153,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             raise ValueError("A fork requires an independent destination thread")
         target = await self.conversations.ensure(thread.id, agent_tentacle_id=self.id)
         if driven:
-            async with self.inhabit(
+            async with self.invocations.invoke(
+                self,
                 thread=thread,
                 conversation=target,
                 owner_id=owner_id,

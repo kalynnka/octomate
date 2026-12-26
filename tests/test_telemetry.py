@@ -101,7 +101,11 @@ async def test_inkling_native_model_spans_keep_the_driving_trace(
     agent.instrument = True
     host = host_with_conversations(conversations=FakeConversationManager())
     tentacle = InklingTentacle(
-        "inkling", host, auth=host.auth, config=inkling_config("test"), agent=agent
+        "inkling",
+        host,
+        config=inkling_config("test"),
+        agent=agent,
+        **host.managers,
     )
 
     with use_span(NonRecordingSpan(SpanContext(101, 102, False, TraceFlags(1)))):

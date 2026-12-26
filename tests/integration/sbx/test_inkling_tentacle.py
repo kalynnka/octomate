@@ -110,7 +110,11 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
         output_type=[str, DeferredToolRequests],
     )
     tentacle = InklingTentacle(
-        "inkling", host, auth=host.auth, config=inkling_config("scripted"), agent=agent
+        "inkling",
+        host,
+        config=inkling_config("scripted"),
+        agent=agent,
+        **host.managers,
     )
     reference = None
     boot = None
@@ -178,7 +182,7 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
     assert (project.root / "proof.txt").read_text() == "habitat-proof"
 
     peer = InklingTentacle(
-        "peer", host, auth=host.auth, config=inkling_config("test"), agent=agent
+        "peer", host, config=inkling_config("test"), agent=agent, **host.managers
     )
     async with invocation_for(
         peer, conversation_address=address, thread_id=thread.id, owner_id=owner.id

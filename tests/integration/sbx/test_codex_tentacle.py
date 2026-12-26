@@ -137,17 +137,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 runtime=runtime,
                 permission_mode="user_review",
             ),
-            commands=host.commands,
-            projects=host.projects,
-            threads=host.threads,
-            files=host.files,
-            conversations=host.conversations,
-            deferred_actions=host.deferred_actions,
-            workspaces=host.workspaces,
-            users=host.users,
-            bearers=host.bearers,
-            auth=host.auth,
-            gateway_manager=host.gateway,
+            **host.managers,
         )
         host.connect(tentacle)
         if live:
@@ -260,7 +250,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                     assert previous is None or "habitat-proof" in state.outcome.text
                 client = await ink.pool.acquire(
                     invocation.habitat,
-                    provider=host.providers.get(invocation.preferences.get("provider")),
+                    provider=invocation.provider,
                 )
                 assert client is not await ink.pool.acquire()
                 assert client.transport.config.env is not None
@@ -461,13 +451,12 @@ async def exercise_uploaded_history(
     target = await tentacle.conversations.ensure(
         target_thread.id, agent_tentacle_id=tentacle.id
     )
-    assert invocation.preferences is not None
     imported = await tentacle.fork_transcript(
         native,
         target,
-        owner_id=owner_id,
         cwd=invocation.workspace.path,
-        preferences=invocation.preferences,
+        owner_id=owner_id,
+        preferences=await tentacle.octomate.invocations.resolve(tentacle, owner_id),
     )
     assert imported.external_id not in {None, native_id, source.id}
     assert imported.external_id is not None

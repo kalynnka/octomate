@@ -228,7 +228,12 @@ async def react_context(
     agent = FakeAgent(id="codex")
     agent.config.gateway = False
     agent.octomate = app
-    for method in ("inhabit", "run_stream_events", "resolve_conversation"):
+    monkeypatch.setattr(
+        app.invocations,
+        "invoke",
+        AsyncMock(side_effect=AssertionError("called invoke")),
+    )
+    for method in ("run_stream_events", "resolve_conversation"):
         monkeypatch.setattr(
             agent, method, AsyncMock(side_effect=AssertionError(f"called {method}"))
         )

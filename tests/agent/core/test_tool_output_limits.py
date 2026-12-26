@@ -77,7 +77,6 @@ def _tentacle() -> tuple[InklingTentacle, FakeConversationManager]:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
         config=inkling_config("test"),
         models={
             "test": FunctionModel(
@@ -86,7 +85,7 @@ def _tentacle() -> tuple[InklingTentacle, FakeConversationManager]:
         },
         toolsets=[FunctionToolset([dump_the_lot], id="dump")],
         capabilities=[limits],
-        conversation_manager=conversations,
+        **host.managers,
     )
     return tentacle, conversations
 

@@ -26,6 +26,7 @@ from typing import (
     ClassVar,
     NotRequired,
     TypedDict,
+    Unpack,
     cast,
     overload,
 )
@@ -122,7 +123,6 @@ from octomate.managers.habitat import Invocation
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import OCTOMATE_MCP_PATH, octomate_instructions
 from octomate.nerve import Impulse
-from octomate.providers import ProviderRegistry
 from octomate.schemas.artifacts import (
     CapturedMcpAppSource,
     HtmlArtifact,
@@ -183,18 +183,8 @@ from tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from tentacles.codex.transcript import SessionMetadata, rollout_line_adapter
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
-    from octomate.managers.auth import AuthManager
-    from octomate.managers.commands import CommandManager
-    from octomate.managers.conversation import ConversationManager
-    from octomate.managers.deferred import DeferredActionManager
-    from octomate.managers.files import FileManager
-    from octomate.managers.gateway import GatewayManager, OctomateSession
-    from octomate.managers.project import ProjectManager
-    from octomate.managers.thread import ThreadManager
-    from octomate.managers.user import UserManager
-    from octomate.managers.workspaces import WorkspaceManager
-    from octomate.mcp.base import KnownBearers
+    from octomate.base import Managers, Octomate
+    from octomate.managers.gateway import OctomateSession
 
 logger = logging.getLogger(__name__)
 
@@ -273,15 +263,7 @@ class CodexTentacle(AgentTentacle[str, None]):
 
     id: str = field(default=type, init=False)
     config: CodexConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
-    providers: ProviderRegistry = field(init=False, repr=False)
     ink: CodexInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
-    conversations: ConversationManager = field(init=False, repr=False)
-    deferred_actions: DeferredActionManager = field(init=False, repr=False)
-    workspaces: WorkspaceManager = field(init=False, repr=False)
-    users: UserManager = field(init=False, repr=False)
-    bearers: KnownBearers = field(init=False, repr=False)
-    auth: AuthManager | None = field(init=False, repr=False)
-    gateway_manager: GatewayManager = field(init=False, repr=False)
     live_turns: dict[UUID7, AsyncTurnHandle] = field(default_factory=dict, init=False)
     conversation_locks: SessionLocks = field(default_factory=SessionLocks, init=False)
     bridge_contexts: dict[str, CodexBridgeContext] = field(
@@ -335,43 +317,21 @@ class CodexTentacle(AgentTentacle[str, None]):
         octomate: Octomate,
         *,
         config: CodexConfig,
-        commands: CommandManager,
-        projects: ProjectManager,
-        threads: ThreadManager,
-        files: FileManager,
-        conversations: ConversationManager,
-        deferred_actions: DeferredActionManager,
-        workspaces: WorkspaceManager,
-        users: UserManager,
-        bearers: KnownBearers,
-        auth: AuthManager | None,
-        gateway_manager: GatewayManager,
         description: str | None = None,
+        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=self.id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            commands=commands,
-            projects=projects,
-            threads=threads,
-            files=files,
-            auth=auth,
             config=config,
+            **managers,
         )
-        self.conversations = conversations
-        self.deferred_actions = deferred_actions
-        self.workspaces = workspaces
-        self.users = users
-        self.bearers = bearers
-        self.gateway_manager = gateway_manager
         self.description = description or self.description
         self.live_turns = {}
         self.conversation_locks = SessionLocks()
         self.bridge_contexts = {}
         self.pendings = {}
         self.models = {}
-        self.providers = octomate.providers
         self.session_locks = SessionLocks()
         self.session_tailer = CodexTranscriptTailer(
             self.conversations,
@@ -762,7 +722,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             habitat=invocation.habitat,
             home=invocation.home,
             env=invocation.environment,
-            provider=self.providers.get(invocation.preferences.get("provider")),
+            provider=invocation.provider,
         )
 
     async def fork_transcript(
@@ -799,9 +759,9 @@ class CodexTentacle(AgentTentacle[str, None]):
             thread = await self.threads.get(target.thread_id, with_messages=False)
             if thread is None:
                 raise FileNotFoundError("No destination thread")
-            provider = self.providers.get(preferences.get("provider"))
             async with (
-                self.inhabit(
+                self.invocations.invoke(
+                    self,
                     thread=thread,
                     conversation=target,
                     owner_id=owner_id,
@@ -815,7 +775,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 ) as snapshot,
                 self.ink.import_transcript(
                     data,
-                    provider=provider,
+                    provider=invocation.provider,
                     external_id=source.external_id,
                     owner_id=owner_id,
                     habitat=invocation.habitat,
@@ -825,7 +785,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             ):
                 external_id = await self.ink.fork_session(
                     imported_id,
-                    provider=provider,
+                    provider=invocation.provider,
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
                     home=invocation.home,
@@ -989,7 +949,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 or "This command is not supported.",
             )
             return
-        selected_model = self.resolve_model(context.model)
         if invocation is None:
             raise ValueError("This command requires a prepared invocation")
         async with contextlib.aclosing(
@@ -1002,9 +961,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                     conversation_address=context.address,
                     invocation=invocation,
                     run_name=descriptor.name,
-                    model=self.models[selected_model]
-                    if selected_model is not None
-                    else None,
                     deferred_suspender=deferred_suspender,
                     capabilities=capabilities,
                 )
@@ -1123,14 +1079,12 @@ class CodexTentacle(AgentTentacle[str, None]):
             return CommandError(status="unsupported", message="Use /plan [on|off].")
         if invocation is None:
             raise ValueError("This command requires a prepared invocation")
-        selected = self.resolve_model(
-            context.model or invocation.preferences.get("model") or self.default_model
-        )
-        model = self.models[selected] if selected is not None else None
-        permission_mode = (
-            conversation.permission_mode or invocation.preferences["permission_mode"]
-        )
-        provider = self.providers.get(invocation.preferences.get("provider"))
+        model = invocation.model
+        if model is None and self.default_model is not None:
+            model = self.models[self.default_model]
+        if isinstance(model, Model):
+            model = model.model_name
+        permission_mode = conversation.permission_mode or invocation.permission_mode
         async with (
             self.conversation_locks.hold(str(conversation.id)),
             contextlib.AsyncExitStack() as resources,
@@ -1141,12 +1095,11 @@ class CodexTentacle(AgentTentacle[str, None]):
                     Sandbox.full_access
                     if permission_mode == "full_access"
                     else Sandbox.workspace_write,
-                    provider=provider,
                 )
             )
             gateway_url, api_key = await self.driven_mcp(invocation)
             codex_thread, _ = await self.ink.open_thread(
-                provider=provider,
+                provider=invocation.provider,
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.environment,
@@ -1177,7 +1130,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 )
                 or None,
                 ephemeral=self.config.ephemeral,
-                model=model.model_name if isinstance(model, Model) else model,
+                model=model,
                 personality=Personality(self.config.personality)
                 if self.config.personality is not None
                 else None,
@@ -1230,14 +1183,11 @@ class CodexTentacle(AgentTentacle[str, None]):
                     status="unavailable",
                     message="Select a model before changing planning mode.",
                 )
-            effort = await self.resolve_effort(
-                conversation, model=selected, preferences=invocation.preferences
-            )
             await self.ink.set_plan_mode(
                 thread_id,
                 enabled=argument != "off",
-                model=model.model_name if isinstance(model, Model) else model,
-                effort=effort,
+                model=model,
+                effort=invocation.effort,
             )
         text = f"Planning mode {'disabled' if argument == 'off' else 'enabled'} for subsequent turns."
         return CommandResult(segments=[TextSegment(data={"text": text})])
@@ -1859,6 +1809,8 @@ class CodexTentacle(AgentTentacle[str, None]):
         review: ReviewTarget | None = None,
         approval: ItemGuardianApprovalReviewCompletedNotification | None = None,
     ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+        if model is None:
+            model = invocation.model
         sdk_model = model.model_name if isinstance(model, Model) else model
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
@@ -1978,13 +1930,9 @@ class CodexTentacle(AgentTentacle[str, None]):
             turn_effort = await self.resolve_effort(
                 conversation,
                 model=sdk_model,
-                effort=effort,
-                preferences=invocation.preferences,
+                effort=effort if effort is not None else invocation.effort,
             )
-            permission_mode = (
-                conversation.permission_mode
-                or invocation.preferences["permission_mode"]
-            )
+            permission_mode = conversation.permission_mode or invocation.permission_mode
             sandbox = (
                 Sandbox.full_access
                 if permission_mode == "full_access"
@@ -1998,14 +1946,13 @@ class CodexTentacle(AgentTentacle[str, None]):
                 else None
             )
             self.commands.invalidate(agent_id=self.id, conversation_id=conversation.id)
-            session = self.gateway_manager.get(conversation.id)
-            provider = self.providers.get(invocation.preferences.get("provider"))
+            session = self.gateway.get(conversation.id)
             environment = await resources.enter_async_context(
-                self.ink.workspace(invocation, sandbox, provider=provider)
+                self.ink.workspace(invocation, sandbox)
             )
             gateway_url, api_key = await self.driven_mcp(invocation)
             codex_thread, opened = await self.ink.open_thread(
-                provider=provider,
+                provider=invocation.provider,
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.environment,

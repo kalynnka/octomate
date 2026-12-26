@@ -528,11 +528,13 @@ class CommandManager(Manager):
                     if validated.surface is None or context.conversation is None:
                         raise ValueError("A runtime command requires a conversation")
                     invocation = await resources.enter_async_context(
-                        agent.inhabit(
+                        self.invocations.invoke(
+                            agent,
                             thread=validated.surface,
                             conversation=context.conversation,
                             owner_id=context.user_id,
                             preferences=validated.preferences,
+                            model=context.model,
                             interruption=interruption,
                         )
                     )

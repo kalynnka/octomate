@@ -16,9 +16,8 @@ from octomate.tentacles.locks import SessionLocks
 from tentacles.deepseek.hooks import DeepseekHookInput
 
 if TYPE_CHECKING:
-    from octomate import Octomate
-
-    # The injected instance only needs its type here.
+    from octomate.managers.conversation import ConversationManager
+    from octomate.managers.thread import ThreadManager
     from tentacles.deepseek.tailer import DeepseekEventTailer
 
 logger = logging.getLogger(__name__)
@@ -37,13 +36,19 @@ class DeepseekHookIngest:
     against its own flush.
     """
 
+    conversations: ConversationManager
+    threads: ThreadManager
+
     def __init__(
         self,
-        octomate: Octomate,
         tailer: DeepseekEventTailer,
         locks: SessionLocks | None = None,
+        *,
+        conversations: ConversationManager,
+        threads: ThreadManager,
     ) -> None:
-        self.octomate = octomate
+        self.conversations = conversations
+        self.threads = threads
         self.tailer = tailer
         self.locks = locks if locks is not None else SessionLocks()
         self.tasks: set[asyncio.Task[None]] = set()
@@ -80,7 +85,7 @@ class DeepseekHookIngest:
 
     async def start_session(self, event: DeepseekHookInput) -> None:
         """Ensure the conversation on the thread attributed at authenticated entry."""
-        thread = await self.octomate.threads.ensure(
+        thread = await self.threads.ensure(
             ThreadKey(
                 channel_tentacle_id=self.tailer.agent_tentacle_id,
                 chat_type="thread",
@@ -88,7 +93,7 @@ class DeepseekHookIngest:
             ),
             native=True,
         )
-        await self.octomate.conversations.ensure(
+        await self.conversations.ensure(
             thread.id,
             agent_tentacle_id=self.tailer.agent_tentacle_id,
             native=True,

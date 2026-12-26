@@ -142,27 +142,17 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
                 tentacle = InklingTentacle(
                     "inkling",
                     host,
-                    auth=host.auth,
                     agent=agent,
                     config=InklingConfig(
                         habitat=selection, models=[ModelConfig(name="scripted")]
                     ),
+                    **host.managers,
                 )
             elif harness == "claude":
                 tentacle = ClaudeTentacle(
                     host,
-                    auth=host.auth,
                     config=ClaudeCodeConfig(habitat=selection, max_turns=2),
-                    commands=host.commands,
-                    projects=host.projects,
-                    threads=host.threads,
-                    files=host.files,
-                    conversations=host.conversations,
-                    deferred_actions=host.deferred_actions,
-                    workspaces=host.workspaces,
-                    users=host.users,
-                    bearers=host.bearers,
-                    mcp=host.mcp,
+                    **host.managers,
                 )
             else:
                 runtime = RuntimeConfig(
@@ -183,18 +173,8 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
                 )
                 tentacle = CodexTentacle(
                     host,
-                    auth=host.auth,
                     config=CodexConfig(habitat=selection, runtime=runtime),
-                    commands=host.commands,
-                    projects=host.projects,
-                    threads=host.threads,
-                    files=host.files,
-                    conversations=host.conversations,
-                    deferred_actions=host.deferred_actions,
-                    workspaces=host.workspaces,
-                    users=host.users,
-                    bearers=host.bearers,
-                    gateway_manager=host.gateway,
+                    **host.managers,
                 )
             if index == 0:
                 host.connect(tentacle)
