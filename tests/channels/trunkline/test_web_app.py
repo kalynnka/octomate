@@ -102,6 +102,7 @@ from octomate.types.deferred import DeferredResponseMode
 from octomate.types.json import JsonObject
 from octomate.types.permissions import InklingPermissionMode, PermissionMode
 from octomate.types.providers import AgentProbeResult, HostProvider
+from tentacles.codex import CodexTentacle
 from tentacles.deepseek import DeepseekTentacle
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
@@ -888,7 +889,9 @@ async def test_stale_preferences_block_every_turn_until_the_owner_clears_them(
             }
         )
     )
-    agent = app.connect(FakeAgent(id="codex", config=CodexConfig()))
+    agent = FakeAgent(id="codex", config=CodexConfig())
+    agent.permission_modes = CodexTentacle.permission_modes
+    app.connect(agent)
     channel = app.connect(
         FastapiTentacle(
             "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])

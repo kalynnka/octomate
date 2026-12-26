@@ -90,6 +90,11 @@ class AgentConfig(BaseModel):
         default_factory=AgentHabitatConfig,
         description="Habitat and mode for driven runs. Agents selecting the same name share one runtime per user.",
     )
+    permission_mode: str | None = Field(
+        default=None,
+        frozen=True,
+        description="Default permission mode for this agent. None keeps the mode reported by the agent.",
+    )
     protected_paths: ProtectedPaths = ()
     icon_url: str | None = Field(
         default=None,

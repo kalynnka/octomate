@@ -116,21 +116,6 @@ async def scenario(
         thread, to_agent_tentacle_id=agent.id, to_model=None
     )
     workspace = await app.workspaces.resolve(thread.id, None, user.id)
-    signal = CommandSignal(
-        CommandContext(
-            agent_id=agent.id,
-            user_id=user.id,
-            address=address,
-            cwd=workspace.path,
-            conversation=conversation,
-            permission_mode=agent.default_permission_mode,
-        ),
-        CommandIntent(command_id="plan", arguments=' \t"objective"\n--flag=✓  '),
-        "command-1",
-    )
-    monkeypatch.setattr(
-        app.conversations, "latest_cwd", AsyncMock(return_value=signal.context.cwd)
-    )
     remote = FakeDeepseekApi.remote
 
     async def execute(
@@ -186,6 +171,26 @@ async def scenario(
     monkeypatch.setattr(FakeDeepseekApi, "remote", execute)
     try:
         async with workspace(), agent:
+            app.invocations.register(agent)
+            signal = CommandSignal(
+                CommandContext(
+                    agent_id=agent.id,
+                    user_id=user.id,
+                    address=address,
+                    cwd=workspace.path,
+                    conversation=conversation,
+                    permission_mode=agent.default_permission_mode,
+                ),
+                CommandIntent(
+                    command_id="plan", arguments=' \t"objective"\n--flag=✓  '
+                ),
+                "command-1",
+            )
+            monkeypatch.setattr(
+                app.conversations,
+                "latest_cwd",
+                AsyncMock(return_value=signal.context.cwd),
+            )
             yield app, agent, channel, signal
             assert not (await agent.ink.acquire()).subscribers
             assert not agent.bridge_contexts

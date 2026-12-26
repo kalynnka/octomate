@@ -45,12 +45,9 @@ class ClaudeCodeConfig(AgentConfig):
         description="Export native Claude OTLP spans to Octomate's Logfire project "
         "under the driving trace.",
     )
-    permission_mode: ClaudePermissionMode = Field(
-        default="default",
-        description=(
-            "Approval posture for a Claude conversation whose thread is in no "
-            "project, or whose project declares none. Handed to the SDK verbatim."
-        ),
+    permission_mode: ClaudePermissionMode | None = Field(
+        default=None,
+        description="Override Claude Code's default permission mode.",
     )
     max_turns: int | None = None
     approval_timeout: float | None = Field(

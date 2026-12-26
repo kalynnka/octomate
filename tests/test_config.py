@@ -410,7 +410,9 @@ def test_codex_uses_named_provider_for_native_app_server(
 def test_codex_rejects_invalid_assignments(entry: dict[str, str], reason: str) -> None:
     config = OctomateConfig.model_validate({"providers": [{"name": "work", **entry}]})
     host = Octomate(config=config)
-    agent = host.connect(FakeAgent(id="codex", config=CodexConfig(), octomate=host))
+    agent = FakeAgent(id="codex", config=CodexConfig(), octomate=host)
+    agent.permission_modes = CodexTentacle.permission_modes
+    host.connect(agent)
     preferences = host.users.defaults["agents"]["codex"].copy()
     preferences["provider"] = "work"
     with pytest.raises(ValueError, match=reason) as error:
@@ -463,11 +465,15 @@ def test_codex_accepts_a_named_provider_for_srt_execution(
     ],
 )
 @pytest.mark.parametrize(
-    ("agent", "provider"), [("codex", "openai"), ("claude", "anthropic")]
+    ("implementation", "provider"),
+    [(CodexTentacle, "openai"), (ClaudeTentacle, "anthropic")],
 )
 def test_rejects_insecure_hosted_providers(
-    habitat: dict[str, str], agent: str, provider: str
+    habitat: dict[str, str],
+    implementation: type[CodexTentacle | ClaudeTentacle],
+    provider: str,
 ) -> None:
+    agent = implementation.type
     config = OctomateConfig.model_validate(
         {
             "providers": [
@@ -489,7 +495,9 @@ def test_rejects_insecure_hosted_providers(
     settings = config.tentacles[agent]
     assert isinstance(settings, AgentConfig)
     host = Octomate(config=config)
-    tentacle = host.connect(FakeAgent(id=agent, config=settings, octomate=host))
+    tentacle = FakeAgent(id=agent, config=settings, octomate=host)
+    tentacle.permission_modes = implementation.permission_modes
+    host.connect(tentacle)
     preferences = host.users.defaults["agents"][agent].copy()
     preferences["provider"] = provider
     with pytest.raises(ValueError, match="HTTPS"):
@@ -520,7 +528,9 @@ def test_hosted_codex_accepts_guest_login_or_a_named_provider(
     settings = config.tentacles["codex"]
     assert isinstance(settings, CodexConfig)
     host = Octomate(config=config)
-    agent = host.connect(FakeAgent(id="codex", config=settings, octomate=host))
+    agent = FakeAgent(id="codex", config=settings, octomate=host)
+    agent.permission_modes = CodexTentacle.permission_modes
+    host.connect(agent)
     preferences = host.users.defaults["agents"]["codex"].copy()
     if provider is not None:
         preferences["provider"] = provider
@@ -605,7 +615,7 @@ def test_codex_config_validates_sdk_setting_names() -> None:
 def test_deepseek_config_defaults_to_the_shipped_shape() -> None:
     config = DeepseekConfig()
 
-    assert config.permission_mode == "workspace-write"
+    assert config.permission_mode is None
     assert config.native.executable == "dsh"
     # Octomate's runtime uses a separate port from native dsh's 3080.
     assert (config.native.host, config.native.port) == ("127.0.0.1", 3081)
@@ -1565,8 +1575,8 @@ def test_acp_harnesses_are_independent_of_the_public_api(
     assert second.id == "second"
     assert first.config.provider.command == "first-agent"
     assert first.config.provider.args == ["--acp"]
-    assert first.gateway
-    assert not second.gateway
+    assert first.info.gateway
+    assert not second.info.gateway
     routes = [
         context.path
         for context in iter_route_contexts(app.routes)

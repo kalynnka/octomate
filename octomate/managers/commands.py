@@ -331,8 +331,7 @@ class CommandManager(Manager):
                 )
             try:
                 current = replace(current, model=agent.resolve_model(current.model))
-                if current.permission_mode is not None:
-                    agent.check_permission_mode(current.permission_mode)
+                agent.check_permission_mode(current.permission_mode)
             except ValueError:
                 current = None
             if current is None or not route_matches or not context.matches(current):

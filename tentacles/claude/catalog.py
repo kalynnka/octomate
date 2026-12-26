@@ -1,12 +1,19 @@
-"""Model and command metadata in Claude Code's initialize response."""
+"""Model, permission and command metadata in Claude Code's initialize response."""
+
+from typing import get_args
 
 from claude_agent_sdk.types import EffortLevel as ClaudeEffort
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic.alias_generators import to_camel
 
 from octomate.schemas.commands import CommandDescriptor
+from octomate.types.permissions import ClaudePermissionMode
 
 claude_effort_adapter = TypeAdapter(ClaudeEffort)
+claude_permission_adapter = TypeAdapter(ClaudePermissionMode)
+CLAUDE_PERMISSION_MODES: tuple[ClaudePermissionMode, ...] = get_args(
+    ClaudePermissionMode
+)
 
 # Only annotate commands actually returned by initialize; SDK and terminal
 # command surfaces differ. Session-local settings would be reset on the next run.
@@ -83,6 +90,7 @@ class ClaudeServerInfo(BaseModel):
     """Claude Code's initialize response, cached by the SDK during connection."""
 
     models: list[ClaudeModelInfo] = Field(min_length=1)
+    current_permission_mode: ClaudePermissionMode | None = None
     account: ClaudeAccountInfo = Field(default_factory=ClaudeAccountInfo)
     commands: list[ClaudeCommandDescriptor] | None = Field(
         default=None,

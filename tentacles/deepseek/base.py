@@ -221,10 +221,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
 
     description: str = "WIP DeepSeek Harness coding agent for repository-aware software engineering tasks."
 
-    @property
-    def default_permission_mode(self) -> str | None:
-        return self.config.permission_mode
-
     async def apply_permission_mode(
         self, conversation: Conversation, mode: str
     ) -> None:
@@ -664,7 +660,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             )
             permission_mode = (
                 conversation.permission_mode
-                or invocation.preferences["permission_mode"]
+                or invocation.preferences.get("permission_mode")
             )
             if model is not None:
                 await connection.select_model(
@@ -673,7 +669,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     default_provider=self.default_provider,
                     reasoning_effort=effort,
                 )
-            await connection.set_permission_mode(session_id, permission_mode)
+            if permission_mode is not None:
+                await connection.set_permission_mode(session_id, permission_mode)
             queue = await connection.subscribe(session_id)
             resources.push_async_callback(connection.unsubscribe, session_id)
             self.bridge_contexts[session_id] = DeepseekBridgeContext(
@@ -870,19 +867,18 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 "permissionPresets/catalog",
             )
         )
-        self.permission_modes = catalog.options
-        self.check_permission_mode(self.config.permission_mode)
+        self.set_permission_catalog(catalog.options, catalog.default_preset)
 
     async def __aenter__(self) -> DeepseekTentacle:
         await self.ink.__aenter__()
         try:
             await self.discover_models()
             await self.discover_permissions()
+            self.commands.invalidate(agent_id=self.id)
+            return await super().__aenter__()
         except BaseException:
             await self.ink.__aexit__()
             raise
-        self.commands.invalidate(agent_id=self.id)
-        return await super().__aenter__()
 
     async def __aexit__(
         self,
@@ -1217,7 +1213,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 )
                 permission_mode = (
                     conversation.permission_mode
-                    or invocation.preferences["permission_mode"]
+                    or invocation.preferences.get("permission_mode")
                 )
                 session_id = conversation.external_id
                 if session_id and await self.conversations.latest_cwd(
@@ -1264,7 +1260,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                             default_provider=self.default_provider,
                             reasoning_effort=effort,
                         )
-                    await connection.set_permission_mode(session_id, permission_mode)
+                    if permission_mode is not None:
+                        await connection.set_permission_mode(
+                            session_id, permission_mode
+                        )
 
                     queue = await connection.subscribe(session_id)
                     self.bridge_contexts[session_id] = DeepseekBridgeContext(

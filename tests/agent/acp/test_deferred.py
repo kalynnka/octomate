@@ -351,6 +351,18 @@ async def test_unanswered_callback_expires_and_removes_waiter(
         )
 
 
+async def test_discovered_mode_supplies_the_default_without_changing_config(
+    agent: tuple[AcpAgentTentacle, UserProfile, Thread],
+) -> None:
+    tentacle, _, _ = agent
+    async with tentacle:
+        invocations = tentacle.octomate.invocations
+        invocations.register(tentacle)
+        assert tentacle.config.permission_mode is None
+        assert tentacle.info.default_permission_mode == "default"
+        assert invocations.options(tentacle)["default"]["permission_mode"] == "default"
+
+
 async def test_modes_reach_new_and_loaded_provider_sessions(
     agent: tuple[AcpAgentTentacle, UserProfile, Thread],
     adapter_environment: dict[str, str],

@@ -108,7 +108,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
     config: AcpAgentConfig  # ty: ignore[incompatible-mutable-override]
     ink: AcpInk  # ty: ignore[incompatible-mutable-override]
     providers: ProviderRegistry
-    provider_permission_mode: str | None = None
 
     def __init__(
         self,
@@ -172,10 +171,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 session = await client.new_session(
                     schema.NewSessionRequest(cwd=cwd, mcp_servers=[])
                 )
-                self.permission_modes = session.permission_modes
-                self.provider_permission_mode = session.permission_mode
-                if self.config.permission_mode is not None:
-                    self.check_permission_mode(self.config.permission_mode)
+                self.set_permission_catalog(
+                    session.permission_modes, session.permission_mode
+                )
                 self.models = (
                     {option.value: option.value for option in session.models}
                     if session.model_option is not None
@@ -212,10 +210,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         schema.CloseSessionResponse,
                     )
         return await super().__aenter__()
-
-    @property
-    def default_permission_mode(self) -> str | None:
-        return self.config.permission_mode or self.provider_permission_mode
 
     async def run(
         self,

@@ -312,10 +312,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         "Codex coding agent for repository-aware software engineering tasks."
     )
 
-    @property
-    def default_permission_mode(self) -> str | None:
-        return self.config.permission_mode
-
     async def apply_permission_mode(
         self, conversation: Conversation, mode: str
     ) -> None:

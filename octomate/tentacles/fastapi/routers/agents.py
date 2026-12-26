@@ -70,7 +70,6 @@ def build_agents_router(channel: FastapiTentacle) -> APIRouter:
             # An agent that failed to start has no catalog, only its configuration.
             if configured is None or not agent.permission_modes:
                 continue
-            agent.check_permission_mode(configured)
             postures[agent_id] = AgentPostures(
                 modes=agent.permission_modes, default=configured
             )

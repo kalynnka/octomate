@@ -128,8 +128,7 @@ async def command_context(
     permission_mode = permission_mode or preferences.get("permission_mode")
     try:
         model = agent.resolve_model(model)
-        if permission_mode is not None:
-            agent.check_permission_mode(permission_mode)
+        agent.check_permission_mode(permission_mode)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return CommandContext(

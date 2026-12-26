@@ -199,6 +199,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     pendings: dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]
 
     permission_modes: tuple[PermissionMode, ...] = ()
+    default_permission_mode: str | None
 
     models: dict[AgentRouteModelName, Model | str]
 
@@ -226,6 +227,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self.files = files
         self.auth = auth
         self.config = config
+        self.default_permission_mode = config.permission_mode
+        if self.permission_modes:
+            self.check_permission_mode(self.default_permission_mode)
 
     def routers(self) -> tuple[APIRouter, ...]:
         return self.hook_router, self.transcript_router
@@ -623,9 +627,12 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 return matches[0]
         return None
 
-    def check_permission_mode(self, mode: str) -> None:
-        """Reject selections absent from this tentacle's current catalog."""
-        if not any(option.value == mode for option in self.permission_modes):
+    def check_permission_mode(
+        self, mode: str | None, *, catalog: tuple[PermissionMode, ...] | None = None
+    ) -> None:
+        """Validate a selection against the active or incoming catalog."""
+        modes = self.permission_modes if catalog is None else catalog
+        if mode is not None and not any(option.value == mode for option in modes):
             raise ValueError(f"{mode!r} is not one of {self.id}'s modes")
 
     def check_effort(self, model: AgentRouteModelName | None, effort: str) -> None:
@@ -741,16 +748,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         axes at the next turn start; Inkling reads storage at each deferral.
         """
 
-    @property
-    def default_permission_mode(self) -> str | None:
-        """The posture this agent's conversations run under when they declare none —
-        its configured default, in its own vocabulary.
-
-        A row's NULL is not "no posture", it is "nothing said here"; this is what
-        decides instead, and it is what the console reports for such a row rather than
-        showing a blank. None only for an agent that answers to no posture at all."""
-        return None
-
     async def discover_models(self) -> None:
         """Refresh models and metadata once the harness connection is ready.
 
@@ -806,8 +803,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         """Own invocation resources and expose its harness stop control while active."""
         control = interruption or Interruption()
         control.check()
-        if conversation.permission_mode is not None:
-            self.check_permission_mode(conversation.permission_mode)
+        self.check_permission_mode(conversation.permission_mode)
         manager = self.habitats[preferences["habitat"].name]
         async with manager.invoke(
             preferences=preferences,
@@ -1051,6 +1047,15 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self.models = models
         self.model_meta = model_meta
         self.routes = self.build_routes()
+
+    def set_permission_catalog(
+        self, modes: tuple[PermissionMode, ...], default: str | None = None
+    ) -> None:
+        """Install the harness modes and prefer an explicit operator default."""
+        selected = self.config.permission_mode or default
+        self.check_permission_mode(selected, catalog=modes)
+        self.permission_modes = modes
+        self.default_permission_mode = selected
 
     async def user_capabilities(
         self,

@@ -243,10 +243,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             raise ValueError(f"agent {self.id!r} has no available model catalog")
         return self.default_model if model is None else super().resolve_model(model)
 
-    @property
-    def default_permission_mode(self) -> str | None:
-        return self.config.permission_mode
-
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
         return CommandCatalog(
             context=context,

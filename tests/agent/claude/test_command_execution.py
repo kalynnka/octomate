@@ -386,7 +386,9 @@ async def execution(
     client = AsyncMock()
     client.__aenter__.return_value = client
     client.receive_response = MagicMock()
-    client.get_server_info.return_value = fixture["initialize"]
+    info = fixture["initialize"]
+    assert isinstance(info, dict)
+    client.get_server_info.return_value = {**info, "current_permission_mode": "default"}
     captured_options: list[ClaudeAgentOptions] = []
 
     def create(options: ClaudeAgentOptions) -> AsyncMock:
@@ -418,6 +420,7 @@ async def execution(
         )
     )
     await agent.discover_models()
+    app.invocations.register(agent)
     client.reset_mock()
     captured_options.clear()
     user = await a_user("alice", profiles={KEY.channel_tentacle_id: KEY.user_id})

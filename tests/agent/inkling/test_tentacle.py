@@ -178,13 +178,15 @@ STR_OUTPUT: list[type[str] | type[DeferredToolRequests]] = [str, DeferredToolReq
 def _tentacle(
     agent: Agent[None, ScriptedOutput],
     conversations: FakeConversationManager,
+    *,
+    permission_mode: InklingPermissionMode = "default",
 ) -> InklingTentacle:
     host = host_with_conversations(conversations=conversations)
     return InklingTentacle(
         "inkling",
         host,
         auth=host.auth,
-        config=inkling_config("test"),
+        config=inkling_config("test", permission_mode=permission_mode),
         agent=cast(Agent[None, InklingOutput], agent),
         conversation_manager=conversations,
     )
@@ -215,8 +217,7 @@ async def test_run_records_its_model_and_effective_permission(
         thread_id=_THREAD, agent_tentacle_id="inkling", permission_mode=override
     )
     conversations.store[(_THREAD, "inkling", "")] = conversation
-    tentacle = _tentacle(agent, conversations)
-    tentacle.config.permission_mode = configured
+    tentacle = _tentacle(agent, conversations, permission_mode=configured)
 
     async with invocation_for(
         tentacle, conversation_address=_test_conversation_address(), thread_id=_THREAD

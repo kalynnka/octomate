@@ -137,13 +137,9 @@ class DeepseekConfig(AgentConfig):
             "own `--no-open` is dropped and retried."
         ),
     )
-    permission_mode: DeepseekPermissionMode = Field(
-        default="workspace-write",
-        description=(
-            "Permission preset a dsh conversation falls back to when it carries "
-            "none of its own. dsh's preset bundles sandbox mode and approval "
-            "policy; switched per session via the `/permission` command."
-        ),
+    permission_mode: DeepseekPermissionMode | None = Field(
+        default=None,
+        description="Override the default permission preset reported by dsh.",
     )
     agent_preset: str | None = Field(
         default=None,

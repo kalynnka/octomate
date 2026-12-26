@@ -162,8 +162,7 @@ class InvocationManager(Manager):
             )
             if (model := preferences.get("model")) and model not in agent.models:
                 raise ValueError(f"{agent.id} no longer serves model {model!r}.")
-            if permission := preferences.get("permission_mode"):
-                agent.check_permission_mode(permission)
+            agent.check_permission_mode(preferences.get("permission_mode"))
             for route, effort in preferences.get("efforts", {}).items():
                 if route not in agent.models:
                     raise ValueError(f"{agent.id} no longer serves model {route!r}.")

@@ -246,10 +246,11 @@ class FakeDeepseekApi:
             ),
             "permissionPresets/catalog": OkResult(
                 value={
+                    "defaultPreset": "workspace-write",
                     "options": [
                         {"value": "workspace-write", "name": "Workspace"},
                         {"value": "danger-full-access", "name": "Full access"},
-                    ]
+                    ],
                 }
             ),
             "session/create": OkResult(value={"sessionId": "sess-1"}),
@@ -804,7 +805,7 @@ async def test_agent_preset_and_the_chat_cwd_reach_session_create(
     ).path.exists()
 
 
-async def test_without_a_model_the_session_selection_is_left_alone(
+async def test_without_a_model_or_permission_default_the_session_is_left_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     patch_gateway(monkeypatch)
@@ -823,6 +824,9 @@ async def test_without_a_model_the_session_selection_is_left_alone(
     assert isinstance(message, dict)
     message["data"] = message_data
     FakeDeepseekApi.reset(script)
+    FakeDeepseekApi.results["permissionPresets/catalog"] = OkResult(
+        value={"options": [{"value": "workspace-write", "name": "Workspace"}]}
+    )
     conversations = FakeConversationManager()
     tentacle = _tentacle(conversations)
 
@@ -835,9 +839,10 @@ async def test_without_a_model_the_session_selection_is_left_alone(
         await tentacle.run("go", conversation_address=KEY, invocation=invocation)
 
     assert not calls_of("session/selectModel")
+    assert not calls_of("commands/execute")
     [run] = conversations.store[(_THREAD, "deepseek", "")].runs
     assert run.model_name == "deepseek-v4-flash"
-    assert run.permission_mode == tentacle.config.permission_mode
+    assert run.permission_mode is None
 
 
 @pytest.mark.parametrize("mode", ["danger-full-access", "audit-only"])

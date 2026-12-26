@@ -20,7 +20,6 @@ from typing import (
     TYPE_CHECKING,
     ClassVar,
     cast,
-    get_args,
     overload,
 )
 
@@ -138,19 +137,17 @@ from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
-from octomate.types.permissions import (
-    ClaudePermissionMode,
-    PermissionMode,
-    is_claude_mode,
-)
+from octomate.types.permissions import PermissionMode
 from octomate.utils import complete_on_cancel
 from tentacles.claude.adapter import ClaudeRunAccumulator
 from tentacles.claude.catalog import (
+    CLAUDE_PERMISSION_MODES,
     CONTROL_COMMANDS,
     HOST_COMMANDS,
     ClaudeCommandDescriptor,
     ClaudeServerInfo,
     claude_effort_adapter,
+    claude_permission_adapter,
 )
 from tentacles.claude.hooks import ClaudeHookInput
 from tentacles.claude.ingest import ClaudeHookIngest
@@ -238,7 +235,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     model_aliases: dict[str, str] = field(init=False)
 
     permission_modes: tuple[PermissionMode, ...] = tuple(
-        PermissionMode(value=mode, name=mode) for mode in get_args(ClaudePermissionMode)
+        PermissionMode(value=mode, name=mode) for mode in CLAUDE_PERMISSION_MODES
     )
 
     description: str = (
@@ -246,16 +243,12 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         "code repository."
     )
 
-    @property
-    def default_permission_mode(self) -> str | None:
-        return self.config.permission_mode
-
     async def apply_permission_mode(
         self, conversation: Conversation, mode: str
     ) -> None:
-        if not is_claude_mode(mode):
-            raise ValueError(f"{mode!r} is not a Claude permission mode")
-        await self.ink.set_permission_mode(conversation.id, mode)
+        await self.ink.set_permission_mode(
+            conversation.id, claude_permission_adapter.validate_python(mode)
+        )
 
     def __init__(
         self,
@@ -1077,6 +1070,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
 
     async def discover_models(self) -> None:
         info = await self.host_catalog(refresh=True)
+        self.set_permission_catalog(self.permission_modes, info.current_permission_mode)
         provider = info.account.api_provider
         if provider is None or provider == "firstParty":
             provider = "anthropic"
@@ -1429,11 +1423,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     CLAUDE_CODE_ENABLE_TELEMETRY="1",
                     CLAUDE_CODE_ENHANCED_TELEMETRY_BETA="1",
                 )
-        permission_mode = (
-            conversation.permission_mode or invocation.preferences["permission_mode"]
+        permission_mode = conversation.permission_mode or invocation.preferences.get(
+            "permission_mode"
         )
-        if not is_claude_mode(permission_mode):
-            raise ValueError(f"Invalid Claude permission mode {permission_mode!r}")
         options = ClaudeAgentOptions(
             cwd=run_cwd,
             settings=settings,
@@ -1442,7 +1434,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             effort=claude_effort_adapter.validate_python(effort)
             if effort is not None
             else None,
-            permission_mode=permission_mode,
+            permission_mode=claude_permission_adapter.validate_python(permission_mode)
+            if permission_mode is not None
+            else None,
             max_turns=self.config.max_turns,
             resume=conversation.external_id,
             session_id=None if conversation.external_id else session_id,

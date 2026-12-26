@@ -281,6 +281,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     turns: list[RecordedRun] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        self.default_permission_mode = self.config.permission_mode
         self.resources = AsyncExitStack()
         self.reflexes = {}
         self.invocations = {}

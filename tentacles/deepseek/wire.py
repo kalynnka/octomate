@@ -684,6 +684,7 @@ class PermissionCatalog(BaseModel):
     """The permission presets dsh offers, as `permissionPresets/catalog` lists them."""
 
     options: tuple[PermissionMode, ...]
+    default_preset: str | None = Field(default=None, alias="defaultPreset")
 
 
 class PermissionPresetData(BaseModel):
