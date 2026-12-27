@@ -55,7 +55,7 @@ function ThreadTab({ tab, active, focusable, before, onClose }: {
   const activity = useThreadActivity(tab.threadId, tab.draft ? tab.id : tab.channelId === 'trunkline' ? thread?.key : undefined, !!tab.draft || thread?.archived === false)
   const liveRunning = useConsole(s => s.selThreadId === tab.threadId && s.running)
   const threadRunning = Boolean(activity) || liveRunning
-  const { data: nested } = useNestedSessions(tab.threadId, Boolean(tab.conversationId), threadRunning)
+  const { data: nested } = useNestedSessions(tab.threadId, Boolean(tab.conversationId))
   const running = threadRunning && (!tab.conversationId || nested.some(session => session.id === tab.conversationId && session.running))
   const preview = useWorkbench(s => s.previewThread === tab.id)
   const draftTitle = useConsole(s => s.selThreadId === tab.id ? s.ntTitle : tab.draft?.ntTitle)

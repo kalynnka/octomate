@@ -402,6 +402,7 @@ export interface ConsoleActions {
   selectThread(): Promise<void>
   selectThread(chId: string, thId: string, direction?: 'up' | 'down', conversationId?: string): Promise<void>
   resumeLiveUpdates(): Promise<void>
+  refreshSubagent(thId: string, conversationId: string): void
   refreshThreadProject(thId: string): Promise<void>
   refreshThreadStatus(ids: Set<string>, status: ApiThread['status']): Promise<void>
   findMessage(id: string, reveal?: boolean): Promise<ChatMessage | undefined>
@@ -901,7 +902,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // from anywhere else — the thread's own channel, another tab — into the
   // overlay. A run this console asked for streams over its own socket instead,
   // and the watch steps aside until that run ends.
-  let viewing: { thId: string; conversationId?: string; close: () => void } | undefined
+  let viewing: { thId: string; conversationId?: string; close: () => void; reload: () => Promise<void> } | undefined
   let interruptedTurn: { thId: string; items: Set<string> } | undefined
   // Pending while a watch the relay closed waits to be opened again.
   let rewatch: ReturnType<typeof setTimeout> | undefined
@@ -956,7 +957,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     if (!conversationId) setRunReady(thId, false)
     let socket: Awaited<ReturnType<typeof watchThread>> | undefined
     const controller = new AbortController()
-    const watching = { thId, conversationId, close: () => controller.abort() }
+    const watching = { thId, conversationId, close: () => controller.abort(), reload: () => reload() }
     // Reserve the watch before connecting so overlapping opens share it.
     viewing = watching
     let fold: TurnFold | undefined
@@ -1011,19 +1012,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
     const onEvent = (event: WireEvent) => {
       if (!shown()) return
-      if (event.event_kind === 'subagent_started' || event.event_kind === 'subagent_settled') {
-        void invalidateThreadConversations(thId, 'active')
-      } else if (event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
+      if (event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
         void invalidateThreadConversations(thId)
         void invalidateThreadRunBriefs(thId)
         void queryClient.invalidateQueries({ queryKey: ['workspace-review', thId] })
       }
-      if (conversationId) {
-        if (event.event_kind === 'subagent_settled' || event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
-          void reload()
-        }
-        return
-      }
+      if (conversationId) return
       if (event.event_kind === 'run_ready') {
         setRunReady(thId, true)
         return
@@ -1208,7 +1202,6 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
       if (event.event_kind === 'run_ended') setRunReady(selId, false)
       received++
-      if (event.event_kind === 'subagent_started' || event.event_kind === 'subagent_settled') void invalidateThreadConversations(selId, 'active')
       if (event.event_kind === 'run_activity_changed' || event.event_kind === 'reflex_phase_changed') clearDots()
       if (event.event_kind === 'artifact_available') {
         clearDots()
@@ -1470,6 +1463,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     async resumeLiveUpdates() {
       const { selThreadId, ntOn } = get()
       if (selThreadId && !ntOn) await watchOpen(selThreadId, 'catch-up')
+    },
+    refreshSubagent(thId, conversationId) {
+      if (viewing?.thId === thId && viewing.conversationId === conversationId) void viewing.reload()
     },
     async refreshThreadStatus(ids, status) {
       for (const id of ids) {

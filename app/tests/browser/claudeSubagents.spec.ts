@@ -63,7 +63,7 @@ for (const theme of ['light', 'dark']) for (const kind of ['external', 'octomate
     const send = (event: WireEvent) => { for (const socket of sockets) socket.send(JSON.stringify(event)) }
     if (kind === 'octomate') send({ event_kind: 'reflex_awake' })
     send({ event_kind: 'run_started', address: { channel_tentacle_id: thread.channel_tentacle_id, chat_type: 'thread', chat_id: thread.chat_id, channel_thread_id: thread.channel_thread_id, user_id: 'owner', shared: false } })
-    send({ event_kind: 'subagent_started', invocation_id: child.subagent_id, kind: 'subagent', name: 'Explore' })
+    send({ event_kind: 'subagent_started', conversation: null, invocation_id: child.subagent_id, kind: 'subagent', name: 'Explore' })
     const row = page.locator('#trk-chatlog').locator('[id^="pm-"]').filter({ hasText: 'ABC123' })
     await expect(row).toContainText('Explore')
     await expect(row).toContainText('running')
@@ -71,7 +71,7 @@ for (const theme of ['light', 'dark']) for (const kind of ['external', 'octomate
     const handbackLabel = page.locator('#trk-chatlog [data-agent-label]').filter({ hasText: /^Explore$/ })
     await expect(handbackLabel.locator('svg')).toBeVisible()
     if (kind === 'external') send({ event_kind: 'run_ended', outcome: 'completed' })
-    send({ event_kind: 'subagent_settled', invocation_id: child.subagent_id, status: 'completed', response: 'Review complete' })
+    send({ event_kind: 'subagent_settled', conversation: null, invocation_id: child.subagent_id, status: 'completed', response: 'Review complete' })
     await expect(row).toContainText('completed')
     saved = true
     await page.reload()

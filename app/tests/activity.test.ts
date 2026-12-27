@@ -86,8 +86,8 @@ const labels: [WireEvent, string | undefined][] = [
   [{ event_kind: 'run_ended', outcome: 'deferred' }, ''],
   [{ event_kind: 'reflex_asleep', outcome: 'handed_off' }, ''],
   [{ event_kind: 'run_error', message: 'error', trace_id: 'trace' }, ''],
-  [{ event_kind: 'subagent_started', invocation_id: 'child', kind: 'commission', name: 'Child' }, undefined],
-  [{ event_kind: 'subagent_settled', invocation_id: 'child', status: 'completed', response: 'Done' }, undefined],
+  [{ event_kind: 'subagent_started', conversation: null, invocation_id: 'child', kind: 'commission', name: 'Child' }, undefined],
+  [{ event_kind: 'subagent_settled', conversation: null, invocation_id: 'child', status: 'completed', response: 'Done' }, undefined],
 ]
 for (const [event, expected] of labels) {
   test(`label: ${event.event_kind} ${expected ?? 'unchanged'}`, () => {

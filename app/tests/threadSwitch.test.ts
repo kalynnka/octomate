@@ -1236,7 +1236,7 @@ test('a re-streamed turn brings its subagent back, and the hand-back becomes its
   await useConsole.getState().actions.selectThread('claude', opening.key)
   const watching = await socketOn(`thread_id=${opening.key}`)
   const started = { event_kind: 'run_started', address: { channel_tentacle_id: 'claude', chat_type: 'thread', chat_id: opening.key, user_id: 'owner', channel_thread_id: null, shared: false } } as const
-  const spawned = { event_kind: 'subagent_started', invocation_id: 'a1', kind: 'subagent', name: 'general-purpose' } as const
+  const spawned = { event_kind: 'subagent_started', conversation: null, invocation_id: 'a1', kind: 'subagent', name: 'general-purpose' } as const
   const cards = () => useConsole.getState().live.flatMap((item) => item.kind === 'sub' ? [[item.invocationId, item.status, item.report]] : [])
   watching.deliver(started, spawned)
   assert.deepEqual(cards(), [['a1', 'running', undefined]])
@@ -1244,7 +1244,7 @@ test('a re-streamed turn brings its subagent back, and the hand-back becomes its
   watching.deliver(started, spawned, spawned)
   assert.deepEqual(cards(), [['a1', 'running', undefined]])
   watching.deliver(
-    { event_kind: 'subagent_settled', invocation_id: 'a1', status: 'completed', response: '' },
+    { event_kind: 'subagent_settled', conversation: null, invocation_id: 'a1', status: 'completed', response: '' },
     { event_kind: 'agent_message', message_id: 'handback', agent: { id: 'a1', name: 'general-purpose' }, text: 'two findings' },
   )
   assert.deepEqual(cards(), [['a1', 'completed', 'two findings']])
@@ -1444,6 +1444,15 @@ test('a child opens and reconnects its own ledger without folding its parent’s
   socket.deliver({ event_kind: 'part_start', index: 0, part: { part_kind: 'text', content: 'Parent answer' } })
   assert.deepEqual(useConsole.getState().live, [])
   assert.deepEqual(queryClient.getQueryData(['thread-detail', 'parent', 'child']), child)
+  const initialReads = read.mock.callCount()
+  actions.refreshSubagent('parent', 'sibling')
+  socket.deliver({ event_kind: 'subagent_settled', conversation: null, invocation_id: 'other', status: 'completed', response: '' })
+  await tick()
+  assert.equal(read.mock.callCount(), initialReads)
+  actions.refreshSubagent('parent', 'child')
+  await tick()
+  assert.equal(read.mock.callCount(), initialReads + 1)
+  assert.deepEqual(read.mock.calls.at(-1)?.arguments, ['parent', 'child'])
   socket.close()
   await tick()
   await actions.resumeLiveUpdates()

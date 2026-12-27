@@ -15,6 +15,7 @@ import type {
   ApiThread,
   ApiThreadMessage,
   ApiUsage,
+  SubagentConversation,
 } from './events'
 import { batchFeelers, botLabel, nativeQuestionAnswered, nativeQuestionReplies, replyCard, promptText, promptContent, replayRun, segmentText, sentBlocks, spawnTitle, toolReturns, type NativeQuestionReply, type ReplayChild } from './fold'
 import type {
@@ -175,9 +176,24 @@ export function resolveSpawnNames(messages: ApiModelMessage[], pending: UnnamedS
   return pending
 }
 
-/** Each top-level session contributes its spawned subagents to the thread's tree. */
-export function nestedSessions(conversations: ApiConversation[], names?: Record<string, string>): NestedSession[] {
-  const ordered = [...conversations].sort((a, b) => a.id.localeCompare(b.id))
+export type LiveSubagents = Record<string, SubagentConversation & { running: boolean; invocationId: string }>
+
+/** Keep events received during a snapshot read, including children absent from that read. */
+export function nestedSessions(conversations: ApiConversation[], names?: Record<string, string>, live?: LiveSubagents): NestedSession[] {
+  const children = new Map<string, LiveSubagents[string]>()
+  for (const child of conversations) {
+    if (!child.parent_conversation_id) continue
+    children.set(child.id, {
+      ...child,
+      parent_conversation_id: child.parent_conversation_id,
+      running: child.runs.some(run => run.kind === 'external' && run.end_offset == null),
+      invocationId: child.subagent_id,
+    })
+  }
+  for (const child of Object.values(live ?? {})) {
+    children.set(child.id, { ...child, name: child.name || children.get(child.id)?.name || null })
+  }
+  const ordered = [...children.values()].sort((a, b) => a.id.localeCompare(b.id))
   const rows: NestedSession[] = []
   const spawnedBy = (parent: string, depth: number) => {
     for (const child of ordered) {
@@ -188,14 +204,15 @@ export function nestedSessions(conversations: ApiConversation[], names?: Record<
         depth,
         title: child.name || names?.[child.id] || 'subagent',
         tag: child.subagent_id.slice(-6).toUpperCase(),
-        running: child.runs.some((run) => run.kind === 'external' && run.end_offset == null),
+        running: child.running,
         invocationId: child.subagent_id,
+        callId: child.invocationId,
       })
       spawnedBy(child.id, depth + 1)
     }
   }
-  for (const conversation of ordered) {
-    if (conversation.parent_conversation_id === null) spawnedBy(conversation.id, 0)
+  for (const parent of new Set(ordered.map(child => child.parent_conversation_id))) {
+    if (!children.has(parent)) spawnedBy(parent, 0)
   }
   return rows
 }

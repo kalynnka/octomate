@@ -1,7 +1,7 @@
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { ApiConversation, ApiModelMessage, ApiThread, WireEvent } from '../../src/lib/api/events'
 
-for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'background'} conversations poll metadata and missing names every five seconds`, async ({ page }) => {
+for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'background'} conversations receive child names without polling`, async ({ page }) => {
   await page.clock.install()
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 1280, height: 900 })
@@ -25,7 +25,6 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
     id: 'spawn-message', run_id: 'turn', kind: 'response', timestamp, thread_messages: [],
     parts: [{ part_kind: 'tool-call', tool_name: 'Agent', tool_call_id: 'spawn', args: { description: 'Review the diff' } }],
   }]
-  let saved = false
   let metadataReads = 0
   let historyReads = 0
   let olderReads = 0
@@ -60,7 +59,7 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
       historyReads++
       const older = new URL(route.request().url()).searchParams.has('cursor')
       if (older) olderReads++
-      const items = saved && !older ? history : [{ ...history[0], run_id: 'unrelated' }]
+      const items = older ? history : [{ ...history[0], run_id: 'unrelated' }]
       return route.fulfill({ json: { items, total: 2, has_more: !older, next_cursor: older ? null : 'older' } })
     }
     if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
@@ -80,19 +79,21 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
   activity!.send(JSON.stringify({ key: 'key:thread-key', event: { event_kind: 'run_activity_changed', activity: 'working' }, attention: false }))
   await expect(page.locator('[data-thread-id="thread"]')).toHaveAttribute('data-running')
   await expect(row).toContainText('subagent')
+  await page.clock.runFor(1_000)
   const initial = { metadataReads, historyReads }
-  await page.clock.fastForward(5_000)
-  await expect.poll(() => metadataReads).toBeGreaterThan(initial.metadataReads)
-  await expect.poll(() => historyReads).toBeGreaterThan(initial.historyReads)
-  await expect(row).toContainText('subagent')
+  await page.clock.fastForward(10_000)
+  expect({ metadataReads, historyReads }).toEqual(initial)
 
-  saved = true
-  await page.clock.fastForward(5_000)
+  user!.send(JSON.stringify({
+    event_kind: 'subagent_started', invocation_id: child.subagent_id, kind: 'subagent', name: 'Explore',
+    conversation: {
+      id: child.id, thread_id: thread.id, parent_conversation_id: parent.id,
+      agent_tentacle_id: child.agent_tentacle_id, subagent_id: child.subagent_id, name: 'Review the diff',
+    },
+  } satisfies WireEvent))
   await expect(row).toContainText('Review the diff')
-  const updated = { metadataReads, historyReads }
   await page.clock.fastForward(5_000)
-  await expect.poll(() => metadataReads).toBeGreaterThan(updated.metadataReads)
-  expect(historyReads).toBe(updated.historyReads)
+  expect({ metadataReads, historyReads }).toEqual(initial)
 
   if (selected) live!.send(JSON.stringify({ event_kind: 'reflex_asleep' } satisfies WireEvent))
   activity!.send(JSON.stringify({ key: 'key:thread-key', event: { event_kind: 'reflex_asleep' }, attention: false }))

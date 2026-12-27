@@ -347,8 +347,13 @@ export interface ActionBatchEvent {
 
 // ---- transport events ------------------------------------------------------
 
+export type SubagentConversation = Pick<ApiConversation, 'id' | 'thread_id' | 'agent_tentacle_id' | 'subagent_id' | 'name'> & {
+  parent_conversation_id: string
+}
+
 export interface SubagentStartedEvent {
   event_kind: 'subagent_started'
+  conversation: SubagentConversation | null
   invocation_id: string
   kind: 'commission' | 'whisper' | 'subagent'
   name: string
@@ -356,6 +361,7 @@ export interface SubagentStartedEvent {
 
 export interface SubagentSettledEvent {
   event_kind: 'subagent_settled'
+  conversation: SubagentConversation | null
   invocation_id: string
   status: 'completed' | 'failed' | 'timed_out' | 'cancelled'
   detail?: string | null

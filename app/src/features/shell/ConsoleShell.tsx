@@ -50,7 +50,7 @@ export function ConsoleShell({ signedIn }: { signedIn: boolean }) {
           setThreadListError(null)
           setConnected(dropped.current)
           dropped.current = false
-        })
+        }, dropped.current)
       }
       resumeActivity()
       void resumeLiveUpdates()
