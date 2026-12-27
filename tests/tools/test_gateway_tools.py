@@ -41,7 +41,6 @@ from octomate.mcp.server import octomate_instructions, octomate_mcp
 from octomate.nerve import Nerve, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MarkdownSegment, TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import (
@@ -53,6 +52,7 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import UserProfile
 from octomate.signals import NativeGatewaySignal, Signal
 from octomate.tentacles.fastapi import FastapiTentacle
+from octomate.types.model import ModelMeta
 from tentacles.claude.mcp import sdk_tool
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle, RecordingSignals

@@ -28,7 +28,6 @@ from octomate.mcp.gateway import gateway_instructions, handoff_instructions
 from octomate.mcp.server import octomate_mcp
 from octomate.nerve import Nerve, Nerves
 from octomate.schemas.conversation import ChannelAddress, ChatType
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import (
@@ -40,6 +39,7 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.channel import ChannelSurfaces
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import (

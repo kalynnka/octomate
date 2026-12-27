@@ -450,13 +450,12 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
     ApiPageSpec(
         rel_path="schemas/graph.md",
         title="Graph & Routing",
-        description="Schemas for triage decisions, deferred action batches, agent metadata, operations, and model catalogs.",
+        description="Schemas for triage decisions, deferred action batches, agent metadata, and operations.",
         targets=(
             m("octomate.schemas.triage"),
             m("octomate.schemas.deferred"),
             m("octomate.schemas.agent"),
             m("octomate.schemas.operations"),
-            m("octomate.schemas.model"),
         ),
     ),
     ApiPageSpec(
@@ -494,7 +493,7 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
     ApiPageSpec(
         rel_path="schemas/types.md",
         title="Types",
-        description="Shared literal types, enums, and JSON value definitions under octomate.types.",
+        description="Shared model and provider metadata, literal types, enums, and JSON value definitions under octomate.types.",
         targets=(
             m("octomate.types.auth"),
             m("octomate.types.compactions"),
@@ -502,8 +501,10 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
             m("octomate.types.deferred"),
             m("octomate.types.files"),
             m("octomate.types.json"),
+            m("octomate.types.model"),
             m("octomate.types.oauth"),
             m("octomate.types.permissions"),
+            m("octomate.types.providers"),
             m("octomate.types.threads"),
             m("octomate.types.todos"),
             m("octomate.types.volumes"),

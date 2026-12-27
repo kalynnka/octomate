@@ -68,7 +68,6 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.mcp import NoAuthMcp, OAuthMcp
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.oauth import OAuthConnection
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import (
@@ -100,6 +99,7 @@ from octomate.tentacles.fastapi.base import (
 )
 from octomate.types.deferred import DeferredResponseMode
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from octomate.types.permissions import InklingPermissionMode, PermissionMode
 from octomate.types.providers import AgentProbeResult, HostProvider
 from tentacles.codex import CodexTentacle

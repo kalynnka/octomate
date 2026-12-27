@@ -12,8 +12,8 @@ from pydantic_ai.tools import DeferredToolRequests
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.model import ModelMeta
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 
 ResponseTargetMode = Literal["main", "sub"]
 # How the react loop was entered, and thus what to call the agent run it drives:

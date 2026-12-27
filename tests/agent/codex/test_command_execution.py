@@ -64,11 +64,11 @@ from octomate.schemas.compactions import Compaction
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest as StoredModelRequest
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
 from octomate.schemas.user import UserProfile
 from octomate.signals import CommandSignal
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from tentacles.codex import CodexTentacle
 from tentacles.codex import ink as codex_ink
 from tentacles.codex import pool as codex_pool

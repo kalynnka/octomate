@@ -42,10 +42,10 @@ from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.observability import LogfireConfig
 from octomate.config.trunkline import TrunklineConfig
 from octomate.schemas.agent import AgentChoice
-from octomate.schemas.model import ModelMeta
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.github import GithubTentacle
+from octomate.types.model import ModelMeta
 from tentacles.claude.base import ClaudeTentacle
 from tentacles.codex.base import CodexTentacle
 from tentacles.codex.client import SharedCodex

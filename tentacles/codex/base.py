@@ -146,7 +146,6 @@ from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.files import FileVariant, Jsonl
 from octomate.schemas.mcp import McpAppInvocation, McpAppResultMeta, NativeAppCall
 from octomate.schemas.messages import ModelResponse
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
@@ -166,6 +165,7 @@ from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.compactions import CompactionTrigger
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from octomate.types.permissions import PermissionMode
 from octomate.utils import complete_on_cancel
 from tentacles.codex.adapter import (

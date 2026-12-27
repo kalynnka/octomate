@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 import httpx2
 import pytest
 from openai.types.responses import Response
-from pydantic import SecretStr, ValidationError
+from pydantic import JsonValue, SecretStr, ValidationError
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import (
     KnownModelName,
@@ -50,7 +50,7 @@ from octomate.config import (
 )
 from octomate.config.agents import CodexConfig, InklingConfig
 from octomate.providers import ProviderHttpLogFilter, ProviderRegistry
-from octomate.schemas.model import ModelMeta
+from octomate.types.model import ModelMeta
 from octomate.types.providers import AgentProbeResult, HostProvider
 from tentacles.inkling.build import build_inkling
 from tests.support.agents import FakeAgent
@@ -110,6 +110,63 @@ def test_provider_log_output_hides_configuration(
     assert "aws_secret_access_key=" not in caplog.text
     assert "private-" not in caplog.text
     assert config.providers.model_dump()[0]["auth"]["client_id"] == "private-client"
+
+
+def test_provider_model_defaults_survive_reordered_json() -> None:
+    config = ProvidersConfig.model_validate(
+        {
+            "openai": {
+                "models": {
+                    "pro:v2": {"efforts": ["low", "high"], "default_effort": "high"},
+                    "basic": {},
+                },
+            },
+            "anthropic": {
+                "models": {"first": {}, "second": {}},
+                "default_model": "second",
+            },
+            "deepseek": {},
+        }
+    )
+    reordered = json.dumps(config.model_dump(mode="json"), sort_keys=True)
+    first, second, discovered = ProvidersConfig.model_validate_json(reordered)
+    assert first.default_model == "pro:v2"
+    assert first.models["pro:v2"] == ModelMeta(
+        efforts=("low", "high"), default_effort="high"
+    )
+    assert second.default_model == "second"
+    assert discovered.default_model is None
+    assert discovered.models == {}
+
+
+def test_host_models_keep_the_sdk_default_optional() -> None:
+    models = {"pro:v2": ModelMeta("Pro"), "basic": ModelMeta()}
+    assert HostProvider("host", models=models).default_model is None
+    assert (
+        HostProvider("host", models=models, default_model="basic").default_model
+        == "basic"
+    )
+    with pytest.raises(ValueError, match="default_model"):
+        HostProvider("host", models=models, default_model="missing")
+
+
+@pytest.mark.parametrize(
+    ("settings", "error"),
+    [
+        ({"default_model": "missing"}, "default_model"),
+        ({"models": {"basic": {}}, "default_model": "missing"}, "default_model"),
+        ({"models": {"bad id": {}}}, "models"),
+        (
+            {"models": {"basic": {"efforts": ["low"], "default_effort": "high"}}},
+            "default_effort",
+        ),
+    ],
+)
+def test_provider_rejects_invalid_models(
+    settings: dict[str, JsonValue], error: str
+) -> None:
+    with pytest.raises(ValidationError, match=error):
+        OpenAIProviderConfig.model_validate(settings)
 
 
 def test_registry_resolves_configured_names_without_adding_defaults() -> None:

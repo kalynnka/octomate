@@ -31,9 +31,9 @@ from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.messages import ModelRequest
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.triage import AgentRoute
+from octomate.types.model import ModelMeta
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput

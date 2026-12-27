@@ -62,7 +62,6 @@ from octomate.mcp.server import (
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, DeferredActionBatch
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
@@ -79,6 +78,7 @@ from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.types.model import ModelMeta
 from octomate.types.providers import ApiFormat, HostProvider
 from octomate.utils import complete_on_cancel
 

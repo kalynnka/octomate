@@ -63,7 +63,6 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import DeferredQuestion
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import (
     FileData,
     FileSegment,
@@ -91,6 +90,7 @@ from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelOutput, ChannelSurfaces
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.types.model import ModelMeta
 from tests.support.agents import FakeAgent, RecordedRun
 from tests.support.channels import (
     FakeChannelTentacle,

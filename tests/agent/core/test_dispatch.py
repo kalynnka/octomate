@@ -52,7 +52,6 @@ from octomate.prompts import untagged
 from octomate.reflex.state import ReflexDeps, ReflexResult
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import ReplyData, ReplySegment, TextSegment
 from octomate.schemas.thread import (
     ChannelActorKind,
@@ -68,6 +67,7 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import DeferredActionBatchResponse, DrivenAwakeSignal
 from octomate.tentacles.base import Tentacle
+from octomate.types.model import ModelMeta
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput

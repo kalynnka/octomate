@@ -74,7 +74,6 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.mcp import NativeAppCall
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.project import Project
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import Thread, ThreadKey
@@ -97,6 +96,7 @@ from octomate.signals import (
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from octomate.types.permissions import PermissionMode
 from octomate.utils import complete_on_cancel
 

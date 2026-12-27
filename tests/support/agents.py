@@ -72,7 +72,6 @@ from octomate.managers.project import ProjectManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.triage import (
     DIRECT_TARGET,
     TELEPORT_DEFER_KIND,
@@ -86,6 +85,7 @@ from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from octomate.types.permissions import InklingPermissionMode
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.capabilities.ask import AskCapability

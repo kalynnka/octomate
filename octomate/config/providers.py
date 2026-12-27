@@ -22,6 +22,7 @@ from octomate.config.models import (
     BedrockModelSettings,
     OpenAIModelSettings,
 )
+from octomate.types.model import ModelMeta, ModelName
 from octomate.types.providers import ApiFormat, ProviderAuthType
 
 SECRET_ALIASES = {
@@ -85,12 +86,22 @@ type ProviderName = Annotated[str, Field(min_length=1, pattern=r"^[^:\s]+$")]
 
 
 class ProviderSettings(BaseModel, extra="ignore", hide_input_in_errors=True):
-    """Group provider-level secret aliases with the selected authentication method."""
+    """Model defaults and authentication settings shared by configured providers."""
 
     description: str | None = Field(
         default=None,
         repr=False,
         description="Public description shown in the provider list.",
+    )
+    models: dict[ModelName, ModelMeta] = Field(
+        default_factory=dict,
+        repr=False,
+        description="Models keyed by exact provider model ID. Omit to use SDK discovery.",
+    )
+    default_model: ModelName | None = Field(
+        default=None,
+        repr=False,
+        description="Model ID from models. Defaults to the first configured entry.",
     )
 
     @model_validator(mode="before")
@@ -113,6 +124,14 @@ class ProviderSettings(BaseModel, extra="ignore", hide_input_in_errors=True):
         entry: dict[str, JsonValue] = dict(value)
         entry["auth"] = {**secrets, **auth}
         return entry
+
+    @model_validator(mode="after")
+    def validate_default_model(self) -> Self:
+        if self.models and self.default_model is None:
+            self.default_model = next(iter(self.models))
+        elif self.default_model is not None and self.default_model not in self.models:
+            raise ValueError("default_model must be one of the provider's models")
+        return self
 
 
 class OpenAIProviderConfig(ProviderSettings):

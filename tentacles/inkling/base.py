@@ -77,7 +77,6 @@ from octomate.schemas.commands import (
     CommandResult,
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MessageSegment, TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.telemetry import inkling_logfire
@@ -88,6 +87,7 @@ from octomate.tentacles.agent import (
 )
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.types.model import ModelMeta
 from octomate.types.permissions import (
     AgentPermissionMode,
     InklingPermissionMode,

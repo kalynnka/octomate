@@ -119,7 +119,6 @@ from octomate.schemas.conversation import (
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.mcp import NativeAppCall
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
@@ -137,6 +136,7 @@ from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from octomate.types.permissions import PermissionMode
 from octomate.utils import complete_on_cancel
 from tentacles.claude.adapter import ClaudeRunAccumulator

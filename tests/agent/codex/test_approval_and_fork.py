@@ -24,10 +24,10 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
 from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from tentacles.codex import CodexTentacle
 from tests.agent.codex.test_command_execution import execution as execution
 from tests.agent.codex.test_command_execution import request_for

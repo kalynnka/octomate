@@ -1,22 +1,29 @@
-"""Metadata served by an agent's model catalog."""
+"""Model identifiers and capabilities shared by configured and detected providers."""
 
 from dataclasses import dataclass
-from typing import Self, get_args
+from typing import Annotated, Self, get_args
 
+from pydantic import Field
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ThinkingEffort
+
+type ModelName = Annotated[str, Field(pattern=r"^\S+$")]
 
 
 @dataclass(frozen=True)
 class ModelMeta:
     """A model's description and the reasoning controls its runtime accepts."""
 
-    # Runtime description, or the model name when none is supplied.
-    description: str
+    # Optional description supplied by the provider or SDK.
+    description: str = ""
     # Selectable effort names in the runtime's vocabulary, ordered cheapest first.
     efforts: tuple[str, ...] = ()
     # Effective configured default; None leaves the choice to the runtime.
     default_effort: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.default_effort is not None and self.default_effort not in self.efforts:
+            raise ValueError("default_effort must be one of the model's efforts")
 
     def __str__(self) -> str:
         return f"[effort {'/'.join(self.efforts) or 'default'}] {self.description}"

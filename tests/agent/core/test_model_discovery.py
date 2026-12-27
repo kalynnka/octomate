@@ -29,9 +29,9 @@ from octomate.config.agents.codex import CodexReasoningEffort
 from octomate.config.channels import FastapiChannelConfig
 from octomate.config.providers import ProvidersConfig
 from octomate.providers import ProviderRegistry
-from octomate.schemas.model import ModelMeta
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.fastapi import FastapiTentacle
+from octomate.types.model import ModelMeta
 from octomate.types.providers import HostProvider, ProviderAuthType
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink

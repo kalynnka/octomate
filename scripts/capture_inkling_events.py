@@ -53,7 +53,6 @@ from octomate.managers.thread import ThreadManager
 from octomate.mcp.server import octomate_mcp
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import FileData, FileSegment, MessageSegment
 from octomate.schemas.triage import (
     AgentRoute,
@@ -62,6 +61,7 @@ from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelTentacle
 from octomate.types.deferred import ASK_QUESTIONS_TOOL_NAME
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import (
     InklingOutput,
