@@ -49,6 +49,8 @@ for (const streaming of [false, true]) {
       }
       if (path === '/api/projects') return route.fulfill({ json: { items: [project], total: 1, has_more: false } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
+      if (path === '/api/system/profile/preferences') return route.fulfill({ json: {} })
+      if (path === '/api/files/limits') return route.fulfill({ json: { max_files_per_message: 16, max_file_size: 100_000_000 } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })

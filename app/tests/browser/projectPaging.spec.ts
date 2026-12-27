@@ -18,6 +18,8 @@ for (const width of [1280, 390]) {
       const url = new URL(route.request().url())
       const path = url.pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
+      if (path === '/api/system/profile/preferences') return route.fulfill({ json: {} })
+      if (path === '/api/files/limits') return route.fulfill({ json: { max_files_per_message: 16, max_file_size: 100_000_000 } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/projects' && url.searchParams.get('enabled') !== 'true') {
         return route.fulfill({ json: { items: projects, total: projects.length, has_more: false, next_cursor: '' } })

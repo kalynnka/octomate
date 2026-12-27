@@ -18,6 +18,8 @@ test('creating a project from the new-thread picker selects it, supports worktre
     const url = new URL(route.request().url())
     const path = url.pathname
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
+    if (path === '/api/system/profile/preferences') return route.fulfill({ json: {} })
+    if (path === '/api/files/limits') return route.fulfill({ json: { max_files_per_message: 16, max_file_size: 100_000_000 } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
     if (path === '/api/projects' && route.request().method() === 'GET') {
       const query = (url.searchParams.get('query') ?? '').toLowerCase()
@@ -89,7 +91,7 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await dialog.getByRole('button', { name: 'Create project', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('A project with this name already exists')
   await expect(nameInput).toHaveAttribute('aria-invalid', 'true')
-  if (browserName === 'webkit') expect(errors.shift()).toBe('Failed to load resource: the server responded with a status of 409 (Conflict)')
+  if (browserName === 'webkit' || browserName === 'chromium') expect(errors.shift()).toBe('Failed to load resource: the server responded with a status of 409 (Conflict)')
 
   // Valid submission creates and selects the project.
   await nameInput.fill('Mora')

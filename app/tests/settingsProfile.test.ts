@@ -50,7 +50,7 @@ test('settings navigation has one Profile section for the account and linked cha
   assert.equal(active.length, 1)
   assert.ok(active[0].includes('>Profiles</span>'))
   assert.equal((html.match(/>Profiles<\/span>/g) ?? []).length, 1)
-  assert.match(html, />Channels<\/span>/)
+  assert.doesNotMatch(html, />Channels<\/span>/)
 })
 
 test('habitats have their own settings page and are absent from the dashboard', () => {

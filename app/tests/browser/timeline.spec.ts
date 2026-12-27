@@ -14,7 +14,7 @@ for (const width of [1280, 390]) {
     }
     const conversation: ApiConversation = {
       id: 'conversation', external_id: null, thread_id: thread.id, agent_tentacle_id: 'codex', subagent_id: '',
-      parent_conversation_id: null, name: null, status: 'active', permission_mode: null, effort: null, allowed_tools: [],
+      parent_conversation_id: null, name: null, status: 'active', model: 'gpt-6.1-sol', permission_mode: null, effort: null, allowed_tools: [],
       runs: [{ id: 'run', kind: width === 1280 ? 'external' : 'octomate', conversation_id: 'conversation', name: null, model_name: 'gpt-6.1-sol',
         permission_mode: null, cwd: '/work/chat/thread-a', parent_run_id: null, parent_tool_call_id: null, started_at: timestamp }],
     }

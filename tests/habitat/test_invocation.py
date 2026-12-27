@@ -245,9 +245,7 @@ async def test_native_invocation_borrows_the_owners_chat_workspace(
     async with workspaces.open(thread_id, None, owner_id) as workspace:
         invocation = Invocation(
             id=uuid7(),
-            conversation=Conversation(
-                thread_id=workspace.thread_id, agent_tentacle_id="inkling"
-            ),
+            conversation=Conversation(thread_id=thread_id, agent_tentacle_id="inkling"),
             workspace=workspace,
             habitat=habitat,
         )
@@ -272,6 +270,7 @@ async def test_a_registered_owners_environments_outlive_their_chat_workspace(
     habitat = NativeHabitat(mode="native")
     async with workspaces.open(await a_thread(), None, owner.id) as workspace:
         await habitat.prepare(*workspace.volumes)
+        assert workspace.thread_id is not None
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(
@@ -309,6 +308,7 @@ async def test_an_unregistered_workspace_has_no_environments(
 ) -> None:
     workspaces = a_workspace_manager()
     async with workspaces.open(await a_thread(), None, None) as workspace:
+        assert workspace.thread_id is not None
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(
@@ -330,6 +330,7 @@ async def test_native_invocation_keeps_the_project_workspace_owner(
     project = a_project(root, owner_id=owner.id)
     workspaces = a_workspace_manager(projects=await a_registry(project))
     async with workspaces.open(await a_thread(), project, owner.id) as workspace:
+        assert workspace.thread_id is not None
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(
@@ -373,6 +374,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
     ) as workspace:
         await habitat.prepare(*workspace.volumes)
         assert isinstance(workspace.volume, Volume)
+        assert workspace.thread_id is not None
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(
@@ -453,6 +455,7 @@ async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
     )
     workspace = await workspaces.resolve(await a_thread(), None, owner_id)
     message = "owners do not match" if registered else "registered user"
+    assert workspace.thread_id is not None
     with pytest.raises(ValueError, match=message):
         Invocation(
             id=uuid7(),

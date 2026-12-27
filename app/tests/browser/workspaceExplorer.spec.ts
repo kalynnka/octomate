@@ -983,7 +983,9 @@ for (const width of [1440, 390]) {
     }
     if (width === 1440) {
       const bounds = await page.locator('#trk-chathead, .trk-workbench-thread > .trk-workbench-tabbar, #trk-projstrip, .trk-workbench-sidebar-head, .trk-workbench-file-filter, .trk-tree-toolbar')
+        .filter({ visible: true })
         .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().bottom))
+      expect(bounds).toHaveLength(6)
       expect(bounds.slice(3)).toEqual(bounds.slice(0, 3))
     }
     await page.screenshot({ path: `/private/tmp/inky-tree-${width}.png` })
@@ -1017,6 +1019,7 @@ for (const width of [1440, 390]) {
         useConsole.getState().actions.setTheme('dark')
       })
       const bars = await page.locator('#trk-file-pane .trk-workbench-tabbar, #trk-file-pane .trk-workbench-breadcrumb-bar, .trk-workbench-file-filter, .trk-tree-toolbar')
+        .filter({ visible: true })
         .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().bottom))
       expect(bars).toHaveLength(4)
       expect(bars.slice(2)).toEqual(bars.slice(0, 2))

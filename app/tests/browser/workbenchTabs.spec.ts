@@ -130,7 +130,7 @@ for (const width of [1440, 390]) {
     await expect(firstTab).toHaveCSS('border-radius', '0px')
     await expect(firstTab).toHaveCSS('outline-style', 'solid')
     expect(await firstTab.evaluate(node => parseFloat(getComputedStyle(node).outlineWidth))).toBeGreaterThan(0)
-    await expect(firstTab).toHaveCSS('outline-offset', '-2px')
+    expect(await firstTab.evaluate(node => parseFloat(getComputedStyle(node).outlineOffset))).toBeCloseTo(-2, 1)
     const projectLabel = (await page.locator('#trk-projstrip [data-text-current]').first().boundingBox())!
     const tabLabel = (await firstTab.locator('span').last().boundingBox())!
     expect(Math.abs(projectLabel.x - tabLabel.x)).toBeLessThan(1)

@@ -243,6 +243,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
             assert " /volumes/profiles " not in paths.stdout
             assert " /volumes/home " not in paths.stdout
             assert " /volumes/tree " in paths.stdout
+            assert workspace.thread_id is not None
             invocation = Invocation(
                 id=uuid7(),
                 conversation=Conversation(
