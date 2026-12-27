@@ -339,13 +339,13 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         agent_ids = self.agent_ids
         for agent_id in agent_ids:
             agent = agents.get(agent_id)
-            if agent is None or not agent.models:
+            if agent is None or not agent.catalog.models:
                 continue
             default_model: str | None = None
             if agent_id == agent_ids[0]:
-                default_model = agent.resolve_model()
+                default_model = agent.catalog.select(agent.id)
                 routes.append(AgentModelConfig(agent=agent_id, model=default_model))
-            for model in agent.models:
+            for model in agent.catalog.models:
                 if model != default_model:
                     routes.append(AgentModelConfig(agent=agent_id, model=model))
         return routes

@@ -978,11 +978,11 @@ async def test_models_are_discovered_on_connect(
 ) -> None:
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", FakeClaudeClient)
     tentacle = _tentacle(FakeConversationManager())
-    assert tentacle.models == {}
+    assert tentacle.catalog.models == {}
     async with tentacle:
-        assert list(tentacle.models) == ["anthropic:a-future-model"]
+        assert list(tentacle.catalog.models) == ["anthropic:a-future-model"]
         assert tentacle.runtime_model("anthropic:a-future-model") == "a-future-model"
-        assert tentacle.default_model is None
+        assert tentacle.catalog.default_model is None
 
 
 class PickerClaudeClient(FakeClaudeClient):
@@ -1026,13 +1026,15 @@ async def test_the_catalog_names_each_model_by_what_it_runs(
     tentacle = _tentacle(FakeConversationManager())
 
     async with tentacle:
-        assert {name: tentacle.runtime_model(name) for name in tentacle.models} == {
+        assert {
+            name: tentacle.runtime_model(name) for name in tentacle.catalog.models
+        } == {
             "anthropic:claude-opus-5-5": "claude-opus-5-5",
             "anthropic:claude-opus-5-5[1m]": "claude-opus-5-5[1m]",
             "anthropic:claude-sonnet-5-5": "claude-sonnet-5-5",
         }
         # Two names for one model are one entry, described by the first.
-        assert tentacle.models["anthropic:claude-opus-5-5"].description == (
+        assert tentacle.catalog.models["anthropic:claude-opus-5-5"].description == (
             "Opus 5.5 · Best for everyday, complex tasks"
         )
 
@@ -1060,7 +1062,7 @@ async def test_a_stored_model_name_finds_the_entry_it_means(
     tentacle = _tentacle(FakeConversationManager())
 
     async with tentacle:
-        assert tentacle.served_model(name) == served
+        assert tentacle.catalog.resolve(name) == served
 
 
 def test_build_structured_result_validates_into_model() -> None:

@@ -193,7 +193,7 @@ async def test_turns_stream_resume_and_use_guest_paths(
     sbx_cleanup.push_async_callback(host.habitats["native"].close)
     external_id = None
     await sbx_cleanup.enter_async_context(agent)
-    assert set(agent.models) == {"fast", "careful"}
+    assert set(agent.catalog.models) == {"fast", "careful"}
     for method in ("session/new", "session/load"):
         if method == "session/load":
             await host.users.update_preferences(

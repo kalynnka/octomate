@@ -110,7 +110,7 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
     host.connect(agent)
     async with agent:
         assert "ACP cannot verify delegation" not in caplog.text
-        assert set(agent.models) == {"fast", "careful"}
+        assert set(agent.catalog.models) == {"fast", "careful"}
         assert host.invocations.options(agent).get("agent_provider") == "scripted"
         messages = [
             json.loads(line)["message"]
@@ -405,13 +405,11 @@ async def test_custom_harness_discovers_selects_and_reopens(
         owner_id=user.id,
     )
     async with agent:
-        assert set(agent.models) == (
+        assert set(agent.catalog.models) == (
             {"default"} if catalog == "none" else {"fast", "careful"}
         )
-        assert agent.default_model == (None if catalog == "none" else "fast")
-        registered = agent.providers.models(agent.id)
-        assert set(registered.models) == set(agent.models)
-        assert registered.default_model == agent.default_model
+        assert agent.catalog.default_model == (None if catalog == "none" else "fast")
+        assert agent.catalog is agent.providers.models(agent.id)
         assert not agent.hook_router.routes
         async with async_session() as session:
             assert not await session.list(Conversation)
@@ -469,7 +467,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
                 assert "additionalDirectories" not in session_request["params"]
             assert "replayed history" not in result.output
         with pytest.raises(ValueError, match="does not serve model"):
-            agent.resolve_model("unknown")
+            agent.catalog.select(agent.id, "unknown")
     async with async_session() as session:
         [conversation] = await session.list(Conversation)
         runs = await session.list(AgentRun)
@@ -621,7 +619,7 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
             "fast": ("low", "medium", "high"),
             "careful": ("high", "max"),
         }
-        assert agent.default_model == "fast"
+        assert agent.catalog.default_model == "fast"
         assert {
             route.model: route.meta.default_effort for route in agent.info.routes
         } == {

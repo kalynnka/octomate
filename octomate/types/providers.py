@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import HttpUrl
 from pydantic_ai.providers.gateway import APIFlavor
 
-from octomate.types.model import ModelMeta, ModelName
+from octomate.types.model import ModelCatalog
 
 type ProviderAuthType = Literal["api_key", "oauth", "subscription"]
 type ApiFormat = APIFlavor | Literal["anthropic-messages", "gemini-generate-content"]
@@ -25,9 +24,7 @@ class HostProvider:
     api_format: ApiFormat | None = None
     auth_type: ProviderAuthType | None = None
     base_url: HttpUrl | None = None
-    models: Mapping[ModelName, ModelMeta] = field(default_factory=dict)
-    # An SDK can report a configured default outside its advertised models.
-    default_model: ModelName | None = None
+    catalog: ModelCatalog = field(default_factory=lambda: ModelCatalog({}))
 
 
 type ProbeStatus = Literal[

@@ -90,7 +90,7 @@ from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelOutput, ChannelSurfaces
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from tests.support.agents import FakeAgent, RecordedRun
 from tests.support.channels import (
     FakeChannelTentacle,
@@ -387,14 +387,13 @@ def test_agent_routes_evict_models_the_agent_does_not_serve() -> None:
 def test_replacing_provider_models_refreshes_routes_and_efforts() -> None:
     agent = FakeAgent(injected_models={}, metadata={})
     assert agent.routes == []
-    assert agent.default_model is None
+    assert agent.catalog.default_model is None
     claim = ModelMeta("First catalog", efforts=("low",))
     agent.providers.register_models(
         agent.id,
-        {"provider:future": claim},
-        default="provider:future",
+        ModelCatalog({"provider:future": claim}, default_model="provider:future"),
     )
-    assert agent.default_model == "provider:future"
+    assert agent.catalog.default_model == "provider:future"
     routes = agent.routes
     assert len(routes) == 1
     assert routes[0].meta is claim
@@ -402,10 +401,9 @@ def test_replacing_provider_models_refreshes_routes_and_efforts() -> None:
     updated = ModelMeta("Updated capabilities", efforts=("high",))
     agent.providers.register_models(
         agent.id,
-        {"provider:future": updated},
-        default=None,
+        ModelCatalog({"provider:future": updated}),
     )
-    assert agent.default_model is None
+    assert agent.catalog.default_model is None
     assert routes[0].meta is claim
     assert agent.routes[0].meta is updated
     assert agent.routes[0].meta.efforts == ("high",)

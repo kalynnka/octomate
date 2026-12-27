@@ -105,7 +105,7 @@ from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject, JsonValue
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.utils import complete_on_cancel
 from tentacles.deepseek.adapter import (
     DEEPSEEK_PROVIDER_NAME,
@@ -121,7 +121,6 @@ from tentacles.deepseek.tailer import DeepseekEventTailer
 from tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
     CommandExecutionValue,
-    ModelCatalog,
     PermissionCatalog,
     PermissionPresetData,
     QuestionRequestedFrame,
@@ -133,6 +132,9 @@ from tentacles.deepseek.wire import (
     history_entry_adapter,
     text_of,
     user_message_of,
+)
+from tentacles.deepseek.wire import (
+    ModelCatalog as DeepseekModelCatalog,
 )
 
 if TYPE_CHECKING:
@@ -777,7 +779,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
 
     async def discover_models(self) -> None:
         connection = await self.ink.acquire()
-        catalog = ModelCatalog.model_validate(
+        catalog = DeepseekModelCatalog.model_validate(
             self.unwrap(
                 await connection.client.remote("models/catalog", {}),
                 "models/catalog",
@@ -806,8 +808,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             raise ValueError("DeepSeek Harness advertised no available models")
         detected = self.providers.register_models(
             self.id,
-            models,
-            default=f"{catalog.default.provider}:{catalog.default.model}",
+            ModelCatalog(
+                models,
+                default_model=f"{catalog.default.provider}:{catalog.default.model}",
+            ),
         )
         detected.name = catalog.default.provider
         if detected.available:

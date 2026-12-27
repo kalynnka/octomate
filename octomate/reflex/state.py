@@ -534,10 +534,9 @@ class ReflexDeps:
         agent = self.agent(agent_id)
         if model is None:
             return AgentModelConfig(agent=agent_id, model=None)
-        served = agent.served_model(model)
-        if served is None:
-            raise ValueError(f"agent {agent_id!r} does not serve model {model!r}")
-        return AgentModelConfig(agent=agent_id, model=served)
+        return AgentModelConfig(
+            agent=agent_id, model=agent.catalog.select(agent_id, model)
+        )
 
     async def report(self, state: ReflexState, error: Exception) -> None:
         """Publish that the turn failed, on the thread it came from. A turn that

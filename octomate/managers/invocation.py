@@ -223,12 +223,13 @@ class InvocationManager(Manager):
         )
         if permission := agent.default_permission_mode:
             defaults["permission_mode"] = permission
+        catalog = agent.catalog
         # Discovery can report a default even when the harness should choose at runtime.
-        if agent.models and (model := agent.resolve_model()):
+        if catalog.models and (model := catalog.select(agent.id)):
             defaults["model"] = model
         efforts = {
             name: meta.default_effort
-            for name, meta in agent.models.items()
+            for name, meta in catalog.models.items()
             if meta.default_effort is not None
         }
         if efforts:
@@ -343,16 +344,17 @@ class InvocationManager(Manager):
             return None
         if model is None and conversation is not None:
             model = await self.conversations.latest_model(conversation.id)
-        model = model or agent.default_model
+        catalog = agent.catalog
+        model = model or catalog.default_model
         if effort is None:
-            return defaults.get(agent.served_model(model) or model) if model else None
+            return defaults.get(catalog.resolve(model) or model) if model else None
 
-        route = agent.resolve_model(model)
+        route = catalog.select(agent.id, model)
         if route is None:
             raise ValueError(
                 "The runtime's model is unknown; select a model to set effort"
             )
-        agent.models[route].check_effort(agent.id, route, effort)
+        catalog.models[route].check_effort(agent.id, route, effort)
         return effort
 
     @asynccontextmanager
@@ -373,7 +375,9 @@ class InvocationManager(Manager):
         control.check()
         agent.check_permission_mode(conversation.permission_mode)
         selected = model or conversation.model or preferences.get("model")
-        model = agent.resolve_model(selected) if selected is not None else None
+        model = (
+            agent.catalog.select(agent.id, selected) if selected is not None else None
+        )
         effort = await self.resolve_effort(
             agent, conversation, model=model, effort=effort, preferences=preferences
         )
@@ -424,11 +428,12 @@ class InvocationManager(Manager):
             manager, mode = HabitatManager.resolve(
                 self.habitats, agent, preferences["habitat"]
             )
-            if (model := preferences.get("model")) and model not in agent.models:
+            catalog = agent.catalog
+            if (model := preferences.get("model")) and model not in catalog.models:
                 raise ValueError(f"{agent.id} no longer serves model {model!r}.")
             agent.check_permission_mode(preferences.get("permission_mode"))
             for route, effort in preferences.get("efforts", {}).items():
-                if (meta := agent.models.get(route)) is None:
+                if (meta := catalog.models.get(route)) is None:
                     raise ValueError(f"{agent.id} no longer serves model {route!r}.")
                 meta.check_effort(agent.id, route, effort)
             if (provider := preferences.get("provider")) is not None:

@@ -1,7 +1,8 @@
 """Model identifiers and capabilities shared by configured and detected providers."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Annotated, Self, get_args
 
 from pydantic import Field
@@ -64,9 +65,30 @@ class ModelCatalog:
     """Public routes for one provider selection, independent of its SDK client."""
 
     models: Mapping[ModelName, ModelMeta]
-    default_model: ModelName | None
+    # An SDK may report a default outside the list it advertises.
+    default_model: ModelName | None = None
+    # Leave the model unspecified for SDKs that choose it themselves.
+    requires_model: bool = field(default=False, kw_only=True)
     # Configured IDs are opaque, including any colons after the provider prefix.
     namespace: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "models", MappingProxyType(dict(self.models)))
+
+    def select(self, agent_id: str, name: str | None = None) -> ModelName | None:
+        """Validate a requested route and preserve SDK-managed defaults."""
+        if name is None and not self.requires_model:
+            return None
+        if not self.models:
+            raise ValueError(f"agent {agent_id!r} has no available model catalog")
+        if name is None:
+            return self.default_model
+        route = self.resolve(name)
+        if route is None:
+            raise ValueError(
+                f"agent {agent_id!r} does not serve model {name!r} with an unambiguous provider"
+            )
+        return route
 
     def resolve(self, name: str) -> ModelName | None:
         if name in self.models:

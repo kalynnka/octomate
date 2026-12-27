@@ -1118,7 +1118,7 @@ class OctomateSession:
                 f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` to choose a valid route.'
             )
         route = self.resolve_route(agent_id, model, effort, spell="commission")
-        if route.model not in self.agents[agent_id].models:
+        if route.model not in self.agents[agent_id].catalog.models:
             raise GatewayRefusal(
                 f"Agent {agent_id!r} does not serve model {model!r}. "
                 f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` and copy a route exactly.'

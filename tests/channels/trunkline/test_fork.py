@@ -31,7 +31,7 @@ from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import User
 from octomate.signals import NativeAwakeSignal, NativeGatewaySignal
 from octomate.tentacles.fastapi import FastapiTentacle
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from tests.agent.codex.test_transcript_fork import ForkCase
 from tests.agent.codex.test_transcript_fork import case as case
 from tests.support.agents import FakeAgent
@@ -360,7 +360,8 @@ async def test_native_teleport_imports_completed_history_before_resuming(
         await far.probe()
         await a_linked_profile(app.users, "far", "alice", case.owner_id)
     case.tentacle.providers.register_models(
-        case.tentacle.id, {"gpt-6-luna": ModelMeta()}, default="gpt-6-luna"
+        case.tentacle.id,
+        ModelCatalog({"gpt-6-luna": ModelMeta()}, default_model="gpt-6-luna"),
     )
     runner = FakeAgent(id=case.tentacle.id)
     monkeypatch.setattr(case.tentacle, "run", runner.run)
@@ -437,8 +438,9 @@ async def test_a_native_session_that_asks_to_carry_on_runs_where_it_lands(
     app = case.tentacle.octomate
     case.tentacle.providers.register_models(
         case.tentacle.id,
-        {"openai:gpt-6-luna": ModelMeta()},
-        default="openai:gpt-6-luna",
+        ModelCatalog(
+            {"openai:gpt-6-luna": ModelMeta()}, default_model="openai:gpt-6-luna"
+        ),
     )
     runner = FakeAgent(id=case.tentacle.id)
     monkeypatch.setattr(case.tentacle, "run", runner.run)
@@ -490,7 +492,7 @@ async def test_observed_teleport_resumes_at_destination_while_source_stays_live(
     agent = case.tentacle
     app = agent.octomate
     agent.providers.register_models(
-        agent.id, {"gpt-6-luna": ModelMeta()}, default="gpt-6-luna"
+        agent.id, ModelCatalog({"gpt-6-luna": ModelMeta()}, default_model="gpt-6-luna")
     )
     runner = FakeAgent(id=agent.id)
     monkeypatch.setattr(agent, "run_stream_events", runner.run_stream_events)
@@ -570,8 +572,9 @@ async def test_a_native_session_with_a_prompt_answers_it_where_it_lands(
     import notice still waiting, as a message typed there would."""
     case.tentacle.providers.register_models(
         case.tentacle.id,
-        {"openai:gpt-6-luna": ModelMeta()},
-        default="openai:gpt-6-luna",
+        ModelCatalog(
+            {"openai:gpt-6-luna": ModelMeta()}, default_model="openai:gpt-6-luna"
+        ),
     )
     runner = FakeAgent(id=case.tentacle.id)
     monkeypatch.setattr(case.tentacle, "run", runner.run)
@@ -623,8 +626,9 @@ async def test_native_teleport_validates_history_before_opening_destination(
     app = case.tentacle.octomate
     case.tentacle.providers.register_models(
         case.tentacle.id,
-        {"gpt-6-sol" if invalid == "model" else "gpt-6-luna": ModelMeta()},
-        default=None,
+        ModelCatalog(
+            {"gpt-6-sol" if invalid == "model" else "gpt-6-luna": ModelMeta()}
+        ),
     )
     far = app.connect(
         FakeChannelTentacle(

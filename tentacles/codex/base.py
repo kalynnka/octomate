@@ -165,7 +165,7 @@ from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.compactions import CompactionTrigger
 from octomate.types.json import JsonObject
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.permissions import PermissionMode
 from octomate.utils import complete_on_cancel
 from tentacles.codex.adapter import (
@@ -986,7 +986,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             model = context.model
             if model is None and conversation is not None:
                 model = await self.conversations.latest_model(conversation.id)
-            model = model or self.default_model
+            model = model or self.catalog.default_model
             effort = await self.invocations.resolve_effort(
                 self, conversation, model=model, preferences=context.preferences
             )
@@ -1081,8 +1081,8 @@ class CodexTentacle(AgentTentacle[str, None]):
         if invocation is None:
             raise ValueError("This command requires a prepared invocation")
         model = invocation.model
-        if model is None and self.default_model is not None:
-            model = self.runtime_model(self.default_model)
+        if model is None and self.catalog.default_model is not None:
+            model = self.runtime_model(self.catalog.default_model)
         if isinstance(model, Model):
             model = model.model_name
         permission_mode = conversation.permission_mode or invocation.permission_mode
@@ -1367,10 +1367,12 @@ class CodexTentacle(AgentTentacle[str, None]):
             )
         detected = self.providers.register_models(
             self.id,
-            models,
-            default=f"{catalog.namespace}:{catalog.default_model}"
-            if catalog.default_model is not None
-            else None,
+            ModelCatalog(
+                models,
+                default_model=f"{catalog.namespace}:{catalog.default_model}"
+                if catalog.default_model is not None
+                else None,
+            ),
         )
         detected.name = catalog.namespace
         if detected.available:

@@ -122,8 +122,8 @@ class AcpBroker:
         return {
             f"{agent.id}:{model or ''}": AgentRouteKey(agent.id, model)
             for agent in self.agents.values()
-            if agent.models
-            for model in [None, *agent.models]
+            if agent.catalog.models
+            for model in [None, *agent.catalog.models]
         }
 
     def session(self, session_id: str) -> AcpSession:

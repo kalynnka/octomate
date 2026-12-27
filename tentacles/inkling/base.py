@@ -88,7 +88,7 @@ from octomate.tentacles.agent import (
 )
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.permissions import (
     AgentPermissionMode,
     InklingPermissionMode,
@@ -243,14 +243,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 return self.providers.build_model(spec)
         raise ValueError(f"unknown Inkling model {name!r}")
 
-    def resolve_model(
-        self, model: AgentRouteModelName | None = None
-    ) -> AgentRouteModelName | None:
-        """Use the configured default when no model is selected."""
-        if not self.models:
-            raise ValueError(f"agent {self.id!r} has no available model catalog")
-        return self.default_model if model is None else super().resolve_model(model)
-
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
         return CommandCatalog(
             context=context,
@@ -314,7 +306,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 message="Summarizing compaction is not configured for this agent.",
             )
             return
-        selected = self.resolve_model(context.model)
+        selected = self.catalog.select(self.id, context.model)
         if selected is None:
             raise ValueError("Compaction requires a model")
         loaded = await self.conversations.get(
@@ -423,7 +415,12 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         self.agent = agent
         self.deferred_resolver = deferred_resolver
         self.providers.register_models(
-            self.id, metadata, default=next(iter(metadata), None)
+            self.id,
+            ModelCatalog(
+                metadata,
+                default_model=next(iter(metadata), None),
+                requires_model=True,
+            ),
         )
         self.exit_stack = AsyncExitStack()
         self.toolsets = list(toolsets or [])

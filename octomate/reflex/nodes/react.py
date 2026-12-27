@@ -125,8 +125,8 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         conversation = await agent.resolve_conversation(
             thread.id, conversation_address=target_address
         )
-        model = resolved.model or agent.resolve_model(
-            conversation.model or preferences.get("model")
+        model = resolved.model or agent.catalog.select(
+            agent.id, conversation.model or preferences.get("model")
         )
         decision = decision.model_copy(
             update={"agent_id": resolved.agent, "model": model}

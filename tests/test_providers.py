@@ -51,7 +51,7 @@ from octomate.config import (
 from octomate.config.agents import CodexConfig, InklingConfig
 from octomate.inference.base import Model
 from octomate.providers import ProviderHttpLogFilter, ProviderRegistry
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.providers import AgentProbeResult, HostProvider
 from tentacles.inkling.build import build_inkling
 from tests.support.agents import FakeAgent
@@ -142,14 +142,12 @@ def test_provider_model_defaults_survive_reordered_json() -> None:
 
 def test_host_models_keep_the_sdk_default_optional() -> None:
     models = {"pro:v2": ModelMeta("Pro"), "basic": ModelMeta()}
-    assert HostProvider("host", models=models).default_model is None
-    assert (
-        HostProvider("host", models=models, default_model="basic").default_model
-        == "basic"
-    )
-    host = HostProvider("host", models=models, default_model="unlisted")
-    assert host.default_model == "unlisted"
-    assert "unlisted" not in host.models
+    assert ModelCatalog(models).default_model is None
+    assert ModelCatalog(models, "basic").default_model == "basic"
+    host = HostProvider("host", catalog=ModelCatalog(models, "unlisted"))
+    assert host.catalog.default_model == "unlisted"
+    assert host.catalog.select("codex") is None
+    assert "unlisted" not in host.catalog.models
 
 
 def test_registry_resolves_configured_models_without_building_clients() -> None:
@@ -167,6 +165,8 @@ def test_registry_resolves_configured_models_without_building_clients() -> None:
     )
     work = registry.models("codex", provider="work")
     assert work.default_model == "work:pro:v2"
+    assert work.select("codex") == "work:pro:v2"
+    assert work.select("codex", "pro:v2") == "work:pro:v2"
     assert work.resolve("pro:v2") == "work:pro:v2"
     assert work.resolve("work:pro:v2") == "work:pro:v2"
     assert work.models["work:pro:v2"].efforts == ("high",)
@@ -184,8 +184,8 @@ def test_connect_transfers_discovery_without_sharing_the_previous_host_login() -
     app = Octomate()
     app.connect(agent)
     assert agent.runtime_model("work:basic") == "basic"
-    assert agent.default_model == "work:basic"
-    assert agent.models == previous.models
+    assert agent.catalog.default_model == "work:basic"
+    assert agent.catalog is previous.catalog
     assert app.providers.host_provider(agent.id) is None
     assert previous.available
 
@@ -196,24 +196,32 @@ def test_registry_scopes_discovery_to_the_agent_without_advertising_a_login() ->
     )
     registry.register_models(
         "local",
-        {"one:shared": ModelMeta(), "two:shared": ModelMeta(), "two:only": ModelMeta()},
-        default="two:only",
+        ModelCatalog(
+            {
+                "one:shared": ModelMeta(),
+                "two:shared": ModelMeta(),
+                "two:only": ModelMeta(),
+            },
+            default_model="two:only",
+        ),
     )
     local = registry.models("local")
     assert local == registry.models("local", provider="work")
-    assert local.models is registry.discovered["local"].models
+    assert local is registry.discovered["local"].catalog
     assert registry.host_provider("local") is None
     assert local.resolve("shared") is None
+    with pytest.raises(ValueError, match="does not serve model 'shared'"):
+        local.select("local", "shared")
     assert local.resolve("two:shared") == "two:shared"
     assert local.resolve("only") == "two:only"
     assert not registry.models("other").models
     registry.register_models(
-        "other", {"independent": ModelMeta()}, default="independent"
+        "other", ModelCatalog({"independent": ModelMeta()}, default_model="independent")
     )
     assert not registry.host_providers
     with pytest.raises(ValueError, match="Unknown provider"):
         registry.models("local", provider="removed")
-    registry.register_models("local", {"one:shared": ModelMeta()}, default=None)
+    registry.register_models("local", ModelCatalog({"one:shared": ModelMeta()}))
     refreshed = registry.models("local")
     assert refreshed.default_model is None
     assert refreshed.resolve("shared") == "one:shared"
@@ -452,9 +460,11 @@ async def test_host_provider_name_uses_the_connected_tentacle_id(
     )
     agent = app.connect(FakeAgent(id="local-cli", octomate=app))
     agent.config = CodexConfig(host_provider=False)
-    app.providers.register_models(agent.id, {"basic": ModelMeta()}, default="basic")
+    app.providers.register_models(
+        agent.id, ModelCatalog({"basic": ModelMeta()}, default_model="basic")
+    )
     await app.providers.discover_host_providers(app.agents)
-    assert app.providers.discovered[agent.id].default_model == "basic"
+    assert app.providers.discovered[agent.id].catalog.default_model == "basic"
     assert not app.providers.host_providers
     assert "agent_provider" not in app.invocations.options(agent)
     agent.config = CodexConfig(host_provider=True)
@@ -466,7 +476,7 @@ async def test_host_provider_name_uses_the_connected_tentacle_id(
     await app.providers.discover_host_providers(app.agents)
     assert app.providers.host_providers == {"local-cli": "octomate-local-cli"}
     assert app.providers.discovered[agent.id].available
-    assert app.providers.discovered[agent.id].default_model == "basic"
+    assert app.providers.discovered[agent.id].catalog.default_model == "basic"
     assert app.invocations.options(agent)["agent_provider"] == "codex"
 
     monkeypatch.setattr(
@@ -604,9 +614,9 @@ def test_inkling_derives_metadata_without_configured_claims() -> None:
     managers["providers"] = make_registry()
     tentacle = build_inkling("inkling", config, host, **managers)
 
-    assert tentacle.models["openai:gpt-5.2"].default_effort == "medium"
-    assert tentacle.models["openai:gpt-5-mini"].default_effort == "xhigh"
-    assert tentacle.models["openai:gpt-5.2"].efforts == (
+    assert tentacle.catalog.models["openai:gpt-5.2"].default_effort == "medium"
+    assert tentacle.catalog.models["openai:gpt-5-mini"].default_effort == "xhigh"
+    assert tentacle.catalog.models["openai:gpt-5.2"].efforts == (
         "minimal",
         "low",
         "medium",
@@ -614,8 +624,8 @@ def test_inkling_derives_metadata_without_configured_claims() -> None:
         "xhigh",
         "max",
     )
-    assert tentacle.routes[0].meta == tentacle.models["openai:gpt-5.2"]
-    meta = tentacle.models["openai:gpt-5.2"]
+    assert tentacle.routes[0].meta == tentacle.catalog.models["openai:gpt-5.2"]
+    meta = tentacle.catalog.models["openai:gpt-5.2"]
     meta.check_effort(tentacle.id, "openai:gpt-5.2", "high")
     with pytest.raises(ValueError, match="does not take effort"):
         meta.check_effort(tentacle.id, "openai:gpt-5.2", "ultra")
@@ -776,7 +786,7 @@ def test_inkling_naming_model_uses_registry_settings_without_adding_a_route(
     managers = host.managers.copy()
     managers["providers"] = registry
     tentacle = build_inkling("inkling", config, host, **managers)
-    assert list(tentacle.models) == ["test"]
+    assert list(tentacle.catalog.models) == ["test"]
     if not configured:
         assert tentacle.naming_model is None
         return
@@ -818,9 +828,9 @@ def test_inkling_selects_responses_alongside_other_providers() -> None:
     managers["providers"] = make_registry()
     tentacle = build_inkling("inkling", config, host, **managers)
 
-    assert tentacle.resolve_model() == "deepseek:deepseek-chat"
+    assert tentacle.catalog.select(tentacle.id) == "deepseek:deepseek-chat"
     for configured in config.models:
-        assert tentacle.resolve_model(configured.name) == configured.name
+        assert tentacle.catalog.select(tentacle.id, configured.name) == configured.name
     model = tentacle.runtime_model("openai:gpt-6.1-terra")
     assert isinstance(model, OpenAIResponsesModel)
     assert dict(model.settings or {})["thinking"] == "medium"

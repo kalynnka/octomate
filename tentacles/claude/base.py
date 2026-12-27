@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path, PurePosixPath
-from types import TracebackType
+from types import MappingProxyType, TracebackType
 from typing import (
     TYPE_CHECKING,
     ClassVar,
@@ -145,6 +145,7 @@ from tentacles.claude.catalog import (
     CONTROL_COMMANDS,
     HOST_COMMANDS,
     ClaudeCommandDescriptor,
+    ClaudeModelCatalog,
     ClaudeServerInfo,
     claude_effort_adapter,
     claude_permission_adapter,
@@ -211,10 +212,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     ink: ClaudeInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
     server_info: ClaudeServerInfo | None = field(default=None, init=False, repr=False)
     inspection_lock: asyncio.Lock = field(init=False, repr=False)
-    # Claude Code's own names for models, such as `opus`, to the catalog entry each
-    # runs now, so a pin saved under one still finds its model.
-    model_aliases: dict[str, str] = field(init=False)
-
     permission_modes: tuple[PermissionMode, ...] = tuple(
         PermissionMode(value=mode, name=mode) for mode in CLAUDE_PERMISSION_MODES
     )
@@ -249,7 +246,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         self.pendings = {}
         self.ink = ClaudeInk()
         self.inspection_lock = asyncio.Lock()
-        self.model_aliases = {}
         # Per-session locks shared by the hook ingest and the transcript tailer, so a
         # session's ledger writes (hooks) and run commits (tailer) serialize.
         self.session_locks = SessionLocks()
@@ -1055,30 +1051,14 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 efforts,
             )
         detected = self.providers.register_models(
-            self.id, models, default=aliases.get("default")
+            self.id,
+            ClaudeModelCatalog(
+                models,
+                default_model=aliases.get("default"),
+                aliases=MappingProxyType(aliases),
+            ),
         )
         detected.name = provider
-        self.model_aliases = aliases
-
-    def served_model(self, name: str) -> str | None:
-        """An entry by its own name, by a name Claude Code itself uses (`opus`,
-        `anthropic:opus[1m]`), or by the model id a transcript records, which
-        drops the context-window suffix an entry may carry: the larger window
-        takes whatever history there is."""
-        if name in self.models:
-            return name
-        bare = name.rpartition(":")[2]
-        alias = self.model_aliases.get(bare) or self.model_aliases.get(
-            bare.partition("[")[0]
-        )
-        if alias is not None:
-            return alias
-        windows = [
-            key
-            for key in self.models
-            if self.runtime_model(key).partition("[")[0] == bare
-        ]
-        return max(windows, key=lambda key: "[" in key, default=None)
 
     async def __aenter__(self) -> ClaudeTentacle:
         await self.discover_models()

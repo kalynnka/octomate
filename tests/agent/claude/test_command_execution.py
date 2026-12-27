@@ -429,7 +429,7 @@ async def execution(
             address=KEY,
             cwd=workspace.path,
             conversation=conversation,
-            model=agent.resolve_model(),
+            model=agent.catalog.select(agent.id),
             permission_mode=agent.default_permission_mode,
         )
         try:
@@ -598,7 +598,7 @@ async def test_runs_apply_saved_effort(
     agent, context, client, options = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
+    model = next(iter(agent.catalog.models))
     context = replace(context, model=model)
     await agent.conversations.set_effort(conversation, "max" if saved else None)
     client.receive_response.side_effect = lambda: native_messages(streams["skill"])

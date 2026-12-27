@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
 from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
@@ -31,7 +30,7 @@ from octomate.config import (
 from octomate.config.agents import AgentConfig
 from octomate.config.providers import ProviderConfig
 from octomate.inference.base import Model, Provider
-from octomate.types.model import ModelCatalog, ModelMeta, ModelName
+from octomate.types.model import ModelCatalog
 from octomate.types.providers import (
     AgentProbeResult,
     ApiFormat,
@@ -100,7 +99,7 @@ def present(**pairs: SecretStr | str | object | None) -> dict[str, Any]:
     }
 
 
-EMPTY_CATALOG = ModelCatalog(MappingProxyType({}), None)
+EMPTY_CATALOG = ModelCatalog({})
 
 
 class ProviderRegistry:
@@ -113,12 +112,10 @@ class ProviderRegistry:
         self.config = config
         self.configured_models = {
             entry.name: ModelCatalog(
-                models=MappingProxyType(
-                    {
-                        f"{entry.name}:{name}": meta
-                        for name, meta in entry.models.items()
-                    }
-                ),
+                models={
+                    f"{entry.name}:{name}": meta for name, meta in entry.models.items()
+                },
+                requires_model=True,
                 default_model=f"{entry.name}:{entry.default_model}",
                 namespace=entry.name,
             )
@@ -131,17 +128,10 @@ class ProviderRegistry:
         # the allowlist behind `ProviderHttpLogFilter` for httpx's LLM request logs.
         self.provider_hosts: set[str] = set()
 
-    def register_models(
-        self,
-        agent_id: str,
-        models: Mapping[ModelName, ModelMeta],
-        *,
-        default: ModelName | None,
-    ) -> HostProvider:
+    def register_models(self, agent_id: str, catalog: ModelCatalog) -> HostProvider:
         """Replace SDK discovery without implying the host login is shared."""
         provider = self.discovered.setdefault(agent_id, HostProvider())
-        provider.models = MappingProxyType(dict(models))
-        provider.default_model = default
+        provider.catalog = catalog
         return provider
 
     def models(self, agent_id: str, *, provider: str | None = None) -> ModelCatalog:
@@ -151,7 +141,7 @@ class ProviderRegistry:
             if provider in self.configured_models:
                 return self.configured_models[provider]
         if detected := self.discovered.get(agent_id):
-            return ModelCatalog(detected.models, detected.default_model)
+            return detected.catalog
         return EMPTY_CATALOG
 
     def host_provider(self, agent_id: str) -> HostProvider | None:
@@ -191,11 +181,10 @@ class ProviderRegistry:
         }
         # Inkling can register models before the startup credential probe.
         for agent_id, previous in self.discovered.items():
-            if agent_id not in agents or not previous.models:
+            if agent_id not in agents or not previous.catalog.models:
                 continue
             provider = discovered.setdefault(agent_id, HostProvider(previous.name))
-            provider.models = previous.models
-            provider.default_model = previous.default_model
+            provider.catalog = previous.catalog
         self.discovered = discovered
 
     def resolve(self, name: str, *, configured_only: bool = False) -> ProviderConfig:

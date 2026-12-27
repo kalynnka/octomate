@@ -16,7 +16,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import InitVar, asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field, replace
 from typing import ClassVar, Never, NotRequired, Unpack, cast, overload
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
@@ -85,7 +85,7 @@ from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.permissions import InklingPermissionMode
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingTentacle
@@ -118,14 +118,14 @@ def override_model[Output, Deps](
     meta: ModelMeta | None = None,
 ) -> None:
     """Replace one test route while preserving other routes and the SDK default."""
-    models = dict(agent.models)
+    models = dict(agent.catalog.models)
     if runtime is not None:
         assert isinstance(agent, (FakeAgent, InklingTentacle))
         agent.injected_models[name] = runtime
         models.setdefault(name, ModelMeta())
     if meta is not None:
         models[name] = meta
-    agent.providers.register_models(agent.id, models, default=agent.default_model)
+    agent.providers.register_models(agent.id, replace(agent.catalog, models=models))
 
 
 def _teleport_requests(
@@ -295,13 +295,16 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
         )
         self.providers.register_models(
             self.id,
-            {
-                name: default_meta
-                if metadata is None
-                else metadata.get(name, ModelMeta())
-                for name in self.injected_models
-            },
-            default=next(iter(self.injected_models), None),
+            ModelCatalog(
+                {
+                    name: default_meta
+                    if metadata is None
+                    else metadata.get(name, ModelMeta())
+                    for name in self.injected_models
+                },
+                default_model=next(iter(self.injected_models), None),
+                requires_model=True,
+            ),
         )
 
     def runtime_model(self, name: str) -> Model | str:
@@ -313,14 +316,6 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
         self.habitats = self.octomate.habitats
         self.invocations = self.octomate.invocations
         self.habitats["native"].workspaces = workspaces
-
-    def resolve_model(
-        self, model: AgentRouteModelName | None = None
-    ) -> AgentRouteModelName | None:
-        """Use the configured default, as Inkling does."""
-        if not self.models:
-            raise ValueError(f"agent {self.id!r} has no available model catalog")
-        return self.default_model if model is None else super().resolve_model(model)
 
     @overload
     async def run(

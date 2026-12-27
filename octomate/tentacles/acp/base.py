@@ -77,7 +77,7 @@ from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.providers import ApiFormat, HostProvider
 from octomate.utils import complete_on_cancel
 
@@ -190,7 +190,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         efforts=session.efforts,
                         default_effort=session.recommended_effort,
                     )
-                self.providers.register_models(self.id, models, default=default)
+                self.providers.register_models(
+                    self.id, ModelCatalog(models, default_model=default)
+                )
                 capabilities = client.initialization.agent_capabilities
                 if (
                     capabilities is not None

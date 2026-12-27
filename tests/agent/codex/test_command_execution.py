@@ -68,7 +68,7 @@ from octomate.schemas.thread import ThreadCommand
 from octomate.schemas.user import UserProfile
 from octomate.signals import CommandSignal
 from octomate.types.json import JsonObject
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from tentacles.codex import CodexTentacle
 from tentacles.codex import ink as codex_ink
 from tentacles.codex import pool as codex_pool
@@ -205,7 +205,7 @@ async def test_runs_apply_saved_effort(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
+    model = next(iter(agent.catalog.models))
     override_model(
         agent,
         model,
@@ -270,7 +270,7 @@ async def test_turn_keeps_the_effort_selected_before_the_conversation_changes(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
+    model = next(iter(agent.catalog.models))
     override_model(agent, model, meta=ModelMeta("Test model", efforts=("high",)))
     async with invocation_for(
         agent,
@@ -301,7 +301,7 @@ async def test_status_and_turn_use_only_supported_effort_defaults(
     agent.config.effort = CodexReasoningEffort.xhigh
     monkeypatch.setattr(FakeCodex, "supported_efforts", ("high",))
     await agent.discover_models()
-    model = next(iter(agent.models))
+    model = next(iter(agent.catalog.models))
     agent.octomate.invocations.register(agent)
     if preferred:
         await agent.octomate.users.update_preferences(
@@ -346,11 +346,13 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
     assert conversation is not None
     agent.providers.register_models(
         agent.id,
-        {
-            "openai:test-model": ModelMeta("Default", efforts=("low",)),
-            "openai:previous": ModelMeta("Previous", efforts=("high",)),
-        },
-        default="openai:test-model",
+        ModelCatalog(
+            {
+                "openai:test-model": ModelMeta("Default", efforts=("low",)),
+                "openai:previous": ModelMeta("Previous", efforts=("high",)),
+            },
+            default_model="openai:test-model",
+        ),
     )
     await agent.conversations.record_agent_run(
         conversation,
@@ -382,7 +384,7 @@ async def test_command_rejects_effort_unsupported_by_current_model(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
+    model = next(iter(agent.catalog.models))
     override_model(
         agent, model, meta=ModelMeta(description="Test model", efforts=("low",))
     )
@@ -955,7 +957,7 @@ async def test_reasoning_saves_host_effort_without_a_run(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
+    model = next(iter(agent.catalog.models))
     override_model(agent, model, meta=ModelMeta(description="Test", efforts=("high",)))
     await agent.conversations.set_effort(conversation, "high")
     events = [
@@ -994,7 +996,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
+    model = next(iter(agent.catalog.models))
     agent.config.effort = CodexReasoningEffort.xhigh
     override_model(agent, model, meta=ModelMeta(description="Test", efforts=("high",)))
     await agent.conversations.set_effort(conversation, effort)
@@ -1088,7 +1090,7 @@ async def test_control_uses_and_persists_the_replacement_thread(
     await agent.conversations.set_external_id(conversation, "source")
     conversation = await agent.conversations.get(conversation.id)
     context = replace(
-        context, conversation=conversation, model=next(iter(agent.models))
+        context, conversation=conversation, model=next(iter(agent.catalog.models))
     )
     monkeypatch.setattr(
         agent.ink,
@@ -1634,7 +1636,7 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
     reset_fake_codex(script[1:])
     start = AsyncMock(return_value=FakeTurn())
     monkeypatch.setattr(agent.ink, "start_command", start)
-    model = next(iter(agent.models))
+    model = next(iter(agent.catalog.models))
     override_model(
         agent, model, meta=ModelMeta(description="Review", efforts=("medium",))
     )

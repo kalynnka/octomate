@@ -127,7 +127,7 @@ async def command_context(
     model = model or preferences.get("model")
     permission_mode = permission_mode or preferences.get("permission_mode")
     try:
-        model = agent.resolve_model(model)
+        model = agent.catalog.select(agent.id, model)
         agent.check_permission_mode(permission_mode)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

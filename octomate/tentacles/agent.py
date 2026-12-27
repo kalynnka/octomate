@@ -7,7 +7,7 @@ import asyncio
 import logging
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import (
     AsyncExitStack,
     aclosing,
@@ -96,7 +96,7 @@ from octomate.signals import (
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog
 from octomate.types.permissions import PermissionMode
 from octomate.utils import complete_on_cancel
 
@@ -452,7 +452,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             icon_url=str(icon_url) if icon_url is not None else None,
             description=self.description,
             gateway=self.config.gateway,
-            default_model=self.default_model,
+            default_model=self.catalog.default_model,
             permission_modes=self.permission_modes,
             default_permission_mode=self.default_permission_mode,
             routes=self.routes,
@@ -536,12 +536,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         return name
 
     @property
-    def models(self) -> Mapping[AgentRouteModelName, ModelMeta]:
-        return self.providers.models(self.id).models
-
-    @property
-    def default_model(self) -> str | None:
-        return self.providers.models(self.id).default_model
+    def catalog(self) -> ModelCatalog:
+        return self.providers.models(self.id)
 
     @property
     def routes(self) -> list[AgentRoute]:
@@ -549,7 +545,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             return []
         return [
             AgentRoute(agent_id=self.id, model=name, meta=meta)
-            for name, meta in self.models.items()
+            for name, meta in self.catalog.models.items()
         ]
 
     @asynccontextmanager
@@ -617,28 +613,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             self.signals = None
             self.sensing_task = None
             await self.resources.__aexit__(exc_type, exc_value, traceback)
-
-    def resolve_model(
-        self, model: AgentRouteModelName | None = None
-    ) -> AgentRouteModelName | None:
-        """Preserve an omitted model; resolve exact or unambiguous model names."""
-        if model is None:
-            return None
-        if not self.models:
-            raise ValueError(f"agent {self.id!r} has no available model catalog")
-        served = self.served_model(model)
-        if served is not None:
-            return served
-
-        raise ValueError(
-            f"agent {self.id!r} does not serve model {model!r} with an unambiguous provider"
-        )
-
-    def served_model(self, name: str) -> str | None:
-        """The catalog entry a stored model name means: the entry itself, or, for
-        a name saved without its provider, the one entry it can be. None when this
-        agent serves no such model."""
-        return self.providers.models(self.id).resolve(name)
 
     def check_provider(self, name: str, mode: HabitatMode) -> ProviderConfig:
         provider = self.providers.resolve(name, configured_only=True)
@@ -1132,7 +1106,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             raise ValueError("A native fork requires a registered owner")
         _, completed = await self.read_fork_transcript(source, owner_id=sender.user_id)
         model = completed.model_name
-        if model is not None and self.served_model(model) is None:
+        if model is not None and self.catalog.resolve(model) is None:
             raise ValueError(
                 f"This session last ran {model!r}, which {self.id!r} does not offer "
                 "here; the server's runtime needs updating to continue it."

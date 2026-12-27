@@ -23,7 +23,7 @@ from octomate.config.base import OctomateConfig
 from octomate.config.database import database_settings
 from octomate.server import ReplicaAlreadyRunning, Server, run, single_replica
 from octomate.tentacles.base import Tentacle
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
@@ -84,7 +84,10 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
                 ) as mcp:
                     assert await mcp.list_tools()
                 self.providers.register_models(
-                    self.id, {"discovered": ModelMeta()}, default="discovered"
+                    self.id,
+                    ModelCatalog(
+                        {"discovered": ModelMeta()}, default_model="discovered"
+                    ),
                 )
                 entered.append("agent")
                 return await super().__aenter__()
@@ -111,7 +114,7 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
 
         class ReadyChannel(FakeChannelTentacle):
             async def probe(self) -> None:
-                assert list(app.agents["inkling"].models) == ["discovered"]
+                assert list(app.agents["inkling"].catalog.models) == ["discovered"]
                 async with httpx2.AsyncClient(base_url=url, trust_env=False) as client:
                     response = await client.post("/test-hook")
                     assert response.json() == {"ok": True}

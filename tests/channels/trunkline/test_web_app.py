@@ -5,8 +5,8 @@ import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from datetime import UTC, datetime
-from functools import cached_property
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -99,7 +99,7 @@ from octomate.tentacles.fastapi.base import (
 )
 from octomate.types.deferred import DeferredResponseMode
 from octomate.types.json import JsonObject
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.permissions import InklingPermissionMode, PermissionMode
 from octomate.types.providers import AgentProbeResult, HostProvider
 from tentacles.codex import CodexTentacle
@@ -1558,30 +1558,20 @@ async def test_model_choices_keep_only_the_configured_entry_default(
     in_memory_engine: AsyncEngine,
     other_agents: list[str],
 ) -> None:
-    class NativeDefaultAgent(FakeAgent):
-        @cached_property
-        def default_model(self) -> str | None:
-            return None
-
     octomate = Octomate()
     channel = FastapiTentacle(
         "trunkline", octomate, config=FastapiChannelConfig(agents=["claude"])
     )
     octomate.connect(channel)
-    for agent_id in other_agents:
-        octomate.connect(
-            NativeDefaultAgent(
-                id=agent_id,
-                octomate=octomate,
-                injected_models={f"{agent_id}:future-model": "future-model"},
-            )
+    for agent_id in [*other_agents, "claude"]:
+        provider = "anthropic" if agent_id == "claude" else agent_id
+        agent = FakeAgent(
+            id=agent_id,
+            octomate=octomate,
+            injected_models={f"{provider}:future-model": "future-model"},
         )
-    agent = NativeDefaultAgent(
-        id="claude",
-        octomate=octomate,
-        injected_models={"anthropic:future-model": "future-model"},
-    )
-    octomate.connect(agent)
+        octomate.providers.register_models(agent_id, ModelCatalog(agent.catalog.models))
+        octomate.connect(agent)
     await channel.probe()
 
     assert [(route.agent, route.model) for route in channel.routable_agents()] == [
@@ -1975,11 +1965,13 @@ async def test_user_agent_defaults_apply_only_to_omitted_choices(
     override_model(agent, "other", runtime=model("second"))
     agent.providers.register_models(
         agent.id,
-        {
-            name: ModelMeta("Test", efforts=("low", "high"), default_effort="high")
-            for name in agent.models
-        },
-        default=agent.default_model,
+        replace(
+            agent.catalog,
+            models={
+                name: ModelMeta("Test", efforts=("low", "high"), default_effort="high")
+                for name in agent.catalog.models
+            },
+        ),
     )
     octomate.invocations.register(agent)
     defaults = octomate.users.defaults["agents"][agent.id]
@@ -2033,7 +2025,7 @@ async def test_user_agent_defaults_apply_only_to_omitted_choices(
     assert conversation.model == (RECEPTION_MODEL if explicit else None)
     assert conversation.effort == ("low" if explicit else None)
     assert conversation.permission_mode == ("default" if explicit else None)
-    assert agent.default_model == RECEPTION_MODEL
+    assert agent.catalog.default_model == RECEPTION_MODEL
     assert agent.default_permission_mode == "default"
 
 
@@ -2688,8 +2680,12 @@ async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(
     )
     tentacle.providers.register_models(
         tentacle.id,
-        {RECEPTION_MODEL: ModelMeta("triage and reply", efforts=("low", "high"))},
-        default=RECEPTION_MODEL,
+        replace(
+            tentacle.catalog,
+            models={
+                RECEPTION_MODEL: ModelMeta("triage and reply", efforts=("low", "high"))
+            },
+        ),
     )
 
     transport = httpx2.ASGITransport(app=octomate)

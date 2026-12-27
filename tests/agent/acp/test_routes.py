@@ -50,7 +50,7 @@ from octomate.schemas.user import HabitatPreferences, User
 from octomate.schemas.volumes import Volume
 from octomate.signals import AsleepSignal
 from octomate.tentacles.acp.channel import AcpChannelTentacle
-from octomate.types.model import ModelMeta
+from octomate.types.model import ModelCatalog, ModelMeta
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink
 from tentacles.inkling.base import InklingTentacle
@@ -1190,7 +1190,7 @@ async def test_permission_config_and_empty_model_catalog(client: TestClient) -> 
     app = client.app
     assert isinstance(app, Octomate)
     for agent in app.agents.values():
-        agent.providers.register_models(agent.id, {}, default=None)
+        agent.providers.register_models(agent.id, ModelCatalog({}))
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         assert "No agent models" in str(
@@ -1297,7 +1297,10 @@ async def test_native_live_approval_returns_to_existing_run(
         ClaudeTentacle(app, config=ClaudeCodeConfig(gateway=False), **app.managers)
     )
     agent.providers.register_models(
-        agent.id, {"anthropic:sonnet": ModelMeta()}, default="anthropic:sonnet"
+        agent.id,
+        ModelCatalog(
+            {"anthropic:sonnet": ModelMeta()}, default_model="anthropic:sonnet"
+        ),
     )
     assert client.portal is not None
     with (

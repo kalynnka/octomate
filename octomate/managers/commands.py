@@ -329,7 +329,9 @@ class CommandManager(Manager):
                     or defaults.get("permission_mode"),
                 )
             try:
-                current = replace(current, model=agent.resolve_model(current.model))
+                current = replace(
+                    current, model=agent.catalog.select(agent.id, current.model)
+                )
                 agent.check_permission_mode(current.permission_mode)
             except ValueError:
                 current = None

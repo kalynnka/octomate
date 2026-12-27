@@ -331,7 +331,7 @@ async def test_fork_copies_history_settings_and_preserves_source(
     tmp_path: Path,
 ) -> None:
     agent, context, _ = execution
-    reported_model = agent.runtime_model(next(iter(agent.models)))
+    reported_model = agent.runtime_model(next(iter(agent.catalog.models)))
     assert isinstance(reported_model, str)
     FakeCodex.model_name = reported_model
     if trunkline:
@@ -391,7 +391,7 @@ async def test_fork_copies_history_settings_and_preserves_source(
         (context.cwd / "work.txt").write_text("Uncommitted work")
     await agent.conversations.set_effort(original, "high")
     await agent.conversations.set_permission_mode(original, "user_review")
-    model = next(iter(agent.models))
+    model = next(iter(agent.catalog.models))
     override_model(
         agent, model, meta=ModelMeta(description="Test model", efforts=("high",))
     )
