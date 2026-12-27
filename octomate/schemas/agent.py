@@ -23,12 +23,20 @@ class UnavailableChoice(AgentChoice):
     reason: str
 
 
+class AgentCatalog(TypedDict):
+    """Provider and habitat combinations that share the same model routes."""
+
+    choices: set[AgentChoice]
+    unavailable: set[UnavailableChoice]
+    default_model: AgentRouteModelName | None
+    routes: list[AgentRoute]
+
+
 class AgentOptions(TypedDict):
     """Deployment default and valid execution choices for one registered agent."""
 
     default: AgentPreferences
-    choices: set[AgentChoice]
-    unavailable: set[UnavailableChoice]
+    catalogs: list[AgentCatalog]
     # The detected provider's display name, never a credential override.
     agent_provider: NotRequired[str]
     # Providers chosen by the model, in catalog order, separate from user overrides.

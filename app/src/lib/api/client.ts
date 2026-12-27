@@ -235,6 +235,12 @@ export async function saveAgentPreferences(update: { agent: string | null; order
   if (!response.ok) return refuse(response)
   await queryClient.cancelQueries(preferencesQuery)
   queryClient.setQueryData(preferencesQuery.queryKey, preferences)
+  if ('id' in update) {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['agents'] }),
+      queryClient.invalidateQueries({ queryKey: ['routes'] }),
+    ])
+  }
 }
 
 export function fetchProviders() {

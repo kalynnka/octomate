@@ -179,9 +179,8 @@ async def test_native_acp_reopens_the_same_session_with_the_current_provider(
             **app.managers,
         )
     )
-    assert all(
-        choice.provider is None for choice in app.invocations.options(agent)["choices"]
-    )
+    (catalog,) = app.invocations.options(agent)["catalogs"]
+    assert all(choice.provider is None for choice in catalog["choices"])
 
     async def run(thread: Thread, sender: UserProfile) -> None:
         address = thread.key.address(sender.channel_user_id)
@@ -199,14 +198,17 @@ async def test_native_acp_reopens_the_same_session_with_the_current_provider(
             )
 
     async with agent:
-        choices = app.invocations.options(agent)["choices"]
-        assert {(c.provider, c.habitat.mode) for c in choices} == {
+        discovered, configured = app.invocations.options(agent)["catalogs"]
+        assert {(c.provider, c.habitat.mode) for c in discovered["choices"]} == {
             (None, "native"),
             (None, "hosted"),
-            ("one", "native"),
             ("two", "native"),
-            ("one", "hosted"),
             ("two", "hosted"),
+        }
+        assert [route.model for route in configured["routes"]] == ["one:careful"]
+        assert {(c.provider, c.habitat.mode) for c in configured["choices"]} == {
+            ("one", "native"),
+            ("one", "hosted"),
         }
         for name in ("one", "two"):
             user = await a_user(name)
@@ -335,19 +337,20 @@ async def test_acp_requires_unambiguous_format_and_slot(
     async with agent:
         with pytest.raises(ValueError, match=r"multiple routes.*Update or clear"):
             app.invocations.validate(agent, saved)
-        assert all(
-            choice.provider is None
-            for choice in app.invocations.options(agent)["choices"]
-        )
+        (catalog,) = app.invocations.options(agent)["catalogs"]
+        assert all(choice.provider is None for choice in catalog["choices"])
     custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
         json.dumps([unknown, secondary])
     )
     async with agent:
         manager, _ = app.invocations.validate(agent, saved)
         assert manager is app.habitats["native"]
-        assert {
-            choice.provider for choice in app.invocations.options(agent)["choices"]
-        } == {None, "chat", "deepseek"}
+        (catalog,) = app.invocations.options(agent)["catalogs"]
+        assert {choice.provider for choice in catalog["choices"]} == {
+            None,
+            "chat",
+            "deepseek",
+        }
         other = app.connect(
             AcpAgentTentacle("other", app, config=agent.config, **app.managers)
         )

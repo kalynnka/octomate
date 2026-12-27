@@ -452,10 +452,11 @@ def test_codex_accepts_a_named_provider_for_srt_execution(
     )
     assert isinstance(tentacle, CodexTentacle)
     options = host.invocations.options(tentacle)
+    (catalog,) = options["catalogs"]
     assert options["default"]["habitat"].mode == "workspace"
     assert (
         AgentChoice(habitat=options["default"]["habitat"], provider="openai")
-        in options["choices"]
+        in catalog["choices"]
     )
 
 

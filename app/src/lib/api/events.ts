@@ -619,8 +619,12 @@ export interface ApiUnavailableChoice extends ApiAgentChoice {
 
 export interface ApiAgentOptions {
   default: ApiAgentChoice
-  choices: ApiAgentChoice[]
-  unavailable: ApiUnavailableChoice[]
+  catalogs: {
+    choices: ApiAgentChoice[]
+    unavailable: ApiUnavailableChoice[]
+    default_model: string | null
+    routes: ApiAgentRoute[]
+  }[]
   agent_provider?: string
   model_providers?: string[]
 }

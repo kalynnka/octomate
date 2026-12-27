@@ -75,6 +75,10 @@ const habitatModes: [HabitatMode, string][] = [
   ['hosted', 'Hosted'],
 ]
 
+function catalogFor(options: ApiAgentOptions, provider = options.default.provider) {
+  return options.catalogs.find(catalog => catalog.choices.some(choice => choice.provider === provider))
+}
+
 function AgentSettings({ agent, open, options, saved, providers, agentProvider, changes, onChange }: {
   agent: ApiAgentInfo
   open: boolean
@@ -93,8 +97,11 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
   })
   const draft = { ...saved, ...changes }
   const provider = draft.provider ?? options.default.provider
-  const available = new Set(options.choices.map(choice => choice.provider))
-  const providerMissing = !available.has(provider)
+  const currentCatalog = catalogFor(options, provider)
+  const savedCatalog = catalogFor(options, saved.provider)
+  const choices = options.catalogs.flatMap(catalog => catalog.choices)
+  const available = new Set(choices.map(choice => choice.provider))
+  const providerMissing = !currentCatalog
   const modelProviders = options.model_providers ?? []
   const byModel = modelProviders.length > 0
   const providerNames = byModel
@@ -115,13 +122,14 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
 
   const habitat = draft.habitat ?? options.default.habitat
   const habitats = new Map<string, Map<HabitatMode, string | null>>()
-  for (const { habitat: { name, mode }, provider: candidate } of options.choices) {
+  for (const { habitat: { name, mode }, provider: candidate } of choices) {
     const modes = habitats.get(name) ?? new Map<HabitatMode, string | null>()
     if (candidate === provider) modes.set(mode, null)
     else if (!modes.has(mode)) modes.set(mode, 'Choose a compatible provider.')
     habitats.set(name, modes)
   }
-  for (const { habitat: { name, mode }, provider: candidate, reason } of options.unavailable) {
+  const unavailable = currentCatalog?.unavailable ?? options.catalogs.flatMap(catalog => catalog.unavailable)
+  for (const { habitat: { name, mode }, provider: candidate, reason } of unavailable) {
     if (candidate !== undefined && candidate !== provider) continue
     const modes = habitats.get(name) ?? new Map<HabitatMode, string | null>()
     modes.set(mode, reason)
@@ -139,6 +147,9 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
   const canSave = dirty && !blocked && !save.isPending
   const hintId = useId()
   let hint = dirty ? 'Explicit conversation choices take priority.' : 'Blue dots mark server defaults. Select a value again to reset it.'
+  if (savedCatalog && currentCatalog !== savedCatalog && (saved.model || saved.efforts)) {
+    hint = 'Saving replaces the previous provider’s model and thinking preferences.'
+  }
   if (!habitats.size) hint = 'No habitats available. Contact the operator.'
   else if (providerMissing) hint = `Provider “${provider}” unavailable. Choose another.`
   else if (habitatMissing) hint = reason ?? `Habitat “${habitat.name}” no longer offers ${habitat.mode} mode. Choose another.`
@@ -176,6 +187,16 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
     onChange(next)
   }
 
+  function selectProvider(name?: string) {
+    const next = { ...changes, provider: name === options.default.provider ? undefined : name }
+    const catalog = catalogFor(options, name)
+    if (currentCatalog && catalog !== currentCatalog) {
+      next.model = catalog === savedCatalog ? saved.model : undefined
+      next.efforts = catalog === savedCatalog ? saved.efforts : undefined
+    }
+    change(next)
+  }
+
   return (
     <>
       <div className="trk-agent-settings">
@@ -207,14 +228,14 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
                 <label key={name ?? ''} ref={provider === name ? selectedCard : null}>
                   <input type="radio" name={`provider-${id}`} aria-label={isDefault ? `${title} (default provider)` : title}
                     checked={provider === name} disabled={save.isPending}
-                    onChange={() => change({ ...changes, provider: isDefault ? undefined : name })} />
+                    onChange={() => selectProvider(name)} />
                   {details}
                 </label>
               )
             })}
           </div>
           {byModel && providerMissing && (
-            <Button variant="outline" onClick={() => change({ ...changes, provider: undefined })}>
+            <Button variant="outline" onClick={() => selectProvider()}>
               Use model providers
             </Button>
           )}
@@ -390,15 +411,17 @@ export function AgentsPanel({ view, agents, providers, options, preferences, not
   }
 
   const positions = new Map(order.map((id, i) => [id, i]))
-  const rows = (agents ?? []).map(agent => {
-    const { id } = agent
+  const rows = (agents ?? []).map(info => {
+    const { id } = info
     const saved = preferences?.agents?.[id]
     const config = preferences && options?.[id]
     const agentProvider = config?.agent_provider ? `${config.agent_provider}(host)` : 'Not detected'
     const draft = { ...saved, ...drafts[id] }
     const provider = draft.provider ?? config?.default.provider
+    const catalog = config && catalogFor(config, provider)
+    const agent = catalog ? { ...info, routes: catalog.routes, default_model: catalog.default_model } : info
     const habitat = draft.habitat ?? config?.default.habitat
-    const unavailable = config && !config.choices.some(choice => choice.provider === provider
+    const unavailable = config && !catalog?.choices.some(choice => choice.provider === provider
       && choice.habitat.name === habitat?.name && choice.habitat.mode === habitat?.mode)
     const position = positions.get(id) ?? order.length
     return { agent, id, position, saved, config, provider, agentProvider, habitat, unavailable, model: draft.model ?? agent.default_model }

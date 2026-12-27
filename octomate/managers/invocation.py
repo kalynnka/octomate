@@ -17,7 +17,12 @@ from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.user import UserManager
 from octomate.providers import EMPTY_CATALOG, ProviderRegistry
-from octomate.schemas.agent import AgentChoice, AgentOptions, UnavailableChoice
+from octomate.schemas.agent import (
+    AgentCatalog,
+    AgentChoice,
+    AgentOptions,
+    UnavailableChoice,
+)
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
@@ -231,7 +236,7 @@ class InvocationManager(Manager):
         """Report valid choices and explain disabled modes using the dispatch checks."""
         default = self.users.defaults["agents"][agent.id]
         providers = [None, *(entry.name for entry in self.providers.config)]
-        choices: set[AgentChoice] = set()
+        catalogs: dict[str | None, AgentCatalog] = {}
         unavailable: set[UnavailableChoice] = set()
         habitats = {
             HabitatPreferences(name=name, mode=mode)
@@ -244,25 +249,34 @@ class InvocationManager(Manager):
                 if provider is not None:
                     choice["provider"] = provider
                 try:
-                    self.validate(agent, choice, saved=False)
+                    _, catalog = self.validate(agent, choice, saved=False)
                 except ValueError as error:
                     unavailable.add(
                         UnavailableChoice(
                             habitat=habitat, provider=provider, reason=str(error)
                         )
                     )
-                else:
-                    choices.add(AgentChoice(habitat=habitat, provider=provider))
+                    if provider is None:
+                        break
                     continue
-                if provider is None:
-                    break
-        # Only providers offered on at least one route have a card in Settings.
-        offered = {choice.provider for choice in choices}
-        options = AgentOptions(
-            default=default,
-            choices=choices,
-            unavailable={item for item in unavailable if item.provider in offered},
-        )
+                if catalog.namespace not in catalogs:
+                    catalogs[catalog.namespace] = AgentCatalog(
+                        choices=set(),
+                        unavailable=set(),
+                        default_model=None if agent.closing else catalog.default_model,
+                        routes=agent.routes(catalog),
+                    )
+                catalogs[catalog.namespace]["choices"].add(
+                    AgentChoice(habitat=habitat, provider=provider)
+                )
+        for group in catalogs.values():
+            offered = {choice.provider for choice in group["choices"]}
+            group["unavailable"].update(
+                item
+                for item in unavailable
+                if item.provider is None or item.provider in offered
+            )
+        options = AgentOptions(default=default, catalogs=list(catalogs.values()))
         if (detected := self.providers.host_provider(agent.id)) and detected.name:
             options["agent_provider"] = detected.name
         if (names := agent.config.model_providers) is not None:

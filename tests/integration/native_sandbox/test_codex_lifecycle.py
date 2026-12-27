@@ -92,7 +92,8 @@ async def test_codex_uses_the_provider_saved_through_settings(
             options = (await client.get("/api/agents/options")).json()["codex"]
             choices = {
                 item["provider"]: item
-                for item in options["choices"]
+                for catalog in options["catalogs"]
+                for item in catalog["choices"]
                 if item.get("provider")
             }
             path = "/api/system/profile/preferences"

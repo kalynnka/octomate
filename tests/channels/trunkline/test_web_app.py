@@ -975,6 +975,17 @@ async def test_provider_routes_are_scoped_to_the_owner_and_reject_only_stale_age
         assert [basic["model"], pro["model"]] == ["work:basic", "work:pro:v2"]
         assert pro["meta"]["efforts"] == ["high"]
         assert pro["meta"]["default_effort"] == "high"
+        options = (await client.get("/api/agents/options")).json()["codex"]
+        assert "choices" not in options
+        assert "unavailable" not in options
+        catalogs = options["catalogs"]
+        native = {"name": "native", "mode": "native"}
+        assert catalogs[1] == {
+            "choices": [{"provider": "work", "habitat": native}],
+            "unavailable": [],
+            "default_model": "work:pro:v2",
+            "routes": [basic, pro],
+        }
         routes = (await client.get("/api/agents/routes")).json()
         assert [route["id"] for route in routes] == [
             "codex:work:pro:v2",
@@ -986,6 +997,12 @@ async def test_provider_routes_are_scoped_to_the_owner_and_reject_only_stale_age
         codex, _ = (await client.get("/api/agents")).json()
         assert codex["default_model"] == "sdk"
         assert [r["model"] for r in codex["routes"]] == ["sdk"]
+        assert catalogs[0] == {
+            "choices": [{"habitat": native}],
+            "unavailable": [],
+            "default_model": "sdk",
+            "routes": codex["routes"],
+        }
         routes = (await client.get("/api/agents/routes")).json()
         assert [route["id"] for route in routes] == ["codex:sdk", "other:second"]
 
@@ -997,6 +1014,9 @@ async def test_provider_routes_are_scoped_to_the_owner_and_reject_only_stale_age
         assert codex["id"] == "codex"
         assert codex["default_model"] is None
         assert codex["routes"] == []
+        assert (await client.get("/api/agents/options")).json()["codex"][
+            "catalogs"
+        ] == catalogs
         routes = (await client.get("/api/agents/routes")).json()
         assert [route["id"] for route in routes] == ["other:second"]
 
@@ -2402,7 +2422,8 @@ async def test_codex_options_match_sbx_credentials_at_dispatch() -> None:
     ) as client:
         response = await client.get("/api/agents/options")
     assert response.status_code == 200
-    choices = response.json()["codex"]["choices"]
+    (catalog,) = response.json()["codex"]["catalogs"]
+    choices = catalog["choices"]
     assert len(choices) == 4
     assert {
         (c["habitat"]["name"], c["habitat"]["mode"], c.get("provider")) for c in choices
@@ -2460,6 +2481,7 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
                     "type": "anthropic",
                     "api_key": "synthetic",
                     "base_url": "http://localhost:5000",
+                    "models": {"local-model": {}},
                 },
             ],
             "tentacles": {
@@ -2492,6 +2514,10 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
     workspace = {"habitat": {"name": "tools", "mode": "workspace"}}
     hosted = {"habitat": {"name": "tools", "mode": "hosted"}}
     isolated = {"habitat": {"name": "isolated", "mode": "hosted"}}
+    no_workspace = {
+        **workspace,
+        "reason": "Agent 'claude' does not support workspace mode.",
+    }
     expected = {
         "codex": {
             "default": {**native, "permission_mode": "user_review"},
@@ -2516,26 +2542,10 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
         },
         "claude": {
             "default": native,
-            "unavailable": [
-                {
-                    **workspace,
-                    "reason": "Agent 'claude' does not support workspace mode.",
-                },
-                {
-                    **hosted,
-                    "provider": "local",
-                    "reason": "claude hosted providers require HTTPS",
-                },
-                {
-                    **isolated,
-                    "provider": "local",
-                    "reason": "claude hosted providers require HTTPS",
-                },
-            ],
+            "unavailable": [no_workspace],
             "choices": [
                 native,
                 {**native, "provider": "messages"},
-                {**native, "provider": "local"},
                 hosted,
                 {**hosted, "provider": "messages"},
                 isolated,
@@ -2594,12 +2604,20 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
         },
     }
     actual = response.json()
+    local = actual["claude"]["catalogs"].pop()
+    assert local["choices"] == [{**native, "provider": "local"}]
+    assert no_workspace in local["unavailable"]
+    https = {"provider": "local", "reason": "claude hosted providers require HTTPS"}
+    assert {**hosted, **https} in local["unavailable"]
+    assert {**isolated, **https} in local["unavailable"]
     for name, options in expected.items():
+        (catalog,) = actual[name].pop("catalogs")
         for field in ("choices", "unavailable"):
-            entries = options[field]
+            entries = options.pop(field)
             assert isinstance(entries, list)
-            entries.sort(key=json.dumps)
-            actual[name][field].sort(key=json.dumps)
+            assert sorted(catalog[field], key=json.dumps) == sorted(
+                entries, key=json.dumps
+            )
     assert actual == expected
     with pytest.raises(ValueError, match="Update or clear your saved preferences"):
         await app.invocations.resolve(app.agents["codex"], CONSOLE_USER_ID)

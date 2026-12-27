@@ -530,8 +530,8 @@ def test_acp_rejects_hosted_execution_without_nested_sandboxing() -> None:
     app = Octomate(config=config)
     app.connect(application.build_tentacle("custom", config.tentacles["custom"], app))
     agent = app.agents["custom"]
-    choices = app.invocations.options(agent)["choices"]
-    assert {(c.habitat.name, c.habitat.mode) for c in choices} == {
+    (catalog,) = app.invocations.options(agent)["catalogs"]
+    assert {(c.habitat.name, c.habitat.mode) for c in catalog["choices"]} == {
         ("native", "native"),
         ("vm", "hosted"),
     }

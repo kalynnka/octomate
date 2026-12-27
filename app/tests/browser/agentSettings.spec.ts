@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { ApiAgentOptions, ApiUserPreferences } from '../../src/lib/api/events'
+import type { ApiAgentChoice, ApiAgentOptions, ApiUnavailableChoice, ApiUserPreferences } from '../../src/lib/api/events'
 
 test('agent execution choices preserve unrelated settings and require explicit repairs', async ({ page }) => {
   const user = { id: 'owner', username: 'owner', name: 'Owner', nickname: null }
@@ -11,23 +11,28 @@ test('agent execution choices preserve unrelated settings and require explicit r
     id, description: '', gateway: false, driven_sessions: 0, native_sessions: id === 'codex' ? 2 : 0,
     default_model: id === 'external' ? 'company-gateway:an-extra-long-model-name' : 'model-one',
     permission_modes: [{ value: 'review', name: 'Review' }, { value: 'allow', name: 'Allow' }], default_permission_mode: 'review',
-    routes: [{ agent_id: id, model: 'model-one', meta: { efforts: ['low', 'high'], default_effort: 'high' } }],
+    routes: [{ agent_id: id, model: 'model-one', meta: { description: '', efforts: ['low', 'high'], default_effort: 'high' } }],
   }))
+  const catalog = (index: number, choices: ApiAgentChoice[], unavailable: ApiUnavailableChoice[] = []) => ({
+    choices, unavailable, routes: agents[index].routes, default_model: agents[index].default_model,
+  })
   const requiresHttps = 'codex hosted providers require HTTPS'
   const requiresSandbox = "Hosted codex requires nested OS sandbox support in 'isolated'"
+  const isolatedMode = { habitat: { name: 'isolated', mode: 'hosted' }, reason: requiresSandbox } as const
   const options: Record<string, ApiAgentOptions> = {
     codex: {
+      catalogs: [catalog(0, [
+        { habitat: native }, { habitat: hosted }, { habitat: workspace },
+        ...[native, workspace].map(habitat => ({ provider: 'team', habitat })),
+      ], [{ habitat: hosted, provider: 'team', reason: requiresHttps }, isolatedMode])],
       agent_provider: 'openai',
       default: { habitat: native },
-      unavailable: [
-        { habitat: hosted, provider: 'team', reason: requiresHttps },
-        { habitat: { name: 'isolated', mode: 'hosted' }, reason: requiresSandbox },
-      ],
-      choices: [{ habitat: native }, { habitat: hosted }, { habitat: workspace }, ...[native, workspace].map(habitat => ({ provider: 'team', habitat }))],
     },
     external: {
-      agent_provider: 'custom-acp', default: { habitat: hosted }, choices: [{ habitat: native }, { habitat: hosted }],
-      unavailable: [{ habitat: workspace, reason: "Agent 'external' does not support workspace mode." }],
+      catalogs: [catalog(1, [{ habitat: native }, { habitat: hosted }], [
+        { habitat: workspace, reason: "Agent 'external' does not support workspace mode." },
+      ])],
+      agent_provider: 'custom-acp', default: { habitat: hosted },
     },
   }
   const stale = { provider: 'removed', habitat: { name: 'tools', mode: 'workspace' as const } }
@@ -44,10 +49,15 @@ test('agent execution choices preserve unrelated settings and require explicit r
     switch (new URL(request.url()).pathname) {
       case '/api/auth/me': return route.fulfill({ json: user })
       case '/api/system/profile': return route.fulfill({ json: { user, profiles: [], mcps: [] } })
-      case '/api/agents/routes': return route.fulfill({ json: agents.map(({ id }) => ({
-        id: id + ':model-one', agent: id, model: 'model-one',
-      })) })
-      case '/api/agents': return route.fulfill({ json: agents })
+      case '/api/agents/routes': return route.fulfill({ json: agents.map(({ id }) => {
+        const model = preferences.agents?.[id]?.provider === 'work' ? 'work:pro:v2' : 'model-one'
+        return { id: id + ':' + model, agent: id, model }
+      }) })
+      case '/api/agents': return route.fulfill({ json: agents.map(agent => {
+        const selected = preferences.agents?.[agent.id]?.provider ?? options[agent.id].default.provider
+        const current = options[agent.id].catalogs.find(entry => entry.choices.some(choice => choice.provider === selected))
+        return current ? { ...agent, routes: current.routes, default_model: current.default_model } : agent
+      }) })
       case '/api/agents/providers': return route.fulfill({ json: [
         ...Object.entries({ another: 'openai', codex: 'openai', claude: 'anthropic', deepseek: 'deepseek-official' }).map(([id, display_name]) => ({
           name: `octomate-${id}`, agent_id: id, display_name, description: `Detected on the server host for ${id}.`,
@@ -259,7 +269,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await expect(summaries.first()).toContainText('Codex')
   expect(preferences).toEqual({ theme: 'light', agents: { codex: { extra: 1 } } })
 
-  agents[0].routes.push({ agent_id: 'codex', model: 'model-two', meta: { efforts: ['medium', 'max'], default_effort: 'medium' } })
+  agents[0].routes.push({ agent_id: 'codex', model: 'model-two', meta: { description: '', efforts: ['medium', 'max'], default_effort: 'medium' } })
   await page.reload()
   await codex.click()
   const second = panel.getByRole('button', { name: 'model-two' })
@@ -279,9 +289,46 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await expect(save).toBeDisabled()
   await expect(unsaved).toHaveCount(0)
   expect(preferences.agents?.codex).toEqual({ extra: 1, model: 'model-two', permission_mode: 'allow', efforts: { 'model-two': 'max' } })
+  options.codex.catalogs.push({
+    choices: [{ provider: 'work', habitat: native }], default_model: 'work:pro:v2',
+    unavailable: [isolatedMode, { habitat: hosted, provider: 'work', reason: 'Work requires a native habitat.' }],
+    routes: [{ agent_id: 'codex', model: 'work:pro:v2', meta: { description: '', efforts: ['high', 'ultra'], default_effort: 'high' } }],
+  })
   await page.reload()
   await codex.click()
   for (const choice of [second, max, allow]) await expect(choice).toHaveAttribute('aria-pressed', 'true')
+  await team.check()
+  for (const choice of [second, max]) await expect(choice).toHaveAttribute('aria-pressed', 'true')
+  const work = provider.getByRole('radio', { name: 'work', exact: true })
+  await work.check()
+  await expect(isolated).toHaveAccessibleDescription(requiresSandbox)
+  await expect(hostedChoice).toBeDisabled()
+  await expect(hostedChoice).toHaveAccessibleDescription('Work requires a native habitat.')
+  await expect(codex.locator('td')).toHaveText(['Codex', 'work', 'native', 'Host', 'work:pro:v2', '1'])
+  await expect(second).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: /work:pro:v2/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(panel.getByRole('button', { name: /High/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(actions).toContainText('Saving replaces')
+  await expect(save).toBeEnabled()
+  await agentDefault.check()
+  await expect(hostedChoice).toBeEnabled()
+  await expect(save).toBeDisabled()
+  await work.check()
+  await cancel.click()
+  for (const choice of [second, max, allow]) await expect(choice).toHaveAttribute('aria-pressed', 'true')
+  await work.check()
+  await panel.getByRole('button', { name: 'Ultra' }).click()
+  const refresh = ['/api/agents', '/api/agents/routes'].map(path => page.waitForResponse(response => new URL(response.url()).pathname === path))
+  await save.click()
+  await Promise.all(refresh)
+  await expect(unsaved).toHaveCount(0)
+  expect(preferences.agents?.codex).toEqual({ extra: 1, provider: 'work', permission_mode: 'allow', efforts: { 'work:pro:v2': 'ultra' } })
+  await agentDefault.check()
+  await expect(second).toBeVisible()
+  await save.click()
+  await expect(unsaved).toHaveCount(0)
+  expect(preferences.agents?.codex).toEqual({ extra: 1, permission_mode: 'allow' })
+  options.codex.catalogs.pop()
   await panel.getByRole('button', { name: /model-one/ }).click()
   await panel.getByRole('button', { name: /Review/ }).click()
   await panel.getByRole('button', { name: /Medium/ }).click()
@@ -302,7 +349,8 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await expect(unsaved).toHaveCount(0)
   expect(preferences.agents?.codex).toEqual({ efforts: { 'model-one': 'low' } })
 
-  options.codex.choices.push({ provider: 'openai', habitat: native })
+  const choices = options.codex.catalogs[0].choices
+  choices.push({ provider: 'openai', habitat: native })
   await page.reload()
   await codex.click()
   await expect(agentDefault).toBeChecked()
@@ -312,9 +360,9 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await save.click()
   await expect(unsaved).toHaveCount(0)
   expect(preferences.agents?.codex.provider).toBe('openai')
-  options.codex.choices.pop()
+  choices.pop()
 
-  for (let i = 3; i <= 10; i++) options.codex.choices.push({ provider: `team-${i}`, habitat: native })
+  for (let i = 3; i <= 10; i++) choices.push({ provider: `team-${i}`, habitat: native })
   preferences = { agents: { codex: { provider: 'team-10' } } }
   await page.reload()
   await codex.click()
@@ -327,7 +375,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
   await cancel.click()
   await expect(lastProvider).toBeInViewport()
 
-  options.codex = { default: { provider: 'team', habitat: native }, choices: options.codex.choices.filter(choice => choice.provider), unavailable: [] }
+  options.codex = { catalogs: [catalog(0, choices.filter(choice => choice.provider))], default: { provider: 'team', habitat: native } }
   preferences = {}
   await page.reload()
   await codex.click()
@@ -341,10 +389,10 @@ test('agent execution choices preserve unrelated settings and require explicit r
 
   for (const [id, name] of Object.entries({ claude: 'anthropic', deepseek: 'deepseek-official' })) {
     agents.push({ ...agents[0], id })
-    options[id] = { agent_provider: name, default: { habitat: hosted }, choices: [{ habitat: hosted }], unavailable: [] }
+    options[id] = { catalogs: [catalog(0, [{ habitat: hosted }])], agent_provider: name, default: { habitat: hosted } }
   }
   agents.push({ ...agents[0], id: 'writer' })
-  options.writer = { default: { habitat: native }, choices: [{ habitat: native }], unavailable: [], model_providers: ['team', 'deepseek'] }
+  options.writer = { catalogs: [catalog(0, [{ habitat: native }])], default: { habitat: native }, model_providers: ['team', 'deepseek'] }
   await page.reload()
   for (const name of ['anthropic(host)', 'deepseek-official(host)']) {
     const row = table.getByRole('row').filter({ has: page.getByRole('cell', { name }) })
