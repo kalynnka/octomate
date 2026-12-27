@@ -37,6 +37,7 @@ from pydantic_ai.messages import ModelRequest as PydanticModelRequest
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 from pydantic_ai_harness.compaction import SummarizingCompaction, compact_now
+from pydantic_ai_harness.file_system import ReadFileCallPart, WriteFileCallPart
 from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
     RunRecord,
@@ -158,6 +159,31 @@ async def test_archive_round_trips_request_and_response_binary_parts(
     assert isinstance(file, FilePart)
     assert file.content.data == image.data
     assert file.content.media_type == image.media_type
+
+
+async def test_archive_preserves_typed_tool_calls(conversation: Conversation) -> None:
+    calls = [
+        ReadFileCallPart(
+            tool_name="read_file", args={"path": "a"}, tool_call_id="read"
+        ),
+        WriteFileCallPart(
+            tool_name="write_file",
+            args={"path": "b", "content": "hi"},
+            tool_call_id="write",
+        ),
+    ]
+    manager = a_conversation_manager()
+    response = ModelResponse(parts=[TextPart("Copy"), *calls])
+    await manager.record_agent_run(conversation, str(uuid7()), [response])
+    restored = await manager.get(conversation.id, with_runs=False, with_messages=True)
+    text, *stored = restored.messages[0].parts
+    assert text == TextPart("Copy")
+    assert len(stored) == len(calls)
+    for part, call in zip(stored, calls, strict=True):
+        assert isinstance(part, ToolCallPart)
+        assert part.tool_kind == call.tool_kind
+        assert part.tool_call_id == call.tool_call_id
+        assert part.args == call.args
 
 
 async def test_store_loads_effective_context_and_carryover(

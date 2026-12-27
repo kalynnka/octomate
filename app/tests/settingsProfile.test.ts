@@ -50,7 +50,7 @@ test('settings navigation has one Profile section for the account and linked cha
   assert.equal(active.length, 1)
   assert.ok(active[0].includes('>Profiles</span>'))
   assert.equal((html.match(/>Profiles<\/span>/g) ?? []).length, 1)
-  assert.doesNotMatch(html, />Channels<\/span>/)
+  assert.match(html, />Channels<\/span>/)
 })
 
 test('habitats have their own settings page and are absent from the dashboard', () => {
@@ -73,7 +73,7 @@ test('projects have their own settings page in settings navigation', () => {
   const active = navigation.match(/<button\b[^>]*aria-current="page"[^>]*>.*?<\/button>/g) ?? []
   assert.equal(active.length, 1)
   assert.match(active[0], />Projects<\/span>/)
-  for (const category of ['Overview', 'Workspace', 'Capabilities', 'Account', 'Preferences']) {
+  for (const category of ['Overview', 'Environment', 'Tentacles', 'Capabilities', 'Account', 'Preferences']) {
     assert.ok(navigation.includes(`>${category}</div>`), `Missing settings category: ${category}`)
   }
   const page = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
@@ -363,7 +363,8 @@ test('Expandable agent rows include provider, habitat, models, permissions and d
   assert.match(page, /aria-label="Read &amp; review \(default permission mode\)">Read &amp; review<\/mark>/)
   assert.match(page, /aria-label="first \(default model\)">first<\/mark>/)
   assert.match(page, /aria-label="High \(default thinking level\)">High<\/mark>/)
-  assert.equal((page.match(/<mark /g) ?? []).length, 3)
+  assert.match(page, /aria-label="Auto \(default thinking level\)">Auto<\/mark>/)
+  assert.equal((page.match(/<mark /g) ?? []).length, 4)
   const providers = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(AgentsPanel, {
     view: 'providers', loading: false, error: false,
     providers: [

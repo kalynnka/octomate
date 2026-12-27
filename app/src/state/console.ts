@@ -48,16 +48,18 @@ import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/le
 import { moveLedgerEdge } from '@/features/chat/trace'
 import { withArtifact } from '@/features/artifacts/ledger'
 
-export type SettingsSection = '' | 'projects' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance' | 'composer'
+export type SettingsSection = '' | 'projects' | 'agents' | 'channels' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance' | 'composer'
 export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'
+export type SidebarFilter = 'Agents' | 'Channels' | 'Projects'
 
 interface SidebarPrefs {
   collapsed: string[]
   pinnedProjects: string[]
   pinnedThreads: string[]
   groupOrder?: Record<string, string[]>
+  filterOrder?: Record<string, Partial<Record<SidebarFilter, string[]>>>
 }
 
 export function toggleSidebarIds(ids: string[], id: string, targets: Iterable<string> = [id]) {
@@ -417,8 +419,9 @@ export interface ConsoleActions {
   setTheme(theme: ThemeMode): void
   setInterfaceSize(size: InterfaceSize): void
   toggleSidebar(): void
-  toggleSidebarItem(list: Exclude<keyof SidebarPrefs, 'groupOrder'>, id: string, targets?: Iterable<string>): void
+  toggleSidebarItem(list: 'collapsed' | 'pinnedProjects' | 'pinnedThreads', id: string, targets?: Iterable<string>): void
   setSidebarOrder(userId: string, order: string[]): void
+  setFilterOrder(userId: string, group: SidebarFilter, order: string[]): void
   toggleSettings(): void
   setSettingsSection(sec: SettingsSection): void
   /** show a settings page, whatever was open: the address names it */
@@ -1741,6 +1744,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     setSidebarOrder(userId, order) {
       const prefs = get().sidebarPrefs
       saveSidebarPrefs({ ...prefs, groupOrder: { ...prefs.groupOrder, [userId]: order } })
+    },
+    setFilterOrder(userId, group, order) {
+      const prefs = get().sidebarPrefs
+      const filterOrder = { ...prefs.filterOrder }
+      filterOrder[userId] = { ...filterOrder[userId], [group]: order }
+      saveSidebarPrefs({ ...prefs, filterOrder })
     },
     toggleSettings() {
       set((s) => {

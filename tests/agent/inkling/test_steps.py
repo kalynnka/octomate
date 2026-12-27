@@ -594,13 +594,13 @@ async def test_subagent_inherits_persistence_and_records_parent_lineage(
     assert record.parent_run_id == parent.run_id
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def threshold(inkling: InklingTentacle) -> CompactionThreshold:
     threshold = next(
         cap for cap in inkling.capabilities if isinstance(cap, CompactionThreshold)
     )
-    threshold.fraction = None
-    threshold.tokens = 1
+    # Scripted models have no context window in their profiles.
+    threshold.context_window = 100_000
     return threshold
 
 
@@ -608,6 +608,8 @@ def threshold(inkling: InklingTentacle) -> CompactionThreshold:
 def summarizing(
     inkling: InklingTentacle, threshold: CompactionThreshold
 ) -> SummarizingCompaction[None]:
+    threshold.fraction = None
+    threshold.tokens = 1
     capability = next(
         cap for cap in inkling.capabilities if isinstance(cap, SummarizingCompaction)
     )

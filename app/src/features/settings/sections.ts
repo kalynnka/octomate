@@ -22,18 +22,25 @@ export const settingsCategories: SettingsCategory[] = [
     ],
   },
   {
-    id: 'workspace',
-    label: 'Workspace',
+    id: 'environment',
+    label: 'Environment',
     sections: [
       { id: 'projects', label: 'Projects' },
       { id: 'habitats', label: 'Habitats' },
     ],
   },
   {
+    id: 'tentacles',
+    label: 'Tentacles',
+    sections: [
+      { id: 'agents', label: 'Agents' },
+      { id: 'channels', label: 'Channels' },
+    ],
+  },
+  {
     id: 'capabilities',
     label: 'Capabilities',
     sections: [
-      { id: 'agents', label: 'Agents' },
       { id: 'mcp', label: 'MCP Servers' },
       { id: 'skills', label: 'Skills' },
     ],
@@ -63,11 +70,12 @@ export const settingsOrder: ActiveSettingsSection[] = settingsCategories.flatMap
 export const settingsHints: Record<ActiveSettingsSection, string> = {
   dashboard: 'overview',
   projects: 'workspaces',
-  habitats: 'execution',
-  agents: 'models',
+  habitats: 'isolation',
+  agents: 'behavior',
+  channels: 'messaging',
   mcp: 'tools',
   skills: 'instructions',
-  profile: 'accounts',
+  profile: 'identities',
   keys: 'access',
   appearance: 'this browser',
   composer: 'follow-ups',

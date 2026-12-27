@@ -7,6 +7,7 @@ import { archiveProjectThreads, fetchThreadPage } from '@/lib/api/client'
 import type { ApiProjectInfo } from '@/lib/api/events'
 import { closeDialog } from '@/lib/dialog'
 import { queryClient } from '@/lib/queryClient'
+import { useAuth } from '@/state/auth'
 import { useConsole } from '@/state/console'
 import { refreshArchivedThreads, setProjectEnabled } from '@/state/threads'
 import { useWorkbench } from '@/state/workbench'
@@ -14,14 +15,16 @@ import { useWorkbench } from '@/state/workbench'
 type Confirmation = 'archive' | 'remove'
 
 async function showProject(project: ApiProjectInfo) {
+  const ownerId = useAuth.getState().user?.id
+  if (!ownerId) throw new Error('Sign in to browse project files.')
   const { detail, selThreadId, actions } = useConsole.getState()
   const current = detail?.reads
   let target = selThreadId
-  if (!current?.thread.active_agent_tentacle_id || current.thread.kind === 'native_thread'
+  if (current?.thread.owner_id !== ownerId || !current.thread.active_agent_tentacle_id || current.thread.kind === 'native_thread'
     || !current.projects.some(item => item.id === project.id)) {
-    const { items: [thread] } = await fetchThreadPage({ projectId: project.id })
-    if (useConsole.getState().selThreadId !== selThreadId) return
-    if (!thread) throw new Error('Open a thread with an agent in this project to browse its files.')
+    const { items: [thread] } = await fetchThreadPage({ projectId: project.id, ownerId })
+    if (useConsole.getState().selThreadId !== selThreadId || useAuth.getState().user?.id !== ownerId) return
+    if (!thread) throw new Error('Start a chat with an agent in this project to browse its files.')
     target = thread.id
     queryClient.setQueryData(['opened-thread', target], thread)
     if (target !== selThreadId) await actions.selectThread(thread.channel_tentacle_id, target)

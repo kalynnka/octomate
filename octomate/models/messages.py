@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal, cast
 
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7, ConfigDict, JsonValue, TypeAdapter
-from pydantic_ai.messages import ModelRequestPart, ModelResponsePart
+from pydantic_ai.messages import ModelRequestPart, ModelResponsePart, ToolCallPart
 from sqlalchemy import (
     JSON,
     CheckConstraint,
@@ -36,10 +36,12 @@ class MessageParts(TypeDecorator[list[ModelRequestPart | ModelResponsePart]]):
     cache_ok = True
     adapter: ClassVar[TypeAdapter[list[ModelRequestPart | ModelResponsePart]]] = (
         TypeAdapter(
-            # Try response parts before the request union's unknown-capability serializer.
             list[ModelResponsePart | ModelRequestPart],
             config=ConfigDict(ser_json_bytes="base64", val_json_bytes="base64"),
         )
+    )
+    response_adapter: ClassVar[TypeAdapter[list[ModelResponsePart]]] = TypeAdapter(
+        list[ModelResponsePart], config=ConfigDict(ser_json_bytes="base64")
     )
 
     def process_bind_param(
@@ -49,7 +51,14 @@ class MessageParts(TypeDecorator[list[ModelRequestPart | ModelResponsePart]]):
     ) -> JsonValue:
         if value is None:
             return None
-        return cast(JsonValue, self.adapter.dump_python(value, mode="json"))
+        # A tool call identifies a response. The mixed union otherwise tries the
+        # unknown-capability serializer on typed call subclasses and warns of lost data.
+        adapter = (
+            self.response_adapter
+            if any(isinstance(part, ToolCallPart) for part in value)
+            else self.adapter
+        )
+        return cast(JsonValue, adapter.serializer.to_python(value, mode="json"))
 
     def process_result_value(
         self, value: JsonValue, dialect: Dialect

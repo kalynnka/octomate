@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useConsole } from '@/state/console'
-import { useAgents, useManagedProjects, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
+import { useAgents, useChannels, useManagedProjects, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
 import { refusalText } from '@/lib/api/auth'
 import { enableMcp, fetchAgentOptions, fetchProviders, preferencesQuery, uninstallMcp } from '@/lib/api/client'
 import { fetchSkillPacks } from '@/lib/api/skills'
@@ -47,6 +47,10 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   agents: {
     title: 'Agents',
     desc: 'Your default agent for new chats and the settings each agent uses across projects.',
+  },
+  channels: {
+    title: 'Channels',
+    desc: 'Messaging channels connected to this server and the profiles you’ve linked to each one.',
   },
   mcp: {
     title: 'MCP Servers',
@@ -366,7 +370,7 @@ type McpView = 'installed' | 'tentacles'
 /** Full-column Settings page shown in the main column when a section is picked. */
 export function SettingsPage() {
   const mgmtSec = useConsole((s) => s.mgmtSec)
-  const { goChat } = useConsole((s) => s.actions)
+  const { goChat, openSettings } = useConsole((s) => s.actions)
   const [agentView, setAgentView] = useState<'agents' | 'providers'>('agents')
   const [mcpView, setMcpView] = useState<McpView>('installed')
   const [installSource, setInstallSource] = useState<ApiMcpTentacle | 'custom' | null>(null)
@@ -375,6 +379,7 @@ export function SettingsPage() {
   const [skillPackId, setSkillPackId] = useState<string | null>(null)
 
   const agentsQuery = useAgents()
+  const channelsQuery = useChannels()
   const showAgents = mgmtSec === 'agents' && agentView === 'agents'
   const showProviders = mgmtSec === 'agents' && agentView === 'providers'
   const options = useQuery({ queryKey: ['agent-options'], queryFn: fetchAgentOptions, enabled: showAgents, retry: false })
@@ -465,12 +470,14 @@ export function SettingsPage() {
   ]
   const activeProjectsTotal = activeProjectsQuery.data?.pages[0]?.total
   const count =
-    mgmtSec === 'agents' ? (showProviders ? providersQuery.data?.length : agents?.length)
+    mgmtSec === 'channels' ? channelsQuery.data?.length
+    : mgmtSec === 'agents' ? (showProviders ? providersQuery.data?.length : agents?.length)
       : mgmtSec === 'projects' ? activeProjectsTotal
         : mgmtSec === 'mcp' ? (mcpView === 'installed' ? servers && servers.length + builtinMcps.length : tentacles?.length)
           : mgmtSec === 'skills' ? (skillsQuery.data?.find(pack => pack.id === skillPackId)?.skills.length ?? skillsQuery.data?.length) : undefined
   const menu =
-    mgmtSec === 'agents' ? (showProviders ? `${count ?? '—'} Providers` : `${routeCount ?? '—'} Routes`)
+    mgmtSec === 'channels' ? `${count ?? '—'} Connected`
+    : mgmtSec === 'agents' ? (showProviders ? `${count ?? '—'} Providers` : `${routeCount ?? '—'} Routes`)
       : mgmtSec === 'projects' ? `${activeProjectsTotal ?? '—'} Active`
         : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
           : mgmtSec === 'skills' ? `${skillsQuery.data?.reduce((total, pack) => total + pack.skills.length, 0) ?? '—'} Installed`
@@ -496,21 +503,34 @@ export function SettingsPage() {
 
         <div className="trk-settings-content" key={mgmtSec}>
           {mgmtSec === 'agents' && (
+            <AgentsPanel view={agentView} onView={setAgentView} agents={agents} providers={providersQuery.data}
+              options={options.data} preferences={settingsNotice ? undefined : preferences.data} notice={settingsNotice}
+              loading={showProviders ? providersQuery.isFetching : agentsQuery.isFetching || options.isPending || preferences.isPending}
+              error={showProviders ? providersQuery.isError : agentsQuery.isError} />
+          )}
+
+          {mgmtSec === 'channels' && (
             <>
-              <div style={{ maxWidth: 360, flexShrink: 0, marginBottom: 16 }}>
-                <BracketTabs
-                  tabs={[
-                    { id: 'agents', label: 'Agents' },
-                    { id: 'providers', label: 'Providers' },
-                  ]}
-                  current={agentView}
-                  onPick={setAgentView}
-                />
-              </div>
-              <AgentsPanel view={agentView} agents={agents} providers={providersQuery.data}
-                options={options.data} preferences={settingsNotice ? undefined : preferences.data} notice={settingsNotice}
-                loading={showProviders ? providersQuery.isFetching : agentsQuery.isFetching || options.isPending || preferences.isPending}
-                error={showProviders ? providersQuery.isError : agentsQuery.isError} />
+              <Button style={{ alignSelf: 'flex-end', marginBottom: 16 }} onClick={() => openSettings('profile')}>
+                Manage profiles
+              </Button>
+              <Table className="trk-quiet-scroll trk-agent-table" dense
+                rows={channelsQuery.data ?? []} rowKey={channel => channel.id}
+                loading={channelsQuery.isFetching}
+                empty={channelsQuery.isError ? 'Could not load channels.' : 'No channels are connected.'}
+                columns={[
+                  { key: 'id', label: 'Channel', mono: true, render: channel => <strong title={channel.id}>{channel.id}</strong> },
+                  { key: 'kind', label: 'Type', mono: true, render: channel => channel.kind?.replace(/Tentacle$/, '') },
+                  {
+                    key: 'profiles', label: 'Your linked profiles', mono: true,
+                    render: channel => {
+                      if (!profile) return profileQuery.isError ? 'Could not load profiles.' : '…'
+                      const names = profile.profiles.filter(item => item.channel_tentacle_id === channel.id)
+                        .map(item => item.name || item.channel_user_id).join(', ')
+                      return names ? <span title={names}>{names}</span> : '—'
+                    },
+                  },
+                ]} />
             </>
           )}
 
@@ -598,7 +618,7 @@ export function SettingsPage() {
                   { label: 'Agents', value: agents?.length, detail: 'Registered tentacles', error: agentsQuery.isError },
                   { label: 'Model routes', value: routeCount, detail: 'Available to dispatch', error: agentsQuery.isError },
                   { label: 'Enabled MCPs', value: enabledCount, detail: 'Installed by you', error: serversQuery.isError },
-                  { label: 'Channels', value: profile?.profiles.length, detail: 'Your channel identities', error: profileQuery.isError },
+                  { label: 'Channels', value: channelsQuery.data?.length, detail: 'Connected to this server', error: channelsQuery.isError },
                 ].map((stat) => (
                   <div key={stat.label}>
                     <span style={{ ...microSection, color: 'var(--fg-3)' }}>{stat.label}</span>

@@ -15,8 +15,7 @@ from unittest.mock import AsyncMock
 
 import anyio
 import pytest
-from logfire.testing import CaptureLogfire
-from logfire.testing import capfire as capfire
+from logfire.testing import TestExporter
 from octomate_protocol.deepseek import (
     ErrResult,
     OkResult,
@@ -619,7 +618,7 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
     monkeypatch: pytest.MonkeyPatch,
     instrument: bool,
     saved_effort: bool,
-    capfire: CaptureLogfire,
+    span_exporter: TestExporter,
 ) -> None:
     patch_gateway(monkeypatch)
     FakeDeepseekApi.reset(turn_events("done"))
@@ -656,7 +655,7 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
     assert events[-1].result.output == "done"
     records = [
         span
-        for span in capfire.exporter.exported_spans
+        for span in span_exporter.exported_spans
         if span.attributes and "event_type" in span.attributes
     ]
     assert [span.attributes["event_type"] for span in records if span.attributes] == (
@@ -664,7 +663,7 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
     )
     [driving_span] = [
         span
-        for span in capfire.exporter.exported_spans
+        for span in span_exporter.exported_spans
         if span.name.startswith("DeepseekTentacle ")
         and span.attributes
         and span.attributes.get("logfire.span_type") == "span"
@@ -673,7 +672,7 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
     assert driving_span.context.trace_id == 91
     [invocation_span] = [
         span
-        for span in capfire.exporter.exported_spans
+        for span in span_exporter.exported_spans
         if span.name == "habitat.invoke"
         and span.attributes
         and span.attributes.get("logfire.span_type") == "span"

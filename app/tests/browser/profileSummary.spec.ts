@@ -23,7 +23,7 @@ test('profile page places the dossier stack on the left and channel profiles on 
           profiles: [
             { id: 'p-1', channel_tentacle_id: 'trunkline', channel_user_id: 'u-1', user_id: '01a0c7f3-29bd-7850-8cd9-f34654d743d2', name: 'test', nickname: null, gender: null, age: null, title: null },
             { id: 'p-2', channel_tentacle_id: 'claude', channel_user_id: 'u-2', user_id: '01a0c7f3-29bd-7850-8cd9-f34654d743d2', name: 'test', nickname: null, gender: null, age: null, title: null },
-            { id: 'p-3', channel_tentacle_id: 'slack', channel_user_id: 'u-3', user_id: '01a0c7f3-29bd-7850-8cd9-f34654d743d2', name: 'LuHui', nickname: null, gender: null, age: null, title: null },
+            { id: 'p-3', channel_tentacle_id: 'slack', channel_user_id: 'u-3', user_id: '01a0c7f3-29bd-7850-8cd9-f34654d743d2', name: 'kalynnka', nickname: null, gender: null, age: null, title: null },
             { id: 'p-4', channel_tentacle_id: 'codex', channel_user_id: 'u-4', user_id: '01a0c7f3-29bd-7850-8cd9-f34654d743d2', name: 'test', nickname: null, gender: null, age: null, title: null },
           ],
           mcps: [],
@@ -36,13 +36,21 @@ test('profile page places the dossier stack on the left and channel profiles on 
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
     if (path === '/api/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
-    if (['/api/system/channels', '/api/agents/routes', '/api/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
+    if (path === '/api/system/channels') return route.fulfill({ json: [
+      { id: 'slack', kind: 'SlackTentacle' }, { id: 'team-chat', kind: 'SlackTentacle' },
+    ] })
+    if (['/api/agents/routes', '/api/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
       return route.fulfill({ json: [] })
     }
+    if (path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false } })
+    if (path === '/api/system/profile/preferences') return route.fulfill({ json: {} })
     return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
   })
 
-  await page.goto('/settings/profile')
+  await page.goto('/settings/channels')
+  await expect(page.locator('.trk-settings-content tbody td')).toHaveText(['slack', 'Slack', 'kalynnka', 'team-chat', 'Slack', '—'])
+  await page.getByRole('button', { name: 'Manage profiles' }).click()
+  await expect(page.getByRole('group', { name: 'Account', exact: true }).getByRole('button', { name: /Profiles identities/ })).toHaveAttribute('aria-current', 'page')
   await expect(page).toHaveURL(/\/settings\/profile$/)
   const picker = page.getByRole('group', { name: 'Choose a profile' })
   await expect(picker).toBeVisible()
@@ -57,7 +65,7 @@ test('profile page places the dossier stack on the left and channel profiles on 
 
   await page.screenshot({ path: '/private/tmp/trk-settings-profile.png' })
 
-  await picker.getByRole('button', { name: 'Show Slack profile for LuHui' }).click()
+  await picker.getByRole('button', { name: 'Show Slack profile for kalynnka' }).click()
   await expect(page.locator('#trk-profile-card-p-3')).toHaveAttribute('data-front', 'true')
 
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
@@ -100,6 +108,8 @@ test('connecting a channel refreshes the profile promptly once the server comple
     if (['/api/system/channels', '/api/agents/routes', '/api/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
       return route.fulfill({ json: [] })
     }
+    if (path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false } })
+    if (path === '/api/system/profile/preferences') return route.fulfill({ json: {} })
     return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
   })
 

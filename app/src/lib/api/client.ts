@@ -211,10 +211,14 @@ export function agentOrder(available: string[], preferences?: ApiUserPreferences
   return [...new Set([first, ...saved, ...available])].filter(id => available.includes(id))
 }
 
-export async function saveAgentPreferences(update: { agent: string | null; order?: string[] } | { id: string; changes: Partial<ApiAgentChoice> }) {
+export async function saveAgentPreferences(update: 'reset' | { agent: string | null; order?: string[] } | { id: string; changes: Partial<ApiAgentChoice> | null }) {
   // PUT replaces the entire document. Merge the edited fields into a fresh copy.
   const preferences = await fetchPreferences()
-  if ('agent' in update) {
+  if (update === 'reset') {
+    delete preferences.agent
+    delete preferences.agent_order
+    delete preferences.agents
+  } else if ('agent' in update) {
     if (update.agent === null) delete preferences.agent
     else preferences.agent = update.agent
     if (update.order) preferences.agent_order = update.order
@@ -222,8 +226,8 @@ export async function saveAgentPreferences(update: { agent: string | null; order
   } else {
     const { id, changes } = update
     const agents = preferences.agents ?? {}
-    const next = { ...agents[id], ...changes }
-    for (const key of Object.keys(changes) as (keyof ApiAgentChoice)[]) {
+    const next = changes ? { ...agents[id], ...changes } : {}
+    for (const key of Object.keys(next) as (keyof ApiAgentChoice)[]) {
       if (next[key] === undefined) delete next[key]
     }
     if (Object.keys(next).length) agents[id] = next
@@ -235,7 +239,7 @@ export async function saveAgentPreferences(update: { agent: string | null; order
   if (!response.ok) return refuse(response)
   await queryClient.cancelQueries(preferencesQuery)
   queryClient.setQueryData(preferencesQuery.queryKey, preferences)
-  if ('id' in update) {
+  if (update === 'reset' || 'id' in update) {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['agents'] }),
       queryClient.invalidateQueries({ queryKey: ['routes'] }),
@@ -340,6 +344,7 @@ export interface ThreadPageFilters {
   agents: string[]
   channels: string[]
   projectIds: string[]
+  searchProjectIds?: string[]
   limit?: number
 }
 
@@ -362,13 +367,14 @@ function threadSearch(query: string, projectIds: string[]) {
 }
 
 export function fetchThreadPage(
-  filters: ThreadPageFilters | { address: ChannelAddress } | { projectId: string }, cursor = '', signal?: AbortSignal,
+  filters: ThreadPageFilters | { address: ChannelAddress } | { projectId: string; ownerId: string }, cursor = '', signal?: AbortSignal,
 ): Promise<ApiPage<ApiThread>> {
   const params = new URLSearchParams()
   if (cursor) {
     params.set('cursor', cursor)
   } else if ('projectId' in filters) {
     params.set('project_id', JSON.stringify({ eq: filters.projectId }))
+    params.set('owner_id', JSON.stringify({ eq: filters.ownerId }))
     params.set('kind', JSON.stringify({ eq: 'thread' }))
     params.set('active_agent_tentacle_id', JSON.stringify({ is_null: false }))
     params.set('limit', '1')
@@ -389,8 +395,8 @@ export function fetchThreadPage(
     params.set('parent_thread_id', JSON.stringify({ is_null: true }))
     params.set('status', JSON.stringify({ eq: filters.archived ? 'archived' : 'active' }))
     if (THREAD_UUID.test(filters.query)) params.set('id', JSON.stringify({ eq: filters.query }))
-    else if (filters.query) params.set('or', JSON.stringify(threadSearch(filters.query, filters.projectIds)))
-    else if (filters.projectIds.length) params.set('project_id', JSON.stringify({ in: filters.projectIds }))
+    else if (filters.query) params.set('or', JSON.stringify(threadSearch(filters.query, filters.searchProjectIds ?? [])))
+    if (filters.projectIds.length) params.set('project_id', JSON.stringify({ in: filters.projectIds }))
     if (filters.agents.length) params.set('active_agent_tentacle_id', JSON.stringify({ in: filters.agents }))
     if (filters.channels.length) {
       params.set('kind', JSON.stringify({ ne: 'native_thread' }))

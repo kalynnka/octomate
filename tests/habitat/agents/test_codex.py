@@ -13,8 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from httpx2 import URL
-from logfire.testing import CaptureLogfire
-from logfire.testing import capfire as capfire
+from logfire.testing import TestExporter
 from openai_codex import AsyncThread, CodexConfig
 from openai_codex.api import ApprovalMode, Sandbox
 from openai_codex.errors import CodexError, TransportClosedError
@@ -492,7 +491,7 @@ async def test_guest_router_keeps_reading_during_approval(
     monkeypatch: pytest.MonkeyPatch,
     instrument: bool,
     override: bool,
-    capfire: CaptureLogfire,
+    span_exporter: TestExporter,
 ) -> None:
     monkeypatch.setenv("CORE_ONLY", "must-not-reach-the-guest")
     if override:
@@ -544,7 +543,7 @@ async def test_guest_router_keeps_reading_during_approval(
     if first.trace is not None:
         [rpc] = [
             span
-            for span in capfire.exporter.exported_spans
+            for span in span_exporter.exported_spans
             if span.name == "codex.rpc {method}"
             and span.parent is not None
             and span.parent.span_id == 2
@@ -556,7 +555,7 @@ async def test_guest_router_keeps_reading_during_approval(
         )
         assert rpc.attributes is not None
         assert rpc.attributes["transport"] == "habitat-stdio"
-    assert "must-not-be-traced" not in str(capfire.exporter.exported_spans_as_dict())
+    assert "must-not-be-traced" not in str(span_exporter.exported_spans_as_dict())
     assert client.transport.reader_thread is not None
     assert not client.transport.reader_thread.is_alive()
     with pytest.raises(ProcessLookupError):

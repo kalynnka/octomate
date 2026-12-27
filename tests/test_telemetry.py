@@ -4,8 +4,7 @@ import asyncio
 import json
 
 import pytest
-from logfire.testing import CaptureLogfire
-from logfire.testing import capfire as capfire
+from logfire.testing import TestExporter
 from openai_codex.client import CodexClient
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, use_span
 from pydantic_ai.messages import TextContent
@@ -91,7 +90,7 @@ async def test_reused_codex_client_propagates_each_concurrent_kick(
 
 
 async def test_inkling_native_model_spans_keep_the_driving_trace(
-    capfire: CaptureLogfire,
+    span_exporter: TestExporter,
 ) -> None:
     agent = Agent(
         TestModel(custom_output_text="done"),
@@ -134,7 +133,7 @@ async def test_inkling_native_model_spans_keep_the_driving_trace(
     assert result.output == "done"
     model_spans = [
         span
-        for span in capfire.exporter.exported_spans
+        for span in span_exporter.exported_spans
         if span.attributes and span.attributes.get("gen_ai.operation.name") == "chat"
     ]
     assert model_spans

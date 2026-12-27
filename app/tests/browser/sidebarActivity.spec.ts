@@ -93,9 +93,10 @@ for (const width of [1280, 390]) {
           await nextPage
           return route.fulfill({ json: { items: [older, previous], total: 27, has_more: false, next_cursor: '' } })
         }
-        const project = JSON.parse(params.get('project_id') ?? '{}').in?.[0]
-        const limit = project ? 5 : 25
-        expect(params.get('limit')).toBe(String(limit))
+        const projectIds: string[] = JSON.parse(params.get('project_id') ?? '{}').in ?? []
+        const limit = Number(params.get('limit'))
+        if (limit === 5) expect(projectIds).toHaveLength(1)
+        else expect(limit).toBe(25)
         expect(params.getAll('order_by')).toEqual(['-updated_at', '-id'])
         expect(JSON.parse(params.get('parent_thread_id')!)).toEqual({ is_null: true })
         expect(params.has('query')).toBe(false)
@@ -115,12 +116,12 @@ for (const width of [1280, 390]) {
           : uploads ? threads.filter(t => t.kind === 'native_thread')
           : query === 'octomate core' ? native : query ? [] : threads
         const matches = listing.filter(t => t.status === status
-          && (!project || t.project_id === project)
+          && (!projectIds.length || (t.project_id && projectIds.includes(t.project_id)))
           && (!agents.length || agents.includes(t.active_agent_tentacle_id!))
           && (!channels.length || (t.kind !== 'native_thread' && channels.includes(t.channel_tentacle_id))))
         return route.fulfill({ json: {
           items: matches.slice(0, limit), total: matches.length, has_more: matches.length > limit,
-          next_cursor: project ? `${project}:${limit}` : 'next+threads/=',
+          next_cursor: limit === 5 ? `${projectIds[0]}:${limit}` : 'next+threads/=',
         } })
       }
       if (path === '/api/agents') return route.fulfill({ json: [{ id: 'inkling' }, { id: 'codex_acp' }] })
@@ -227,6 +228,17 @@ for (const width of [1280, 390]) {
     await expect(sidebar.locator('[data-thread-id="driven-03"]')).not.toHaveAttribute('data-running')
     await expect(sidebar.locator('[data-thread-id="driven-03"] .trk-thread-dot')).toBeHidden()
     await expect(nativeRows.nth(1)).toHaveAttribute('data-thread-id', 'native-00')
+    const filterGroups = sidebar.locator('.trk-filter-group')
+    const firstFilter = (group: number) => filterGroups.nth(group).locator('[data-filter]').first()
+    const filterIcon = (group: number, id: string) => filterGroups.nth(group).locator(`[data-filter="${id}"]`)
+    for (const [group, id] of ['codex', 'slack', 'other'].entries()) {
+      await filterGroups.nth(group).locator('.trk-filter-toggle').click()
+      await filterIcon(group, id).dragTo(firstFilter(group))
+      await expect(firstFilter(group)).toHaveAttribute('data-filter', id)
+    }
+    await expect(sidebar.locator('.trk-filter-item[aria-pressed=true]')).toHaveCount(0)
+    await expect(filterIcon(2, 'core')).toHaveAttribute('data-dot', 'live')
+    await expect(sidebar.getByRole('button', { name: 'Uploads threads' })).toHaveCSS('font-style', 'normal')
     const otherGroup = sidebar.getByRole('button', { name: 'Other threads', exact: true })
     const firstGroup = sidebar.locator('.trk-project-toggle').first()
     await otherGroup.dragTo(firstGroup)
@@ -238,6 +250,9 @@ for (const width of [1280, 390]) {
     await expect(firstGroup).toHaveText('Other')
     await otherGroup.press('Alt+ArrowDown')
     await expect(firstGroup).toHaveText('Octomate core')
+    for (const [group, id] of ['codex', 'slack', 'other'].entries()) {
+      await expect(firstFilter(group)).toHaveAttribute('data-filter', id)
+    }
     // The snapshot restores both sections without sending another live event.
     await expect(nativeRows.first()).toHaveAttribute('data-thread-id', 'native-10')
     await expect(running).toHaveAttribute('data-running', '')
@@ -340,7 +355,9 @@ for (const width of [1280, 390]) {
       const row = icon.closest('button')!.getBoundingClientRect()
       return { x: arrow.x, dy: arrow.y + arrow.height / 2 - row.y - row.height / 2 }
     }))
+    expect(arrows).toHaveLength(3)
     expect(arrows[0].x).toBeCloseTo(arrows[1].x, 0)
+    expect(arrows[0].x).toBeCloseTo(arrows[2].x, 0)
     for (const arrow of arrows) expect(arrow.dy).toBeCloseTo(0, 0)
     await expect(button('Live')).toHaveText('Live')
     await expect(button('Live').locator('.trk-rail-icon')).toHaveAttribute('data-dot', 'live')
@@ -353,6 +370,8 @@ for (const width of [1280, 390]) {
     await expect(sidebar.getByText(/Load older threads/)).toHaveCount(0)
     await expect(loading).toHaveCount(0)
     await button('Recent').click()
+    const resultMotion = () => list.evaluate(el => el.getAnimations().map(animation => animation.id))
+    expect(await resultMotion()).not.toContain('thread-results')
     await expect(button('Recent')).toHaveAttribute('aria-pressed', 'true')
     await expect(sidebar.locator('.trk-sidebar-count')).toContainText('20 recent')
     await expect(list.locator('.trk-project-heading')).toHaveCount(3)
@@ -407,8 +426,11 @@ for (const width of [1280, 390]) {
     await button('Agents').click()
     await expect(button('Inkling').locator('svg')).toBeVisible()
     await expect(button('Codex ACP').locator('svg')).toBeVisible()
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
     await button('Codex').click()
     await expect(nativeRows).toHaveCount(2)
+    await expect.poll(resultMotion, { intervals: [20] }).toContain('thread-results')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await button('Channels').click()
     await expect(button('Discord').locator('svg')).toBeVisible()
     await expect(button('Qq').locator('svg')).toBeVisible()
@@ -424,15 +446,34 @@ for (const width of [1280, 390]) {
     await expect(sidebar.locator('.trk-sidebar-footer')).toContainText('codex · slack')
     await button('All').click()
     await expect(slackRows).toHaveCount(1)
+    await button('Projects').click()
+    await button('Octomate core').click()
+    await expect(sidebar).toContainText('No threads match the current filters.')
+    await button('Clear projects').click()
+    await expect(slackRows).toHaveCount(1)
     await button('Clear agents').click()
     await expect(slackRows).toHaveCount(2)
     await button('Archived').click()
     await expect(list).toHaveAttribute('aria-busy', 'true')
-    await expect(list.locator('[data-thread-id], .trk-channel-placeholder, .trk-thread-loading')).toHaveCount(0)
+    await expect(list.locator('[data-thread-id]')).toHaveCount(0)
+    await expect(list.locator('.trk-channel-placeholder').first()).toHaveCSS('opacity', '1')
+    await expect(list.locator('.trk-thread-loading')).toHaveCount(11)
     releaseArchive()
     await expect(sidebar.locator('[data-thread-id]')).toHaveCount(1)
+    await expect(list.locator('.trk-channel-placeholder')).toHaveCount(0)
     await expect(sidebar.locator('[data-thread-id="archived"]')).toBeVisible()
     await button('Reset filters').click()
+    await button('Other').press('Alt+ArrowDown')
+    await expect(firstFilter(2)).toHaveAttribute('data-filter', 'core')
+    await filterIcon(2, 'other').click()
+    await expect(sidebar.locator('.trk-sidebar-count')).toContainText('4 matched')
+    await expect(sidebar.locator('#trk-project-other [data-thread-id]')).toHaveCount(4)
+    await expect(nativeRows).toHaveCount(0)
+    await button('Octomate core').click()
+    await expect(sidebar.locator('.trk-sidebar-count')).toContainText('18 matched')
+    await expect(slackRows).toHaveCount(0)
+    await button('Reset filters').click()
+    await expect(button('Other')).toHaveAttribute('aria-pressed', 'false')
     const coreSection = button('Octomate core threads')
     const nativeSection = button('Uploads threads')
     await coreSection.click()

@@ -119,7 +119,7 @@ test('selecting Composer dismisses the settings overlay without closing the page
 })
 
 test('settings deep links survive remounts and viewport changes', async () => {
-  for (const section of ['dashboard', 'habitats', 'appearance', 'composer']) {
+  for (const section of ['dashboard', 'habitats', 'channels', 'appearance', 'composer']) {
     window.location.pathname = `/settings/${section}`
     const first = followAddress()
     first()

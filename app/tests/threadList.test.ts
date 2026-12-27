@@ -86,7 +86,10 @@ test('filtered threads continue with the opaque cursor alone', async () => {
     requests.push(new URL(url, 'http://console.test').searchParams)
     return Response.json({ ...snapshotPage([thread]), has_more: true, next_cursor: cursor })
   })
-  const filters = { query: 'recent', archived: true, agents: ['codex'], channels: ['slack'], projectIds: ['p1', 'p2'] }
+  const filters = {
+    query: 'recent', archived: true, agents: ['codex'], channels: ['slack'],
+    projectIds: ['p1'], searchProjectIds: ['p1', 'p2'],
+  }
   const first = await fetchThreadPage(filters)
   await fetchThreadPage(filters, first.next_cursor)
   const [start, next] = requests
@@ -94,6 +97,7 @@ test('filtered threads continue with the opaque cursor alone', async () => {
   assert.deepEqual(JSON.parse(start.get('status')!), { eq: 'archived' })
   assert.deepEqual(JSON.parse(start.get('active_agent_tentacle_id')!), { in: ['codex'] })
   assert.deepEqual(JSON.parse(start.get('channel_tentacle_id')!), { in: ['slack'] })
+  assert.deepEqual(JSON.parse(start.get('project_id')!), { in: ['p1'] })
   const terms = JSON.parse(start.get('or')!)
   assert.partialDeepStrictEqual(terms, [
     { title: { contains: 'recent' } },

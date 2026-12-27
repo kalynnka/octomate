@@ -210,7 +210,7 @@ const test = base.extend<{ workspace: Fixture }>({
       reply([200], null)
     })
     const timestamp = '2026-12-11T02:00:00Z'
-    const thread = { id: first, kind: 'thread', chat_type: 'thread', chat_id: 'owner', channel_tentacle_id: 'trunkline',
+    const thread = { id: first, owner_id: 'owner', kind: 'thread', chat_type: 'thread', chat_id: 'owner', channel_tentacle_id: 'trunkline',
       channel_thread_id: 'first-key', title: 'Workspace explorer', project_id: 'project', status: 'active', created_at: timestamp,
       updated_at: timestamp, handoffs: [], active_agent_tentacle_id: 'codex' }
     await context.route(url => url.pathname.startsWith('/api/'), route => {
@@ -235,18 +235,38 @@ const test = base.extend<{ workspace: Fixture }>({
   },
 })
 
-test('project actions find the latest workspace from outside the project', async ({ page, workspace }) => {
+test('project actions skip a newer ownerless thread when finding a workspace', async ({ page, workspace }) => {
+  await page.route(url => url.pathname === '/api/threads' && url.searchParams.get('limit') === '1', async route => {
+    const params = new URL(route.request().url()).searchParams
+    const owned = params.get('owner_id') === '{"eq":"owner"}'
+    const thread = { id: owned ? first : second, owner_id: owned ? 'owner' : null, kind: 'thread',
+      channel_tentacle_id: 'trunkline', active_agent_tentacle_id: 'codex', project_id: 'project' }
+    await route.fulfill({ json: { items: [thread], total: 1, has_more: false } })
+  })
   await page.goto('/threads/new')
   await page.getByRole('button', { name: 'Actions for kraken' }).click()
-  const lookup = page.waitForRequest(request => new URL(request.url()).searchParams.has('project_id'))
+  const lookup = page.waitForRequest(request => new URL(request.url()).searchParams.get('limit') === '1')
   await page.getByRole('menuitem', { name: 'Show in file tree' }).click()
   const params = new URL((await lookup).url()).searchParams
   expect(params.get('project_id')).toBe('{"eq":"project"}')
+  expect(params.get('owner_id')).toBe('{"eq":"owner"}')
   expect(params.get('kind')).toBe('{"eq":"thread"}')
   expect(params.get('active_agent_tentacle_id')).toBe('{"is_null":false}')
   expect(params.get('limit')).toBe('1')
+  await expect(page).toHaveURL(`/threads/${first}`)
   await expect(page.getByRole('tree', { name: 'Workspace files' })).toContainText('README.md')
   expect(workspace.connections).toHaveLength(1)
+})
+
+test('project actions leave the current view open if there is no owned workspace', async ({ page, workspace }) => {
+  await page.route(url => url.pathname === '/api/threads' && url.searchParams.get('limit') === '1',
+    route => route.fulfill({ json: { items: [], total: 0, has_more: false } }))
+  await page.goto('/threads/new')
+  await page.getByRole('button', { name: 'Actions for kraken' }).click()
+  await page.getByRole('menuitem', { name: 'Show in file tree' }).click()
+  await expect(page.getByRole('menu').getByRole('alert')).toContainText('Start a chat')
+  await expect(page).toHaveURL('/threads/new')
+  expect(workspace.connections).toHaveLength(0)
 })
 
 test('project actions reveal its workspace root and open its settings', async ({ page, workspace }) => {
