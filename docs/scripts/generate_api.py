@@ -827,7 +827,7 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
     ApiPageSpec(
         rel_path="cli/commands.md",
         title="Commands",
-        description="Core octomate_cli command groups for service management, auth, credentials, MCP, habitats, SBX, and SSH.",
+        description="Core octomate_cli command groups for service management, auth, MCP, habitats, SBX, and SSH.",
         targets=(
             m("octomate_cli.main"),
             m("octomate_cli.config"),
@@ -837,7 +837,6 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
             m("octomate_cli.users"),
             m("octomate_cli.mcp"),
             m("octomate_cli.auth"),
-            m("octomate_cli.credentials"),
             m("octomate_cli.habitat"),
             m("octomate_cli.sbx"),
             m("octomate_cli.ssh"),
