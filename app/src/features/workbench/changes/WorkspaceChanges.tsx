@@ -232,6 +232,7 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
   }, [activity])
   const [repository, setRepository] = useState<string>()
   const [showRepos, setShowRepos] = useState(true)
+  const inChat = useConsole(s => s.selThreadId === threadId)
   const ledger = useConsole(s => s.detail?.ledger)
   const live = useConsole(s => s.live)
   const edits = useMemo(() => {
@@ -296,7 +297,7 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
           return null
         })}
     </div>
-    {threadId && <ReviewHeading label="Agent activity" count={edits.length} open={activity} onClick={() => setActivity(!activity)} />}
+    {threadId && inChat && <ReviewHeading label="Agent activity" count={edits.length} open={activity} onClick={() => setActivity(!activity)} />}
     <div className="trk-review-history" inert={!activity} aria-hidden={!activity}
       onTransitionEnd={event => {
         if (event.target === event.currentTarget && event.propertyName === 'flex-grow' && !activity) setActivityState('closed')

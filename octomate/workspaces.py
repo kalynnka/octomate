@@ -4,9 +4,8 @@ import asyncio
 import errno
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 from urllib.parse import urlsplit
-from uuid import UUID
 
 import anyio
 import asyncssh
@@ -15,16 +14,24 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Request,
     Security,
     WebSocket,
     WebSocketDisconnect,
 )
-from pydantic import UUID7, JsonValue, validate_call
+from pydantic import UUID7, JsonValue, ValidationError
 from pydantic_ai.workspaces import WorkspaceUnavailableError
 from starlette.websockets import WebSocketState
 
 from octomate.auth import current_session, current_user
-from octomate.dependencies import agent_habitat_managers, thread_manager
+from octomate.dependencies import (
+    agent_tentacles,
+    channel_tentacles,
+    habitat_managers,
+    thread_manager,
+    user_manager,
+    workspace_manager,
+)
 from octomate.habitat.base import HabitatError
 from octomate.habitat.reh.client import (
     RehCallError,
@@ -38,17 +45,24 @@ from octomate.habitat.reh.client import (
 from octomate.habitat.reh.filesystem import file_errors
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.thread import ThreadManager
+from octomate.managers.user import UserManager
+from octomate.managers.workspaces import WorkspaceManager
 from octomate.schemas.auth import UserSession
 from octomate.schemas.authorization import OAuthPrincipal
+from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
 from octomate.schemas.user import User
 from octomate.schemas.workspaces import Workspace
 from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
-from octomate.schemas.workspaces.schema import SearchRequest
-
-workspace_router = APIRouter(
-    prefix="/api/threads/{thread_id}/workspace", tags=["workspace"]
+from octomate.schemas.workspaces.schema import (
+    SearchRequest,
+    attach_adapter,
 )
+from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.channel import ChannelTentacle
+from octomate.tentacles.fastapi.base import FastapiTentacle
+
+workspace_router = APIRouter(prefix="/api/workspace", tags=["workspace"])
 
 
 async def receive_workspace_frames(
@@ -122,15 +136,34 @@ def workspace_event(event: str, value: RpcPayload) -> RpcPayload:
     return failure
 
 
-async def owned_workspace_thread(
-    threads: ThreadManager, thread_id: UUID7, user: User
-) -> Thread:
-    thread = await threads.get(thread_id, with_messages=False, user_id=user.id)
-    if thread is None:
-        raise HTTPException(404, "Thread not found")
-    if thread.owner_id != user.id:
-        raise HTTPException(403, "Only the thread owner may connect to its workspace")
-    return thread
+async def remote_workspace(
+    thread_id: UUID7,
+    user: User,
+    workspaces: WorkspaceManager,
+    threads: ThreadManager,
+    users: UserManager,
+    habitats: dict[str, HabitatManager],
+    agents: dict[str, AgentTentacle[Any, Any]],
+) -> tuple[Thread, HabitatManager]:
+    try:
+        thread = await workspaces.target(user.id, threads, thread_id=thread_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    if not isinstance(thread, Thread):
+        raise HTTPException(409, "This thread has no managed workspace")
+    if thread.project_id is None:
+        raise HTTPException(
+            409, "SSH access denied because no project is assigned to this chat."
+        )
+    try:
+        manager = await HabitatManager.for_workspace(habitats, thread, users, agents)
+    except (WorkspaceUnavailableError, HabitatError) as error:
+        raise HTTPException(409, str(error)) from error
+    if manager.config.type == "native":
+        raise HTTPException(403, "Remote editor access is disabled for this workspace.")
+    return thread, manager
 
 
 class WorkspaceEditor(TypedDict):
@@ -140,25 +173,21 @@ class WorkspaceEditor(TypedDict):
 
 @workspace_router.post("/editor")
 async def prepare_workspace_editor(
+    request: Request,
     thread_id: UUID7,
     user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
-    habitats: Annotated[dict[str, HabitatManager], Depends(agent_habitat_managers)],
+    users: Annotated[UserManager, Depends(user_manager)],
+    habitats: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
+    agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
 ) -> WorkspaceEditor:
     """Resolve the owner's remote folder and platform before launching the editor."""
-    thread = await owned_workspace_thread(threads, thread_id, user)
-    agent_id = thread.active_agent_tentacle_id
-    if thread.kind == "native_thread" or agent_id is None:
-        raise HTTPException(409, "This thread has no managed workspace")
-    if thread.project_id is None:
-        raise HTTPException(
-            409, "SSH access denied because no project is assigned to this chat."
-        )
-    manager = habitats.get(agent_id)
-    if manager is None:
-        raise HTTPException(409, "The workspace agent for this thread is unavailable.")
-    if manager.config.type == "native":
-        raise HTTPException(403, "Remote editor access is disabled for this workspace.")
+    if len(request.query_params.multi_items()) != 1:
+        raise HTTPException(422, "Specify only one thread_id.")
+    thread, manager = await remote_workspace(
+        thread_id, user, workspaces, threads, users, habitats, agents
+    )
 
     try:
         async with manager.connect(thread, user.id) as (workspace, habitat):
@@ -184,10 +213,15 @@ async def connect_workspace_ssh(
     websocket: WebSocket,
     thread_id: UUID7,
     user: Annotated[User, Security(current_user, scopes=["habitat:ssh"])],
+    workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
-    habitats: Annotated[dict[str, HabitatManager], Depends(agent_habitat_managers)],
+    users: Annotated[UserManager, Depends(user_manager)],
+    habitats: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
+    agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
 ) -> None:
     """Relay one SSH connection from the owner's native proxy to guest stdio."""
+    if len(websocket.query_params.multi_items()) != 1:
+        raise HTTPException(422, "Specify only one thread_id.")
     if "origin" in websocket.headers:
         raise HTTPException(403, "SSH requires a native client")
     public_key = websocket.headers.get("X-Octomate-SSH-Key", "")
@@ -198,19 +232,9 @@ async def connect_workspace_ssh(
     except asyncssh.KeyImportError as error:
         raise HTTPException(400, "Invalid SSH public key") from error
     key.set_comment(None)
-    thread = await owned_workspace_thread(threads, thread_id, user)
-    agent_id = thread.active_agent_tentacle_id
-    if thread.kind == "native_thread" or agent_id is None:
-        raise HTTPException(409, "This thread has no managed workspace")
-    if thread.project_id is None:
-        raise HTTPException(
-            409, "SSH access denied because no project is assigned to this chat."
-        )
-    manager = habitats.get(agent_id)
-    if manager is None:
-        raise HTTPException(409, "The workspace agent for this thread is unavailable.")
-    if manager.config.type == "native":
-        raise HTTPException(403, "Remote editor access is disabled for this workspace.")
+    thread, manager = await remote_workspace(
+        thread_id, user, workspaces, threads, users, habitats, agents
+    )
 
     await websocket.accept()
     close_code = 1000
@@ -251,38 +275,60 @@ async def connect_workspace_ssh(
 @workspace_router.websocket("/rpc")
 async def connect_workspace(
     websocket: WebSocket,
-    thread_id: UUID7,
     user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
-    habitats: Annotated[dict[str, HabitatManager], Depends(agent_habitat_managers)],
+    users: Annotated[UserManager, Depends(user_manager)],
+    habitats: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
+    agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
+    channels: Annotated[
+        dict[str, ChannelTentacle[Any, Any]], Depends(channel_tentacles)
+    ],
     credential: Annotated[
         UserSession | OAuthPrincipal, Security(current_session, scopes=["api:read"])
     ],
+    thread_id: UUID7 | None = None,
+    project_id: UUID7 | None = None,
 ) -> None:
-    """Hold workspace access until disconnect; operations share one binary IPC stream."""
+    """Open a thread workspace or a project root, with one target per session."""
     origin = websocket.headers.get("origin")
     if origin is not None:
         parsed = urlsplit(origin)
         expected_scheme = "https" if websocket.url.scheme == "wss" else "http"
         if parsed.scheme != expected_scheme or parsed.netloc != websocket.url.netloc:
             raise HTTPException(403, "Workspace connections require the same origin")
-    thread = await owned_workspace_thread(threads, thread_id, user)
-    # Browsers hide HTTP denial details, so send workspace reasons after authorization.
+    if (thread_id is None) == (project_id is None) or len(
+        websocket.query_params.multi_items()
+    ) != 1:
+        raise HTTPException(422, "Specify exactly one thread_id or project_id.")
+    try:
+        root = await workspaces.target(
+            user.id, threads, thread_id=thread_id, project_id=project_id
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+
     await websocket.accept()
-    if thread.kind == "native_thread":
-        await websocket.close(
-            4409, "Files from external sessions are not available in Trunkline."
+    web = next(
+        (
+            channel
+            for channel in channels.values()
+            if isinstance(channel, FastapiTentacle)
+        ),
+        None,
+    )
+    entry_agent = next(iter(web.agent_ids), None) if web else None
+    try:
+        habitat_manager = await HabitatManager.for_workspace(
+            habitats, root, users, agents, entry_agent=entry_agent
         )
+    except WorkspaceUnavailableError as error:
+        await websocket.close(4409, str(error))
         return
-    agent_id = thread.active_agent_tentacle_id
-    if agent_id is None:
-        await websocket.close(4409, "This thread has no workspace agent.")
-        return
-    habitat_manager = habitats.get(agent_id)
-    if habitat_manager is None:
-        await websocket.close(
-            4410, "The workspace agent for this thread is unavailable."
-        )
+    except HabitatError as error:
+        await websocket.close(4410, str(error))
         return
     writable = isinstance(credential, UserSession) or "api:write" in credential.scopes
     # Request IDs are socket-wide. Session 0 uses the original four-field request header.
@@ -405,7 +451,7 @@ async def connect_workspace(
         finally:
             pending.pop(request_id, None)
 
-    async def serve(session_id: int, target: Thread) -> None:
+    async def serve(session_id: int, target: Thread | Project) -> None:
         async with habitat_manager.connect(target, user.id) as (workspace, habitat):
             filesystem = await workspace.filesystem(habitat)
             filesystem.writable = writable
@@ -420,39 +466,44 @@ async def connect_workspace(
                 active.pop(session_id, None)
                 await filesystem.aclose()
 
-    @validate_call
-    async def attach(session_id: int, target_id: UUID7) -> None:
-        target = await threads.get(target_id, with_messages=False, user_id=user.id)
-        if target is None or target.owner_id != user.id:
+    async def attach(session_id: int, body: RpcValue) -> None:
+        try:
+            target = await workspaces.target(
+                user.id, threads, **attach_adapter.validate_python(body)
+            )
+            manager = await HabitatManager.for_workspace(
+                habitats, target, users, agents, entry_agent=entry_agent
+            )
+        except ValidationError:
+            code, message = (
+                "InvalidTarget",
+                "Specify exactly one valid thread_id or project_id.",
+            )
+        except (FileNotFoundError, PermissionError):
             code, message = "NoPermissions", "Cannot access this workspace."
-        elif target.kind == "native_thread":
-            code, message = (
-                "NoWorkspace",
-                "Files from external sessions are not available in Trunkline.",
-            )
-        elif target.active_agent_tentacle_id is None:
-            code, message = "NoWorkspace", "This thread has no workspace agent."
-        elif target.active_agent_tentacle_id not in habitats:
-            code, message = (
-                "AgentUnavailable",
-                "The workspace agent for this thread is unavailable.",
-            )
-        elif habitats[target.active_agent_tentacle_id] is not habitat_manager:
-            code, message = "DifferentHabitat", "This thread uses a different habitat."
+        except WorkspaceUnavailableError as error:
+            code, message = "NoWorkspace", str(error)
+        except HabitatError as error:
+            code, message = "AgentUnavailable", str(error)
         else:
-            await serve(session_id, target)
-            return
+            if manager is habitat_manager:
+                await serve(session_id, target)
+                return
+            code, message = (
+                "DifferentHabitat",
+                "This workspace uses a different habitat.",
+            )
         await send_workspace_frame(
             websocket, sending, [205, session_id], {"code": code, "message": message}
         )
 
-    async def session(session_id: int, target_id: str | None = None) -> None:
+    async def session(session_id: int, body: RpcValue = None) -> None:
         try:
             with sessions[session_id]:
-                if target_id is None:
-                    await serve(0, thread)
+                if session_id == 0:
+                    await serve(0, root)
                 else:
-                    await attach(session_id, UUID(target_id))
+                    await attach(session_id, body)
         except* (
             HabitatError,
             RehError,
@@ -460,7 +511,7 @@ async def connect_workspace(
             OSError,
             ValueError,
         ):
-            if target_id is None:
+            if session_id == 0:
                 raise
             await send_workspace_frame(
                 websocket,
@@ -485,7 +536,7 @@ async def connect_workspace(
         if end != len(frame):
             raise RehError("Trailing RPC frame data")
         match header_adapter.validate_python(header):
-            case [104, int(session_id)] if session_id > 0 and isinstance(body, str):
+            case [104, int(session_id)] if session_id > 0:
                 if session_id in sessions or len(sessions) >= 64:
                     raise RehError(
                         "Duplicate session ID or too many workspace sessions"

@@ -7,7 +7,7 @@ test('the browser exchanges binary workspace frames and disposes subscriptions',
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.route('**/workspace-rpc-test', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Workspace RPC test</title>' }))
-  await page.routeWebSocket('**/api/threads/fixture/workspace/rpc', socket => {
+  await page.routeWebSocket(/\/api\/workspace\/rpc\?thread_id=fixture$/, socket => {
     const reply = (header: number[], body: WorkspaceRpcValue) => socket.send(Buffer.from(encodeWorkspaceFrame(header, body)))
     socket.onMessage(message => {
       expect(typeof message).not.toBe('string')

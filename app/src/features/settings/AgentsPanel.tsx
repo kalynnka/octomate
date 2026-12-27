@@ -1,13 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useMutation, type UseMutationResult } from '@tanstack/react-query'
 import { BracketTabs } from '@/components/BracketTabs'
 import { Button } from '@/components/Button'
-import { Icon } from '@/components/Icon'
 import { Table, type TableColumn } from '@/components/Table'
 import { effortLabel } from '@/components/text'
 import { refusalText } from '@/lib/api/auth'
 import { useRoutes } from '@/lib/api/hooks'
-import { agentOrder, saveAgentPreferences } from '@/lib/api/client'
+import { agentOrder, saveAgentPreferences, type AgentUpdate } from '@/lib/api/client'
 import type { ApiAgentChoice, ApiAgentInfo, ApiAgentOptions, ApiProviderInfo, ApiUserPreferences } from '@/lib/api/events'
 import { channelMeta } from '@/lib/api/live'
 
@@ -80,7 +79,7 @@ function catalogFor(options: ApiAgentOptions, provider = options.default.provide
   return options.catalogs.find(catalog => catalog.choices.some(choice => choice.provider === provider))
 }
 
-function ResetButton({ agent, disabled, onReset }: { agent?: string; disabled: boolean; onReset: () => void }) {
+function ResetButton({ agent, disabled, onReset }: { agent: string; disabled: boolean; onReset: () => void }) {
   const [armed, setArmed] = useState(false)
   useEffect(() => {
     if (!armed) return
@@ -88,20 +87,20 @@ function ResetButton({ agent, disabled, onReset }: { agent?: string; disabled: b
     return () => window.clearTimeout(timer)
   }, [armed])
 
-  const target = agent ?? 'all agents and their order'
   return (
-    <button type="button" className="trk-agent-reset" data-armed={armed} disabled={disabled}
-      title={`${armed ? 'Click again to reset' : 'Reset'} ${target} to server defaults`}
+    <Button variant={armed ? 'confirm' : 'ghost'} disabled={disabled}
+      style={armed ? undefined : { color: 'var(--reset-hover, var(--fg-2))', borderColor: 'var(--reset-hover, transparent)' }}
+      title={`${armed ? 'Click again to reset' : 'Reset'} ${agent} to server defaults`}
       onBlur={() => setArmed(false)} onClick={() => {
         setArmed(!armed)
         if (armed) onReset()
       }}>
-      {armed ? 'Confirm' : agent ? 'Reset' : 'Reset all'}
-    </button>
+      {armed ? 'Confirm' : 'Reset'}
+    </Button>
   )
 }
 
-function AgentSettings({ agent, open, options, saved, providers, agentProvider, changes, onChange }: {
+function AgentSettings({ agent, open, options, saved, providers, agentProvider, changes, onChange, save }: {
   agent: ApiAgentInfo
   open: boolean
   options: ApiAgentOptions
@@ -109,14 +108,11 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
   providers?: ApiProviderInfo[]
   agentProvider: string
   changes: Partial<ApiAgentChoice>
+  save: UseMutationResult<void, Error, AgentUpdate>
   onChange: (changes: Partial<ApiAgentChoice>) => void
 }) {
   const { id } = agent
-  const save = useMutation({
-    scope: { id: 'profile-preferences' },
-    mutationFn: (changes: Partial<ApiAgentChoice> | null) => saveAgentPreferences({ id, changes }),
-    onSuccess: () => onChange({}),
-  })
+  const currentSave = save.variables?.id === id
   const draft = { ...saved, ...changes }
   const provider = draft.provider ?? options.default.provider
   const currentCatalog = catalogFor(options, provider)
@@ -167,33 +163,17 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
   const staleDefaults = staleModel || staleMode || staleEfforts.length > 0
   const blocked = providerMissing || habitatMissing || staleDefaults
   const canSave = dirty && !blocked && !save.isPending
-  const hintId = useId()
-  let hint = dirty ? 'Explicit conversation choices take priority.' : 'Blue dots mark server defaults. Select a value again to reset it.'
-  if (savedCatalog && currentCatalog !== savedCatalog && (saved.model || saved.efforts)) {
-    hint = 'Saving replaces the previous provider’s model and thinking preferences.'
-  }
-  if (!habitats.size) hint = 'No habitats available. Contact the operator.'
-  else if (providerMissing) hint = `Provider “${provider}” unavailable. Choose another.`
-  else if (habitatMissing) hint = reason ?? `Habitat “${habitat.name}” no longer offers ${habitat.mode} mode. Choose another.`
-  else if (staleModel) hint = `Model “${draft.model}” unavailable. Choose another or reset.`
-  else if (staleMode) hint = `Permission “${draft.permission_mode}” unavailable. Choose another or reset.`
-  else if (staleEfforts.length) hint = `Thinking level “${staleEfforts[0][1]}” unavailable for ${staleEfforts[0][0]}.`
-  if (save.error) hint = refusalText(save.error) ?? 'Could not save settings. Try again.'
-  else if (save.isPending) hint = 'Saving…'
-  else if (save.isSuccess) hint = save.variables === null ? 'Agent reset to server defaults.' : 'Agent settings saved.'
-
-  const hintText = useRef<HTMLSpanElement>(null)
-  const [clipped, setClipped] = useState(false)
-  useLayoutEffect(() => {
-    const text = hintText.current
-    if (!open || !text) return
-    const observer = new ResizeObserver(() => setClipped(text.scrollHeight > text.clientHeight))
-    observer.observe(text)
-    return () => observer.disconnect()
-  }, [open, hint])
+  let error: string | undefined
+  if (!habitats.size) error = 'No habitats available. Contact the operator.'
+  else if (providerMissing) error = `Provider “${provider}” unavailable. Choose another.`
+  else if (habitatMissing) error = reason ?? `Habitat “${habitat.name}” no longer offers ${habitat.mode} mode. Choose another.`
+  else if (staleModel) error = `Model “${draft.model}” unavailable. Choose another or reset.`
+  else if (staleMode) error = `Permission “${draft.permission_mode}” unavailable. Choose another or reset.`
+  else if (staleEfforts.length) error = `Thinking level “${staleEfforts[0][1]}” unavailable for ${staleEfforts[0][0]}.`
+  if (currentSave && save.error) error = refusalText(save.error) ?? 'Could not save settings. Try again.'
 
   function change(next: Partial<ApiAgentChoice>) {
-    save.reset()
+    if (currentSave) save.reset()
     if (next.provider === saved.provider) delete next.provider
     if (next.model === saved.model) delete next.model
     if (next.permission_mode === saved.permission_mode) delete next.permission_mode
@@ -294,17 +274,20 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
         </fieldset>
       </div>
       <AgentDetail agent={agent} draft={draft} disabled={save.isPending}
-        onChange={patch => change({ ...changes, ...patch })} />
-      <div className="trk-agent-actions">
-        <div className="trk-agent-hint">
-          <span ref={hintText} role={blocked || save.error ? 'alert' : 'status'}>{hint}</span>
-          {clipped && <>
-            <button type="button" popoverTarget={hintId} aria-label="Show full message" title="Show full message">
-              <Icon name="expand" />
-            </button>
-            <div id={hintId} popover="auto">{hint}</div>
-          </>}
+        onChange={patch => change({ ...changes, ...patch })}>
+        <div className="trk-agent-actions">
+          <ResetButton agent={channelMeta(id).label}
+            disabled={save.isPending || (!dirty && !Object.keys(saved).length)}
+            onReset={() => save.mutate({ id, changes: null })} />
+          <Button variant="ghost" style={{ color: 'var(--fg-2)' }} disabled={!dirty || save.isPending} onClick={() => change({})}>Cancel</Button>
+          <Button variant={canSave ? 'accent' : 'outline'} disabled={!canSave} onClick={() => save.mutate({ id, changes })}
+            style={blocked ? { color: 'var(--color-red)', borderColor: 'currentColor', opacity: 1 } : undefined}>
+            {blocked ? 'Blocked' : 'Save'}
+          </Button>
         </div>
+      </AgentDetail>
+      {error && <div className="trk-agent-error">
+        <span role="alert">{error}</span>
         {staleDefaults && (
           <Button variant="outline" onClick={() => {
             const next = { ...changes }
@@ -317,20 +300,14 @@ function AgentSettings({ agent, open, options, saved, providers, agentProvider, 
             change(next)
           }}>Reset unavailable</Button>
         )}
-        <ResetButton agent={channelMeta(id).label} disabled={save.isPending || (!dirty && !Object.keys(saved).length)}
-          onReset={() => save.mutate(null)} />
-        <Button variant="ghost" disabled={!dirty || save.isPending} onClick={() => change({})}>Cancel</Button>
-        <Button variant={canSave ? 'accent' : 'outline'} disabled={!canSave} onClick={() => save.mutate(changes)}
-          style={blocked ? { color: 'var(--color-red)', borderColor: 'currentColor', opacity: 1 } : undefined}>
-          {blocked ? 'Blocked' : 'Save'}
-        </Button>
-      </div>
+      </div>}
     </>
   )
 }
 
-function AgentDetail({ agent, draft = {}, disabled, onChange }: {
+function AgentDetail({ agent, draft = {}, disabled, onChange, children }: {
   agent: ApiAgentInfo
+  children?: ReactNode
   draft?: Partial<ApiAgentChoice>
   disabled?: boolean
   onChange?: (patch: Partial<ApiAgentChoice>) => void
@@ -379,15 +356,18 @@ function AgentDetail({ agent, draft = {}, disabled, onChange }: {
         </dl>
       )}
       <h3>Permissions</h3>
-      <ul>
-        {agent.permission_modes.length === 0 && <li>No permission modes reported</li>}
-        {agent.permission_modes.map(mode => (
-          <li key={mode.value} title={[mode.value, mode.description].filter(Boolean).join(' — ')}>
-            {choice('permission mode', mode.value, agent.default_permission_mode, draft.permission_mode,
-              value => onChange?.({ permission_mode: value }), mode.name)}
-          </li>
-        ))}
-      </ul>
+      <div className="trk-agent-permissions">
+        <ul>
+          {agent.permission_modes.length === 0 && <li>No permission modes reported</li>}
+          {agent.permission_modes.map(mode => (
+            <li key={mode.value} title={[mode.value, mode.description].filter(Boolean).join(' — ')}>
+              {choice('permission mode', mode.value, agent.default_permission_mode, draft.permission_mode,
+                value => onChange?.({ permission_mode: value }), mode.name)}
+            </li>
+          ))}
+        </ul>
+        {children}
+      </div>
     </div>
   )
 }
@@ -419,15 +399,19 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
       order: ids.every((id, i) => id === serverOrder[i]) ? undefined : ids,
     }),
   })
-  const reset = useMutation({
+  function changeDraft(id: string, changes: Partial<ApiAgentChoice>) {
+    setDrafts(previous => {
+      const next = { ...previous }
+      if (Object.keys(changes).length) next[id] = changes
+      else delete next[id]
+      return next
+    })
+  }
+  const save = useMutation({
     scope: { id: 'profile-preferences' },
-    mutationFn: () => saveAgentPreferences('reset'),
-    onSuccess: () => {
-      setDrafts({})
-      reorder.reset()
-    },
+    mutationFn: (update: AgentUpdate) => saveAgentPreferences(update),
+    onSuccess: (_, { id }) => changeDraft(id, {}),
   })
-  const hasOverrides = preferred || preferences?.agent_order?.length || Object.keys(preferences?.agents ?? {}).length || Object.keys(drafts).length
   function move(id: string, target: number) {
     const from = order.indexOf(id)
     if (from < 0 || target < 0 || from === target || target >= order.length) return
@@ -440,14 +424,11 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
     <div className="trk-agent-toolbar">
       <BracketTabs tabs={[{ id: 'agents', label: 'Agents' }, { id: 'providers', label: 'Providers' }]}
         current={view} onPick={onView} />
-      {view === 'agents' && <>
-        <span className="trk-agent-legend">
-          The <b>first agent</b> is your default for new chats. <b>Blue</b> marks a different server default.
-          <i className="trk-agent-unsaved" /> Unsaved changes
-        </span>
-        <ResetButton disabled={!preferences || !hasOverrides || reset.isPending || reorder.isPending}
-          onReset={() => reset.mutate()} />
-      </>}
+      {view === 'agents' && <span className="trk-agent-legend">
+        <span><i data-default="current" /> New chat default</span>
+        <span><i data-default="server" /> Server default</span>
+        <span><i className="trk-agent-unsaved" /> Unsaved</span>
+      </span>}
     </div>
   )
   if (view === 'providers') {
@@ -479,7 +460,7 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
   }).sort((a, b) => a.position - b.position)
   const columns: TableColumn<typeof rows[number]>[] = [
     {
-      key: 'id', label: 'Agent', width: '18%', mono: true,
+      key: 'id', label: 'Agent', width: '16%', mono: true,
       title: 'Drag an agent to the top to make it the default for new chats.',
       render: ({ id, agent, unavailable, position }) => {
         const current = position === 0 && order.length > 0 && !missing
@@ -519,7 +500,7 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
       },
     },
     {
-      key: 'mode', label: 'Mode', width: '13%', mono: true,
+      key: 'mode', label: 'Mode', width: '12%', mono: true,
       render: ({ habitat }) => habitatModes.find(([mode]) => mode === habitat?.mode)?.[1] ?? '—',
     },
     {
@@ -527,7 +508,7 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
       render: ({ model }) => model || '—',
     },
     {
-      key: 'models', label: 'Models', width: '10%', mono: true,
+      key: 'models', label: 'Models', width: '8%', mono: true,
       render: ({ agent }) => agent.routes.length,
     },
   ]
@@ -535,8 +516,8 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
   return (
     <>
       {toolbar}
-      {reset.error && <p className="trk-agent-notice" role="alert">
-        {refusalText(reset.error) ?? 'Could not reset agent settings. Try again.'}
+      {save.error && save.variables.id !== expanded && <p className="trk-agent-notice" role="alert">
+        {refusalText(save.error) ?? 'Could not save agent settings. Try again.'}
       </p>}
       {notice && (
         <p className="trk-agent-notice" role="status" aria-label="System notice">
@@ -545,7 +526,7 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
       )}
       {missing && <p className="trk-agent-notice" role="alert">
         Your default agent “{preferred}” is unavailable. Choose another agent or{' '}
-        <button type="button" disabled={reorder.isPending || reset.isPending} onClick={() => reorder.mutate(serverOrder)}>use the server default</button>.
+        <button type="button" disabled={reorder.isPending || save.isPending} onClick={() => reorder.mutate(serverOrder)}>use the server default</button>.
       </p>}
       {reorder.error && <p className="trk-agent-notice" role="alert">
         {refusalText(reorder.error) ?? 'Could not save the agent order.'}
@@ -554,7 +535,7 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
         columns={columns} rows={rows} rowKey={row => row.id}
         loading={loading} empty={error ? 'Could not load agents.' : 'No agents are registered.'}
         rowProps={({ id, position, config }) => {
-          if (!config || order.length < 2 || position >= order.length || reorder.isPending || reset.isPending) return
+          if (!config || order.length < 2 || position >= order.length || reorder.isPending || save.isPending) return
           return {
             draggable: true,
             title: 'Click to edit · Drag or press Alt + ↑ / ↓ to reorder',
@@ -593,15 +574,10 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
         renderDetail={({ id, agent, config, saved, agentProvider }) => ({
           open: expanded === id,
           content: (
-            <section className="trk-agent-detail" inert={reset.isPending} aria-label={channelMeta(id).label}>
+            <section className="trk-agent-detail" aria-label={channelMeta(id).label}>
               {config ? <AgentSettings agent={agent} open={expanded === id} options={config} saved={saved ?? {}}
                 providers={providers} agentProvider={agentProvider}
-                changes={drafts[id] ?? {}} onChange={changes => setDrafts(previous => {
-                  const next = { ...previous }
-                  if (Object.keys(changes).length) next[id] = changes
-                  else delete next[id]
-                  return next
-                })} /> : <AgentDetail agent={agent} />}
+                save={save} changes={drafts[id] ?? {}} onChange={changes => changeDraft(id, changes)} /> : <AgentDetail agent={agent} />}
             </section>
           ),
         })} />

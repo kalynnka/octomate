@@ -15,6 +15,7 @@ import anyio
 from anyio.abc import ByteStream
 from octomate_protocol.config import HabitatType
 from pydantic import UUID7
+from pydantic_ai.workspaces import WorkspaceUnavailableError
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents.common import AgentHabitatConfig
@@ -42,6 +43,7 @@ from octomate.nerve import (
     UserTopic,
 )
 from octomate.schemas.habitat import HabitatScope, InvocationScope
+from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
 from octomate.schemas.user import HabitatPreferences
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
@@ -49,6 +51,7 @@ from octomate.schemas.workspaces import Workspace
 from octomate.telemetry import habitat_logfire
 
 if TYPE_CHECKING:
+    from octomate.managers.user import UserManager
     from octomate.tentacles.agent import AgentTentacle
 
 
@@ -125,6 +128,52 @@ class HabitatManager:
             f"Agent {agent.id!r} supports {agent.habitable}, "
             f"habitat {manager.name!r} enables {modes}, requested {requested!r}"
         )
+
+    @classmethod
+    async def for_workspace(
+        cls,
+        managers: dict[str, HabitatManager],
+        target: Thread | Project,
+        users: UserManager,
+        agents: dict[str, AgentTentacle[Any, Any]],
+        *,
+        entry_agent: str | None = None,
+    ) -> HabitatManager:
+        """Use the active thread agent or the project owner's preferred entry agent."""
+        preferences = users.preference(await users.saved_preferences(target.owner_id))
+        if isinstance(target, Thread):
+            if target.kind == "native_thread":
+                raise WorkspaceUnavailableError(
+                    "Files from external sessions are not available in Trunkline."
+                )
+            agent_id = target.active_agent_tentacle_id
+            if agent_id is None:
+                raise WorkspaceUnavailableError("This thread has no workspace agent.")
+            agent = agents.get(agent_id)
+            if agent is None:
+                raise HabitatError(
+                    "The workspace agent for this thread is unavailable."
+                )
+        else:
+            agent_id = (
+                preferences.get("agent")
+                or entry_agent
+                or next(iter(users.defaults["agents"]), None)
+            )
+            agent = agents.get(agent_id) if agent_id else None
+            if agent is None:
+                raise HabitatError(
+                    "The default agent is unavailable. Check your agent settings."
+                )
+        try:
+            manager, _ = cls.resolve(
+                managers, agent, preferences["agents"][agent.id]["habitat"]
+            )
+        except ValueError as error:
+            raise HabitatError(
+                "The selected habitat is unavailable. Check your agent settings."
+            ) from error
+        return manager
 
     @asynccontextmanager
     async def acquire(
@@ -213,36 +262,40 @@ class HabitatManager:
 
     @asynccontextmanager
     async def connect(
-        self, thread: Thread, owner_id: UUID7
+        self, target: Thread | Project, owner_id: UUID7
     ) -> AsyncGenerator[tuple[Workspace, Habitat]]:
-        """Hold a thread's workspace and habitat for the lifetime of a connection."""
-        if thread.owner_id != owner_id:
-            raise PermissionError("Only the thread owner may connect to its workspace")
-        if thread.kind == "native_thread":
-            raise HabitatError(
-                "External native session files are not available on core"
-            )
-        selected = await self.workspaces.projects_for(thread, owner_id)
-        if thread.project_id is not None and not selected:
-            raise FileNotFoundError("Project not found")
-        async with AsyncExitStack() as resources:
-            workspace = await resources.enter_async_context(
-                self.workspaces.open(
-                    thread.id,
-                    selected[0] if selected else None,
-                    owner_id,
-                    habitat=self.config.type,
-                    additional_projects=selected[1:],
-                    worktree=thread.worktree,
+        """Hold the owner's workspace and habitat for the lifetime of a connection."""
+        if target.owner_id != owner_id:
+            raise PermissionError("Only the owner may connect to this workspace")
+        if isinstance(target, Project):
+            thread_id = None
+            selected = [target]
+            worktree = False
+        else:
+            if target.kind == "native_thread":
+                raise HabitatError(
+                    "External native session files are not available on core"
                 )
-            )
-            residence = await resources.enter_async_context(
-                self.enter(
-                    HabitatScope(user_id=owner_id, thread_id=thread.id),
-                    uuid7(),
-                    *workspace.volumes,
-                )
-            )
+            thread_id = target.id
+            selected = await self.workspaces.projects_for(target, owner_id)
+            if target.project_id is not None and not selected:
+                raise FileNotFoundError("Project not found")
+            worktree = target.worktree
+        async with (
+            self.workspaces.open(
+                thread_id,
+                selected[0] if selected else None,
+                owner_id,
+                habitat=self.config.type,
+                additional_projects=selected[1:],
+                worktree=worktree,
+            ) as workspace,
+            self.enter(
+                HabitatScope(user_id=owner_id, thread_id=thread_id),
+                uuid7(),
+                *workspace.volumes,
+            ) as residence,
+        ):
             habitat = residence.habitat
             async with asyncio.TaskGroup() as tasks:
                 for volume in (
@@ -251,7 +304,7 @@ class HabitatManager:
                     else []
                 ):
                     tasks.create_task(
-                        self.workspaces.worktree(habitat, volume, thread.id)
+                        self.workspaces.worktree(habitat, volume, target.id)
                     )
             yield workspace, habitat
 

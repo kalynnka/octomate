@@ -361,7 +361,7 @@ function KeyAction({ item }: { item: ApiApiKey }) {
   }
 
   return (
-    <div>
+    <div className="trk-key-action">
       <button
         type="button"
         disabled={busy}
@@ -377,7 +377,6 @@ function KeyAction({ item }: { item: ApiApiKey }) {
           background: arming ? 'var(--color-red)' : 'color-mix(in srgb, var(--color-red) 10%, transparent)',
           border: '1px solid var(--color-red)',
           cursor: busy ? 'default' : 'pointer',
-          minWidth: 70,
           whiteSpace: 'nowrap',
           flexShrink: 0,
           transition: 'background var(--motion-fast) linear, color var(--motion-fast) linear',

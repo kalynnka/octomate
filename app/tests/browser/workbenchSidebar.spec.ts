@@ -16,7 +16,7 @@ for (const width of [1440, 390]) {
     const temporaryRoots = [{ scheme: 'vscode-remote', authority: 'octomate', path: `/${second.id}`, name: 'Workspace' }]
     const folders: string[] = []
     await page.routeWebSocket(/\/api\/live/, () => {})
-    await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
+    await page.routeWebSocket(/\/api\/workspace\/rpc\?/, socket => {
       socket.onMessage(message => {
         if (typeof message === 'string') throw new Error('Expected binary workspace frame')
         const { header } = decodeWorkspaceFrame(Uint8Array.from(message).buffer)

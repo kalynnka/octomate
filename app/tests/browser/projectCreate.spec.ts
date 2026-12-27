@@ -227,6 +227,7 @@ test('settings projects panel creates, edits, archives, restores, and deletes pr
     if (['/api/system/channels', '/api/agents/routes', '/api/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
       return route.fulfill({ json: [] })
     }
+    if (path === '/api/system/profile/preferences') return route.fulfill({ json: {} })
     if (path === '/api/system/profile') {
       return route.fulfill({ json: { user: { id: 'owner', username: 'owner', name: 'Owner', nickname: null }, profiles: [], mcps: [] } })
     }

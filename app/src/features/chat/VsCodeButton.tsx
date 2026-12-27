@@ -55,7 +55,7 @@ function WorkspaceEditor({ threadId, onClose }: { threadId: string; onClose: () 
     retry: false,
     refetchOnWindowFocus: false,
     queryFn: async () => {
-      const editor = await apiFetch(`/api/threads/${encodeURIComponent(threadId)}/workspace/editor`, { method: 'POST' })
+      const editor = await apiFetch(`/api/workspace/editor?thread_id=${encodeURIComponent(threadId)}`, { method: 'POST' })
       if (!editor.ok) return refuse(editor)
       const { directory, os }: { directory: unknown; os: unknown } = await editor.json()
       if (typeof directory !== 'string' || !directory.startsWith('/') || (os !== 'macOS' && os !== 'linux')) {

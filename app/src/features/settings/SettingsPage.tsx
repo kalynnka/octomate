@@ -237,22 +237,13 @@ function McpRemoval({ mcp, onRemoved }: { mcp: ApiMcp; onRemoved: () => void }) 
 
   return (
     <div>
-      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-        <Button
-          disabled={busy}
-          title={arming ? `Click again to remove ${mcp.name} (${mcp.namespace})` : `Remove ${mcp.name} (${mcp.namespace})`}
-          style={{
-            color: arming ? 'var(--trk-on-fill)' : 'color-mix(in srgb, var(--color-red) 60%, var(--fg-1))',
-            borderColor: 'var(--color-red)',
-            background: arming ? 'var(--color-red)' : 'color-mix(in srgb, var(--color-red) 10%, transparent)',
-          }}
-          onClick={() => void remove()}
-        >{busy ? 'Removing…' : arming ? 'Confirm remove' : (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" role="img" aria-label={`Remove ${mcp.name} (${mcp.namespace})`}>
-            <path d="M5 12h14" />
-          </svg>
-        )}</Button>
-      </div>
+      <Button
+        disabled={busy}
+        variant={arming ? 'confirm' : 'danger'}
+        ariaLabel={busy ? 'Removing…' : arming ? 'Confirm remove' : `Remove ${mcp.name} (${mcp.namespace})`}
+        title={arming ? `Click again to remove ${mcp.name} (${mcp.namespace})` : `Remove ${mcp.name} (${mcp.namespace})`}
+        onClick={() => void remove()}
+      >{busy ? 'Removing…' : arming ? 'Confirm' : 'Remove'}</Button>
       {error && <div role="alert"><Refusal>{error}</Refusal></div>}
     </div>
   )
@@ -423,8 +414,8 @@ export function SettingsPage() {
     {
       key: 'actions',
       label: 'Actions',
-      width: '8%',
-      render: (mcp) => <div className="trk-mcp-actions">
+      width: 144,
+      render: (mcp) => <div className="trk-table-actions">
         <McpCatalogRefresh mcp={mcp} connected={mcp.auth_kind !== 'oauth' || grants.get(mcp.id)?.oauth?.status === 'active'} />
         <McpRemoval mcp={mcp} onRemoved={() => {
           if (installed?.id === mcp.id) setInstalled(null)

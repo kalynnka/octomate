@@ -34,6 +34,12 @@ class WatchOptions(BaseModel):
 
 
 type Nonnegative = Annotated[int, Field(ge=0, strict=True)]
+attach_adapter = TypeAdapter(
+    Annotated[
+        dict[Literal["thread_id", "project_id"], UUID7],
+        Field(min_length=1, max_length=1),
+    ]
+)
 write_adapter = TypeAdapter(tuple[WorkspaceResource, bytes, WriteOptions])
 open_adapter = TypeAdapter(tuple[WorkspaceResource, OpenOptions])
 read_adapter = TypeAdapter(tuple[Nonnegative, Nonnegative, Nonnegative])

@@ -10,7 +10,6 @@ from pydantic import JsonValue
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import NativeHabitatConfig
-from octomate.dependencies import agent_habitat_managers
 from octomate.habitat.native import NativeHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import InvocationScope
@@ -23,8 +22,11 @@ from tests.workspaces.test_workspace_files import workspace_client as workspace_
 
 
 @pytest.mark.parametrize("workspace_client", ["native"], indirect=True)
+@pytest.mark.parametrize("project", [False, True])
 @pytest.mark.timeout(120)
-async def test_host_reh_lifecycle(workspace_client: WorkspaceClient) -> None:
+async def test_host_reh_lifecycle(
+    workspace_client: WorkspaceClient, project: bool
+) -> None:
     directory = os.environ.get("NATIVE_TEST_REH")
     if directory is None:
         pytest.skip("Set NATIVE_TEST_REH to run host REH acceptance")
@@ -35,9 +37,7 @@ async def test_host_reh_lifecycle(workspace_client: WorkspaceClient) -> None:
         c.app.workspaces,
         volumes=c.app.volumes,
     )
-    c.app.dependency_overrides[agent_habitat_managers] = lambda: dict.fromkeys(
-        c.app.agents, manager
-    )
+    await c.select_habitat(manager)
     scope = InvocationScope(
         user_id=c.user.id, thread_id=c.thread.id, conversation_id=uuid7()
     )
@@ -53,7 +53,7 @@ async def test_host_reh_lifecycle(workspace_client: WorkspaceClient) -> None:
         portal.call(invocation.__aenter__)
         cleanup.callback(portal.call, invocation.__aexit__, None, None, None)
         assert habitat.reh.client is None
-        with c.http.websocket_connect(c.url) as first:
+        with c.http.websocket_connect(c.project_url if project else c.url) as first:
             assert receive(first) == ([200], None)
             check_workspace_rpc_protocol(first, c.resource())
             send(first, 1200, "mkdir", [c.resource("drafts")])

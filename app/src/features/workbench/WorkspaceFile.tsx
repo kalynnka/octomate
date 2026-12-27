@@ -5,7 +5,7 @@ import { CopyButton } from '@/components/CopyButton'
 import { FileReferenceLocation } from '@/components/fileReferenceContext'
 import { Markdown } from '@/components/Markdown'
 import { fetchArtifactConfig } from '@/features/artifacts/api'
-import { WorkspaceClient, WorkspaceError, type SearchMatch, type WorkspaceResource } from '@/lib/api/workspace'
+import { WorkspaceClient, WorkspaceError, workspacePath, type SearchMatch, type WorkspaceResource } from '@/lib/api/workspace'
 import { useWorkbench } from '@/state/workbench'
 import { useReview } from './changes/useReview'
 import { WorkspaceBreadcrumbs } from './WorkspaceBreadcrumbs'
@@ -255,7 +255,7 @@ export function WorkspaceFile({ file, watchFailed }: { file: FileTab; watchFaile
       } : undefined} /> : <span className="trk-workbench-breadcrumb">{file.name}</span>}
       {text && <button type="button" aria-pressed={!source} onClick={() => setSource(value => !value)}>{source ? 'Preview' : 'Source'}</button>}
       {html && text && contents && !error && config.data?.sandbox_origin && <a
-        href={`/threads/${encodeURIComponent(file.threadId)}/workspace/preview#${new URLSearchParams({ path: contents.resource.path })}`}
+        href={`${workspacePath(file.threadId)}/preview#${new URLSearchParams({ path: contents.resource.path })}`}
         target="_blank" rel="noopener noreferrer" aria-label="Open HTML preview in new tab">
         <Icon name="externalLink" size={12} />
       </a>}

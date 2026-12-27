@@ -189,7 +189,7 @@ class Invocation:
 
     @property
     def thread_id(self) -> UUID7:
-        return self.workspace.thread_id
+        return self.conversation.thread_id
 
     @property
     def project(self) -> Project | None:

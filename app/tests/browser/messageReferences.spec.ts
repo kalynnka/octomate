@@ -41,7 +41,7 @@ for (const width of [1280, 390]) {
     const prefixedResponse: ApiModelMessage = { ...response, id: 'intro', parts: [{ part_kind: 'text', content: 'Assistant message with prepended context.', provider_details: { annotations: fixture.ide } }] }
     const sockets = new Set<WebSocketRoute>()
     await page.routeWebSocket(/\/api\/live/, socket => { sockets.add(socket); socket.onClose(() => sockets.delete(socket)) })
-    await page.routeWebSocket('**/api/threads/thread-a/workspace/rpc', socket =>
+    await page.routeWebSocket(/\/api\/workspace\/rpc\?thread_id=thread-a$/, socket =>
       socket.close({ code: 4409, reason: 'Files from external sessions are not available in Trunkline.' }))
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname

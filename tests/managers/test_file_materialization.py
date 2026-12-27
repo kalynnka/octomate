@@ -519,6 +519,17 @@ async def test_live_reads_only_the_selected_checkout(
         )
 
 
+async def test_invocation_cannot_claim_another_threads_workspace(
+    files: FileManager, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, _ = destination
+    other = replace(invocation.workspace, thread_id=uuid7())
+    borrowed = replace(invocation, workspace=other)
+    assert borrowed.thread_id == invocation.conversation.thread_id
+    with pytest.raises(PermissionError, match="owning thread"):
+        await files.reference("result.bin", invocation=borrowed)
+
+
 async def test_live_rejects_foreign_references_and_attachment_escapes(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
@@ -607,8 +618,10 @@ async def test_shared_filesystem_keeps_workspace_roots_independent(
     habitat = invocation.habitat
     shared = habitat.filesystem
     assert invocation.attachments is not None
-    other = replace(invocation.workspace, thread_id=uuid7())
-    sibling = replace(invocation, workspace=other)
+    sibling = replace(
+        invocation,
+        conversation=Conversation(thread_id=uuid7(), agent_tentacle_id="test"),
+    )
     assert sibling.attachments is not None
     for thread in (invocation.attachments, sibling.attachments):
         (attachments / thread.name).mkdir()

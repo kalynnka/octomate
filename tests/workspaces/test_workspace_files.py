@@ -11,9 +11,10 @@ from unittest.mock import AsyncMock, Mock
 import anyio
 import httpx2
 import pytest
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import UUID7, JsonValue, SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.datastructures import QueryParams
 from starlette.testclient import (
     TestClient,
     WebSocketDenialResponse,
@@ -26,9 +27,9 @@ from websockets.asyncio.client import ClientConnection
 from octomate import Octomate
 from octomate.auth import current_session
 from octomate.config import OctomateConfig
+from octomate.config.channels import FastapiChannelConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.database import async_session
-from octomate.dependencies import agent_habitat_managers
 from octomate.habitat.base import HabitatError, ManagedHabitat
 from octomate.habitat.reh.client import RehClient, RpcValue, decode, encode
 from octomate.managers.habitat import HabitatManager
@@ -39,9 +40,10 @@ from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.project import Project
 from octomate.schemas.segments import FileSegment, HabitatFileData, TextSegment
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import HabitatPreferences, User, UserProfile
 from octomate.schemas.volumes import Volume
 from octomate.schemas.workspaces import Workspace
+from octomate.tentacles.fastapi.base import FastapiTentacle
 from octomate.workspaces import connect_workspace
 from tests.support.agents import FakeAgent
 from tests.support.managers import a_project
@@ -62,7 +64,18 @@ class WorkspaceClient:
 
     @property
     def url(self) -> str:
-        return f"/api/threads/{self.thread.id}/workspace/rpc"
+        return f"/api/workspace/rpc?thread_id={self.thread.id}"
+
+    @property
+    def project_url(self) -> str:
+        return f"/api/workspace/rpc?project_id={self.project.id}"
+
+    async def select_habitat(self, manager: HabitatManager) -> None:
+        self.app.habitats[manager.name] = manager
+        selected = HabitatPreferences(name=manager.name, mode=manager.config.modes[0])
+        await self.app.users.update_preferences(
+            self.user.id, {"agents": {"inkling": {"habitat": selected}}}
+        )
 
     def resource(
         self, path: str = "", volume_id: UUID7 | None = None
@@ -323,7 +336,7 @@ async def test_editor_target_uses_primary_habitat_directory(
     workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = workspace_client
-    path = f"/api/threads/{c.thread.id}/workspace/editor"
+    path = f"/api/workspace/editor?thread_id={c.thread.id}"
     connect = Mock(wraps=c.manager.connect)
     monkeypatch.setattr(c.manager, "connect", connect)
     response = c.http.post(path)
@@ -337,6 +350,189 @@ async def test_editor_target_uses_primary_habitat_directory(
     assert response.status_code == 200
     assert response.json() == {"directory": "/volumes/project", "os": "linux"}
     assert not c.manager.residences[c.user.id].connections
+
+
+async def test_project_workspace_needs_no_thread(
+    workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = workspace_client
+    lookup = AsyncMock(side_effect=AssertionError("Unexpected thread lookup"))
+    monkeypatch.setattr(c.app.threads, "get", lookup)
+    (c.root / "readme").write_bytes(b"project")
+    with c.http.websocket_connect(c.project_url) as socket:
+        assert receive(socket) == ([200], None)
+        send(socket, 1, "roots", channel="workspace")
+        assert receive(socket) == (
+            [201, 1],
+            [
+                {
+                    **c.resource(),
+                    "path": f"/{c.project.volume_id}",
+                    "name": c.project.name,
+                }
+            ],
+        )
+        send(socket, 2, "readFile", [c.resource("readme")])
+        assert receive(socket) == ([201, 2], b"project")
+    lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("route", ["rpc", "editor", "ssh"])
+async def test_workspace_requires_one_target(
+    workspace_client: WorkspaceClient, route: str
+) -> None:
+    c = workspace_client
+    c.principal.scopes.append("habitat:ssh")
+    thread = f"thread_id={c.thread.id}"
+    project = f"project_id={c.project.id}"
+    for query in (
+        "",
+        f"{thread}&{project}",
+        f"{thread}&{thread}",
+        f"{project}&{project}",
+        f"{thread}&unexpected=1",
+    ):
+        url = f"/api/workspace/{route}?{query}"
+        if route == "editor":
+            assert c.http.post(url).status_code == 422
+            continue
+        if route == "ssh" and "thread_id" not in query:
+            with (
+                pytest.raises(WebSocketDisconnect) as closed,
+                c.http.websocket_connect(url),
+            ):
+                pass
+            assert closed.value.code == 1008
+            continue
+        with (
+            pytest.raises(WebSocketDenialResponse) as error,
+            c.http.websocket_connect(url),
+        ):
+            pass
+        assert error.value.status_code == 422
+
+
+async def test_workspace_rejects_invalid_target(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    for query in ("thread_id=bad", "project_id=bad"):
+        with (
+            pytest.raises(WebSocketDisconnect) as closed,
+            c.http.websocket_connect(f"/api/workspace/rpc?{query}"),
+        ):
+            pass
+        assert closed.value.code == 1008
+    with (
+        pytest.raises(WebSocketDenialResponse) as error,
+        c.http.websocket_connect(f"/api/workspace/rpc?other={c.project.id}"),
+    ):
+        pass
+    assert error.value.status_code == 422
+    assert (
+        c.http.post(f"/api/workspace/editor?project_id={c.project.id}").status_code
+        == 422
+    )
+
+
+async def test_thread_workspace_rejects_stale_habitat(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    stale = HabitatPreferences(name="removed", mode="workspace")
+    await c.app.users.update_preferences(
+        c.user.id, {"agents": {"inkling": {"habitat": stale}}}
+    )
+    with c.http.websocket_connect(c.url) as socket:
+        assert socket.receive()["code"] == 4410
+    assert (
+        c.http.post(f"/api/workspace/editor?thread_id={c.thread.id}").status_code == 409
+    )
+
+
+@pytest.mark.parametrize("project_first", [False, True])
+async def test_mixed_workspace_sessions(
+    workspace_client: WorkspaceClient, project_first: bool
+) -> None:
+    c = workspace_client
+    thread: dict[str, JsonValue] = {"thread_id": str(c.thread.id)}
+    project: dict[str, JsonValue] = {"project_id": str(c.project.id)}
+    with c.http.websocket_connect(c.project_url if project_first else c.url) as socket:
+        assert receive(socket) == ([200], None)
+        invalid_targets: list[JsonValue] = [
+            {},
+            {**thread, **project},
+            {"project_id": "bad"},
+            None,
+        ]
+        for invalid in invalid_targets:
+            socket.send_bytes(encode([104, 1]) + encode(invalid))
+            header, error = receive(socket)
+            assert header == [205, 1]
+            assert isinstance(error, dict)
+            assert error["code"] == "InvalidTarget"
+        socket.send_bytes(encode([104, 2]) + encode({"project_id": str(uuid7())}))
+        assert receive(socket)[0] == [205, 2]
+        socket.send_bytes(
+            encode([104, 3]) + encode(thread if project_first else project)
+        )
+        assert receive(socket) == ([200, 3], None)
+        socket.send_bytes(encode([105, 0]) + encode(None))
+        socket.send_bytes(encode([100, 1, "workspace", "roots", 3]) + encode(None))
+        assert receive(socket)[0] == [201, 1]
+
+
+async def test_project_workspace_uses_web_entry_and_saved_habitat(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    agent = FakeAgent(id="entry", octomate=c.app)
+    c.app.connect(agent)
+    c.app.connect(
+        FastapiTentacle("web", c.app, config=FastapiChannelConfig(agents=[agent.id]))
+    )
+    stale = HabitatPreferences(name="removed", mode="workspace")
+    await c.app.users.update_preferences(
+        c.user.id, {"agents": {agent.id: {"habitat": stale}}}
+    )
+    with c.http.websocket_connect(c.project_url) as socket:
+        assert socket.receive()["code"] == 4410
+    await c.app.users.update_preferences(
+        c.user.id, {"agent": "inkling", "agents": {agent.id: {"habitat": stale}}}
+    )
+    with c.http.websocket_connect(c.project_url) as socket:
+        assert receive(socket) == ([200], None)
+
+
+async def test_project_workspace_requires_enabled_project_and_owner(
+    workspace_client: WorkspaceClient, tmp_path: Path
+) -> None:
+    c = workspace_client
+    disabled = a_project(tmp_path / "disabled", owner_id=c.user.id, enabled=False)
+    async with async_session() as session:
+        session.add(disabled)
+        await session.commit()
+    with (
+        pytest.raises(WebSocketDenialResponse) as error,
+        c.http.websocket_connect(
+            c.project_url, headers={"origin": "https://foreign.example"}
+        ),
+    ):
+        pass
+    assert error.value.status_code == 403
+    with (
+        pytest.raises(WebSocketDenialResponse) as error,
+        c.http.websocket_connect(f"/api/workspace/rpc?project_id={disabled.id}"),
+    ):
+        pass
+    assert error.value.status_code == 404
+    c.principal.user_id = (await a_user("stranger")).id
+    with (
+        pytest.raises(WebSocketDenialResponse) as error,
+        c.http.websocket_connect(c.project_url),
+    ):
+        pass
+    assert error.value.status_code == 404
 
 
 @pytest.mark.parametrize("browser", [False, True])
@@ -522,7 +718,7 @@ async def test_multiplexed_threads_keep_separate_roots_and_permissions(
     file = c.resource("file", project.volume_id)
     with c.http.websocket_connect(c.url) as socket:
         assert receive(socket) == ([200], None)
-        socket.send_bytes(encode([104, 1]) + encode(str(other.id)))
+        socket.send_bytes(encode([104, 1]) + encode({"thread_id": str(other.id)}))
         assert receive(socket) == ([200, 1], None)
         socket.send_bytes(
             encode([100, 1, "remoteFilesystem", "readFile", 1])
@@ -557,16 +753,32 @@ async def test_attachment_rechecks_ownership_and_habitat_without_closing_socket(
     target = await c.app.threads.get(c.thread.id, with_messages=False)
     assert target is not None
     target.owner_id = uuid7()
-    managers = agent_habitat_managers(c.app)
-    managers["other"] = HabitatManager(
-        c.manager.config, c.app.nerves.events, c.app.workspaces, volumes=c.app.volumes
+    c.app.habitats["other"] = HabitatManager(
+        c.manager.config,
+        c.app.nerves.events,
+        c.app.workspaces,
+        volumes=c.app.volumes,
+        name="other",
     )
-    c.app.dependency_overrides[agent_habitat_managers] = lambda: managers
+    agent = FakeAgent(id="other", octomate=c.app)
+    c.app.connect(agent)
+    await c.app.users.update_preferences(
+        c.user.id,
+        {
+            "agents": {
+                agent.id: {
+                    "habitat": HabitatPreferences(
+                        name="other", mode=c.manager.config.modes[0]
+                    )
+                }
+            }
+        },
+    )
     with c.http.websocket_connect(c.url) as socket:
         assert receive(socket) == ([200], None)
         lookup = AsyncMock(return_value=target)
         monkeypatch.setattr(c.app.threads, "get", lookup)
-        socket.send_bytes(encode([104, 1]) + encode(str(target.id)))
+        socket.send_bytes(encode([104, 1]) + encode({"thread_id": str(target.id)}))
         header, error = receive(socket)
         assert header == [205, 1]
         assert isinstance(error, dict)
@@ -576,7 +788,7 @@ async def test_attachment_rechecks_ownership_and_habitat_without_closing_socket(
         )
         target.owner_id = c.user.id
         target.conversations[-1].agent_tentacle_id = "other"
-        socket.send_bytes(encode([104, 2]) + encode(str(target.id)))
+        socket.send_bytes(encode([104, 2]) + encode({"thread_id": str(target.id)}))
         header, error = receive(socket)
         assert header == [205, 2]
         assert isinstance(error, dict)
@@ -589,7 +801,7 @@ async def test_scope_owner_and_origin_required(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    editor = f"/api/threads/{c.thread.id}/workspace/editor"
+    editor = f"/api/workspace/editor?thread_id={c.thread.id}"
     c.principal.scopes = ["api:write"]
     assert c.http.post(editor).status_code == 403
     with (
@@ -645,7 +857,9 @@ async def test_thread_without_workspace_explains_why(
         ],
         thread,
     )
-    with c.http.websocket_connect(f"/api/threads/{thread.id}/workspace/rpc") as socket:
+    with c.http.websocket_connect(
+        f"/api/workspace/rpc?thread_id={thread.id}"
+    ) as socket:
         assert socket.receive() == {
             "type": "websocket.close",
             "code": 4409,
@@ -655,7 +869,7 @@ async def test_thread_without_workspace_explains_why(
 
 async def test_workspace_agent_unavailable(workspace_client: WorkspaceClient) -> None:
     c = workspace_client
-    c.app.dependency_overrides[agent_habitat_managers] = lambda: {"other": c.manager}
+    c.app.tentacles.pop("inkling")
     with c.http.websocket_connect(c.url) as socket:
         assert socket.receive() == {
             "type": "websocket.close",
@@ -815,15 +1029,20 @@ async def test_concurrent_calls_and_cancellation(
 
         socket.send_bytes.side_effect = sent
         socket.headers = {}
+        socket.query_params = QueryParams(thread_id=str(c.thread.id))
         async with asyncio.TaskGroup() as tasks:
             task = tasks.create_task(
                 connect_workspace(
                     socket,
-                    c.thread.id,
                     c.user,
+                    c.app.workspaces,
                     c.app.threads,
-                    agent_habitat_managers(c.app),
+                    c.app.users,
+                    c.app.habitats,
+                    c.app.agents,
+                    c.app.channels,
                     c.principal,
+                    thread_id=c.thread.id,
                 )
             )
             await inbound.put(
@@ -875,9 +1094,9 @@ async def test_disconnect_during_cold_start_releases_connection(
         {
             "type": "websocket",
             "scheme": "ws",
-            "path": c.url,
+            "path": "/api/workspace/rpc",
             "headers": [],
-            "query_string": b"",
+            "query_string": f"thread_id={c.thread.id}".encode(),
             "server": ("octomate", 80),
         },
         inbound.get,
@@ -887,11 +1106,15 @@ async def test_disconnect_during_cold_start_releases_connection(
         task = tasks.create_task(
             connect_workspace(
                 socket,
-                c.thread.id,
                 c.user,
+                c.app.workspaces,
                 c.app.threads,
-                agent_habitat_managers(c.app),
+                c.app.users,
+                c.app.habitats,
+                c.app.agents,
+                c.app.channels,
                 c.principal,
+                thread_id=c.thread.id,
             )
         )
         await asyncio.wait_for(started.wait(), 2)
@@ -958,13 +1181,15 @@ async def test_additional_projects_are_selected_once_per_connection(
         assert reference.path == c.resource("file", extra.volume_id)["path"]
 
 
+@pytest.mark.parametrize("project", [False, True])
 async def test_read_only_connection_denies_writes_and_remains_usable(
     workspace_client: WorkspaceClient,
+    project: bool,
 ) -> None:
     c = workspace_client
     c.principal.scopes = ["api:read"]
     (c.root / "file").write_bytes(b"original")
-    with c.http.websocket_connect(c.url) as socket:
+    with c.http.websocket_connect(c.project_url if project else c.url) as socket:
         assert receive(socket) == ([200], None)
         send(socket, 1, "roots", channel="workspace")
         assert receive(socket)[0] == [201, 1]

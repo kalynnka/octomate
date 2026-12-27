@@ -18,7 +18,6 @@ from octomate.config.agents import (
     DeepseekConfig,
 )
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.dependencies import agent_habitat_managers
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import HabitatScope
@@ -70,9 +69,7 @@ async def test_workspace_ssh(
     residence = manager.residence(
         HabitatScope(user_id=c.user.id, thread_id=c.thread.id)
     )
-    c.app.dependency_overrides[agent_habitat_managers] = lambda: dict.fromkeys(
-        c.app.agents, manager
-    )
+    await c.select_habitat(manager)
     c.principal.scopes = ["habitat:ssh"]
     key = asyncssh.generate_private_key("ssh-ed25519")
     client, relay = socket.socketpair()
@@ -100,7 +97,8 @@ async def test_workspace_ssh(
         link.symlink_to(hidden[0])
         ws = ConsoleSocket(
             c.app,
-            path=f"/api/threads/{c.thread.id}/workspace/ssh",
+            path="/api/workspace/ssh",
+            query=f"thread_id={c.thread.id}",
             headers=[(b"x-octomate-ssh-key", key.export_public_key().strip())],
         )
         resources.push_async_callback(ws.leave)

@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import UUID7
 
@@ -19,6 +20,9 @@ from octomate.schemas.thread import Thread
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.workspaces import Workspace
 from octomate.types.volumes import HabitatUsage
+
+if TYPE_CHECKING:
+    from octomate.managers.thread import ThreadManager
 
 
 class WorkspaceManager(Manager):
@@ -39,9 +43,34 @@ class WorkspaceManager(Manager):
     def root(self, owner_id: UUID7) -> Path:
         return self.volumes_dir / str(owner_id)
 
+    async def target(
+        self,
+        owner_id: UUID7,
+        threads: ThreadManager,
+        *,
+        thread_id: UUID7 | None = None,
+        project_id: UUID7 | None = None,
+    ) -> Thread | Project:
+        """Authorize the root of a connection or an attached session independently."""
+        if project_id is not None:
+            project = await self.projects.get(
+                owner_id, project_id=project_id, enabled=True
+            )
+            if project is None:
+                raise FileNotFoundError("Project not found")
+            return project
+        if thread_id is None:
+            raise ValueError("A workspace requires a thread or project")
+        thread = await threads.get(thread_id, with_messages=False, user_id=owner_id)
+        if thread is None:
+            raise FileNotFoundError("Thread not found")
+        if thread.owner_id != owner_id:
+            raise PermissionError("Only the thread owner may connect to its workspace")
+        return thread
+
     async def resolve(
         self,
-        thread_id: UUID7,
+        thread_id: UUID7 | None,
         project: Project | None,
         owner_id: UUID7 | None,
         *,
@@ -58,6 +87,8 @@ class WorkspaceManager(Manager):
         if owner_id is None:
             if project is not None:
                 raise UnregisteredProjectError("Projects require a registered user")
+            if thread_id is None:
+                raise ValueError("Temporary workspaces require a thread")
             return Workspace(
                 thread_id=thread_id,
                 volume=Volume(
@@ -65,6 +96,8 @@ class WorkspaceManager(Manager):
                     ephemeral=True,
                 ),
             )
+        if project is None and thread_id is None:
+            raise ValueError("A workspace requires a thread or project")
         selected = [project, *additional_projects] if project is not None else []
         if any(item.owner_id != owner_id for item in selected):
             raise FileNotFoundError("Project not found")
@@ -82,7 +115,7 @@ class WorkspaceManager(Manager):
             ]
             chat = (
                 tasks.create_task(self.volumes.tree(owner_id, thread_id))
-                if project is None
+                if project is None and thread_id is not None
                 else None
             )
         project_volumes = [item.result() for item in project_tasks]
@@ -102,7 +135,7 @@ class WorkspaceManager(Manager):
     @asynccontextmanager
     async def open(
         self,
-        thread_id: UUID7,
+        thread_id: UUID7 | None,
         project: Project | None,
         owner_id: UUID7 | None,
         *,

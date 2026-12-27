@@ -99,7 +99,7 @@ class ReplyFiles:
                     habitat,
                 ):
                     source = files.workspace_reference(
-                        path, workspace=workspace, habitat=habitat
+                        path, thread_id=thread.id, workspace=workspace, habitat=habitat
                     )
                     async with files.live(
                         source, workspace=workspace, habitat=habitat

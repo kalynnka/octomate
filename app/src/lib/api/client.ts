@@ -211,14 +211,12 @@ export function agentOrder(available: string[], preferences?: ApiUserPreferences
   return [...new Set([first, ...saved, ...available])].filter(id => available.includes(id))
 }
 
-export async function saveAgentPreferences(update: 'reset' | { agent: string | null; order?: string[] } | { id: string; changes: Partial<ApiAgentChoice> | null }) {
+export type AgentUpdate = { id: string; changes: Partial<ApiAgentChoice> | null }
+
+export async function saveAgentPreferences(update: { agent: string | null; order?: string[] } | AgentUpdate) {
   // PUT replaces the entire document. Merge the edited fields into a fresh copy.
   const preferences = await fetchPreferences()
-  if (update === 'reset') {
-    delete preferences.agent
-    delete preferences.agent_order
-    delete preferences.agents
-  } else if ('agent' in update) {
+  if ('agent' in update) {
     if (update.agent === null) delete preferences.agent
     else preferences.agent = update.agent
     if (update.order) preferences.agent_order = update.order
@@ -239,7 +237,7 @@ export async function saveAgentPreferences(update: 'reset' | { agent: string | n
   if (!response.ok) return refuse(response)
   await queryClient.cancelQueries(preferencesQuery)
   queryClient.setQueryData(preferencesQuery.queryKey, preferences)
-  if (update === 'reset' || 'id' in update) {
+  if ('id' in update) {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['agents'] }),
       queryClient.invalidateQueries({ queryKey: ['routes'] }),
@@ -367,19 +365,11 @@ function threadSearch(query: string, projectIds: string[]) {
 }
 
 export function fetchThreadPage(
-  filters: ThreadPageFilters | { address: ChannelAddress } | { projectId: string; ownerId: string }, cursor = '', signal?: AbortSignal,
+  filters: ThreadPageFilters | { address: ChannelAddress }, cursor = '', signal?: AbortSignal,
 ): Promise<ApiPage<ApiThread>> {
   const params = new URLSearchParams()
   if (cursor) {
     params.set('cursor', cursor)
-  } else if ('projectId' in filters) {
-    params.set('project_id', JSON.stringify({ eq: filters.projectId }))
-    params.set('owner_id', JSON.stringify({ eq: filters.ownerId }))
-    params.set('kind', JSON.stringify({ eq: 'thread' }))
-    params.set('active_agent_tentacle_id', JSON.stringify({ is_null: false }))
-    params.set('limit', '1')
-    params.append('order_by', '-updated_at')
-    params.append('order_by', '-id')
   } else if ('address' in filters) {
     const { channel_tentacle_id, chat_type, chat_id, channel_thread_id } = filters.address
     params.set('limit', '1')

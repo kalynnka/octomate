@@ -50,12 +50,12 @@ const test = base.extend<{ workspace: Fixture }>({
     }
     await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     await context.routeWebSocket(/\/api\/live/, () => {})
-    await context.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
+    await context.routeWebSocket(/\/api\/workspace\/rpc\?/, socket => {
       if (fixture.startupFailure) return socket.close(fixture.startupFailure)
       const connection: Connection = { socket, closed: false, watches: new Map() }
       fixture.connections.push(connection)
       socket.onClose(() => { connection.closed = true; connection.watches.clear() })
-      const threads = new Map([[0, socket.url().includes(first) ? first : second]])
+      const threads = new Map([[0, socket.url().includes(second) ? second : first]])
       const subscriptions = new Map<string, number>()
       const reply = (header: number[], body: WorkspaceRpcValue) => socket.send(Buffer.from(encodeWorkspaceFrame(header, body)))
       socket.onMessage(message => {
@@ -63,7 +63,12 @@ const test = base.extend<{ workspace: Fixture }>({
         const { header, body } = decodeWorkspaceFrame(Uint8Array.from(message).buffer)
         if (!Array.isArray(header)) throw new Error('Invalid test request')
         const [kind, id, , command, session = 0] = header
-        if (kind === 104) { threads.set(id, String(body)); reply([200, id], null); return }
+        if (kind === 104) {
+          if (!body || typeof body !== 'object') throw new Error('Expected a workspace target')
+          threads.set(id, 'thread_id' in body ? String(body.thread_id) : first)
+          reply([200, id], null)
+          return
+        }
         if (kind === 105) { threads.delete(id); return }
         const args = Array.isArray(body) ? body : []
         const resource = command === 'watch' ? args[2] : args[0]
@@ -235,38 +240,54 @@ const test = base.extend<{ workspace: Fixture }>({
   },
 })
 
-test('project actions skip a newer ownerless thread when finding a workspace', async ({ page, workspace }) => {
-  await page.route(url => url.pathname === '/api/threads' && url.searchParams.get('limit') === '1', async route => {
-    const params = new URL(route.request().url()).searchParams
-    const owned = params.get('owner_id') === '{"eq":"owner"}'
-    const thread = { id: owned ? first : second, owner_id: owned ? 'owner' : null, kind: 'thread',
-      channel_tentacle_id: 'trunkline', active_agent_tentacle_id: 'codex', project_id: 'project' }
-    await route.fulfill({ json: { items: [thread], total: 1, has_more: false } })
-  })
+test('project actions browse without a thread and switch to a thread workspace', async ({ page, workspace }) => {
   await page.goto('/threads/new')
   await page.getByRole('button', { name: 'Actions for kraken' }).click()
-  const lookup = page.waitForRequest(request => new URL(request.url()).searchParams.get('limit') === '1')
+  const requests: string[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith('/api/threads')) requests.push(url.pathname)
+  })
   await page.getByRole('menuitem', { name: 'Show in file tree' }).click()
-  const params = new URL((await lookup).url()).searchParams
-  expect(params.get('project_id')).toBe('{"eq":"project"}')
-  expect(params.get('owner_id')).toBe('{"eq":"owner"}')
-  expect(params.get('kind')).toBe('{"eq":"thread"}')
-  expect(params.get('active_agent_tentacle_id')).toBe('{"is_null":false}')
-  expect(params.get('limit')).toBe('1')
-  await expect(page).toHaveURL(`/threads/${first}`)
-  await expect(page.getByRole('tree', { name: 'Workspace files' })).toContainText('README.md')
+  const tree = page.getByRole('tree', { name: 'Workspace files' })
+  await tree.getByRole('treeitem', { name: 'README.md' }).click()
+  await expect(page.getByRole('tab', { name: 'README.md' })).toBeVisible()
+  await expect(page).toHaveURL('/threads/new')
+  expect(requests).toEqual([])
+  expect(workspace.connections[0].socket.url()).toContain('/api/workspace/rpc?project_id=project')
+  await page.locator(`#trk-sb-panel [data-thread-id="${second}"]`).click()
+  await expect(page).toHaveURL(`/threads/${second}`)
+  await expect(tree).toContainText('This thread has no workspace.')
+  await expect(page.getByRole('tab', { name: 'README.md' })).toHaveCount(0)
   expect(workspace.connections).toHaveLength(1)
 })
 
-test('project actions leave the current view open if there is no owned workspace', async ({ page, workspace }) => {
-  await page.route(url => url.pathname === '/api/threads' && url.searchParams.get('limit') === '1',
-    route => route.fulfill({ json: { items: [], total: 0, has_more: false } }))
-  await page.goto('/threads/new')
+test('project actions allow reselecting the same chat to restore its workspace', async ({ page, workspace }) => {
+  await page.goto(`/threads/${second}`)
   await page.getByRole('button', { name: 'Actions for kraken' }).click()
   await page.getByRole('menuitem', { name: 'Show in file tree' }).click()
-  await expect(page.getByRole('menu').getByRole('alert')).toContainText('Start a chat')
-  await expect(page).toHaveURL('/threads/new')
-  expect(workspace.connections).toHaveLength(0)
+  const tree = page.getByRole('tree', { name: 'Workspace files' })
+  await expect(tree).toContainText('README.md')
+  await expect(page).toHaveURL(`/threads/${second}`)
+  await page.locator(`#trk-sb-panel [data-thread-id="${second}"]`).click()
+  await expect(tree).toContainText('This thread has no workspace.')
+  expect(workspace.connections).toHaveLength(1)
+})
+
+test('project actions open HTML previews in the project workspace', async ({ page, workspace }) => {
+  const path = root.path + '/index.html'
+  workspace.directories.set(root.path, [['index.html', 1]])
+  workspace.files.set(path, Buffer.from('<h1>Project preview</h1>'))
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('button', { name: 'Actions for kraken' }).click()
+  await page.getByRole('menuitem', { name: 'Show in file tree' }).click()
+  await page.getByRole('treeitem', { name: 'index.html' }).click()
+  const pending = page.waitForEvent('popup')
+  await page.getByRole('link', { name: 'Open HTML preview in new tab' }).click()
+  const tab = await pending
+  await expect(tab).toHaveURL(`/projects/project/workspace/preview#${new URLSearchParams({ path })}`)
+  await expect(tab.frameLocator('iframe').frameLocator('iframe').getByRole('heading')).toHaveText('Project preview')
+  await tab.close()
 })
 
 test('project actions reveal its workspace root and open its settings', async ({ page, workspace }) => {

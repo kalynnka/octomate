@@ -2,6 +2,7 @@ import { lazy, Suspense, useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { statusNote } from '@/components/text'
 import { ConsoleShell } from '@/features/shell/ConsoleShell'
+import { PROJECT_WORKSPACE_PREFIX } from '@/lib/api/workspace'
 import { useAuth } from '@/state/auth'
 import { ArtifactSkeleton } from './ArtifactSkeleton'
 import { fetchArtifactConfig } from './api'
@@ -20,7 +21,7 @@ export function ViewerRoute() {
   const path = useSyncExternalStore(subscribe, () => window.location.pathname)
   const consolePath = path === '/' || /^\/threads(?:\/[^/]+(?:\/conversations\/[^/]+)?)?\/?$/.test(path)
     || /^\/(?:settings|control)(?:\/[^/]+)?\/?$/.test(path)
-  const workspace = /^\/threads\/([^/]+)\/workspace\/preview$/.exec(path)
+  const workspace = /^\/(threads|projects)\/([^/]+)\/workspace\/preview$/.exec(path)
   const fileId = /^\/attachments\/([^/]+)$/.exec(path)?.[1] ?? ''
   const config = useQuery({
     queryKey: ['artifact-config'], queryFn: fetchArtifactConfig, staleTime: Infinity, retry: false,
@@ -31,7 +32,7 @@ export function ViewerRoute() {
     const loading = <ArtifactSkeleton label="Loading HTML" />
     return <main className="trk-html-page">
       {!signedIn ? loading : <Suspense fallback={loading}>
-        {workspace ? <WorkspaceHtmlRoute threadId={workspace[1]} path={new URLSearchParams(window.location.hash.slice(1)).get('path') ?? ''} />
+        {workspace ? <WorkspaceHtmlRoute threadId={workspace[1] === 'projects' ? `${PROJECT_WORKSPACE_PREFIX}${workspace[2]}` : workspace[2]} path={new URLSearchParams(window.location.hash.slice(1)).get('path') ?? ''} />
           : <HtmlFileRoute key={fileId} fileId={fileId} />}
       </Suspense>}
     </main>

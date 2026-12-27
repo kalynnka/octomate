@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
+import { PROJECT_WORKSPACE_PREFIX } from '@/lib/api/workspace'
 import { useThreadSummary } from '@/lib/api/hooks'
 import { useRailDrag } from '@/lib/useRailDrag'
 import { useConsole } from '@/state/console'
@@ -22,6 +23,9 @@ export function WorkbenchSidebar() {
   const detail = useConsole(s => s.detail)
   const newThread = useConsole(s => s.ntOn)
   const threadId = useConsole(s => s.selThreadId)
+  const workspaceId = useWorkbench(s => s.workspaceId) ?? ''
+  const project = workspaceId.startsWith(PROJECT_WORKSPACE_PREFIX)
+  const target = newThread && !project ? '' : workspaceId
   const conversationId = useConsole(s => s.selConversationId)
   const thread = useThreadSummary(threadId)
   const threadKey = detail?.key ?? (thread?.key || thread?.tag) ?? '—'
@@ -31,16 +35,16 @@ export function WorkbenchSidebar() {
   const tabs = useWorkbench(s => s.tabs)
   const shown = useWorkbench(s => s.shownFile)
   const split = useWorkbench(s => s.split)
-  const hasSearchTab = tabs.some(tab => tab.kind === 'file' && tab.threadId === threadId && tab.match)
+  const hasSearchTab = tabs.some(tab => tab.kind === 'file' && tab.threadId === target && tab.match)
   const reviews = new Set(tabs.flatMap(tab => tab.kind === 'file' && tab.diff && tab.diff.scope !== 'activity'
     && (tab.id === shown.left || (split && tab.id === shown.right)) ? [tab.threadId] : []))
-  if (show && sidebar === 'changes' && threadId && !newThread) reviews.add(threadId)
+  if (show && sidebar === 'changes' && target) reviews.add(target)
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.key.toLowerCase() !== 'f') return
       const state = useConsole.getState()
-      if (state.mgmtSec || state.pvOpen || state.ntOn || !state.selThreadId) return
+      if (state.mgmtSec || state.pvOpen || !target) return
       event.preventDefault()
       if (state.traceOn === false) state.actions.toggleTrace()
       setSidebar('search')
@@ -48,7 +52,7 @@ export function WorkbenchSidebar() {
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [setSidebar])
+  }, [setSidebar, target])
 
   const viewSwitch = <div role="tablist" aria-label="Sidebar view" className="trk-workbench-sidebar-tabs"
     onKeyDown={event => {
@@ -82,20 +86,20 @@ export function WorkbenchSidebar() {
     <div className="trk-workbench-sidebar-head">
       {show && <SidebarToggle expanded />}
       <TextSwap className="trk-workbench-sidebar-title">{title}</TextSwap>
-      {threadId && <TextSwap data-testid="timeline-thread-key" className="trk-workbench-sidebar-key">{threadKey}</TextSwap>}
+      {threadId && (!project || sidebar === 'timeline') && <TextSwap data-testid="timeline-thread-key" className="trk-workbench-sidebar-key">{threadKey}</TextSwap>}
     </div>
     <div id="trk-sidebar-workspace" role="tabpanel" aria-labelledby="trk-sidebar-workspace-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'workspace'}>
-      {show && sidebar === 'workspace' && <WorkspaceExplorer key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
+      {show && sidebar === 'workspace' && <WorkspaceExplorer key={target} threadId={target} actions={viewSwitch} />}
     </div>
     <div id="trk-sidebar-search" role="tabpanel" aria-labelledby="trk-sidebar-search-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'search'}>
-      {(show || hasSearchTab) && sidebar === 'search' && <WorkspaceSearchPanel key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
+      {(show || hasSearchTab) && sidebar === 'search' && <WorkspaceSearchPanel key={target} threadId={target} actions={viewSwitch} />}
     </div>
     <div id="trk-sidebar-changes" role="tabpanel" aria-labelledby="trk-sidebar-changes-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'changes'}>
       {[...reviews].map(id => <ReviewWatch key={id} threadId={id} />)}
-      {show && sidebar === 'changes' && <WorkspaceChanges key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
+      {show && sidebar === 'changes' && <WorkspaceChanges key={target} threadId={target} actions={viewSwitch} />}
     </div>
     <div id="trk-sidebar-timeline" role="tabpanel" aria-labelledby="trk-sidebar-timeline-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'timeline'}>
