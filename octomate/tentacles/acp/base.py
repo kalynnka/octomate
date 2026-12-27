@@ -412,10 +412,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
         override = None
         if (provider := invocation.provider) is not None:
-            override = (
-                self.provider_route(self.providers.api_format(provider)),
-                provider,
-            )
+            override = (self.provider_route(provider.api_format), provider)
         async with (
             workspace(
                 invocation.habitat if invocation.habitat.mode == "workspace" else None,

@@ -26,7 +26,6 @@ from openai_codex.generated.v2_all import (
 )
 from opentelemetry import trace
 from pydantic import BaseModel, HttpUrl
-from pydantic_ai.providers.openai import OpenAIProvider
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig as AgentCodexConfig
@@ -39,6 +38,7 @@ from octomate.habitat import (
 )
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
+from octomate.inference.openai import OpenAIProvider
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.providers import ProviderRegistry
@@ -268,8 +268,9 @@ async def test_hosted_codex_logs_in_with_only_the_proxy_placeholder(
     assert "synthetic-private-key" not in repr(login.call_args)
 
 
+@pytest.mark.parametrize("same_sdk_name", [False, True])
 async def test_native_clients_isolate_providers_in_one_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same_sdk_name: bool
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
     monkeypatch.setattr(SharedCodex, "start", AsyncMock())
@@ -285,6 +286,9 @@ async def test_native_clients_isolate_providers_in_one_home(
     second = registry.get("second")
     assert first is not None
     assert second is not None
+    if same_sdk_name:
+        monkeypatch.setattr(type(first), "name", "openai")
+        assert first.name == second.name
     assert registry.get("first") is first
     assert first.base_url == second.base_url == "https://api.openai.com/v1/"
     assert first.client.api_key == "one"
@@ -305,6 +309,8 @@ async def test_native_clients_isolate_providers_in_one_home(
             pool.acquire(habitat, home=tmp_path),
         )
         assert len({a, b, host, pool.core_client}) == 4
+        assert a.provider_id == "octomate-first"
+        assert b.provider_id == "octomate-second"
         assert a.provider is first
         assert b.provider is second
         assert host.provider is None

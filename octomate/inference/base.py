@@ -13,6 +13,8 @@ from octomate.types.providers import ApiFormat
 class Provider[Client](AIProvider[Client]):
     """An SDK provider with the model choices of one configured endpoint."""
 
+    # Registry identity. Several configured endpoints can share the SDK's name.
+    key: str
     api_format: ApiFormat
     models: Mapping[ModelName, ModelMeta] = MappingProxyType({})
     default_model: ModelName | None = None

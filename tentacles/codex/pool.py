@@ -25,7 +25,8 @@ from tentacles.codex.client import RequestHandler, SharedCodex
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
-    from pydantic_ai.providers import Provider
+
+    from octomate.inference.base import Provider
 
 
 class CodexClientPool:
@@ -165,11 +166,11 @@ class CodexClientPool:
             else f"native:{native_home}"
         )
         mode = habitat.mode if habitat is not None else "native"
-        key = (name, mode, provider.name if provider is not None else None)
+        key = (name, mode, provider.key if provider is not None else None)
         async with self.creation_lock:
             if owner is not None and not owner.transport.closing:
                 # A provider fork may read the source only within the same profile and mode.
-                source = (name, mode, owner.provider.name if owner.provider else None)
+                source = (name, mode, owner.provider.key if owner.provider else None)
                 if self.habitat_clients.get(source) is not owner:
                     raise ValueError("Codex thread is already open in another habitat")
             existing = self.habitat_clients.get(key)

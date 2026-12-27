@@ -48,8 +48,9 @@ from tentacles.codex.telemetry import TracedCodexClient
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
-    from pydantic_ai.providers import Provider
-    from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
+
+    from octomate.inference.base import Provider
+    from octomate.inference.openai import OpenAICompatibleProvider
 
 logger = logging.getLogger(__name__)
 
@@ -322,15 +323,15 @@ class SharedCodex(AsyncCodex):
         self.credential = None
         self.provider_id = None
         if provider is not None:
-            from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
+            from octomate.inference.openai import OpenAICompatibleProvider
 
             if not isinstance(provider, OpenAICompatibleProvider):
                 raise TypeError(
                     f"Expected a named OpenAI-compatible provider for {provider.name!r}"
                 )
             # Codex reserves built-in IDs and treats dots in override keys as table paths.
-            name = quote(provider.name, safe="").replace(".", "%2E")
-            self.provider_id = f"octomate-{name}"
+            key = quote(provider.key, safe="").replace(".", "%2E")
+            self.provider_id = f"octomate-{key}"
             if habitat is not None and habitat.mode == "hosted":
                 responses = provider.base_url.rstrip("/") + "/responses"
                 self.credential = ProxidCredential(

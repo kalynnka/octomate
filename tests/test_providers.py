@@ -923,24 +923,27 @@ def test_codex_and_inkling_share_the_named_responses_provider(
     )
 
 
-def test_api_format_follows_the_configured_provider_instance() -> None:
+def test_provider_keys_and_formats_are_independent_of_sdk_names() -> None:
     config = ProvidersConfig.model_validate(
         [
             {"name": "work", "type": "openai", "api_key": "work-key"},
             {"name": "chat", "type": "openai-chat", "api_key": "chat-key"},
             {"name": "team", "type": "anthropic", "api_key": "team-key"},
+            {"name": "lab", "type": "anthropic", "api_key": "lab-key"},
         ]
     )
     registry = ProviderRegistry(config)
     for entry in config:
         provider = registry.get(entry.name)
         assert provider is not None
-        assert registry.api_format(provider) == provider.api_format == entry.api_format
+        assert provider.key == entry.name
+        assert provider.api_format == entry.api_format
+        assert registry.providers[provider.key] is provider
 
-    other = ProviderRegistry(config).get("work")
-    assert other is not None
-    with pytest.raises(ValueError, match="not configured"):
-        registry.api_format(other)
+    team = registry.providers["team"]
+    lab = registry.providers["lab"]
+    assert team.name == lab.name == "anthropic"
+    assert team.client is not lab.client
 
 
 def test_chat_alias_reuses_the_client_without_becoming_a_configured_provider() -> None:

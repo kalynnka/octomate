@@ -32,8 +32,8 @@ from octomate.schemas.workspaces import Workspace
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
-    from pydantic_ai.providers import Provider
 
+    from octomate.inference.base import Provider
     from octomate.tentacles.agent import AgentTentacle
 
 

@@ -179,13 +179,6 @@ class ProviderRegistry:
             return None
         return self.build_provider(self.resolve(name, configured_only=True))
 
-    def api_format(self, provider: Provider[Any]) -> ApiFormat:
-        """Look up the configured format by identity since SDK names and types can overlap."""
-        for entry in self.config:
-            if self.providers.get(entry.name) is provider:
-                return entry.api_format
-        raise ValueError("Provider is not configured in this registry")
-
     def build_model(self, model: ModelConfig) -> Model[Any] | TestModel:
         provider_name = model.provider
         if provider_name is None:
@@ -333,10 +326,11 @@ class ProviderRegistry:
                         )
                     )
 
+        instance.key = cfg.name
         instance.api_format = cfg.api_format
         instance.models = MappingProxyType(cfg.models.copy())
         instance.default_model = cfg.default_model
-        self.providers[cfg.name] = instance
+        self.providers[instance.key] = instance
         if host := urlsplit(instance.base_url).hostname:
             self.provider_hosts.add(host)
         return instance

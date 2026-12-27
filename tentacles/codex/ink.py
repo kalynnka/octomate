@@ -118,7 +118,8 @@ from tentacles.codex.workspace import execution
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
-    from pydantic_ai.providers import Provider
+
+    from octomate.inference.base import Provider
 
 logger = logging.getLogger(__name__)
 

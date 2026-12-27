@@ -19,13 +19,14 @@ from openai_codex.generated.v2_all import (
     ThreadUnsubscribeResponse,
     TurnEnvironmentParams,
 )
-from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
+from octomate.config.providers import ProvidersConfig
 from octomate.habitat import NativeHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.invocation import Invocation
+from octomate.providers import ProviderRegistry
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
@@ -122,10 +123,18 @@ async def scenario(
             ),
         )
         if key:
-            provider = OpenAICompatibleProvider(
-                "work", base_url=url + "/v1", api_key=key
+            providers = ProviderRegistry(
+                ProvidersConfig.model_validate(
+                    {
+                        "work": {
+                            "type": "openai",
+                            "base_url": url + "/v1",
+                            "api_key": key,
+                        }
+                    }
+                )
             )
-            invocation = replace(invocation, provider=provider)
+            invocation = replace(invocation, provider=providers.get("work"))
         ink = CodexInk(
             CodexConfig(runtime=runtime),
             provider=invocation.provider,
