@@ -13,8 +13,8 @@ const threadsQuery = { queryKey: ['threads'], queryFn: fetchOpeningThreads, stal
 
 export function useThreads(filters: ThreadPageFilters, projects: { id: string; open: boolean }[]) {
   const recent = useQuery(threadsQuery)
-  const { query, archived, agents, channels } = filters
-  const filtered = Boolean(query || archived || agents.length || channels.length)
+  const { query, archived, agents, channels, projectIds } = filters
+  const filtered = Boolean(query || archived || agents.length || channels.length || projectIds.length)
   const [term, setTerm] = useState('')
   useEffect(() => {
     if (!query) return setTerm('')

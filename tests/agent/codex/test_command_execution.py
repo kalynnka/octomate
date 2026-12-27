@@ -25,6 +25,7 @@ from openai_codex.errors import CodexError, InvalidRequestError
 from openai_codex.generated.v2_all import (
     Account,
     ApiKeyAccount,
+    ConfigReadResponse,
     GetAccountRateLimitsResponse,
     GetAccountResponse,
     ItemCompletedNotification,
@@ -49,9 +50,10 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config import ChannelConfig
 from octomate.config.agents import CodexConfig
+from octomate.config.agents.codex import CodexReasoningEffort
 from octomate.database import async_session
 from octomate.events import RunReadyEvent
-from octomate.managers.habitat import RunInterrupted
+from octomate.managers.invocation import RunInterrupted
 from octomate.schemas.commands import (
     CommandContext,
     CommandError,
@@ -62,11 +64,11 @@ from octomate.schemas.compactions import Compaction
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest as StoredModelRequest
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
 from octomate.schemas.user import UserProfile
 from octomate.signals import CommandSignal
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelCatalog, ModelMeta
 from tentacles.codex import CodexTentacle
 from tentacles.codex import ink as codex_ink
 from tentacles.codex import pool as codex_pool
@@ -86,6 +88,7 @@ from tests.agent.codex.test_tentacle import (
     text_script,
     turn_started,
 )
+from tests.support.agents import override_model
 from tests.support.channels import FakeChannelTentacle
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_conversation_manager
@@ -116,20 +119,7 @@ async def execution(
     )
     agent = app.connect(
         CodexTentacle(
-            app,
-            habitats=app.habitats["native"],
-            config=CodexConfig(permission_mode="auto_review"),
-            commands=app.commands,
-            projects=app.projects,
-            threads=app.threads,
-            files=app.files,
-            conversations=app.conversations,
-            deferred_actions=app.deferred_actions,
-            workspaces=app.workspaces,
-            users=app.users,
-            bearers=app.bearers,
-            auth=app.auth,
-            gateway_manager=app.gateway,
+            app, config=CodexConfig(permission_mode="auto_review"), **app.managers
         )
     )
     user = await a_user("alice", profiles={KEY.channel_tentacle_id: KEY.user_id})
@@ -181,6 +171,36 @@ async def execution(
                 await app.commands.close()
 
 
+async def deliver(
+    agent: CodexTentacle,
+    context: CommandContext,
+    command: str,
+    *,
+    arguments: str = "",
+    delivery_id: str = "delivery-1",
+) -> CommandResult | CommandError:
+    intent = CommandIntent(command_id=f"builtin:{command}", arguments=arguments)
+    async with agent.commands.validate(
+        agent, context, intent, delivery_id=delivery_id
+    ) as validated:
+        if isinstance(validated, CommandResult | CommandError):
+            return validated
+        async with agent.commands.execute(
+            agent, intent, validated, delivery_id=delivery_id
+        ) as result:
+            if isinstance(result, CommandResult | CommandError):
+                return result
+            events = [event async for event in result]
+            assert isinstance(events[-1], AgentRunResultEvent)
+    assert context.conversation is not None
+    receipt = await agent.threads.find_message(
+        context.conversation.thread_id, delivery_id, "inbound"
+    )
+    assert isinstance(receipt, ThreadCommand)
+    assert receipt.outcome is not None
+    return receipt.outcome
+
+
 async def request_for(agent: CodexTentacle, context: CommandContext) -> AsyncMock:
     """Select the same owner-scoped runtime used by native command execution."""
     assert context.conversation is not None
@@ -215,14 +235,15 @@ async def test_runs_apply_saved_effort(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
-    agent.model_meta = {
-        model: ModelMeta(
+    model = next(iter(agent.catalog.models))
+    override_model(
+        agent,
+        model,
+        meta=ModelMeta(
             description="Test model",
             efforts=("high", "none", "max", "ultra", "future-effort"),
-        )
-    }
-    agent.routes = agent.build_routes()
+        ),
+    )
     selected = (
         model
         if model_selection == "qualified"
@@ -245,6 +266,7 @@ async def test_runs_apply_saved_effort(
             conversation_address=context.address,
             thread_id=conversation.thread_id,
             conversation_id=conversation.id,
+            model=context.model,
             owner_id=context.user_id,
         ) as prepared:
             async for _ in agent.execute_command(context, intent, invocation=prepared):
@@ -256,20 +278,110 @@ async def test_runs_apply_saved_effort(
             thread_id=conversation.thread_id,
             conversation_id=conversation.id,
             owner_id=context.user_id,
+            model=selected,
         ) as invocation:
             await agent.run(
                 "review",
                 conversation_address=context.address,
                 invocation=invocation,
-                model=selected,
             )
     assert FakeCodex.turn_calls[-1].effort == (
         ReasoningEffort(effort) if effort is not None else None
     )
     if model_selection == "default":
         assert FakeCodex.turn_calls[-1].model is None
-    elif command:
+    else:
         assert FakeCodex.turn_calls[-1].model == model.partition(":")[2]
+
+
+async def test_turn_keeps_the_effort_selected_before_the_conversation_changes(
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+) -> None:
+    agent, context, _ = execution
+    conversation = context.conversation
+    assert conversation is not None
+    model = next(iter(agent.catalog.models))
+    override_model(agent, model, meta=ModelMeta("Test model", efforts=("high",)))
+    async with invocation_for(
+        agent,
+        conversation_address=context.address,
+        thread_id=conversation.thread_id,
+        conversation_id=conversation.id,
+        owner_id=context.user_id,
+        model=model,
+    ) as invocation:
+        assert invocation.effort is None
+        await agent.conversations.set_effort(conversation, "high")
+        await agent.run(
+            "review", conversation_address=context.address, invocation=invocation
+        )
+    assert FakeCodex.turn_calls[-1].effort is None
+
+
+async def test_status_and_reasoning_use_the_selected_provider_catalog(
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, context, _ = execution
+    monkeypatch.setattr(agent.ink, "account_status", AsyncMock(return_value=""))
+    catalog = ModelCatalog(
+        {"lab:pro": ModelMeta("Pro", efforts=("high",), default_effort="high")},
+        default_model="lab:pro",
+        requires_model=True,
+        namespace="lab",
+    )
+    agent.providers.register_models(agent.id, catalog)
+    agent.invocations.register(agent)
+    context = replace(context, model="lab:pro")
+    status = await deliver(agent, context, "status")
+    assert isinstance(status, CommandResult)
+    assert "Model: lab:pro" in status.model_dump_json()
+    assert "Effort: high" in status.model_dump_json()
+
+    result = await deliver(
+        agent, context, "reasoning", arguments="high", delivery_id="effort"
+    )
+    assert isinstance(result, CommandResult)
+
+
+@pytest.mark.parametrize("preferred", [None, "high"])
+async def test_status_and_turn_use_only_supported_effort_defaults(
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+    preferred: str | None,
+) -> None:
+    agent, context, _ = execution
+    monkeypatch.setattr(agent.ink, "account_status", AsyncMock(return_value=""))
+    conversation = context.conversation
+    assert conversation is not None
+    agent.config.effort = CodexReasoningEffort.xhigh
+    monkeypatch.setattr(FakeCodex, "supported_efforts", ("high",))
+    await agent.discover_models()
+    model = next(iter(agent.catalog.models))
+    agent.octomate.invocations.register(agent)
+    if preferred:
+        await agent.octomate.users.update_preferences(
+            context.user_id, {"agents": {agent.id: {"efforts": {model: preferred}}}}
+        )
+    async with invocation_for(
+        agent,
+        conversation_address=context.address,
+        thread_id=conversation.thread_id,
+        conversation_id=conversation.id,
+        owner_id=context.user_id,
+        model=model,
+    ) as invocation:
+        status = await deliver(agent, context, "status")
+        await agent.run(
+            "review",
+            conversation_address=context.address,
+            invocation=invocation,
+        )
+    assert FakeCodex.turn_calls[-1].effort == (
+        ReasoningEffort(preferred) if preferred is not None else None
+    )
+    assert isinstance(status, CommandResult)
+    assert f"Effort: {preferred or 'runtime default'}" in status.model_dump_json()
 
 
 async def test_effort_uses_last_reported_model_instead_of_new_session_default(
@@ -278,12 +390,15 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    agent.set_model_catalog(
-        {"openai:test-model": "test-model", "openai:previous": "previous"},
-        {
-            "openai:test-model": ModelMeta("Default", efforts=("low",)),
-            "openai:previous": ModelMeta("Previous", efforts=("high",)),
-        },
+    agent.providers.register_models(
+        agent.id,
+        ModelCatalog(
+            {
+                "openai:test-model": ModelMeta("Default", efforts=("low",)),
+                "openai:previous": ModelMeta("Previous", efforts=("high",)),
+            },
+            default_model="openai:test-model",
+        ),
     )
     await agent.conversations.record_agent_run(
         conversation,
@@ -294,10 +409,15 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
     await agent.conversations.record_agent_run(
         conversation, str(uuid7()), [ModelRequest(parts=[UserPromptPart("unknown")])]
     )
-    await agent.conversations.set_effort(conversation, "high")
-    assert await agent.resolve_effort(conversation, model=None) == "high"
+    result = await deliver(agent, context, "reasoning", arguments="high")
+    assert isinstance(result, CommandResult)
+    conversation = await agent.conversations.get(conversation.id)
+    assert conversation.effort == "high"
+    assert await agent.invocations.resolve_effort(agent, conversation) == "high"
     with pytest.raises(ValueError, match="does not take effort 'high'"):
-        await agent.resolve_effort(conversation, model="openai:test-model")
+        await agent.invocations.resolve_effort(
+            agent, conversation, model="openai:test-model"
+        )
 
 
 async def test_command_rejects_effort_unsupported_by_current_model(
@@ -306,27 +426,23 @@ async def test_command_rejects_effort_unsupported_by_current_model(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
-    agent.model_meta = {model: ModelMeta(description="Test model", efforts=("low",))}
-    agent.routes = agent.build_routes()
-    context = replace(context, model=model)
-    await agent.conversations.set_effort(conversation, "high")
-    catalog = await agent.discover_commands(context)
-    intent = CommandIntent(
-        command_id=next(
-            item for item in catalog.descriptors if item.id.startswith("skill:")
-        ).id
+    model = next(iter(agent.catalog.models))
+    override_model(
+        agent, model, meta=ModelMeta(description="Test model", efforts=("low",))
     )
-    async with invocation_for(
-        agent,
-        conversation_address=context.address,
-        thread_id=conversation.thread_id,
-        conversation_id=conversation.id,
-        owner_id=context.user_id,
-    ) as prepared:
+    await agent.conversations.set_effort(conversation, "high")
+    async with AsyncExitStack() as stack:
         with pytest.raises(ValueError, match="does not take effort 'high'"):
-            async for _ in agent.execute_command(context, intent, invocation=prepared):
-                pass
+            await stack.enter_async_context(
+                invocation_for(
+                    agent,
+                    conversation_address=context.address,
+                    thread_id=conversation.thread_id,
+                    conversation_id=conversation.id,
+                    owner_id=context.user_id,
+                    model=model,
+                )
+            )
     assert not FakeCodex.thread_calls
     assert not FakeCodex.turn_calls
 
@@ -360,7 +476,7 @@ async def test_skill_turn_preserves_input_context_and_records_outcome(
         assert isinstance(validated, tuple)
         stream = await stack.enter_async_context(
             agent.octomate.commands.execute(
-                agent, context, intent, validated, delivery_id="command-1"
+                agent, intent, validated, delivery_id="command-1"
             )
         )
         assert isinstance(stream, AsyncGenerator)
@@ -456,7 +572,7 @@ async def test_detached_skill_stream_drains_before_releasing_the_command_guard(
             assert isinstance(validated, tuple)
             stream = await stack.enter_async_context(
                 agent.octomate.commands.execute(
-                    agent, context, intent, validated, delivery_id="detached"
+                    agent, intent, validated, delivery_id="detached"
                 )
             )
             assert isinstance(stream, AsyncGenerator)
@@ -883,41 +999,40 @@ async def test_reasoning_saves_host_effort_without_a_run(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
-    agent.model_meta = {model: ModelMeta(description="Test", efforts=("high",))}
-    agent.routes = agent.build_routes()
+    model = next(iter(agent.catalog.models))
+    override_model(agent, model, meta=ModelMeta(description="Test", efforts=("high",)))
     await agent.conversations.set_effort(conversation, "high")
-    events = [
-        event
-        async for event in agent.execute_command(
-            replace(context, model=model),
-            CommandIntent(command_id="builtin:reasoning", arguments=argument),
-            invocation=None,
-        )
-    ]
+    result = await deliver(agent, context, "reasoning", arguments=argument)
     stored = await agent.conversations.get(conversation.id)
     assert stored.effort == (argument or None if argument != "invalid" else "high")
-    assert isinstance(
-        events[0], CommandError if argument == "invalid" else CommandResult
-    )
+    assert isinstance(result, CommandError if argument == "invalid" else CommandResult)
     assert not FakeCodex.turn_calls
     assert not FakeCodex.thread_calls
     assert not await stored.runs
 
 
 @pytest.mark.parametrize(
-    ("argument", "mode"), [("", "plan"), ("on", "plan"), ("off", "default")]
+    ("argument", "mode", "effort"),
+    [
+        ("", "plan", "high"),
+        ("on", "plan", "high"),
+        ("off", "default", "high"),
+        ("on", "plan", None),
+    ],
 )
 async def test_plan_uses_native_preset_preserving_model_and_effort(
-    execution: tuple[CodexTentacle, CommandContext, AsyncMock], argument: str, mode: str
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    argument: str,
+    mode: str,
+    effort: str | None,
 ) -> None:
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
-    agent.model_meta = {model: ModelMeta(description="Test", efforts=("high",))}
-    agent.routes = agent.build_routes()
-    await agent.conversations.set_effort(conversation, "high")
+    model = next(iter(agent.catalog.models))
+    agent.config.effort = CodexReasoningEffort.xhigh
+    override_model(agent, model, meta=ModelMeta(description="Test", efforts=("high",)))
+    await agent.conversations.set_effort(conversation, effort)
     await agent.conversations.set_external_id(conversation, "existing")
     conversation = await agent.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
@@ -929,6 +1044,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
         agent,
         conversation_address=context.address,
         thread_id=conversation.thread_id,
+        model=model,
         conversation_id=conversation.id,
         owner_id=context.user_id,
     ) as prepared:
@@ -950,7 +1066,11 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
             )
         ]
     assert isinstance(events[0], CommandResult)
-    request.assert_awaited_once_with(
+    assert [call.args[0] for call in request.await_args_list] == [
+        "config/read",
+        "thread/settings/update",
+    ]
+    request.assert_awaited_with(
         "thread/settings/update",
         {
             "threadId": "existing",
@@ -958,7 +1078,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
                 "mode": mode,
                 "settings": {
                     "model": "test-model",
-                    "reasoning_effort": "high",
+                    "reasoning_effort": effort,
                     "developer_instructions": None,
                 },
             },
@@ -967,7 +1087,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
     )
     assert not FakeCodex.turn_calls
     stored = await agent.conversations.get(conversation.id)
-    assert stored.effort == "high"
+    assert stored.effort == effort
     assert stored.permission_mode is None
     assert not await stored.runs
 
@@ -1003,7 +1123,7 @@ async def test_control_uses_and_persists_the_replacement_thread(
     await agent.conversations.set_external_id(conversation, "source")
     conversation = await agent.conversations.get(conversation.id)
     context = replace(
-        context, conversation=conversation, model=next(iter(agent.models))
+        context, conversation=conversation, model=next(iter(agent.catalog.models))
     )
     monkeypatch.setattr(
         agent.ink,
@@ -1068,7 +1188,7 @@ async def test_native_controls_resume_saved_threads_without_an_agent_run(
     ) as validated:
         assert isinstance(validated, tuple)
         async with agent.commands.execute(
-            agent, context, intent, validated, delivery_id="resumed-control"
+            agent, intent, validated, delivery_id="resumed-control"
         ) as outcome:
             assert isinstance(outcome, CommandResult)
     [resumed] = FakeCodex.thread_calls
@@ -1319,6 +1439,14 @@ async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     request.side_effect = [
+        ConfigReadResponse.model_validate(
+            {
+                "config": {
+                    "permissions": {"octomate-workspace": codex_ink.WORKSPACE_PROFILE}
+                },
+                "origins": {},
+            }
+        ),
         ListMcpServerStatusResponse.model_validate(
             {
                 "data": [
@@ -1369,6 +1497,7 @@ async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
         assert "state failed" in events[0].model_dump_json()
         assert "redirect to a different origin" in events[0].model_dump_json()
     assert [call.args[1] for call in request.await_args_list] == [
+        {"cwd": str(prepared.cwd), "includeLayers": False},
         {"threadId": "existing", "cursor": None},
         {"threadId": "existing", "cursor": "page-2"},
     ]
@@ -1478,7 +1607,6 @@ async def test_compact_waits_and_records_only_a_command_receipt(
             outcome = await stack.enter_async_context(
                 agent.commands.execute(
                     agent,
-                    context,
                     intent,
                     validated,
                     delivery_id="compact-1",
@@ -1540,9 +1668,10 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
     reset_fake_codex(script[1:])
     start = AsyncMock(return_value=FakeTurn())
     monkeypatch.setattr(agent.ink, "start_command", start)
-    model = next(iter(agent.models))
-    agent.model_meta = {model: ModelMeta(description="Review", efforts=("medium",))}
-    agent.routes = agent.build_routes()
+    model = next(iter(agent.catalog.models))
+    override_model(
+        agent, model, meta=ModelMeta(description="Review", efforts=("medium",))
+    )
     context = replace(context, model=model)
     await agent.conversations.set_effort(conversation, "medium")
     async with invocation_for(
@@ -1550,6 +1679,7 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
         conversation_address=context.address,
         thread_id=conversation.thread_id,
         conversation_id=conversation.id,
+        model=context.model,
         owner_id=context.user_id,
     ) as prepared:
         events = [

@@ -26,6 +26,7 @@ from octomate.managers.user import (
     LinkProfileUnavailable,
     ProfileAlreadyLinked,
 )
+from octomate.mcp.base import REFRESH_MCP_CATALOG
 from octomate.schemas.mcp import (
     McpAuthorizationStatus,
     McpBrowserAuthorizationPending,
@@ -139,7 +140,10 @@ def mount_oauth(
         status = await manager.confirm(user, instance.id, profile=profile)
         match status:
             case McpAuthorizationStatus(status="active"):
-                return f"{provider} is connected and available through namespace discovery."
+                return (
+                    f"Authorization for {provider} is active. Check the current tool catalog. "
+                    f"If it is stale, call `{REFRESH_MCP_CATALOG}` with `namespace={provider!r}`."
+                )
             case McpDeviceAuthorizationPending(retry_after_seconds=delay):
                 return f"{provider} is waiting for approval; confirm again in {delay} seconds."
             case McpBrowserAuthorizationPending():

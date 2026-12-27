@@ -151,21 +151,19 @@ async def test_native_identity_sessions_pending_requests_and_live_events(
         await session.flush()
         session.add(question)
         await session.commit()
-    listing = await client.get("/api/trunkline/threads")
+    listing = await client.get("/api/threads")
     assert listing.status_code == 200, listing.text
     assert listing.json()["items"][0]["id"] == str(thread.id)
-    conversations = await client.get(
-        f"/api/trunkline/threads/{thread.id}/conversations"
-    )
+    conversations = await client.get(f"/api/threads/{thread.id}/conversations")
     assert conversations.status_code == 200, conversations.text
     assert conversations.json()[0]["external_id"] == "native-session"
-    batches = await client.get(f"/api/trunkline/threads/{thread.id}/batches")
+    batches = await client.get(f"/api/threads/{thread.id}/batches")
     assert batches.status_code == 200, batches.text
     assert batches.json()[0]["questions"][0]["args"]["question"] == "Continue?"
 
-    user_socket = connected.socket("/api/trunkline/live/user")
-    activity = connected.socket("/api/trunkline/live/activity")
-    detail = connected.socket("/api/trunkline/live", f"thread_id={thread.id}")
+    user_socket = connected.socket("/api/live/user")
+    activity = connected.socket("/api/live/activity")
+    detail = connected.socket("/api/live", f"thread_id={thread.id}")
     try:
         for socket in (user_socket, activity, detail):
             assert (await asyncio.wait_for(socket.outbound.get(), 2))[
@@ -218,16 +216,84 @@ async def test_native_identity_sessions_pending_requests_and_live_events(
     assert not server.nerves.events.subscribers
 
 
+async def test_preferences_are_a_private_replaceable_backup(
+    connected: NativeConnection,
+) -> None:
+    path = "/api/system/profile/preferences"
+    browser = connected.browser
+    other = await a_user("other")
+    users = connected.server.users
+    await users.update_preferences(other.id, {"agents": {"other": {}}})
+    assert (await browser.get(path)).json() == {}
+
+    backup = {
+        "agent": "claude",
+        "agents": {
+            "codex": {"provider": "shared"},
+            "claude": {
+                "habitat": {"name": "tools", "mode": "hosted", "future_option": 5},
+                "future_setting": True,
+            },
+        },
+        "display": [True, 1, None],
+    }
+    saved = await browser.put(
+        path, params={"user_id": str(other.id)}, json=backup, headers=BROWSER_HEADERS
+    )
+    assert saved.status_code == 204
+    restored = await connected.client.get(path, params={"user_id": str(other.id)})
+    assert restored.json() == backup
+    assert restored.headers["cache-control"] == "no-store"
+    assert await users.saved_preferences(other.id) == {"agents": {"other": {}}}
+    assert "preferences" not in (await browser.get("/api/auth/me")).json()
+    assert (
+        "preferences" not in (await browser.get("/api/system/profile")).json()["user"]
+    )
+
+    for payload in (
+        ["invalid"],
+        {"agent": ""},
+        {"agent": 1},
+        {"agents": {"codex": {"provider": 1}}},
+        {"agents": {"codex": {"habitat": {"name": "tools"}}}},
+        {"agents": {"codex": {"habitat": {"mode": "hosted"}}}},
+        {"agents": {"codex": {"habitat": {"name": "tools", "mode": "unknown"}}}},
+        {"agents": {"codex": {"habitat": {"name": "../invalid", "mode": "hosted"}}}},
+    ):
+        invalid = await browser.put(path, json=payload, headers=BROWSER_HEADERS)
+        assert invalid.status_code == 422
+    assert (await browser.get(path)).json() == backup
+    assert (
+        await browser.put(path, json={}, headers=BROWSER_HEADERS)
+    ).status_code == 204
+    assert (await browser.get(path)).json() == {}
+
+
+@pytest.mark.parametrize("connected", ["api:write"], indirect=True)
+async def test_preference_write_grant_cannot_read_the_backup(
+    connected: NativeConnection,
+) -> None:
+    path = "/api/system/profile/preferences"
+    client = connected.client
+    assert (await client.get(path)).status_code == 403
+    assert (await client.put(path, json={"theme": "dark"})).status_code == 204
+    assert (await connected.browser.get(path)).json() == {"theme": "dark"}
+    client.headers.pop("Authorization")
+    assert (await client.get(path)).status_code == 401
+    assert (await client.put(path, json={})).status_code == 401
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [
-        ("POST", "/api/trunkline/threads/new/messages"),
-        ("POST", "/api/trunkline/batches/{id}/resolve"),
-        ("POST", "/api/trunkline/threads/{id}/teleport"),
-        ("POST", "/api/trunkline/threads/{id}/summon"),
-        ("POST", "/api/trunkline/threads/{id}/interrupt"),
-        ("PATCH", "/api/trunkline/conversations/{id}/permission-mode"),
-        ("PATCH", "/api/trunkline/conversations/{id}/effort"),
+        ("PUT", "/api/system/profile/preferences"),
+        ("POST", "/api/threads/new/messages"),
+        ("POST", "/api/threads/batches/{id}/resolve"),
+        ("POST", "/api/threads/{id}/teleport"),
+        ("POST", "/api/threads/{id}/summon"),
+        ("POST", "/api/threads/{id}/interrupt"),
+        ("PATCH", "/api/threads/conversations/{id}/permission-mode"),
+        ("PATCH", "/api/threads/conversations/{id}/effort"),
         ("POST", "/api/auth/api-keys"),
         ("GET", "/api/auth/api-keys"),
         ("POST", "/oauth/consent/decide"),
@@ -267,7 +333,7 @@ async def test_refresh_reconnection_revocation_and_browser_isolation(
     tokens = TokenResponse.model_validate(rotated.json())
     assert tokens.refresh_token != connected.tokens.refresh_token
     client.headers["Authorization"] = f"Bearer {tokens.access_token}"
-    socket = connected.socket("/api/trunkline/live/user")
+    socket = connected.socket("/api/live/user")
     assert (await asyncio.wait_for(socket.outbound.get(), 2))[
         "type"
     ] == "websocket.accept"
@@ -282,7 +348,7 @@ async def test_refresh_reconnection_revocation_and_browser_isolation(
         )
     ).status_code == 200
     assert (await client.get("/api/auth/me")).status_code == 401
-    refused = connected.socket("/api/trunkline/live/user")
+    refused = connected.socket("/api/live/user")
     assert (await asyncio.wait_for(refused.outbound.get(), 2))["status"] == 401
     await refused.task
     assert (
@@ -340,7 +406,7 @@ async def test_invalid_bearers_do_not_fall_back_to_browser_login(
         "insufficient_scope" if expected == 403 else "oauth-protected-resource/api"
     )
     assert challenge in response.headers["www-authenticate"]
-    refused = connected.socket("/api/trunkline/live/activity")
+    refused = connected.socket("/api/live/activity")
     assert (await asyncio.wait_for(refused.outbound.get(), 2))["status"] == expected
     await refused.task
 
@@ -394,25 +460,21 @@ async def test_session_access_matches_browser_for_shared_and_private_threads(
         ]
     )
     for reader in (connected.browser, client):
-        listing = await reader.get("/api/trunkline/threads")
+        listing = await reader.get("/api/threads")
         assert {row["id"] for row in listing.json()["items"]} == {str(shared.id)}
+        assert (await reader.get(f"/api/threads/{shared.id}")).status_code == 200
+        assert (await reader.get(f"/api/threads/{private.id}")).status_code == 404
         assert (
-            await reader.get(f"/api/trunkline/threads/{shared.id}")
-        ).status_code == 200
-        assert (
-            await reader.get(f"/api/trunkline/threads/{private.id}")
-        ).status_code == 404
-        assert (
-            await reader.get(f"/api/trunkline/threads/{shared.id}/batches")
+            await reader.get(f"/api/threads/{shared.id}/batches")
         ).status_code == 403
         for thread_id, status in ((shared.id, 403), (private.id, 404)):
             search = await reader.post(
-                f"/api/trunkline/threads/{thread_id}/messages/search",
+                f"/api/threads/{thread_id}/messages/search",
                 json={"query": "Hello"},
                 headers=BROWSER_HEADERS if reader is connected.browser else None,
             )
             assert search.status_code == status
-    allowed = connected.socket("/api/trunkline/live/activity")
+    allowed = connected.socket("/api/live/activity")
     assert (await asyncio.wait_for(allowed.outbound.get(), 2))[
         "type"
     ] == "websocket.accept"
@@ -427,9 +489,9 @@ async def test_session_access_matches_browser_for_shared_and_private_threads(
     ] == "websocket.send"
     await allowed.leave()
     for path, query in (
-        ("/api/trunkline/live/activity", ""),
-        ("/api/trunkline/live", f"thread_id={private.id}"),
-        ("/api/trunkline/live", f"thread_id={shared.id}"),
+        ("/api/live/activity", ""),
+        ("/api/live", f"thread_id={private.id}"),
+        ("/api/live", f"thread_id={shared.id}"),
     ):
         refused = connected.socket(path, query)
         message = await asyncio.wait_for(refused.outbound.get(), 2)
@@ -504,7 +566,7 @@ async def test_browser_and_oauth_use_the_same_endpoint_permissions(
     assert (await connected.client.get("/api/auth/me")).status_code == (
         200 if "api:read" in scopes else 403
     )
-    live = connected.socket("/api/trunkline/live/user")
+    live = connected.socket("/api/live/user")
     handshake = await asyncio.wait_for(live.outbound.get(), 2)
     if "api:read" in scopes:
         assert handshake["type"] == "websocket.accept"
@@ -512,7 +574,7 @@ async def test_browser_and_oauth_use_the_same_endpoint_permissions(
     else:
         assert handshake["status"] == 403
         await live.task
-    path = f"/api/trunkline/batches/{pending_batch.id}/resolve"
+    path = f"/api/threads/batches/{pending_batch.id}/resolve"
     async with connected.server.nerves.signals.subscribe(
         AgentTopic("codex")
     ) as signals:
@@ -552,7 +614,7 @@ async def test_write_grant_preserves_thread_ownership(
         assert thread is not None
         thread.owner_id = other.id
         await session.commit()
-    path = f"/api/trunkline/batches/{pending_batch.id}/resolve"
+    path = f"/api/threads/batches/{pending_batch.id}/resolve"
     for client, headers in (
         (connected.client, {}),
         (connected.browser, BROWSER_HEADERS),
@@ -604,7 +666,7 @@ async def test_refresh_can_remove_write_permission(
     assert (await connected.client.get("/api/auth/me")).status_code == 200
     assert (
         await connected.client.post(
-            f"/api/trunkline/batches/{pending_batch.id}/resolve", json={}
+            f"/api/threads/batches/{pending_batch.id}/resolve", json={}
         )
     ).status_code == 403
     widened = await connected.browser.post(
@@ -626,8 +688,15 @@ async def test_catalog_reads_remain_protected_without_router_wide_scope(
     connected: NativeConnection,
 ) -> None:
     connected.browser.cookies.clear()
-    for endpoint in ("health", "routes", "permissions", "channels", "agents"):
-        path = f"/api/trunkline/{endpoint}"
+    for path in (
+        "/api/system/health",
+        "/api/system/channels",
+        "/api/agents",
+        "/api/agents/routes",
+        "/api/agents/permissions",
+        "/api/agents/options",
+        "/api/agents/providers",
+    ):
         assert (await connected.browser.get(path)).status_code == 401
         response = await connected.client.get(path)
         assert response.status_code == 403
@@ -648,7 +717,7 @@ async def test_project_reads_and_interrupts_require_their_respective_scopes(
         thread = await session.get(Thread, conversation.thread_id)
         assert thread is not None
     scopes = (connected.tokens.scope or "").split()
-    path = f"/api/trunkline/threads/{thread.id}"
+    path = f"/api/threads/{thread.id}"
     response = await connected.client.get(f"{path}/projects")
     assert response.status_code == (200 if "api:read" in scopes else 403)
     if "api:read" in scopes:

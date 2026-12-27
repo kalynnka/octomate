@@ -2,6 +2,7 @@
 
 import json
 import os
+from copy import copy
 from pathlib import Path
 
 import anyio
@@ -55,6 +56,8 @@ async def test_claude_import_and_fork_preserve_owner_storage(
     core_config = tmp_path.parent / f"unused-core-{uuid7()}"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(core_config))
     ink = ClaudeInk()
+    habitat = copy(habitat)
+    habitat.mode = "hosted"
     imported = await ink.fork_session(
         session,
         cwd=source,

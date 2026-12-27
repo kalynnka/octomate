@@ -857,6 +857,35 @@ async def test_record_handoff_updates_the_active_owner() -> None:
     ]
 
 
+async def test_handoff_updates_only_the_selected_conversation() -> None:
+    manager = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    conversations = a_conversation_manager()
+    parent = await manager.ensure(chat_room(), owner_id=(await a_user()).id)
+    root = await conversations.ensure(
+        parent.id, agent_tentacle_id="codex", model="first"
+    )
+    child = await manager.open_sub_thread(parent, owner_id=parent.owner_id)
+    task = await conversations.ensure(child.id, agent_tentacle_id="codex")
+    parent = await manager.ensure(chat_room(), owner_id=parent.owner_id)
+
+    await manager.record_handoff(
+        parent,
+        to_agent_tentacle_id="codex",
+        target_conversation_id=root.id,
+        to_model="second",
+    )
+    assert parent.active_model == "second"
+    await manager.record_handoff(
+        parent,
+        to_agent_tentacle_id="codex",
+        target_conversation_id=task.id,
+        to_model="third",
+    )
+    assert parent.active_model == "third"
+    assert (await conversations.get(root.id)).model == "second"
+    assert (await conversations.get(task.id)).model == "third"
+
+
 async def test_chat_history_search_paging_and_message_bindings(
     in_memory_engine: AsyncEngine,
 ) -> None:

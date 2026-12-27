@@ -17,7 +17,7 @@ class GatewayTool(StrEnum):
     WHISPER = "whisper"
     SEND = "send"
 
-
-def gateway_tool(name: GatewayTool) -> str:
-    """The MCP name of a gateway tool, including its namespace."""
-    return f"{GATEWAY_NAMESPACE}_{name}"
+    @property
+    def mcp_name(self) -> str:
+        """The MCP name of this gateway tool, including its namespace."""
+        return f"{GATEWAY_NAMESPACE}_{self.value}"

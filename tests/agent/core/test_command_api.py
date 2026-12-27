@@ -77,6 +77,7 @@ from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.permissions import PermissionMode
 from tests.agent.core.test_command_execution import ExecutingAgent
 from tests.agent.core.test_command_manager import DiscoveringAgent
+from tests.support.agents import override_model
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import a_project, a_registry, a_workspace_manager
 from tests.support.nerve import drawing, held, listening
@@ -116,7 +117,10 @@ async def discover(
 ) -> CommandCatalog:
     """Resolve the endpoint's dependency before directly exercising its async body."""
     context = await command_context(
-        app=app,
+        agents=app.agents,
+        channels=app.channels,
+        users=app.users,
+        invocations=app.invocations,
         user=user,
         agent_id=agent_id,
         address=address,
@@ -129,7 +133,7 @@ async def discover(
     )
     return await discover_commands(
         context=context,
-        app=app,
+        agents=app.agents,
         refresh=refresh,
         prefix=prefix,
     )
@@ -258,7 +262,7 @@ async def test_participant_cannot_control_another_owners_conversation(
     assert await app.threads.get(conversation.thread_id, user_id=bob.id) is not None
     app.dependency_overrides[current_user] = lambda: bob
     find_volume = AsyncMock()
-    monkeypatch.setattr(app.workspaces.volumes, "find", find_volume)
+    monkeypatch.setattr(app.workspaces.volumes, "find_workspace", find_volume)
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -814,7 +818,7 @@ async def test_session_changes_are_resolved_on_next_lookup(
 @pytest.mark.parametrize(
     "address", [ChannelAddress("im", "group", "group", "alice", shared=True)]
 )
-async def test_subthread_uses_surface_model_but_its_own_workspace(
+async def test_subthread_uses_its_own_model_and_workspace(
     app: Octomate,
     user: User,
     agent: DiscoveringAgent,
@@ -824,8 +828,9 @@ async def test_subthread_uses_surface_model_but_its_own_workspace(
     parent = await app.threads.get(conversation.thread_id)
     assert parent is not None
     child = await app.threads.open_sub_thread(parent, owner_id=user.id)
+    override_model(agent, "child", runtime="child-runtime")
     child_conversation = await app.conversations.ensure(
-        child.id, agent_tentacle_id=agent.id
+        child.id, agent_tentacle_id=agent.id, model="child"
     )
     workspace = await app.workspaces.resolve(child.id, None, user.id)
     result = await discover(
@@ -839,6 +844,7 @@ async def test_subthread_uses_surface_model_but_its_own_workspace(
     assert result.context.cwd == workspace.path
     assert result.context.conversation is not None
     assert result.context.conversation.id == child_conversation.id
+    assert result.context.model == "child"
 
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://test"
@@ -859,6 +865,18 @@ async def test_subthread_uses_surface_model_but_its_own_workspace(
     receipt = await app.threads.find_message(parent.id, "subthread-command", "inbound")
     assert isinstance(receipt, ThreadCommand)
     assert receipt.conversation_id == child_conversation.id
+
+
+async def test_command_discovery_uses_personal_defaults_for_omitted_choices(
+    app: Octomate, user: User, agent: DiscoveringAgent, address: ChannelAddress
+) -> None:
+    agent.permission_modes = (PermissionMode(value="plan", name="Plan"),)
+    await app.users.update_preferences(
+        user.id, {"agents": {agent.id: {"model": "test", "permission_mode": "plan"}}}
+    )
+    result = await discover(app=app, user=user, agent_id=agent.id, address=address)
+    assert result.context.model == "test"
+    assert result.context.permission_mode == "plan"
 
 
 async def test_existing_conversations_use_stored_model_and_permissions(
@@ -1080,7 +1098,7 @@ async def test_http_stream_uses_native_wire_events_and_replays_only_completion(
 ) -> None:
     result = AgentRunResult[ChannelOutput]("Done")
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         await app.conversations.record_agent_run(
             conversation,
             result.run_id,
@@ -1191,7 +1209,7 @@ async def test_command_presents_a_persisted_reflex_approval(
         approvals=[ToolCallPart("write_file", {"path": "draft.txt"}, "write")]
     )
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         assert isinstance(agent.suspender, ReflexSuspender)
         approval = await agent.suspender.suspend(requests)
         if approval is not None:
@@ -1277,7 +1295,7 @@ async def test_http_execution_openapi_describes_intent_and_response_types(
     command_body: dict[str, JsonValue],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         yield PartStartEvent(index=0, part=TextPart("Running"))
         yield PartDeltaEvent(index=0, delta=TextPartDelta(" command"))
         yield UnknownCustomEvent(name="command_progress", data={"progress": 1})

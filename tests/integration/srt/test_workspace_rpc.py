@@ -10,7 +10,6 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.dependencies import agent_habitat_managers
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import HabitatScope, InvocationScope
 from tests.support.workspace_rpc import (
@@ -35,6 +34,7 @@ async def test_workspace_stdio_round_trip(workspace_client: WorkspaceClient) -> 
         ),
         c.app.nerves.events,
         c.app.workspaces,
+        volumes=c.app.volumes,
     )
     residence = manager.residence(
         HabitatScope(user_id=c.user.id, thread_id=c.thread.id)
@@ -72,10 +72,9 @@ async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> Non
         ),
         c.app.nerves.events,
         c.app.workspaces,
+        volumes=c.app.volumes,
     )
-    c.app.dependency_overrides[agent_habitat_managers] = lambda: dict.fromkeys(
-        c.app.agents, manager
-    )
+    await c.select_habitat(manager)
     scope = InvocationScope(
         user_id=c.user.id, thread_id=c.thread.id, conversation_id=uuid7()
     )

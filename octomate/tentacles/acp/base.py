@@ -12,14 +12,13 @@ from contextlib import (
 )
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, ClassVar, Self
+from typing import TYPE_CHECKING, ClassVar, Self, Unpack
 
 import acp
 from acp import schema
 from acp.connection import StreamDirection, StreamEvent
 from acp.utils import notify_model, request_model
 from anyio import CancelScope
-from octomate_protocol.config import HabitatType
 from pydantic import UUID7, JsonValue
 from pydantic_ai import (
     AgentCapability,
@@ -40,20 +39,19 @@ from pydantic_ai.agent.abstract import (
     RunOutputDataT,
 )
 from pydantic_ai.messages import ToolCallPart, UserContent
-from pydantic_ai.models import KnownModelName, Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
 from uuid_utils.compat import uuid7
 
 from octomate.config.acp import AcpAgentConfig
+from octomate.config.habitat import HabitatMode
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
     RunReadyEvent,
 )
-from octomate.habitat import HostedHabitat
-from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import (
@@ -63,12 +61,15 @@ from octomate.mcp.server import (
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, DeferredActionBatch
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.acp.adapter import json_value_adapter
-from octomate.tentacles.acp.client import NativeAcpClient, NativeAcpSession
+from octomate.tentacles.acp.client import (
+    AcpProviderRoute,
+    NativeAcpClient,
+    NativeAcpSession,
+)
 from octomate.tentacles.acp.elicitation import AcpForm, AcpFormValidationError
 from octomate.tentacles.acp.history import AcpHistory
 from octomate.tentacles.acp.ink import AcpInk
@@ -76,12 +77,13 @@ from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.types.model import ModelCatalog, ModelMeta
+from octomate.types.providers import ApiFormat, HostProvider
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
-    from octomate.managers.auth import AuthManager
-    from octomate.managers.habitat import HabitatManager
+    from octomate.base import Managers, Octomate
+    from octomate.config.providers import ProviderConfig
 
 
 logger = logging.getLogger(__name__)
@@ -101,10 +103,16 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "acp"
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "hosted")
+    requires_os_sandbox: ClassVar[bool] = True
     in_process: ClassVar[bool] = True
+
     config: AcpAgentConfig  # ty: ignore[incompatible-mutable-override]
     ink: AcpInk  # ty: ignore[incompatible-mutable-override]
-    provider_permission_mode: str | None = None
+
+    provider_routes: dict[
+        ApiFormat, AcpProviderRoute | None
+    ]  # None marks an ambiguous format.
 
     def __init__(
         self,
@@ -112,38 +120,20 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         octomate: Octomate,
         *,
         config: AcpAgentConfig,
-        auth: AuthManager | None,
-        habitats: HabitatManager,
+        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            auth=auth,
-            habitats=habitats,
+            config=config,
+            **managers,
         )
+        self.provider_routes = {}
         self.ink = AcpInk()
-        self.config = config
-        self.gateway = config.gateway
         self.pendings = {}
-        self.conversations = octomate.conversations
-        self.workspaces = octomate.workspaces
-        self.models = {}
 
     async def __aenter__(self) -> Self:
         """Discover a harness catalog without prompting or creating Octomate history."""
-        if self.habitats.config.type == HabitatType.workspace:
-            logger.warning(
-                "ACP agent %s uses a workspace habitat: only filesystem and terminal "
-                "operations delegated to the client are confined. The provider and "
-                "its direct tools remain on the host. ACP cannot verify delegation; "
-                "confirm provider support or choose a native or hosted habitat.",
-                self.id,
-            )
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool
@@ -152,42 +142,57 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 return None
             raise acp.RequestError.method_not_found(method)
 
+        # Request per-model recommendations only during discovery.
+        discovery = schema.ClientCapabilities(
+            field_meta={
+                "jetbrains": {
+                    "air": {"version": 1, "capabilities": ["recommendedValue"]}
+                }
+            }
+        )
         with TemporaryDirectory(prefix="octomate-acp-") as cwd:
             async with NativeAcpClient.connect(
                 self.config.provider,
                 handle,
                 schema.InitializeRequest(
                     protocol_version=acp.PROTOCOL_VERSION,
-                    client_capabilities=schema.ClientCapabilities(),
+                    client_capabilities=discovery,
                 ),
             ) as client:
+                identity = client.initialization.agent_info
+                if identity:
+                    self.providers.discovered[self.id] = HostProvider(
+                        identity.name, available=True
+                    )
+                else:
+                    self.providers.discovered.pop(self.id, None)
+                self.provider_routes = await client.provider_routes()
                 session = await client.new_session(
                     schema.NewSessionRequest(cwd=cwd, mcp_servers=[])
                 )
-                self.permission_modes = session.permission_modes
-                self.provider_permission_mode = session.permission_mode
-                if self.config.permission_mode is not None:
-                    self.check_permission_mode(self.config.permission_mode)
-                self.models = (
-                    {option.value: option.value for option in session.models}
-                    if session.model_option is not None
-                    else {"default": "default"}
+                self.set_permission_catalog(
+                    session.permission_modes, session.permission_mode
                 )
-                self.default_model = (
-                    session.model_option.current_value
-                    if session.model_option is not None
-                    else None
-                )
-                abilities = {
-                    option.value: option.description or option.name
-                    for option in session.models
-                }
-                self.model_meta = {}
-                for model in self.models:
-                    await session.select_model(client.connection, model)
-                    self.model_meta[model] = ModelMeta(
-                        abilities.get(model, self.description), efforts=session.efforts
+                if session.model_option is None:
+                    descriptions = {"default": self.description}
+                    default = None
+                else:
+                    descriptions = {
+                        option.value: option.description or option.name
+                        for option in session.models
+                    }
+                    default = session.model_option.current_value
+                models = {}
+                for name, description in descriptions.items():
+                    await session.select_model(client.connection, name)
+                    models[name] = ModelMeta(
+                        description,
+                        efforts=session.efforts,
+                        default_effort=session.recommended_effort,
                     )
+                self.providers.register_models(
+                    self.id, ModelCatalog(models, default_model=default)
+                )
                 capabilities = client.initialization.agent_capabilities
                 if (
                     capabilities is not None
@@ -203,9 +208,20 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     )
         return await super().__aenter__()
 
-    @property
-    def default_permission_mode(self) -> str | None:
-        return self.config.permission_mode or self.provider_permission_mode
+    def provider_route(self, api_format: ApiFormat) -> AcpProviderRoute:
+        if api_format not in self.provider_routes:
+            raise ValueError(f"ACP adapter does not support {api_format}")
+        route = self.provider_routes[api_format]
+        if route is None:
+            raise ValueError(
+                f"ACP adapter has multiple routes for {api_format}. Use the adapter's own credentials."
+            )
+        return route
+
+    def check_provider(self, name: str, mode: HabitatMode) -> ProviderConfig:
+        provider = super().check_provider(name, mode)
+        self.provider_route(provider.api_format)
+        return provider
 
     async def run(
         self,
@@ -218,8 +234,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -247,8 +261,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             output_type=output_type,
             deferred_tool_results=deferred_tool_results,
             deferred_suspender=deferred_suspender,
-            model=model,
-            effort=effort,
             interactive=interactive,
             instructions=instructions,
             deps=deps,
@@ -282,8 +294,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -319,7 +329,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             raise ValueError(
                 "Outbound ACP accepts text prompts, model and effort selection"
             )
-        if model is not None and not isinstance(model, str):
+        if invocation.model is not None and not isinstance(invocation.model, str):
             raise ValueError("Outbound ACP requires a model identifier")
         return ReactEventStream(
             self.stream(
@@ -329,8 +339,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 source_thread_message_ids,
                 run_name,
                 deferred_suspender if interactive else None,
-                self.resolve_model(model),
-                effort,
             )
         )
 
@@ -342,16 +350,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         source_message_ids: Sequence[UUID7] | None,
         run_name: str | None,
         suspender: DeferredSuspender | None,
-        model: str | None,
-        effort: str | None,
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
-        provider = self.config.provider
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        effort = await self.resolve_effort(conversation, model=model, effort=effort)
-        sender = await self.octomate.users.profile(
-            address.channel_tentacle_id, address.user_id
-        )
+        sender = await self.users.profile(address.channel_tentacle_id, address.user_id)
         if sender is None or invocation.owner_id is None:
             raise ValueError("Outbound ACP requires a registered user")
         updates: asyncio.Queue[
@@ -394,15 +396,29 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 response.model_dump(mode="json", by_alias=True, exclude_none=True)
             )
 
+        if invocation.habitat.mode == "workspace":
+            # The ACP adapter runs on the host. Only delegated tools use the sandbox PATH.
+            env.pop("PATH", None)
+            logger.warning(
+                "ACP agent %s uses a workspace habitat: only filesystem and terminal "
+                "operations delegated to the client are confined. The provider and "
+                "its direct tools remain on the host. ACP cannot verify delegation; "
+                "confirm provider support or choose a native or hosted habitat.",
+                self.id,
+            )
+
+        override = None
+        if (provider := invocation.provider) is not None:
+            override = (self.provider_route(provider.api_format), provider)
         async with (
             workspace(
-                invocation.habitat,
+                invocation.habitat if invocation.habitat.mode == "workspace" else None,
                 str(invocation.cwd),
                 additional_dirs=tuple(map(str, invocation.writable_dirs)),
             ) as client_workspace,
             AsyncExitStack() as credentials,
             NativeAcpClient.connect(
-                provider,
+                self.config.provider,
                 handle,
                 schema.InitializeRequest(
                     protocol_version=acp.PROTOCOL_VERSION,
@@ -421,13 +437,18 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         else None,
                     ),
                 ),
-                habitat=invocation.habitat,
+                habitat=invocation.habitat
+                if invocation.habitat.mode == "hosted"
+                else None,
                 cwd=str(invocation.cwd),
                 env=env,
+                override=override,
             ) as client,
         ):
-            additional_directories = list(map(str, invocation.writable_dirs)) or None
-            client.check_additional_directories(additional_directories)
+            additional_directories = client.additional_directories(
+                list(map(str, invocation.writable_dirs)) or None,
+                required=bool(invocation.additional_dirs),
+            )
             if client_workspace is not None:
                 client_workspace.session_id = conversation.external_id
             mcp_servers = await credentials.enter_async_context(
@@ -478,15 +499,18 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 else:
                     raise ValueError("The ACP provider cannot reopen this conversation")
                 native = NativeAcpSession(
-                    provider, str(invocation.cwd), session_id, response
+                    self.config.provider, str(invocation.cwd), session_id, response
                 )
             if client_workspace is not None:
                 client_workspace.session_id = session_id
+            model = invocation.model_name
+            if model and invocation.provider and invocation.provider.models:
+                model = model.removeprefix(f"{invocation.provider.key}:")
             selected_model = await native.select_model(client.connection, model)
-            await native.select_effort(client.connection, effort)
+            await native.select_effort(client.connection, invocation.effort)
             await native.select_mode(
                 client.connection,
-                conversation.permission_mode or self.config.permission_mode,
+                conversation.permission_mode or invocation.permission_mode,
             )
             request = schema.PromptRequest(
                 session_id=session_id,
@@ -499,8 +523,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                             invocation.project_context,
                             invocation.habitat.environment_instruction,
                             octomate_instructions()
-                            if mcp_servers
-                            and isinstance(invocation.habitat, HostedHabitat)
+                            if mcp_servers and invocation.habitat.mode == "hosted"
                             else None,
                         )
                         if part
@@ -631,7 +654,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             return schema.CancelElicitationResponse(action="cancel")
         decision = form.decision(batch)
         if decision in {"Decline", "Cancel"}:
-            await self.octomate.deferred_actions.mark_batch(
+            await self.deferred_actions.mark_batch(
                 batch.id, "completed", completed=True
             )
             return (
@@ -640,12 +663,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 else schema.CancelElicitationResponse(action="cancel")
             )
         if decision != "Submit":
-            await self.octomate.deferred_actions.mark_batch(batch.id, "failed")
+            await self.deferred_actions.mark_batch(batch.id, "failed")
             raise ValueError("Select Submit, Decline, or Cancel for the ACP form")
         try:
             content = form.content(batch)
         except ValueError:
-            await self.octomate.deferred_actions.mark_batch(batch.id, "failed")
+            await self.deferred_actions.mark_batch(batch.id, "failed")
             raise
         return schema.AcceptElicitationResponse(action="accept", content=content)
 
@@ -679,7 +702,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     response = await future
                     future = asyncio.get_running_loop().create_future()
                     self.pendings[batch_id] = future
-                    batch = await self.octomate.deferred_actions.resolve_batch(
+                    batch = await self.deferred_actions.resolve_batch(
                         response, finalize=form is None
                     )
                     complete = await self.review_response(
@@ -688,7 +711,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             return batch
         except (TimeoutError, asyncio.CancelledError) as error:
             await complete_on_cancel(
-                self.octomate.deferred_actions.mark_batch(batch_id, "expired")
+                self.deferred_actions.mark_batch(batch_id, "expired")
             )
             if isinstance(error, asyncio.CancelledError):
                 raise
@@ -714,17 +737,17 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         if decision in {"Decline", "Cancel"}:
             return True
         if decision != "Submit":
-            await self.octomate.deferred_actions.publish_update(batch)
+            await self.deferred_actions.publish_update(batch)
             return False
         try:
             form.content(batch)
         except AcpFormValidationError as error:
             control = max(batch.questions, key=lambda action: action.position)
-            await self.octomate.deferred_actions.review_questions(
+            await self.deferred_actions.review_questions(
                 batch.id, errors=error.errors, reset=control.id
             )
             return False
-        await self.octomate.deferred_actions.submit_questions(batch.id)
+        await self.deferred_actions.submit_questions(batch.id)
         return True
 
     @asynccontextmanager
@@ -734,7 +757,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         invocation: Invocation,
     ) -> AsyncGenerator[list[schema.HttpMcpServer]]:
         """Supply the MCP endpoint reachable by this harness."""
-        if not self.gateway:
+        if not self.config.gateway:
             yield []
             return
         capabilities = client.initialization.agent_capabilities
@@ -745,7 +768,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         ):
             raise ValueError("The ACP provider must support HTTP MCP servers")
         habitat = invocation.habitat
-        if isinstance(habitat, HostedHabitat):
+        if invocation.habitat.mode == "hosted":
             yield [
                 schema.HttpMcpServer(
                     name=OCTOMATE_SERVER_NAME,
@@ -757,7 +780,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             return
         user_id = invocation.owner_id
         conversation_id = invocation.conversation.id
-        auth = self.octomate.auth
+        auth = self.auth
         if auth is None or user_id is None:
             raise ValueError(
                 "ACP MCP access requires a registered user and authentication"

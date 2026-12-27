@@ -37,7 +37,9 @@ def filesystem(peer: TerminalPeer, tmp_path: Path) -> WorkspaceFileSystem:
         package.mkdir(parents=True)
         (package / "index.js").write_text(f"exports.rgPath = {json.dumps(rg)}")
         (directory / "node").symlink_to(peer.node)
-    habitat = NativeHabitat(config=NativeHabitatConfig(reh_dir=directory))
+    habitat = NativeHabitat(
+        mode="native", config=NativeHabitatConfig(reh_dir=directory)
+    )
     roots = {uuid7(): str(tmp_path / name) for name in ("first", "second root")}
     for root in roots.values():
         Path(root).mkdir()
@@ -159,7 +161,9 @@ async def test_native_search(tmp_path: Path) -> None:
     if not directory:
         pytest.skip("Set NATIVE_TEST_REH to exercise the bundled search runtime")
     habitat = NativeHabitat(
-        config=NativeHabitatConfig(reh_dir=Path(directory)), host_path=tmp_path
+        mode="native",
+        config=NativeHabitatConfig(reh_dir=Path(directory)),
+        host_path=tmp_path,
     )
     volume = uuid7()
     (tmp_path / "file.txt").write_text("native result")

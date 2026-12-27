@@ -13,10 +13,10 @@ import hashlib
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
-from functools import cached_property, partial
+from functools import cached_property
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, ClassVar, overload
+from typing import TYPE_CHECKING, ClassVar, Unpack, overload
 from uuid import uuid4
 
 from anyio.abc import ObjectSendStream
@@ -62,22 +62,22 @@ from pydantic_ai.agent.abstract import (
 )
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import BinaryContent, TextContent, ToolCallPart, UserContent
-from pydantic_ai.models import KnownModelName, Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
 from rich.style import Style
 from uuid_utils.compat import uuid7
+from yarl import URL
 
 from octomate.config.agents import DeepseekConfig
+from octomate.config.habitat import HabitatMode
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
     MessageSentEvent,
     RunReadyEvent,
 )
-from octomate.habitat import HostedHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.mcp.base import OCTOMATE_MCP_PATH
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import octomate_instructions
@@ -94,7 +94,7 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
-from octomate.schemas.model import ModelMeta
+from octomate.schemas.habitat import HabitatScope
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
@@ -105,6 +105,7 @@ from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject, JsonValue
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.utils import complete_on_cancel
 from tentacles.deepseek.adapter import (
     DEEPSEEK_PROVIDER_NAME,
@@ -120,7 +121,6 @@ from tentacles.deepseek.tailer import DeepseekEventTailer
 from tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
     CommandExecutionValue,
-    ModelCatalog,
     PermissionCatalog,
     PermissionPresetData,
     QuestionRequestedFrame,
@@ -133,16 +133,12 @@ from tentacles.deepseek.wire import (
     text_of,
     user_message_of,
 )
+from tentacles.deepseek.wire import (
+    ModelCatalog as DeepseekModelCatalog,
+)
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
-    from octomate.managers.auth import AuthManager
-    from octomate.managers.conversation import ConversationManager
-    from octomate.managers.deferred import DeferredActionManager
-    from octomate.managers.habitat import HabitatManager
-    from octomate.managers.user import UserManager
-    from octomate.managers.workspaces import WorkspaceManager
-    from octomate.mcp.base import KnownBearers
+    from octomate.base import Managers, Octomate
 
 logger = logging.getLogger(__name__)
 
@@ -192,28 +188,23 @@ class DeepseekTentacle(AgentTentacle[str, None]):
     # Until then, inherit the base rejection to keep teleport/fork blocked.
 
     type: ClassVar[str] = "deepseek"
+    requires_publishing: ClassVar[bool] = True
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
+    # dsh approvals/questions are answered in-process through mux frames while
+    # the turn stays live. `pending` parks the card response futures.
+    in_process: ClassVar[bool] = True
+    # DeepSeek's own blue, so dsh's lines read as dsh's in a shared console.
+    brand_color: ClassVar[Style | None] = Style(color="#4D6BFE", bold=True)
+    default_icon_url: ClassVar[URL | None] = URL("/agent-icons/deepseek.svg")
+
     id: str = field(default=type, init=False)
     config: DeepseekConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
-    default_provider: str | None = field(init=False)
     ink: DeepseekInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
-    conversations: ConversationManager = field(init=False, repr=False)
-    workspaces: WorkspaceManager = field(init=False, repr=False)
-    deferred_actions: DeferredActionManager = field(init=False, repr=False)
-    users: UserManager = field(init=False, repr=False)
-    bearers: KnownBearers = field(init=False, repr=False)
     bridge_contexts: dict[str, DeepseekBridgeContext] = field(
         default_factory=dict, init=False
     )
 
-    # dsh approvals/questions are answered in-process through mux frames while
-    # the turn stays live. `pending` parks the card response futures.
-    in_process: ClassVar[bool] = True
-
-    default_model: str | None = field(default=None, init=False)
-
-    @property
-    def default_permission_mode(self) -> str | None:
-        return self.config.permission_mode
+    description: str = "WIP DeepSeek Harness coding agent for repository-aware software engineering tasks."
 
     async def apply_permission_mode(
         self, conversation: Conversation, mode: str
@@ -223,50 +214,24 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             connection = await self.ink.acquire(session_id=session_id)
             await connection.set_permission_mode(session_id, mode)
 
-    # DeepSeek's own blue, so dsh's lines read as dsh's in a shared console.
-    brand_color: ClassVar[Style | None] = Style(color="#4D6BFE", bold=True)
-    default_icon_url: ClassVar[str | None] = "/agent-icons/deepseek.svg"
-
-    description: str = "WIP DeepSeek Harness coding agent for repository-aware software engineering tasks."
-
     def __init__(
         self,
         octomate: Octomate,
         *,
         config: DeepseekConfig,
-        auth: AuthManager | None,
-        habitats: HabitatManager,
         description: str | None = None,
+        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=self.id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            auth=auth,
-            habitats=habitats,
+            config=config,
+            **managers,
         )
-        self.config = config
-        self.conversations = octomate.conversations
-        self.workspaces = octomate.workspaces
-        self.deferred_actions = octomate.deferred_actions
-        self.users = octomate.users
-        self.bearers = octomate.bearers
         self.description = description or self.description
-        self.ink = DeepseekInk(
-            config,
-            native=self.habitats.config.provider == "native",
-            answer_interaction=self.answer_interaction,
-            invalidate_commands=partial(self.commands.invalidate, agent_id=self.id),
-        )
+        self.ink = DeepseekInk(tentacle=self, commands=self.commands)
         self.bridge_contexts = {}
         self.pendings = {}
-        self.gateway = config.gateway
-        self.models = {}
-        self.default_provider = None
         # Serializes turns per conversation: dsh queues a second prompt into a
         # live turn as steering, which would interleave two runs' frames.
         self.conversation_locks = SessionLocks()
@@ -278,9 +243,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             agent_tentacle_id=self.id,
         )
         self.session_ingest = DeepseekHookIngest(
-            self.octomate,
             self.session_tailer,
             self.session_locks,
+            conversations=self.conversations,
+            threads=self.threads,
         )
 
     @cached_property
@@ -535,18 +501,42 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 status="unavailable",
                 message="DSH command discovery requires an existing native session.",
             )
-        try:
-            connection = await self.ink.acquire(session_id=conversation.external_id)
-        except AgentRunError, RuntimeError:
-            return CommandCatalog(
-                context=context,
-                status="unavailable",
-                message="The DSH Remote connection is not running.",
-            )
-        descriptors = {
-            entry.id: entry
-            for entry in await connection.list_commands(conversation.external_id)
-        }
+        async with contextlib.AsyncExitStack() as resources:
+            if context.profile is None:
+                try:
+                    connection = await self.ink.acquire(
+                        session_id=conversation.external_id
+                    )
+                except AgentRunError, RuntimeError:
+                    return CommandCatalog(
+                        context=context,
+                        status="unavailable",
+                        message="The DSH Remote connection is not running.",
+                    )
+            else:
+                name, mode = context.profile
+                manager = self.habitats[name]
+                scope = HabitatScope(
+                    user_id=context.user_id, thread_id=conversation.thread_id
+                )
+                habitat = await resources.enter_async_context(
+                    manager.connect_profile(scope, mode)
+                )
+                if habitat is None or habitat.mounts["home"] is None:
+                    return CommandCatalog(
+                        context=context,
+                        status="unavailable",
+                        message="No DSH profile exists in the selected habitat.",
+                    )
+                connection = await self.ink.acquire(
+                    habitat,
+                    provider=self.providers.get(context.provider),
+                    home=habitat.mounts["home"],
+                    env=habitat.environment,
+                    conversation_id=conversation.id,
+                )
+            entries = await connection.list_commands(conversation.external_id)
+        descriptors = {entry.id: entry for entry in entries}
         descriptors["fork"] = descriptors.get("fork", FORK_COMMAND).model_copy(
             update={
                 "unavailable_reason": FORK_COMMAND.unavailable_reason,
@@ -613,10 +603,14 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             line += f" {intent.arguments}"
         if invocation is None:
             raise ValueError("This command requires a prepared invocation")
+        model = invocation.model_name
         connection = await self.ink.acquire(
             invocation.habitat,
+            provider=invocation.provider,
             home=invocation.home,
-            env=invocation.habitat.environment,
+            env=invocation.environment,
+            cwd=str(invocation.cwd),
+            additional_dirs=tuple(map(str, invocation.additional_dirs)),
             conversation_id=conversation.id,
             session_id=session_id,
         )
@@ -634,19 +628,15 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 raise ValueError(
                     "DeepSeek cannot resume a session in a different or unverified workspace"
                 )
-            effort = await self.resolve_effort(conversation, model=context.model)
-            permission_mode = (
-                conversation.permission_mode or self.config.permission_mode
-            )
-            self.check_permission_mode(permission_mode)
-            if context.model is not None:
+            permission_mode = conversation.permission_mode or invocation.permission_mode
+            if model is not None:
                 await connection.select_model(
                     session_id,
-                    context.model,
-                    default_provider=self.default_provider,
-                    reasoning_effort=effort,
+                    model,
+                    reasoning_effort=invocation.effort,
                 )
-            await connection.set_permission_mode(session_id, permission_mode)
+            if permission_mode is not None:
+                await connection.set_permission_mode(session_id, permission_mode)
             queue = await connection.subscribe(session_id)
             resources.push_async_callback(connection.unsubscribe, session_id)
             self.bridge_contexts[session_id] = DeepseekBridgeContext(
@@ -789,7 +779,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
 
     async def discover_models(self) -> None:
         connection = await self.ink.acquire()
-        catalog = ModelCatalog.model_validate(
+        catalog = DeepseekModelCatalog.model_validate(
             self.unwrap(
                 await connection.client.remote("models/catalog", {}),
                 "models/catalog",
@@ -801,8 +791,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 failure.id,
                 failure.message,
             )
-        models: dict[str, Model | str] = {}
-        model_meta: dict[str, ModelMeta] = {}
+        models: dict[str, ModelMeta] = {}
         for provider in catalog.groups:
             for model in provider.models:
                 key = f"{provider.id}:{model.id}"
@@ -811,16 +800,32 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     if model.reasoning is not None
                     else ()
                 )
-                models[key] = key
-                model_meta[key] = ModelMeta(
+                models[key] = ModelMeta(
                     model.description or model.name,
                     efforts,
                 )
         if not models:
             raise ValueError("DeepSeek Harness advertised no available models")
-        self.set_model_catalog(models, model_meta)
-        self.default_model = f"{catalog.default.provider}:{catalog.default.model}"
-        self.default_provider = catalog.default.provider
+        detected = self.providers.register_models(
+            self.id,
+            ModelCatalog(
+                models,
+                default_model=f"{catalog.default.provider}:{catalog.default.model}",
+            ),
+        )
+        detected.name = catalog.default.provider
+        if detected.available:
+            detected.base_url = connection.client.provider_urls.get(detected.name)
+            match detected.name:
+                case "deepseek-official" | "deepseek-account":
+                    detected.api_format = "anthropic-messages"
+                    detected.auth_type = (
+                        "api_key"
+                        if detected.name == "deepseek-official"
+                        else "subscription"
+                    )
+                case _:
+                    detected.api_format = detected.auth_type = None
 
     async def discover_permissions(self) -> None:
         connection = await self.ink.acquire()
@@ -830,19 +835,18 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 "permissionPresets/catalog",
             )
         )
-        self.permission_modes = catalog.options
-        self.check_permission_mode(self.config.permission_mode)
+        self.set_permission_catalog(catalog.options, catalog.default_preset)
 
     async def __aenter__(self) -> DeepseekTentacle:
         await self.ink.__aenter__()
         try:
             await self.discover_models()
             await self.discover_permissions()
+            self.commands.invalidate(agent_id=self.id)
+            return await super().__aenter__()
         except BaseException:
             await self.ink.__aexit__()
             raise
-        self.commands.invalidate(agent_id=self.id)
-        return await super().__aenter__()
 
     async def __aexit__(
         self,
@@ -1071,24 +1075,22 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
         deferred_suspender: DeferredSuspender | None = None,
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
-        deepseek_model = model.model_name if isinstance(model, Model) else model
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
+        deepseek_model = invocation.model_name
         mcp = None
-        if self.gateway and isinstance(invocation.habitat, HostedHabitat):
+        if self.config.gateway and invocation.habitat.mode == "hosted":
             mcp = DeepseekMcpConnection(
                 url=await RehMcpGateway.endpoint(self.octomate, invocation),
                 conversation_id=conversation.id,
             )
         elif (
-            self.gateway
+            self.config.gateway
             and (key := await self.runtime_api_key(invocation.owner_id)) is not None
             and key.bearer is not None
         ):
@@ -1099,8 +1101,11 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             )
         connection = await self.ink.acquire(
             invocation.habitat,
+            provider=invocation.provider,
             home=invocation.home,
-            env=invocation.habitat.environment,
+            env=invocation.environment,
+            cwd=str(invocation.cwd),
+            additional_dirs=tuple(map(str, invocation.additional_dirs)),
             conversation_id=conversation.id,
             session_id=conversation.external_id,
             mcp=mcp,
@@ -1169,13 +1174,9 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 conversation = await self.conversations.get(
                     conversation.id, with_runs=False
                 )
-                effort = await self.resolve_effort(
-                    conversation, model=deepseek_model, effort=effort
-                )
                 permission_mode = (
-                    conversation.permission_mode or self.config.permission_mode
+                    conversation.permission_mode or invocation.permission_mode
                 )
-                self.check_permission_mode(permission_mode)
                 session_id = conversation.external_id
                 if session_id and await self.conversations.latest_cwd(
                     conversation.id
@@ -1184,7 +1185,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         "DeepSeek cannot resume a session in a different or unverified workspace"
                     )
                 if not session_id:
-                    create_payload: JsonObject = {"cwd": run_cwd}
+                    # DSH creates the directory locally before resolving it through the FS plugin.
+                    create_payload: JsonObject = {
+                        "cwd": str(invocation.host_profile or run_cwd)
+                    }
                     if self.config.agent_preset is not None:
                         create_payload["agentPreset"] = self.config.agent_preset
                     created = SessionCreateValue.model_validate(
@@ -1199,8 +1203,11 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     await self.conversations.set_external_id(conversation, session_id)
                     await self.ink.acquire(
                         invocation.habitat,
+                        provider=invocation.provider,
                         home=invocation.home,
-                        env=invocation.habitat.environment,
+                        env=invocation.environment,
+                        cwd=str(invocation.cwd),
+                        additional_dirs=tuple(map(str, invocation.additional_dirs)),
                         conversation_id=conversation.id,
                         session_id=session_id,
                         mcp=mcp,
@@ -1210,10 +1217,12 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         await connection.select_model(
                             session_id,
                             deepseek_model,
-                            default_provider=self.default_provider,
-                            reasoning_effort=effort,
+                            reasoning_effort=invocation.effort,
                         )
-                    await connection.set_permission_mode(session_id, permission_mode)
+                    if permission_mode is not None:
+                        await connection.set_permission_mode(
+                            session_id, permission_mode
+                        )
 
                     queue = await connection.subscribe(session_id)
                     self.bridge_contexts[session_id] = DeepseekBridgeContext(
@@ -1360,8 +1369,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1389,8 +1396,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1417,8 +1422,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1442,8 +1445,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 source_thread_message_ids=source_thread_message_ids,
                 run_name=run_name,
                 output_type=output_type,
-                model=model,
-                effort=effort,
                 interactive=interactive,
                 instructions=instructions,
                 capabilities=capabilities,
@@ -1469,8 +1470,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1497,8 +1496,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1524,8 +1521,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1548,8 +1543,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     source_thread_message_ids=source_thread_message_ids,
                     run_name=run_name,
                     output_type=output_type,
-                    model=model,
-                    effort=effort,
                     interactive=interactive,
                     instructions=instructions,
                     capabilities=capabilities,

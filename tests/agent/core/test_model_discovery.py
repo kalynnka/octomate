@@ -7,13 +7,19 @@ from claude_agent_sdk import ClaudeAgentOptions
 from octomate_protocol.deepseek import (
     OkResult,
 )
+from openai_codex import CodexConfig as RuntimeConfig
+from openai_codex.errors import MethodNotFoundError
 from openai_codex.generated.v2_all import (
+    ApiKeyLoginAccountParams,
     ConfigReadResponse,
     ModelListResponse,
+    ModelProviderListResponse,
 )
 from openai_codex.generated.v2_all import (
     Model as CodexModel,
 )
+from openai_codex.models import InitializeResponse
+from pydantic import HttpUrl
 from pydantic_ai.models.test import TestModel
 from uuid_utils.compat import uuid7
 
@@ -21,20 +27,26 @@ from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
 from octomate.config.agents.codex import CodexReasoningEffort
 from octomate.config.channels import FastapiChannelConfig
-from octomate.schemas.model import ModelMeta
+from octomate.config.providers import ProvidersConfig
+from octomate.providers import ProviderRegistry
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.fastapi import FastapiTentacle
+from octomate.types.model import ModelCatalog, ModelMeta
+from octomate.types.providers import HostProvider, ProviderAuthType
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink
 from tentacles.codex import CodexTentacle
+from tentacles.codex.client import SharedCodex
 from tentacles.deepseek import DeepseekTentacle
 from tentacles.inkling import InklingTentacle
 from tests.agent.deepseek.test_tentacle import (
     KEY,
     FakeDeepseekApi,
+    calls_of,
     patch_gateway,
     turn_events,
 )
+from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
 from tests.support.managers import FakeConversationManager, host_with_conversations
 
@@ -61,34 +73,27 @@ async def test_claude_uses_native_model_metadata(
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", MagicMock(return_value=client))
     prefix = "bedrock" if provider == "bedrock" else "anthropic"
     host = Octomate()
-    tentacle = ClaudeTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=ClaudeCodeConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        mcp=host.mcp,
-    )
+    tentacle = ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
 
     async with tentacle:
-        assert tentacle.default_model == f"{prefix}:default"
-        assert tentacle.resolve_model() is None
-        assert tentacle.models[f"{prefix}:default"] == "default"
-        assert tentacle.info.default_model == f"{prefix}:default"
-        assert tentacle.model_meta[f"{prefix}:future-model"] == ModelMeta(
+        detected = host.providers.discovered[tentacle.id]
+        assert detected.name == prefix
+        assert not detected.available
+        assert tentacle.id not in host.providers.host_providers
+        host.connect(tentacle)
+        assert "agent_provider" not in host.invocations.options(tentacle)
+        assert tentacle.catalog.default_model == f"{prefix}:default"
+        assert tentacle.catalog.select(tentacle.id) is None
+        assert tentacle.runtime_model(f"{prefix}:default") == "default"
+        assert tentacle.info(tentacle.catalog).default_model == f"{prefix}:default"
+        assert tentacle.catalog.models[f"{prefix}:future-model"] == ModelMeta(
             "From the harness", efforts=("low", "high", "max")
         )
-        assert tentacle.model_meta[f"{prefix}:default"] == ModelMeta("Account default")
-        assert tentacle.model_meta[f"{prefix}:small"].efforts == ()
-        assert [route.meta.efforts for route in tentacle.routes] == [
+        assert tentacle.catalog.models[f"{prefix}:default"] == ModelMeta(
+            "Account default"
+        )
+        assert tentacle.catalog.models[f"{prefix}:small"].efforts == ()
+        assert [route.meta.efforts for route in tentacle.routes(tentacle.catalog)] == [
             ("low", "high", "max"),
             (),
             (),
@@ -101,22 +106,7 @@ async def test_claude_discovery_claims_its_session_through_client_cleanup(
     monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
     host = Octomate()
-    tentacle = ClaudeTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=ClaudeCodeConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        mcp=host.mcp,
-    )
+    tentacle = ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
     client = AsyncMock()
     factory = MagicMock(return_value=client)
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", factory)
@@ -180,23 +170,64 @@ def codex_model(
 
 
 @pytest.mark.parametrize(
-    ("configured_model", "provider"),
+    ("configured_model", "provider", "auth", "override", "expected_url"),
     [
-        ("future-model", "custom"),
-        (None, None),
-        ("unlisted-model", None),
+        (
+            "future-model",
+            "custom",
+            "oauth",
+            "https://proxy.example/v1?secret=private",
+            "https://proxy.example/v1",
+        ),
+        (None, "octomate-native", "oauth", None, None),
+        (None, None, "oauth", None, None),
+        ("unlisted-model", None, "api_key", None, None),
+        (None, None, "api_key", "https://proxy.example/private-key", None),
+        (None, None, "oauth", "https://proxy.example/v1", "https://proxy.example/v1"),
+        (None, None, None, None, None),
     ],
 )
 async def test_codex_reads_provider_configured_default_and_every_catalog_page(
     codex_catalog: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
     configured_model: str | None,
     provider: str | None,
+    auth: ProviderAuthType | None,
+    override: str | None,
+    expected_url: str | None,
 ) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://unrelated-sdk.example/v1")
     codex_catalog.request.side_effect = [
         ConfigReadResponse.model_validate(
             {
-                "config": {"model": configured_model, "model_provider": provider},
+                "config": {
+                    "model": configured_model,
+                    "model_provider": provider,
+                    "openai_base_url": "https://ignored.example/v1",
+                },
                 "origins": {},
+            }
+        ),
+        ModelProviderListResponse.model_validate(
+            {
+                "defaultProviderId": "other",
+                "canChangeDefault": True,
+                "data": [
+                    {
+                        "id": "other",
+                        "name": "Other",
+                        "baseUrl": "https://other.example/v1",
+                        "settings": {"type": "openai"},
+                        "canEdit": False,
+                    },
+                    {
+                        "id": provider or "openai",
+                        "name": "Display name",
+                        "baseUrl": override,
+                        "settings": {"type": "openai"},
+                        "canEdit": False,
+                    },
+                ],
             }
         ),
         ModelListResponse(
@@ -208,49 +239,103 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
     ]
     prefix = provider or "openai"
     host = Octomate()
-    tentacle = CodexTentacle(
-        host,
-        habitats=host.habitats["native"],
-        config=CodexConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        auth=host.auth,
-        gateway_manager=host.gateway,
-    )
+    tentacle = CodexTentacle(host, config=CodexConfig(), **host.managers)
+    detected = HostProvider("codex", "openai-responses", auth, available=True)
+    host.providers.discovered[tentacle.id] = detected
     async with tentacle:
-        assert tentacle.models == {
+        assert detected.base_url == (HttpUrl(expected_url) if expected_url else None)
+        assert detected.auth_type == (auth if provider is None else None)
+        assert {
+            name: tentacle.runtime_model(name) for name in tentacle.catalog.models
+        } == {
             f"{prefix}:recommended": "recommended",
             f"{prefix}:future-model": "future-model",
         }
-        assert tentacle.default_model == f"{prefix}:{configured_model or 'recommended'}"
-        assert tentacle.provider == prefix
         assert (
-            tentacle.info.default_model
+            tentacle.catalog.default_model
             == f"{prefix}:{configured_model or 'recommended'}"
         )
-        assert tentacle.resolve_model() is None
-        assert tentacle.model_meta[f"{prefix}:future-model"] == ModelMeta(
+        assert detected.catalog is tentacle.catalog
+        assert (
+            tentacle.info(tentacle.catalog).default_model
+            == f"{prefix}:{configured_model or 'recommended'}"
+        )
+        assert tentacle.catalog.select(tentacle.id) is None
+        assert tentacle.catalog.models[f"{prefix}:future-model"] == ModelMeta(
             "Native description",
             efforts=("none", "high", "max", "ultra", "future-effort"),
             default_effort="high",
         )
-        assert [route.meta.efforts for route in tentacle.routes] == [
+        assert [route.meta.efforts for route in tentacle.routes(tentacle.catalog)] == [
             ("none", "high", "max", "ultra", "future-effort"),
             ("none", "high", "max", "ultra", "future-effort"),
         ]
-        assert codex_catalog.request.call_args_list[2].args == (
+        assert codex_catalog.request.call_args_list[1].args == (
+            "modelProvider/list",
+            {},
+        )
+        assert codex_catalog.request.call_args_list[3].args == (
             "model/list",
             {"includeHidden": False, "cursor": "page-2"},
         )
     codex_catalog.initialize.assert_awaited_once()
     codex_catalog.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("name", "runtime_id", "store", "allowed"),
+    [
+        ("team.east", "octomate-team%2Eeast", "ephemeral", True),
+        ("openai", "octomate-openai", "ephemeral", True),
+        ("openai", "octomate-openai", "file", False),
+        ("openai", "other", "ephemeral", False),
+    ],
+)
+async def test_codex_logs_in_only_to_the_assigned_ephemeral_provider(
+    codex_catalog: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    runtime_id: str,
+    store: str,
+    allowed: bool,
+) -> None:
+    providers = ProviderRegistry(
+        ProvidersConfig.model_validate(
+            [{"name": name, "type": "openai", "api_key": "test-key"}]
+        )
+    )
+    client = SharedCodex(
+        RuntimeConfig(),
+        handler=AsyncMock(),
+        instrument=False,
+        provider=providers.get(name),
+    )
+    monkeypatch.setattr(client, "_client", codex_catalog)
+    codex_catalog.initialize.return_value = InitializeResponse(
+        userAgent="codex/0.160.0"
+    )
+    settings = ConfigReadResponse.model_validate(
+        {
+            "config": {
+                "model_provider": runtime_id,
+                "cli_auth_credentials_store": store,
+            },
+            "origins": {},
+        }
+    )
+    codex_catalog.request.side_effect = [settings]
+    if not allowed:
+        with pytest.raises(RuntimeError, match="ephemeral credentials"):
+            await client.start()
+        codex_catalog.account_login_start.assert_not_awaited()
+        codex_catalog.close.assert_awaited_once()
+        return
+    async with client:
+        codex_catalog.account_login_start.assert_awaited_once()
+        login = codex_catalog.account_login_start.call_args.args[0].root
+        assert isinstance(login, ApiKeyLoginAccountParams)
+        assert login.api_key == "test-key"
+        assert client.provider_id == runtime_id
 
 
 @pytest.mark.parametrize(
@@ -286,26 +371,11 @@ async def test_codex_reports_the_effort_a_turn_runs_at_by_default(
         ModelListResponse(data=[model]),
     ]
     host = Octomate()
-    tentacle = CodexTentacle(
-        host,
-        habitats=host.habitats["native"],
-        config=CodexConfig(effort=ours),
-        commands=Octomate().commands,
-        projects=Octomate().projects,
-        threads=Octomate().threads,
-        files=Octomate().files,
-        conversations=Octomate().conversations,
-        deferred_actions=Octomate().deferred_actions,
-        workspaces=Octomate().workspaces,
-        users=Octomate().users,
-        bearers=Octomate().bearers,
-        auth=Octomate().auth,
-        gateway_manager=Octomate().gateway,
-    )
+    tentacle = CodexTentacle(host, config=CodexConfig(effort=ours), **host.managers)
 
     await tentacle.discover_models()
 
-    assert tentacle.model_meta["openai:recommended"].default_effort == default
+    assert tentacle.catalog.models["openai:recommended"].default_effort == default
 
 
 async def test_codex_empty_catalog_fails_without_fabricating_models(
@@ -316,26 +386,11 @@ async def test_codex_empty_catalog_fails_without_fabricating_models(
         ModelListResponse(data=[]),
     ]
     host = Octomate()
-    tentacle = CodexTentacle(
-        host,
-        habitats=host.habitats["native"],
-        config=CodexConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        auth=host.auth,
-        gateway_manager=host.gateway,
-    )
+    tentacle = CodexTentacle(host, config=CodexConfig(), **host.managers)
     with pytest.raises(ValueError, match="no available models"):
         async with tentacle:
             pytest.fail("An empty catalog must not start successfully")
-    assert tentacle.models == {}
+    assert tentacle.catalog.models == {}
     codex_catalog.close.assert_awaited_once()
     assert (
         tentacle.ink.pool.notification_readers.get(tentacle.ink.pool.core_client)
@@ -376,33 +431,33 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
         }
     )
     host = host_with_conversations(conversations=FakeConversationManager())
-    tentacle = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=DeepseekConfig(),
-    )
+    tentacle = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
     async with tentacle:
-        assert set(tentacle.models) == {"first:future-model", "second:future-model"}
-        assert tentacle.info.default_model == "second:future-model"
-        assert tentacle.default_model == "second:future-model"
-        assert tentacle.resolve_model() is None
-        assert tentacle.model_meta["first:future-model"] == ModelMeta(
+        assert set(tentacle.catalog.models) == {
+            "first:future-model",
+            "second:future-model",
+        }
+        assert tentacle.info(tentacle.catalog).default_model == "second:future-model"
+        assert tentacle.catalog.default_model == "second:future-model"
+        assert tentacle.catalog.select(tentacle.id) is None
+        assert tentacle.catalog.models["first:future-model"] == ModelMeta(
             "Native description", efforts=("low", "max", "plugin-effort")
         )
         assert all(
             route.meta.efforts == ("low", "max", "plugin-effort")
-            for route in tentacle.routes
+            for route in tentacle.routes(tentacle.catalog)
         )
         async with invocation_for(
-            tentacle, conversation_address=KEY, thread_id=uuid7()
+            tentacle,
+            conversation_address=KEY,
+            thread_id=uuid7(),
+            model="first:future-model",
+            effort="plugin-effort",
         ) as invocation:
             await tentacle.run(
                 "hello",
                 conversation_address=KEY,
                 invocation=invocation,
-                model="first:future-model",
-                effort="plugin-effort",
             )
 
     [selected] = [
@@ -416,6 +471,94 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
         "model": "future-model",
         "reasoningEffort": "plugin-effort",
     }
+
+
+async def test_deepseek_resolves_bare_models_before_starting_a_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_gateway(monkeypatch)
+    FakeDeepseekApi.reset(turn_events())
+    host = host_with_conversations(conversations=FakeConversationManager())
+    agent = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
+    async with agent:
+        agent.providers.register_models(
+            agent.id,
+            ModelCatalog(
+                {
+                    "first:shared": ModelMeta(),
+                    "second:shared": ModelMeta(),
+                    "second:unique": ModelMeta("Unique", efforts=("high",)),
+                },
+                default_model="first:shared",
+            ),
+        )
+        registered = host.providers.models(agent.id)
+        assert registered.resolve("shared") is None
+        assert registered.resolve("second:shared") == "second:shared"
+        assert registered.default_model == "first:shared"
+        with pytest.raises(ValueError, match="unambiguous provider"):
+            async with invocation_for(
+                agent, conversation_address=KEY, thread_id=uuid7(), model="shared"
+            ):
+                pytest.fail("An ambiguous model must fail before the run starts")
+        assert not calls_of("session/create")
+        async with invocation_for(
+            agent,
+            conversation_address=KEY,
+            thread_id=uuid7(),
+            model="unique",
+            effort="high",
+        ) as invocation:
+            await agent.run("hello", conversation_address=KEY, invocation=invocation)
+    assert calls_of("session/selectModel") == [
+        {
+            "sessionId": "sess-1",
+            "provider": "second",
+            "model": "unique",
+            "reasoningEffort": "high",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("route", "auth"),
+    [
+        ("deepseek-official", "api_key"),
+        ("deepseek-account", "subscription"),
+        ("custom", None),
+    ],
+)
+async def test_deepseek_host_metadata_follows_the_default_route(
+    monkeypatch: pytest.MonkeyPatch, route: str, auth: str | None
+) -> None:
+    patch_gateway(monkeypatch)
+    FakeDeepseekApi.reset()
+    monkeypatch.setattr(
+        FakeDeepseekApi,
+        "provider_urls",
+        {"deepseek-official": HttpUrl("https://runtime.example/anthropic")},
+    )
+    FakeDeepseekApi.results["models/catalog"] = OkResult(
+        value={
+            "default": {"provider": route, "model": "flash"},
+            "groups": [
+                {
+                    "id": route,
+                    "name": route,
+                    "models": [{"id": "flash", "name": "Flash"}],
+                }
+            ],
+            "failures": [],
+        }
+    )
+    host = host_with_conversations(conversations=FakeConversationManager())
+    agent = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
+    detected = HostProvider(agent.id, available=True)
+    host.providers.discovered[agent.id] = detected
+    async with agent:
+        assert detected.auth_type == auth
+        assert detected.api_format == ("anthropic-messages" if auth else None)
+        assert detected.base_url == FakeDeepseekApi.provider_urls.get(route)
 
 
 async def test_deepseek_reports_catalog_failure_without_inventing_models(
@@ -434,16 +577,11 @@ async def test_deepseek_reports_catalog_failure_without_inventing_models(
         }
     )
     host = Octomate()
-    tentacle = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=DeepseekConfig(),
-    )
+    tentacle = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
     with pytest.raises(ValueError, match="no available models"):
         async with tentacle:
             pytest.fail("An empty catalog must not start successfully")
-    assert tentacle.models == {}
+    assert tentacle.catalog.models == {}
     assert "Credentials missing" in caplog.text
 
 
@@ -467,22 +605,7 @@ def harness(
         monkeypatch.setattr(
             claude_ink, "ClaudeSDKClient", MagicMock(return_value=client)
         )
-        return ClaudeTentacle(
-            octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
-            config=ClaudeCodeConfig(),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            mcp=octomate.mcp,
-        )
+        return ClaudeTentacle(octomate, config=ClaudeCodeConfig(), **octomate.managers)
     if request.param == "codex":
         codex_catalog.request.side_effect = [
             ConfigReadResponse.model_validate(
@@ -491,26 +614,12 @@ def harness(
                     "origins": {},
                 }
             ),
+            MethodNotFoundError(-32601, "modelProvider/list unavailable"),
             ModelListResponse(
                 data=[codex_model("included"), codex_model("excluded", default=True)]
             ),
         ]
-        return CodexTentacle(
-            octomate,
-            habitats=octomate.habitats["native"],
-            config=CodexConfig(),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            auth=octomate.auth,
-            gateway_manager=octomate.gateway,
-        )
+        return CodexTentacle(octomate, config=CodexConfig(), **octomate.managers)
     patch_gateway(monkeypatch)
     FakeDeepseekApi.reset()
     FakeDeepseekApi.results["models/catalog"] = OkResult(
@@ -528,45 +637,71 @@ def harness(
             "failures": [],
         }
     )
-    return DeepseekTentacle(
-        octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
-        config=DeepseekConfig(),
+    return DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
+
+
+def test_runtime_model_keeps_colons_in_the_sdk_id(
+    harness: AgentTentacle[Any, Any],
+) -> None:
+    name = "source:pro:v2"
+    harness.providers.register_models(
+        harness.id, ModelCatalog({name: ModelMeta()}, default_model=name)
     )
+    assert harness.catalog.select(harness.id, name) == name
+    expected = name if isinstance(harness, DeepseekTentacle) else "pro:v2"
+    assert harness.runtime_model(name) == expected
+
+
+def test_agent_receives_host_managers_before_connect(
+    harness: AgentTentacle[Any, Any],
+) -> None:
+    for name, manager in harness.octomate.managers.items():
+        assert getattr(harness, name) is manager
 
 
 async def test_harness_catalogs_expose_all_models_and_native_defaults(
     harness: AgentTentacle[Any, Any],
 ) -> None:
     tentacle = harness
-    assert tentacle.routes == []
-    assert tentacle.default_model is None
-    assert tentacle.resolve_model() is None
+    assert tentacle.routes(tentacle.catalog) == []
+    assert tentacle.catalog.default_model is None
+    assert tentacle.catalog.select(tentacle.id) is None
     with pytest.raises(ValueError, match="no available model catalog"):
-        tentacle.resolve_model("source:included")
+        tentacle.catalog.select(tentacle.id, "source:included")
+    tentacle.octomate.providers.discovered[tentacle.id] = HostProvider(
+        tentacle.config.type, available=True
+    )
     async with tentacle:
         names = ["source:included", "source:excluded"]
-        assert list(tentacle.models) == names
-        assert list(tentacle.model_meta) == names
-        assert [route.model for route in tentacle.routes] == names
-        assert tentacle.routes is tentacle.routes
-        assert tentacle.default_model == (
+        catalog = tentacle.catalog
+        assert catalog is tentacle.providers.models(tentacle.id)
+        assert list(catalog.models) == names
+        assert [route.model for route in tentacle.routes(tentacle.catalog)] == names
+        assert catalog.default_model == (
             None if tentacle.id == "claude" else "source:excluded"
         )
-        assert tentacle.resolve_model() is None
+        assert catalog.select(tentacle.id) is None
         tentacle.octomate.connect(tentacle)
-        assert tentacle.resolve_model("included") == "source:included"
-        assert tentacle.resolve_model("source:excluded") == "source:excluded"
+        assert (
+            tentacle.octomate.invocations.options(tentacle)["agent_provider"]
+            == "source"
+        )
+        assert "model" not in tentacle.octomate.users.defaults["agents"][tentacle.id]
+        assert catalog.select(tentacle.id, "included") == "source:included"
+        assert catalog.select(tentacle.id, "source:excluded") == "source:excluded"
         with pytest.raises(ValueError, match="does not serve model"):
-            tentacle.resolve_model("missing")
+            catalog.select(tentacle.id, "missing")
         channel = FastapiTentacle(
             "console",
             tentacle.octomate,
             config=FastapiChannelConfig(agents=[tentacle.id]),
         )
-        assert [route.model for route in channel.routable_agents()] == [None, *names]
-    assert tentacle.routes == []
+        preferences = await channel.invocations.prepare(None, channel.agents, {})
+        assert [route.model for route in channel.routable_agents(preferences)] == [
+            None,
+            *names,
+        ]
+    assert tentacle.routes(tentacle.catalog) == []
 
 
 async def test_inkling_uses_the_shared_agent_lifecycle() -> None:
@@ -574,16 +709,16 @@ async def test_inkling_uses_the_shared_agent_lifecycle() -> None:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        models={"test": TestModel()},
+        config=inkling_config("test"),
+        models={"test": TestModel(), "alias": "test"},
+        **host.managers,
     )
     async with tentacle as entered:
         assert entered is tentacle
-        assert tentacle.default_model == "test"
-        assert tentacle.resolve_model() == "test"
-        routes = tentacle.routes
-        assert len(routes) == 1
+        assert tentacle.catalog.default_model == "test"
+        assert tentacle.catalog.select(tentacle.id) == "test"
+        routes = tentacle.routes(tentacle.catalog)
+        assert len(routes) == 2
         assert routes[0].meta == ModelMeta("test")
-        assert tentacle.routes is routes
-    assert tentacle.routes == []
+        assert host.providers.models("inkling").models["alias"] == routes[1].meta
+    assert tentacle.routes(tentacle.catalog) == []

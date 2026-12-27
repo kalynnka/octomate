@@ -42,12 +42,12 @@ from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.tentacles.tailer import NativeRun, TranscriptState
 from octomate.types.compactions import CompactionTrigger
-from octomate.types.permissions import is_claude_mode
 from tentacles.claude.adapter import (
     ClaudeRunAccumulator,
     map_usage,
     subagent_name,
 )
+from tentacles.claude.catalog import CLAUDE_PERMISSION_MODES
 from tentacles.claude.content import prompt_content
 from tentacles.claude.transcript import (
     CompactMetadata,
@@ -807,7 +807,7 @@ class ClaudeTranscriptTailer:
             return
         if permission_mode == conversation.permission_mode:
             return
-        if not is_claude_mode(permission_mode):
+        if permission_mode not in CLAUDE_PERMISSION_MODES:
             logger.debug(
                 "session %s reports permission mode %r, which this build does not "
                 "model; leaving the conversation at %r",

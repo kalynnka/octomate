@@ -15,8 +15,7 @@ from unittest.mock import AsyncMock
 
 import anyio
 import pytest
-from logfire.testing import CaptureLogfire
-from logfire.testing import capfire as capfire
+from logfire.testing import TestExporter
 from octomate_protocol.deepseek import (
     ErrResult,
     OkResult,
@@ -28,6 +27,7 @@ from pydantic import UUID7, HttpUrl, SecretStr, ValidationError
 from pydantic_ai import AgentRunResultEvent, BinaryContent
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import ModelMessage, PartStartEvent, TextPart, ToolCallPart
+from pydantic_ai.providers.deepseek import DeepSeekProvider
 from pydantic_ai.tools import DeferredToolRequests
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -142,7 +142,10 @@ class FakeDeepseekProcess:
         browser_url: HttpUrl | None,
         settings_home: Path | None = None,
         habitat: SbxHabitat | None = None,
+        cwd: str | None = None,
+        additional_dirs: tuple[str, ...] = (),
         env: dict[str, str] | None = None,
+        provider: DeepSeekProvider | None = None,
         mcp: DeepseekMcpConnection | None = None,
     ) -> None:
         self.executable = executable
@@ -151,6 +154,9 @@ class FakeDeepseekProcess:
         self.dsh_home = dsh_home
         self.ready_timeout = ready_timeout
         self.browser_url = browser_url
+        self.cwd = cwd
+        self.additional_dirs = additional_dirs
+        self.provider = provider
         self.mcp = mcp
 
     async def start(self) -> HttpUrl:
@@ -182,6 +188,7 @@ class FakeDeepseekApi:
     last_session: ClassVar[str | None] = None
     frame_serial: ClassVar[int] = 0
     tokens: ClassVar[list[SecretStr]] = []
+    provider_urls: ClassVar[dict[str, HttpUrl]] = {}
 
     def __init__(self, base_url: HttpUrl, http_client: object) -> None:
         self.base_url = base_url
@@ -194,7 +201,7 @@ class FakeDeepseekApi:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
-    async def answering(self) -> bool:
+    async def answering(self, *, discover_providers: bool = False) -> bool:
         return not isinstance(await self.call("settings/describe", {}), ErrResult)
 
     async def authenticate(self, token: SecretStr) -> None:
@@ -238,10 +245,11 @@ class FakeDeepseekApi:
             ),
             "permissionPresets/catalog": OkResult(
                 value={
+                    "defaultPreset": "workspace-write",
                     "options": [
                         {"value": "workspace-write", "name": "Workspace"},
                         {"value": "danger-full-access", "name": "Full access"},
-                    ]
+                    ],
                 }
             ),
             "session/create": OkResult(value={"sessionId": "sess-1"}),
@@ -357,12 +365,7 @@ def _tentacle(
     octomate: Octomate | None = None,
 ) -> DeepseekTentacle:
     host = octomate or host_with_conversations(conversations=conversations)
-    return DeepseekTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=config or DeepseekConfig(),
-    )
+    return DeepseekTentacle(host, config=config or DeepseekConfig(), **host.managers)
 
 
 def bridge_context(
@@ -397,10 +400,7 @@ async def test_driven_mcp_binds_the_current_owner_and_conversation(
     owner = await a_user("alice")
     thread = await host.threads.enter(KEY, owner_id=owner.id)
     agent = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=DeepseekConfig(gateway=gateway),
+        host, config=DeepseekConfig(gateway=gateway), **host.managers
     )
     async with agent:
         async with invocation_for(
@@ -492,12 +492,7 @@ async def test_driven_names_are_persisted_and_revised(
             assert stored is not None
             stored.external_id = session_id
             await session.commit()
-    tentacle = DeepseekTentacle(
-        octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
-        config=DeepseekConfig(),
-    )
+    tentacle = DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
     names = [None, "", "  ", " First name ", "修复会话名称", "修复会话名称", None, " "]
     expected = None
     async with tentacle:
@@ -557,12 +552,7 @@ async def test_driven_child_name_does_not_rename_parent_thread(
         subagent_id="child",
         parent_conversation_id=parent.id,
     )
-    tentacle = DeepseekTentacle(
-        octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
-        config=DeepseekConfig(),
-    )
+    tentacle = DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
     async with (
         tentacle,
         invocation_for(
@@ -628,7 +618,7 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
     monkeypatch: pytest.MonkeyPatch,
     instrument: bool,
     saved_effort: bool,
-    capfire: CaptureLogfire,
+    span_exporter: TestExporter,
 ) -> None:
     patch_gateway(monkeypatch)
     FakeDeepseekApi.reset(turn_events("done"))
@@ -642,15 +632,17 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
         async with (
             tentacle,
             invocation_for(
-                tentacle, conversation_address=KEY, thread_id=_THREAD
+                tentacle,
+                conversation_address=KEY,
+                thread_id=_THREAD,
+                model="deepseek-v4-pro",
+                effort=None if saved_effort else "max",
             ) as invocation,
             tentacle.run_stream_events(
                 "fix it",
                 conversation_address=KEY,
                 invocation=invocation,
                 run_name="react",
-                model="deepseek-v4-pro",
-                effort=None if saved_effort else "max",
             ) as stream,
         ):
             async for event in stream:
@@ -663,7 +655,7 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
     assert events[-1].result.output == "done"
     records = [
         span
-        for span in capfire.exporter.exported_spans
+        for span in span_exporter.exported_spans
         if span.attributes and "event_type" in span.attributes
     ]
     assert [span.attributes["event_type"] for span in records if span.attributes] == (
@@ -671,7 +663,7 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
     )
     [driving_span] = [
         span
-        for span in capfire.exporter.exported_spans
+        for span in span_exporter.exported_spans
         if span.name.startswith("DeepseekTentacle ")
         and span.attributes
         and span.attributes.get("logfire.span_type") == "span"
@@ -680,7 +672,7 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
     assert driving_span.context.trace_id == 91
     [invocation_span] = [
         span
-        for span in capfire.exporter.exported_spans
+        for span in span_exporter.exported_spans
         if span.name == "habitat.invoke"
         and span.attributes
         and span.attributes.get("logfire.span_type") == "span"
@@ -800,7 +792,7 @@ async def test_agent_preset_and_the_chat_cwd_reach_session_create(
     ).path.exists()
 
 
-async def test_without_a_model_the_session_selection_is_left_alone(
+async def test_without_a_model_or_permission_default_the_session_is_left_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     patch_gateway(monkeypatch)
@@ -819,6 +811,9 @@ async def test_without_a_model_the_session_selection_is_left_alone(
     assert isinstance(message, dict)
     message["data"] = message_data
     FakeDeepseekApi.reset(script)
+    FakeDeepseekApi.results["permissionPresets/catalog"] = OkResult(
+        value={"options": [{"value": "workspace-write", "name": "Workspace"}]}
+    )
     conversations = FakeConversationManager()
     tentacle = _tentacle(conversations)
 
@@ -831,9 +826,10 @@ async def test_without_a_model_the_session_selection_is_left_alone(
         await tentacle.run("go", conversation_address=KEY, invocation=invocation)
 
     assert not calls_of("session/selectModel")
+    assert not calls_of("commands/execute")
     [run] = conversations.store[(_THREAD, "deepseek", "")].runs
     assert run.model_name == "deepseek-v4-flash"
-    assert run.permission_mode == tentacle.config.permission_mode
+    assert run.permission_mode is None
 
 
 @pytest.mark.parametrize("mode", ["danger-full-access", "audit-only"])
@@ -2066,10 +2062,7 @@ async def test_shared_thread_cannot_resume_dsh_in_the_previous_owners_tree(
     first, second = await a_user("alice"), await a_user("bob")
     thread = await app.threads.ensure(KEY, owner_id=first.id)
     agent = DeepseekTentacle(
-        app,
-        auth=app.auth,
-        habitats=app.habitats["native"],
-        config=DeepseekConfig(type="deepseek"),
+        app, config=DeepseekConfig(type="deepseek"), **app.managers
     )
     async with agent:
         async with invocation_for(
@@ -2116,12 +2109,7 @@ async def test_signal_interrupts_the_native_turn(
     monkeypatch.setattr(FakeDeepseekApi, "call", call)
     host = Octomate()
     agent = host.connect(
-        DeepseekTentacle(
-            host,
-            auth=host.auth,
-            habitats=host.habitats["native"],
-            config=DeepseekConfig(gateway=False),
-        )
+        DeepseekTentacle(host, config=DeepseekConfig(gateway=False), **host.managers)
     )
     host.connect(
         MainOnlyChannelTentacle(config=ChannelConfig(type="fake", agents=[agent.id]))

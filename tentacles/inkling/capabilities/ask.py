@@ -31,7 +31,8 @@ class AskCapability(AbstractCapability[None]):
             ctx: RunContext[None],
             questions: list[QuestionRequest],
         ) -> list[str]:
-            """Ask the user several questions and wait for all answers as one batch."""
+            """Ask one or more questions together. Answers follow question order.
+            An empty answer grants no approval."""
             if not questions:
                 raise ValueError("ask_questions requires at least one question")
             raise CallDeferred(metadata={"kind": ASK_DEFERR_KIND})

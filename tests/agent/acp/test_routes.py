@@ -31,7 +31,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
-from octomate.config.agents import ClaudeCodeConfig
+from octomate.config.agents import ClaudeCodeConfig, CodexConfig
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.database import async_session
 from octomate.events import (
@@ -46,16 +46,24 @@ from octomate.schemas.messages import ModelResponse as StoredModelResponse
 from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
-from octomate.schemas.user import User
+from octomate.schemas.user import HabitatPreferences, User
 from octomate.schemas.volumes import Volume
 from octomate.signals import AsleepSignal
 from octomate.tentacles.acp.channel import AcpChannelTentacle
+from octomate.types.model import ModelCatalog, ModelMeta
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink
+from tentacles.codex import CodexTentacle
 from tentacles.inkling.base import InklingTentacle
 from tentacles.inkling.capabilities.ask import AskCapability
 from tests.agent.claude.test_tentacle import FakeClaudeClient
-from tests.support.agents import ScriptedStream, ScriptedTurn
+from tests.support.agents import (
+    FakeAgent,
+    ScriptedStream,
+    ScriptedTurn,
+    inkling_config,
+    override_model,
+)
 from tests.support.managers import a_project, a_registry
 from tests.support.mcp import served_inkling_mcp
 from tests.support.nerve import listening
@@ -66,15 +74,28 @@ from tests.support.users import a_user, auth_config
 async def client(
     in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncGenerator[TestClient]:
-    app = Octomate(config=OctomateConfig(auth=auth_config()))
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "auth": auth_config(),
+                "providers": {
+                    name: {
+                        "type": "openai",
+                        "api_key": "synthetic",
+                        "models": {"pro:v2": {}},
+                    }
+                    for name in ("work", "lab")
+                },
+            }
+        )
+    )
     for name in ("first", "second"):
         model = FunctionModel(
             stream_function=ScriptedStream(turns=[f"{name} answer"] * 20)
         )
         app.connect(
             InklingTentacle(
-                auth=app.auth,
-                habitats=app.habitats["native"],
+                config=inkling_config("test", "alternate", gateway=False),
                 id=name,
                 octomate=app,
                 models={
@@ -85,7 +106,7 @@ async def client(
                         )
                     ),
                 },
-                gateway=False,
+                **app.managers,
             )
         )
     app.connect(AcpChannelTentacle(id="bridge", octomate=app))
@@ -252,6 +273,146 @@ async def test_unified_model_selection_stream_and_history(
         assert len(await session.list(ThreadMessage)) == 4
 
 
+async def test_session_tracks_selected_provider_and_rejects_stale_routes(
+    client: TestClient,
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    agent = FakeAgent(id="codex", config=CodexConfig(), injected_models={"sdk": "sdk"})
+    agent.permission_modes = CodexTentacle.permission_modes
+    app.connect(agent)
+    agent.injected_models.update({"work:pro:v2": "pro:v2", "lab:pro:v2": "pro:v2"})
+    async with async_session() as session:
+        owner = await session.one(User, expressions=[User["username"] == "alice"])
+    await app.users.update_preferences(
+        owner.id, {"agent": "codex", "agents": {"codex": {"provider": "work"}}}
+    )
+    assert client.portal is not None
+    with (
+        client.portal.wrap_async_context_manager(listening(app)),
+        client.websocket_connect("/api/acp") as socket,
+    ):
+        initialize(socket)
+        created = rpc(
+            socket, "session/new", {"cwd": workspace_cwd(socket), "mcpServers": []}
+        )
+        result = created[-1]["result"]
+        assert isinstance(result, dict)
+        session_id = result["sessionId"]
+        assert isinstance(session_id, str)
+        assert "codex:work:pro:v2" in str(result)
+        assert "codex:sdk" not in str(result)
+        assert "codex:lab:pro:v2" not in str(result)
+        assert prompt(socket, session_id)[-1]["result"] == {"stopReason": "end_turn"}
+        assert agent.turns[-1].invocation.provider is app.providers.providers["work"]
+        selection: dict[str, JsonValue] = {
+            "sessionId": session_id,
+            "configId": "model",
+            "value": "codex:work:pro:v2",
+        }
+        assert "error" not in rpc(socket, "session/set_config_option", selection)[-1]
+        await app.users.update_preferences(
+            owner.id, {"agents": {"codex": {"provider": "lab"}}}
+        )
+        assert "unavailable" in str(prompt(socket, session_id))
+        assert "error" in rpc(socket, "session/set_config_option", selection)[-1]
+        assert len(agent.turns) == 1
+        updated = rpc(
+            socket,
+            "session/set_config_option",
+            {**selection, "value": "codex:lab:pro:v2"},
+        )
+        assert "codex:work:pro:v2" not in str(updated)
+        assert "codex:lab:pro:v2" in str(updated)
+        assert prompt(socket, session_id)[-1]["result"] == {"stopReason": "end_turn"}
+        assert agent.turns[-1].invocation.provider is app.providers.providers["lab"]
+
+    await app.users.update_preferences(
+        owner.id, {"agents": {"codex": {"provider": "work"}}}
+    )
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        resumed = rpc(
+            socket,
+            "session/resume",
+            {"sessionId": session_id, "cwd": workspace_cwd(socket), "mcpServers": []},
+        )
+        assert "selected model is unavailable" in str(resumed)
+
+
+async def test_stale_acp_preference_only_blocks_the_affected_agent(
+    client: TestClient,
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    async with async_session() as session:
+        owner = await session.one(User, expressions=[User["username"] == "alice"])
+    await app.users.update_preferences(
+        owner.id, {"agents": {"first": {"provider": "gone"}}}
+    )
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        params: dict[str, JsonValue] = {"cwd": workspace_cwd(socket), "mcpServers": []}
+        assert "Unknown provider 'gone'" in str(rpc(socket, "session/new", params))
+        await app.users.update_preferences(
+            owner.id, {"agent": "second", "agents": {"first": {"provider": "gone"}}}
+        )
+        created = rpc(socket, "session/new", params)
+        assert "first:test" not in str(created)
+        assert "second:test" in str(created)
+
+
+async def test_closing_agent_is_skipped_only_for_implicit_selection(
+    client: TestClient,
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    app.agents["first"].closing = True
+    async with async_session() as session:
+        owner = await session.one(User, expressions=[User["username"] == "alice"])
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        params: dict[str, JsonValue] = {"cwd": workspace_cwd(socket), "mcpServers": []}
+        created = rpc(socket, "session/new", params)
+        assert "first:test" not in str(created)
+        assert "second:test" in str(created)
+        await app.users.update_preferences(owner.id, {"agent": "first"})
+        assert "preferred agent is unavailable" in str(
+            rpc(socket, "session/new", params)
+        )
+
+
+async def test_resetting_model_clears_the_conversation_choice(
+    client: TestClient,
+) -> None:
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        session_id = new_session(socket)
+        for choice, answer in (
+            ("first:alternate", "first alternate answer"),
+            ("first:", "first answer"),
+        ):
+            result = rpc(
+                socket,
+                "session/set_config_option",
+                {"sessionId": session_id, "configId": "model", "value": choice},
+            )
+            assert "result" in result[-1]
+            assert answer in str(prompt(socket, session_id))
+
+    app = client.app
+    assert isinstance(app, Octomate)
+    thread = await app.threads.get(UUID(session_id), with_messages=False)
+    assert thread is not None
+    assert [handoff.to_model for handoff in thread.handoffs] == [
+        None,
+        "alternate",
+        None,
+    ]
+    assert thread.active_model is None
+    assert thread.conversations[0].model is None
+
+
 @pytest.mark.parametrize("plan", [False, True])
 async def test_todos_follow_client_capabilities_live_and_on_load(
     client: TestClient, plan: bool
@@ -260,17 +421,23 @@ async def test_todos_follow_client_capabilities_live_and_on_load(
     assert isinstance(app, Octomate)
     agent = app.agents["first"]
     assert isinstance(agent, InklingTentacle)
-    agent.models["test"] = FunctionModel(
-        stream_function=ScriptedStream(
-            turns=[
-                ScriptedTurn("load_capability", {"id": "todos"}, "load"),
-                ScriptedTurn(
-                    "add_todo", {"content": "Check", "active_form": "Checking"}, "add"
-                ),
-                ScriptedTurn("write_todos", {"todos": []}, "clear"),
-                "Done",
-            ]
-        )
+    override_model(
+        agent,
+        "test",
+        runtime=FunctionModel(
+            stream_function=ScriptedStream(
+                turns=[
+                    ScriptedTurn("load_capability", {"id": "todos"}, "load"),
+                    ScriptedTurn(
+                        "add_todo",
+                        {"content": "Check", "active_form": "Checking"},
+                        "add",
+                    ),
+                    ScriptedTurn("write_todos", {"todos": []}, "clear"),
+                    "Done",
+                ]
+            )
+        ),
     )
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket, plan=plan)
@@ -341,7 +508,7 @@ async def test_failed_prompt_reports_error_after_cleanup_and_can_continue(
         finally:
             closed = True
 
-    agent.models["test"] = FunctionModel(stream_function=reply)
+    override_model(agent, "test", runtime=FunctionModel(stream_function=reply))
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         session_id = new_session(socket)
@@ -400,7 +567,7 @@ async def test_reopen_replays_only_delivered_content_in_order(
             return
         yield "Tool finished"
 
-    agent.models["test"] = FunctionModel(stream_function=reply)
+    override_model(agent, "test", runtime=FunctionModel(stream_function=reply))
     agent.capabilities.append(Toolset(FunctionToolset[None]([echo])))
     content: list[JsonValue] = [
         {"type": "text", "text": "Read this "},
@@ -504,7 +671,7 @@ async def test_load_replays_segment_output_without_internal_tool_calls(
             yield {0: DeltaToolCall(json_args=" ")}
             raise RuntimeError("Segment stream failed")
 
-    agent.models["test"] = FunctionModel(stream_function=reply)
+    override_model(agent, "test", runtime=FunctionModel(stream_function=reply))
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         session_id = new_session(socket)
@@ -820,13 +987,12 @@ async def test_questions_resume_or_cancel_through_reflex(
     )
     app.connect(
         InklingTentacle(
-            auth=app.auth,
-            habitats=app.habitats["native"],
+            config=inkling_config("test", gateway=False),
             id="questions",
             octomate=app,
             models={"test": model},
             capabilities=[AskCapability()],
-            gateway=False,
+            **app.managers,
         )
     )
     assert client.portal is not None
@@ -923,19 +1089,19 @@ async def test_agent_permissions_and_cancellation(
     ) -> AsyncIterator[str | DeltaToolCalls]:
         assert "echo" in {tool.name for tool in info.function_tools}
         assert info.instructions is not None
-        assert "- tentacles: The user's installed MCP tools" in info.instructions
+        assert "- tentacles: Discover and manage MCP tools" in info.instructions
         async for chunk in script(messages, info):
             yield chunk
 
     model = FunctionModel(stream_function=reply)
     app.connect(
         InklingTentacle(
-            auth=app.auth,
-            habitats=app.habitats["native"],
+            config=inkling_config("test"),
             id="tools",
             octomate=app,
             models={"test": model},
             capabilities=[Toolset(toolset)],
+            **app.managers,
         )
     )
     assert client.portal is not None
@@ -1046,7 +1212,7 @@ async def test_cancel_targets_the_running_agent_after_selection_changes(
         finally:
             closed = True
 
-    agent.models["test"] = FunctionModel(stream_function=reply)
+    override_model(agent, "test", runtime=FunctionModel(stream_function=reply))
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         session_id = new_session(socket)
@@ -1149,7 +1315,7 @@ async def test_permission_config_and_empty_model_catalog(client: TestClient) -> 
     app = client.app
     assert isinstance(app, Octomate)
     for agent in app.agents.values():
-        agent.models.clear()
+        agent.providers.register_models(agent.id, ModelCatalog({}))
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         assert "No agent models" in str(
@@ -1253,24 +1419,14 @@ async def test_native_live_approval_returns_to_existing_run(
     assert isinstance(app, Octomate)
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", ApprovingClaudeClient)
     agent = app.connect(
-        ClaudeTentacle(
-            app,
-            auth=app.auth,
-            habitats=app.habitats["native"],
-            config=ClaudeCodeConfig(gateway=False),
-            commands=app.commands,
-            projects=app.projects,
-            threads=app.threads,
-            files=app.files,
-            conversations=app.conversations,
-            deferred_actions=app.deferred_actions,
-            workspaces=app.workspaces,
-            users=app.users,
-            bearers=app.bearers,
-            mcp=app.mcp,
-        )
+        ClaudeTentacle(app, config=ClaudeCodeConfig(gateway=False), **app.managers)
     )
-    agent.models = {"anthropic:sonnet": "sonnet"}
+    agent.providers.register_models(
+        agent.id,
+        ModelCatalog(
+            {"anthropic:sonnet": ModelMeta()}, default_model="anthropic:sonnet"
+        ),
+    )
     assert client.portal is not None
     with (
         client.portal.wrap_async_context_manager(listening(app)),
@@ -1360,12 +1516,16 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
         ]
 
         async def use_workspace() -> None:
-            async with app.habitats["native"].invoke(
+            async with app.invocations.invoke(
+                app.agents["first"],
+                preferences={
+                    "habitat": HabitatPreferences(name="native", mode="native")
+                },
+                owner_id=thread.owner_id,
                 thread=thread,
                 conversation=Conversation(
                     thread_id=thread.id, agent_tentacle_id="first"
                 ),
-                owner_id=thread.owner_id,
             ) as invocation:
                 assert str(invocation.cwd) == cwd
                 assert invocation.additional_dirs == [extra_workspaces[0].path]
@@ -1377,7 +1537,7 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
         client.portal.call(use_workspace)
         assert (Path(cwd) / "relative.txt").read_text() == "primary"
         assert (extra_workspaces[0].path / "extra.txt").read_text() == "additional"
-        assert await app.volumes.find(thread.owner_id, thread.id, None) is None
+        assert await app.volumes.find_workspace(thread.owner_id, thread.id) is None
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         wrong = rpc(
@@ -1407,10 +1567,12 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
     ]
 
     async def use_reopened_workspace() -> None:
-        async with app.habitats["native"].invoke(
+        async with app.invocations.invoke(
+            app.agents["first"],
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+            owner_id=reopened.owner_id,
             thread=reopened,
             conversation=Conversation(thread_id=reopened.id, agent_tentacle_id="first"),
-            owner_id=reopened.owner_id,
         ) as invocation:
             assert str(invocation.cwd) == cwd
             assert invocation.workspace.volume.id == primary.id
@@ -1425,14 +1587,20 @@ async def test_session_paths_use_the_selected_habitat(
 ) -> None:
     app = client.app
     assert isinstance(app, Octomate)
-    agent = app.agents["first"]
-    agent.habitats = replace(
-        agent.habitats,
+    app.habitats["selected"] = replace(
+        app.habitats["native"],
+        name="selected",
         config=(
-            SrtHabitatConfig()
+            SrtHabitatConfig(reh_dir=Path("/runtime"))
             if provider == "srt"
             else SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
         ),
+    )
+    async with async_session() as session:
+        owner = await session.one(User, expressions=[User["username"] == "alice"])
+    selected = HabitatPreferences(name="selected", mode="workspace")
+    await app.users.update_preferences(
+        owner.id, {"agents": {"first": {"habitat": selected}}}
     )
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
@@ -1658,12 +1826,16 @@ async def test_session_resolves_current_additional_projects_before_each_run(
             await session.commit()
 
         async def use_current_workspace() -> None:
-            async with app.habitats["native"].invoke(
+            async with app.invocations.invoke(
+                app.agents["first"],
+                preferences={
+                    "habitat": HabitatPreferences(name="native", mode="native")
+                },
+                owner_id=thread.owner_id,
                 thread=thread,
                 conversation=Conversation(
                     thread_id=thread.id, agent_tentacle_id="first"
                 ),
-                owner_id=thread.owner_id,
             ) as invocation:
                 expected = (
                     []

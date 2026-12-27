@@ -1,7 +1,7 @@
 """Authorized artifact reads, mounted by the host independently of any channel.
 
 GET `/api/artifacts/{artifact_id}` reads an owned artifact without requiring a
-thread. GET `/api/trunkline/threads/{thread_id}/artifacts/{message_id}` additionally
+thread. GET `/api/threads/{thread_id}/artifacts/{message_id}` additionally
 requires thread access and a visible ledger reference, including fork cutoffs.
 
 Both return captured HTML or a saved invocation with its installed or captured UI resource,
@@ -104,7 +104,7 @@ async def read_artifact(
 
 
 @artifact_router.get(
-    "/api/trunkline/threads/{thread_id}/artifacts/{message_id}",
+    "/api/threads/{thread_id}/artifacts/{message_id}",
     response_model=McpAppView | HtmlView,
     response_model_exclude_none=True,
 )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 
 from pydantic import TypeAdapter
@@ -14,6 +15,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
+from pydantic_ai_harness.step_persistence import SnapshotSavedEvent
 
 from octomate.events import (
     ActionBatchEvent,
@@ -26,6 +28,7 @@ from octomate.events import (
     TodoSnapshotEvent,
     WireEvent,
     wire_event_adapter,
+    wire_event_batch_adapter,
 )
 from octomate.schemas.deferred import (
     ApprovalRequest,
@@ -84,9 +87,25 @@ def test_native_events_serialize_with_their_own_discriminators() -> None:
     assert part["content"] == {"hits": 3}
 
 
+def test_checkpoint_fields_survive_live_delivery_and_replay() -> None:
+    event = SnapshotSavedEvent(
+        persistence_run_id="run",
+        conversation_id="chat",
+        step_index=4,
+        state="interrupted",
+    )
+    payload = decode(event)
+    assert payload["persistence_run_id"] == "run"
+    assert payload["conversation_id"] == "chat"
+    assert payload["step_index"] == 4
+    assert payload["state"] == "interrupted"
+    assert json.loads(wire_event_batch_adapter.dump_json([event])) == [payload]
+
+
 def test_extension_events_share_the_event_kind_style() -> None:
     segment = decode(ResultSegmentEvent(segment=TextSegment(data={"text": "hi"})))
     assert segment["event_kind"] == "result_segment"
+    assert segment["segment"] == {"type": "text", "data": {"text": "hi"}}
 
     todo = decode(
         TodoSnapshotEvent(

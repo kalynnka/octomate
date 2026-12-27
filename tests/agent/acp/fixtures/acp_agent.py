@@ -12,14 +12,18 @@ def send(message: dict[str, JsonValue]) -> None:
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
 
 
-def effort_options(model: str) -> list[dict[str, JsonValue]]:
+def effort_options(model: str, recommended: bool) -> list[dict[str, JsonValue]]:
     if not os.getenv("ACP_TEST_EFFORTS"):
         return []
     levels = ["low", "medium", "high"] if model == "fast" else ["high", "max"]
     choices: list[JsonValue] = [{"value": level, "name": level} for level in levels]
+    meta: dict[str, JsonValue] = {}
+    if recommended and os.getenv("ACP_TEST_EFFORTS") == "grouped":
+        meta = {"jetbrains": {"air": {"version": 1, "recommendedValue": "low"}}}
     return [
         {
             "id": "deliberation",
+            "_meta": meta,
             "name": "Thinking",
             "category": "thought_level",
             "type": "select",
@@ -38,7 +42,9 @@ def main() -> None:
     stored = Path(os.environ["ACP_TEST_LOG"]).with_suffix(".sessions.json")
     sessions: dict[str, str] = json.loads(stored.read_text()) if stored.exists() else {}
     session_count = len(sessions)
+    providers = os.getenv("ACP_TEST_PROVIDERS")
     boolean_options = False
+    recommended = False
     configurations: dict[str, list[dict[str, JsonValue]]] = {}
     mode_option: dict[str, JsonValue] = {
         "id": "mode",
@@ -94,6 +100,13 @@ def main() -> None:
                     disabled = (
                         message["params"].get("_meta", {}).get("disableSessions", False)
                     )
+                    meta = (
+                        message["params"].get("clientCapabilities", {}).get("_meta", {})
+                    )
+                    air = meta.get("jetbrains", {}).get("air", {})
+                    recommended = air.get(
+                        "version"
+                    ) == 1 and "recommendedValue" in air.get("capabilities", [])
                     boolean_options = (
                         message["params"]
                         .get("clientCapabilities", {})
@@ -109,6 +122,7 @@ def main() -> None:
                                     os.getenv("ACP_TEST_VERSION", "1")
                                 ),
                                 "agentCapabilities": {
+                                    **({"providers": {}} if providers else {}),
                                     "loadSession": not disabled
                                     and os.getenv("ACP_TEST_LOAD") != "0",
                                     "sessionCapabilities": {}
@@ -148,6 +162,15 @@ def main() -> None:
                     )
                 case "authenticate":
                     send({"id": message["id"], "result": {}})
+                case "providers/list" if providers:
+                    send(
+                        {
+                            "id": message["id"],
+                            "result": {"providers": json.loads(providers)},
+                        }
+                    )
+                case "providers/set" if providers:
+                    send({"id": message["id"], "result": {}})
                 case "session/close" if os.getenv("ACP_TEST_CLOSE") == "1":
                     send({"id": message["id"], "result": {}})
                 case "session/new":
@@ -157,7 +180,7 @@ def main() -> None:
                     stored.write_text(json.dumps(sessions))
                     configurations[session_id] = [
                         *model_options,
-                        *effort_options("fast"),
+                        *effort_options("fast", recommended),
                         mode_option,
                     ]
                     if boolean_options:
@@ -232,7 +255,7 @@ def main() -> None:
                         continue
                     configurations[session_id] = [
                         *model_options,
-                        *effort_options("fast"),
+                        *effort_options("fast", recommended),
                         mode_option,
                     ]
                     if message["method"] == "session/load":
@@ -277,7 +300,7 @@ def main() -> None:
                             option
                             for option in configurations[session_id]
                             if option["id"] != "deliberation"
-                        ] + effort_options(value)
+                        ] + effort_options(value, recommended)
                     send(
                         {
                             "method": "session/update",

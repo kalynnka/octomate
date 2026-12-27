@@ -12,22 +12,7 @@ async def test_unregistered_agents_keep_overlapping_claims_until_the_last_releas
     None
 ):
     host = Octomate()
-    driver = ClaudeTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=ClaudeCodeConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        mcp=host.mcp,
-    )
+    driver = ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
 
     async def failed_run() -> None:
         async with driver.driving("session"):

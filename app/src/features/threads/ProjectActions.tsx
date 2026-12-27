@@ -3,34 +3,14 @@ import { useMutation } from '@tanstack/react-query'
 import { Button } from '@/components/Button'
 import { Icon } from '@/components/Icon'
 import { refusalText } from '@/lib/api/auth'
-import { archiveProjectThreads, fetchThreadPage } from '@/lib/api/client'
+import { archiveProjectThreads } from '@/lib/api/client'
 import type { ApiProjectInfo } from '@/lib/api/events'
 import { closeDialog } from '@/lib/dialog'
-import { queryClient } from '@/lib/queryClient'
 import { useConsole } from '@/state/console'
 import { refreshArchivedThreads, setProjectEnabled } from '@/state/threads'
 import { useWorkbench } from '@/state/workbench'
 
 type Confirmation = 'archive' | 'remove'
-
-async function showProject(project: ApiProjectInfo) {
-  const { detail, selThreadId, actions } = useConsole.getState()
-  const current = detail?.reads
-  let target = selThreadId
-  if (!current?.thread.active_agent_tentacle_id || current.thread.kind === 'native_thread'
-    || !current.projects.some(item => item.id === project.id)) {
-    const { items: [thread] } = await fetchThreadPage({ projectId: project.id })
-    if (useConsole.getState().selThreadId !== selThreadId) return
-    if (!thread) throw new Error('Open a thread with an agent in this project to browse its files.')
-    target = thread.id
-    queryClient.setQueryData(['opened-thread', target], thread)
-    if (target !== selThreadId) await actions.selectThread(thread.channel_tentacle_id, target)
-  }
-  if (useConsole.getState().selThreadId !== target) return
-  if (matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) actions.closeOverlays()
-  useConsole.setState({ mgmtSec: '', mgmtOpen: false, pvOpen: false, traceOn: true })
-  useWorkbench.getState().revealFolder(target, `/${project.volume_id}`)
-}
 
 function ProjectConfirmation({ project, action, onClose }: {
   project: ApiProjectInfo
@@ -84,7 +64,6 @@ export function ProjectActions({ project, pinned }: { project: ApiProjectInfo; p
   const menu = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [confirm, setConfirm] = useState<Confirmation>()
-  const reveal = useMutation({ mutationFn: () => showProject(project) })
   const { openSettings, toggleSidebarItem } = useConsole(s => s.actions)
   useLayoutEffect(() => {
     if (!open) return
@@ -138,13 +117,15 @@ export function ProjectActions({ project, pinned }: { project: ApiProjectInfo; p
         openSettings('projects')
       }}><Icon name="gear" size={12} />Project settings</button>
       <hr />
-      <button type="button" role="menuitem" disabled={reveal.isPending} onClick={event => {
+      <button type="button" role="menuitem" onClick={event => {
         event.stopPropagation()
-        reveal.mutate(undefined, { onSuccess: () => setOpen(false) })
+        setOpen(false)
+        if (matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) useConsole.getState().actions.closeOverlays()
+        useWorkbench.getState().openProject(project.id, project.volume_id)
+        useConsole.setState({ mgmtSec: '', mgmtOpen: false, pvOpen: false, traceOn: true })
       }}>
         <Icon name="folder" size={12} />Show in file tree
       </button>
-      {reveal.isError && <span role="alert" className="trk-archive-error">{reveal.error.message}</span>}
       <hr />
       <button type="button" role="menuitem" onClick={() => setConfirm('archive')}>
         <Icon name="archive" size={12} />Archive threads

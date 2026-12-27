@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from pydantic import HttpUrl, SecretStr
+from pydantic_ai.providers.deepseek import DeepSeekProvider
 from uuid_utils.compat import uuid7
 
 from tentacles.deepseek.process import (
@@ -76,6 +77,7 @@ async def test_launches_with_patch_before_web_app_options(
 ) -> None:
     binary, argv = fake_dsh(tmp_path)
     dsh = process(binary, tmp_path, ["--patch", "overlay.yml"])
+    dsh.additional_dirs = (str(tmp_path),)
 
     try:
         assert await dsh.start() == BASE_URL
@@ -92,12 +94,17 @@ async def test_launches_with_patch_before_web_app_options(
                 "credentials",
                 "session-persistence-jsonl",
                 "attachment-local",
+                "sandbox-policy",
             }
         } == {
             "settings": {"path": str(dsh.dsh_home / "settings.yaml")},
             "credentials": {"path": str(dsh.dsh_home / ".credentials.yaml")},
             "session-persistence-jsonl": {"root": str(dsh.dsh_home / "sessions")},
             "attachment-local": {"dshHome": str(dsh.dsh_home)},
+            "sandbox-policy": {
+                "mode": "workspace-write",
+                "additionalWritableRoots": [str(tmp_path)],
+            },
         }
         assert next(
             patch for patch in patches if patch["id"] == "agent-preset-registry"
@@ -187,6 +194,34 @@ async def test_child_does_not_inherit_server_settings(
     dsh = process(binary, tmp_path, [])
     try:
         assert await dsh.start() == BASE_URL
+    finally:
+        await dsh.stop()
+
+
+async def test_named_key_overrides_inherited_login_without_writing_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "inherited")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://other.invalid")
+    binary, argv = fake_dsh(tmp_path)
+    binary.write_text(
+        binary.read_text().replace(
+            'echo "$@"',
+            '[ "$DEEPSEEK_API_KEY" = "named-key" ] || exit 2\n'
+            '[ "$DEEPSEEK_BASE_URL" = "https://api.deepseek.com/anthropic" ] || exit 3\n'
+            'echo "$@"',
+        )
+    )
+    dsh = process(binary, tmp_path, [])
+    dsh.provider = DeepSeekProvider(api_key="named-key")
+    try:
+        assert await dsh.start() == BASE_URL
+        assert dsh.runtime_home is not None
+        patch = (Path(dsh.runtime_home.name) / "driven.json").read_text()
+        assert "named-key" not in patch + argv.read_text() + repr(dsh)
+        ids = {entry.get("id") for entry in json.loads(patch)}
+        assert "session-persistence-jsonl" in ids
+        assert not {"settings", "credentials"} & ids
     finally:
         await dsh.stop()
 

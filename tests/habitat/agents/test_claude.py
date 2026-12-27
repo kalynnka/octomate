@@ -34,8 +34,10 @@ from uuid_utils.compat import uuid7
 from octomate.config import OctomateConfig
 from octomate.config.agents import ClaudeCodeConfig
 from octomate.config.habitat import SbxHabitatConfig
+from octomate.config.providers import ProvidersConfig
 from octomate.fibers import FiberError
 from octomate.habitat import HabitatError, ManagedHabitat
+from octomate.habitat.base import ProxidCredential
 from octomate.habitat.reh.client import RehClient
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
@@ -98,7 +100,7 @@ def executable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_client: RehClient
 ) -> Path:
     """Isolate harness protocol tests from the separately tested REH launcher."""
-    monkeypatch.setattr(SbxHabitat, "resident", SbxHabitat.bootstrap)
+    monkeypatch.setattr(ManagedHabitat, "resident", SbxHabitat.bootstrap)
     monkeypatch.setattr(SbxHabitat, "rpc", AsyncMock(return_value=command_client))
 
     async def realpath(self: SbxHabitat, path: str) -> str:
@@ -138,11 +140,10 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    core, agent, sender = await a_native_session()
-    assert sender.user_id is not None
-    core.habitats["native"].config = SbxHabitatConfig(
-        image=IMAGE, executable=str(executable)
+    core, agent, sender = await a_native_session(
+        habitat=SbxHabitatConfig(image=IMAGE, executable=str(executable))
     )
+    assert sender.user_id is not None
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     guest = tmp_path / "guest"
     (guest / "tree").mkdir(parents=True)
@@ -205,7 +206,8 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
         owner_id=sender.user_id,
     )
     try:
-        landed = await agent.fork(
+        landed = await core.threads.fork(
+            agent,
             source,
             ThreadKey(
                 channel_tentacle_id="trunkline",
@@ -214,6 +216,12 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
                 channel_thread_id="landing",
             ),
             sender=sender,
+            conversations=core.conversations,
+            workspaces=core.workspaces,
+            invocations=core.invocations,
+            prepared=await core.invocations.prepare(
+                sender.user_id, {agent.id: agent}, {}
+            ),
         )
     finally:
         await core.habitats["native"].close()
@@ -248,7 +256,9 @@ async def test_driven_teleport_forks_the_guest_session(
     monkeypatch: pytest.MonkeyPatch,
     new_thread: bool,
 ) -> None:
-    core, agent, sender = await a_native_session()
+    core, agent, sender = await a_native_session(
+        habitat=SbxHabitatConfig(image=IMAGE, executable=str(executable))
+    )
     assert sender.user_id is not None
     channel = core.connect(FakeChannelTentacle(octomate=core))
     sender.channel_tentacle_id = channel.id
@@ -259,9 +269,6 @@ async def test_driven_teleport_forks_the_guest_session(
     session_id = str(uuid7())
     await core.conversations.set_external_id(source, session_id)
     source = await core.conversations.get(source.id)
-    core.habitats["native"].config = SbxHabitatConfig(
-        image=IMAGE, executable=str(executable)
-    )
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-core"))
@@ -298,6 +305,7 @@ async def test_driven_teleport_forks_the_guest_session(
         thread=thread, source_target=origin, target=origin, user_profile=sender
     )
     state.owner_id = sender.user_id
+    state.preferences = await core.invocations.prepare(None, core.agents, {})
     node = Teleport(
         TeleportRequest(
             hint="move",
@@ -316,6 +324,8 @@ async def test_driven_teleport_forks_the_guest_session(
                 thread_manager=core.threads,
                 conversation_manager=core.conversations,
                 action_manager=core.deferred_actions,
+                users=core.users,
+                invocations=core.invocations,
                 gateway=core.gateway,
                 workspaces=core.workspaces,
                 impulses=impulses,
@@ -358,10 +368,12 @@ async def test_driven_teleport_forks_the_guest_session(
 
 @pytest.fixture
 def manager(executable: Path) -> HabitatManager:
+    workspaces = a_workspace_manager()
     return HabitatManager(
         SbxHabitatConfig(executable=str(executable), image=IMAGE),
         Nerve(),
-        a_workspace_manager(),
+        workspaces,
+        volumes=workspaces.volumes,
     )
 
 
@@ -723,11 +735,22 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
+        credential: ProxidCredential | None = None,
     ) -> AsyncGenerator[ByteStream]:
         if command[0] != "python":
             assert env is not None
             assert "OCTOMATE_CLI_URL" not in env
             assert "OCTOMATE_CLI_TOKEN" not in env
+            if len(executions) == 1:
+                assert credential is not None
+                assert credential.key.get_secret_value() == "synthetic-private"
+                assert env["ANTHROPIC_API_KEY"] == credential.placeholder
+                assert env["ANTHROPIC_BASE_URL"] == "https://example.org/claude"
+                assert "synthetic-private" not in repr((command, env, credential))
+                assert "--setting-sources=" in command
+            else:
+                assert credential is None
+                assert "--setting-sources=user,project,local" in command
             executions.append(command)
         async with resident(
             habitat, *command, workdir=workdir, env=env, stderr=stderr
@@ -743,28 +766,25 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     host = host_with_conversations(
-        config=OctomateConfig(auth=auth_config()),
+        config=OctomateConfig(
+            auth=auth_config(),
+            providers=ProvidersConfig.model_validate(
+                [
+                    {
+                        "type": "anthropic",
+                        "name": "team",
+                        "api_key": "synthetic-private",
+                        "base_url": "https://example.org/claude/",
+                    }
+                ]
+            ),
+        ),
         conversations=FakeConversationManager(),
     )
     host.habitats["native"].config = SbxHabitatConfig(
         executable=str(executable), image=IMAGE
     )
-    tentacle = ClaudeTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=ClaudeCodeConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        mcp=host.mcp,
-    )
+    tentacle = ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
     owner = await a_user()
     address = ChannelAddress(
         channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
@@ -803,6 +823,9 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         )
         assert info.config is not None
         memory_dir = str(PurePosixPath(info.config) / "memory")
+        await host.users.update_preferences(
+            owner.id, {"agents": {tentacle.id: {"provider": "team"}}}
+        )
         for caller in (owner, await a_user("bob")):
             async with invocation_for(
                 tentacle,

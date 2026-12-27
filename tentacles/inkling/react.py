@@ -150,8 +150,9 @@ class StartTurn[ReactOutputT, ReactDepsT](
             deferred_results=DeferredToolResults(
                 approvals={
                     tool_call_id: ToolDenied(
-                        "Not carried out: a new message arrived before this call "
-                        "was answered."
+                        "A new message arrived before a result was recorded. "
+                        "Check the current state before repeating an action "
+                        "with side effects."
                     )
                     for tool_call_id in abandoned
                 }
@@ -430,7 +431,7 @@ async def iter_react_graph_events[ReactOutputT, ReactDepsT](
     *,
     state: ReactState,
     deps: ReactDeps[ReactOutputT, ReactDepsT],
-) -> AsyncGenerator[ReactStreamEvent[ReactOutputT], None]:
+) -> AsyncGenerator[ReactStreamEvent[ReactOutputT]]:
     send_stream, receive_stream = anyio.create_memory_object_stream[
         ReactStreamEvent[ReactOutputT]
     ](100)

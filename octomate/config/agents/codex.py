@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import os
 from enum import StrEnum
+from importlib.util import find_spec
+from pathlib import Path
 from typing import ClassVar, Literal
 
-from octomate_protocol.config import HabitatType
 from pydantic import BaseModel, ConfigDict, Field
 
-from octomate.config.agents.common import AgentConfig, ProtectedPaths
+from octomate.config.agents.common import (
+    AgentConfig,
+    ProtectedPaths,
+    probe_cli,
+)
+from octomate.config.habitat import HabitatMode
+from octomate.config.providers import ProviderConfig
 from octomate.types.permissions import CodexPermissionMode
+from octomate.types.providers import AgentProbeResult, ApiFormat, HostProvider
 
 type CodexPersonality = Literal["none", "friendly", "pragmatic"]
 
@@ -101,13 +110,8 @@ class CodexConfig(AgentConfig):
 
     model_config = ConfigDict(extra="ignore")
 
-    habitat_types: ClassVar[tuple[HabitatType, ...]] = (
-        HabitatType.native,
-        HabitatType.workspace,
-        HabitatType.hosted,
-    )
-
     type: Literal["codex"] = "codex"  # ty: ignore[incompatible-mutable-override]
+    api_formats: ClassVar[tuple[ApiFormat, ...]] = ("openai-responses", "responses")
     protected_paths: ProtectedPaths = (".codex/auth.json", ".codex/auth.lock")
 
     enabled: bool = Field(
@@ -170,3 +174,37 @@ class CodexConfig(AgentConfig):
             "indefinitely."
         ),
     )
+
+    def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None:
+        if self.runtime.launch_args_override is not None:
+            raise ValueError(
+                "Codex provider requires the standard app-server launch arguments"
+            )
+        if provider.api_format not in self.api_formats:
+            raise ValueError(
+                f"Codex provider {provider.name!r} must support OpenAI Responses"
+            )
+        super().validate_provider(provider, mode)
+
+    def probe_host_provider(self) -> AgentProbeResult:
+        if find_spec("openai_codex") is None:
+            return AgentProbeResult("unavailable")
+        package = find_spec("codex_cli_bin")
+        if package is None or not package.origin:
+            return AgentProbeResult("unavailable")
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        if not home.expanduser().is_dir():
+            return AgentProbeResult("unconfigured")
+        status, output = probe_cli(
+            Path(package.origin).parent / "bin/codex", "login", "status"
+        )
+        if status != "credentials detected":
+            return AgentProbeResult(status)
+        provider = HostProvider(self.type, api_format="openai-responses")
+        # The login message may include a masked key. Retain only the method.
+        for line in output.splitlines():
+            if line.startswith(b"Logged in using ChatGPT"):
+                provider.auth_type = "oauth"
+            elif line.lower().startswith(b"logged in using an api key"):
+                provider.auth_type = "api_key"
+        return AgentProbeResult(status, provider)

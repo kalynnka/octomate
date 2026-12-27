@@ -8,7 +8,6 @@ import pytest
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.dependencies import agent_habitat_managers
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import InvocationScope
@@ -36,10 +35,9 @@ async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> Non
         SbxHabitatConfig(image=image, idle_timeout=0.2),
         c.app.nerves.events,
         c.app.workspaces,
+        volumes=c.app.volumes,
     )
-    c.app.dependency_overrides[agent_habitat_managers] = lambda: dict.fromkeys(
-        c.app.agents, manager
-    )
+    await c.select_habitat(manager)
     scope = InvocationScope(
         user_id=c.user.id, thread_id=c.thread.id, conversation_id=uuid7()
     )

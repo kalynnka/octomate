@@ -66,10 +66,14 @@ from octomate.config.oauth import OAuthConfig
 from octomate.config.observability import LogfireConfig, LoggingConfig, LogLevel
 from octomate.config.providers import (
     AnthropicProviderConfig,
+    ApiKeyAuth,
     BedrockProviderConfig,
     DeepSeekProviderConfig,
     GeminiProviderConfig,
+    OpenAIChatGPTOAuthConfig,
+    OpenAICodexOAuthConfig,
     OpenAIProviderConfig,
+    ProviderAuth,
     ProvidersConfig,
     VertexProviderConfig,
 )
@@ -106,10 +110,14 @@ __all__ = [  # noqa: RUF022
     "supported_providers",
     # providers
     "AnthropicProviderConfig",
+    "ApiKeyAuth",
     "BedrockProviderConfig",
     "DeepSeekProviderConfig",
     "GeminiProviderConfig",
+    "OpenAIChatGPTOAuthConfig",
+    "OpenAICodexOAuthConfig",
     "OpenAIProviderConfig",
+    "ProviderAuth",
     "ProvidersConfig",
     "VertexProviderConfig",
     # database

@@ -72,22 +72,7 @@ async def test_codex_app_capture_survives_upload_and_replay(
     native_turn: AppTurn, history_mode: str, case: str
 ) -> None:
     t = native_turn
-    agent = CodexTentacle(
-        t.host,
-        config=CodexConfig(),
-        habitats=t.host.habitats["native"],
-        commands=t.host.commands,
-        projects=t.host.projects,
-        threads=t.host.threads,
-        files=t.host.files,
-        conversations=t.host.conversations,
-        deferred_actions=t.host.deferred_actions,
-        workspaces=t.host.workspaces,
-        users=t.host.users,
-        bearers=t.host.bearers,
-        auth=t.host.auth,
-        gateway_manager=t.host.gateway,
-    )
+    agent = CodexTentacle(t.host, config=CodexConfig(), **t.host.managers)
     t.scope.current_agent_id = agent.id
     t.scope.agents = {agent.id: agent}
     t.host.config.artifacts.sandbox_origin = AnyHttpUrl("https://sandbox.example")
@@ -244,22 +229,7 @@ async def test_claude_only_links_an_owned_matching_tool_result(
     native_turn: AppTurn, case: str
 ) -> None:
     t = native_turn
-    agent = ClaudeTentacle(
-        t.host,
-        config=ClaudeCodeConfig(),
-        habitats=t.host.habitats["native"],
-        commands=t.host.commands,
-        projects=t.host.projects,
-        threads=t.host.threads,
-        files=t.host.files,
-        conversations=t.host.conversations,
-        deferred_actions=t.host.deferred_actions,
-        workspaces=t.host.workspaces,
-        users=t.host.users,
-        bearers=t.host.bearers,
-        auth=t.host.auth,
-        mcp=t.host.mcp,
-    )
+    agent = ClaudeTentacle(t.host, config=ClaudeCodeConfig(), **t.host.managers)
     t.scope.current_agent_id = agent.id
     t.scope.agents = {agent.id: agent}
     meta: JsonObject = (

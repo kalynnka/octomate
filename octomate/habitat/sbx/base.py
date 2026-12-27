@@ -12,18 +12,24 @@ import re
 import socket
 from collections import deque
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Literal, TypedDict, Unpack
 
 import anyio
-from anyio.abc import SocketStream
+from anyio.abc import ByteStream, SocketStream
+from octomate_protocol.config import HabitatType
 from pydantic import UUID7, BaseModel, Field, TypeAdapter
 from yarl import URL
 
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.habitat.base import HabitatError, HostedHabitat, RehPaths
+from octomate.habitat.base import (
+    HabitatError,
+    ManagedHabitat,
+    ProxidCredential,
+    RehPaths,
+)
 from octomate.schemas.volumes import Volume
 from octomate.telemetry import habitat_logfire
 
@@ -73,7 +79,8 @@ class SbxOptions(TypedDict, total=False):
 
 
 @dataclass(kw_only=True)
-class SbxHabitat(HostedHabitat):
+class SbxHabitat(ManagedHabitat):
+    type: ClassVar[HabitatType] = "sbx"
     mount_path: ClassVar[PurePosixPath] = PurePosixPath("/volumes")
     config: SbxHabitatConfig
     managed: bool = field(default=False, init=False)  # Name found or create tried.
@@ -84,6 +91,8 @@ class SbxHabitat(HostedHabitat):
 
     @property
     def core_url(self) -> str:
+        if self.mode == "workspace":
+            return super().core_url
         if not self.config.internet_access:
             raise HabitatError(
                 "Core HTTP access is blocked by this sandbox's deny-all network policy"
@@ -309,20 +318,111 @@ class SbxHabitat(HostedHabitat):
                 raise HabitatError(
                     "Existing sandbox mounts differ. Recreate the sandbox before reuse."
                 )
-            metadata = await self.control(
-                "exec",
-                self.id,
-                "python",
-                "-c",
-                "import os, sys; print('\\n'.join(os.environ.get(key, '') for key in sys.argv[1:]))",
-                *(f"OCTOMATE_HABITAT_{key.upper()}" for key in kit_args),
-            )
+            try:
+                metadata = await self.control(
+                    "exec",
+                    self.id,
+                    "printenv",
+                    *(f"OCTOMATE_HABITAT_{key.upper()}" for key in kit_args),
+                )
+            except HabitatError as error:
+                raise HabitatError(
+                    "Cannot verify existing sandbox settings. Recreate the sandbox with the current kit."
+                ) from error
             if metadata.splitlines() != [
                 str(value).encode() for value in kit_args.values()
             ]:
                 raise HabitatError(
                     "Existing sandbox owner, storage, image, resource or network settings differ; no automatic replacement is allowed"
                 )
+
+    @asynccontextmanager
+    async def resident(
+        self,
+        *command: str,
+        workdir: str,
+        env: dict[str, str] | None = None,
+        stderr: Callable[[str], None] | None = None,
+        credential: ProxidCredential | None = None,
+    ) -> AsyncGenerator[ByteStream]:
+        """Bind a unique placeholder for the lifetime of this guest process."""
+        scope: tuple[str, ...] = ()
+        if credential is not None:
+            hosts = {url.host for url in credential.endpoints}
+            if len(hosts) != 1 or any(
+                url.scheme != "https" or not url.host or "*" in url.host
+                for url in credential.endpoints
+            ):
+                raise HabitatError("SBX credentials require one exact HTTPS host")
+            scope = (f"--sandbox={self.id}", f"--placeholder={credential.placeholder}")
+        try:
+            if credential is not None:
+                async with (
+                    self.cli(
+                        "--no-input",
+                        "secret",
+                        "set-custom",
+                        *scope,
+                        f"--host={credential.endpoints[0].host}",
+                        "--value-stdin",
+                        stdin=asyncio.subprocess.PIPE,
+                    ) as process,
+                    asyncio.timeout(COMMAND_TIMEOUT),
+                ):
+                    await process.communicate(
+                        credential.key.get_secret_value().encode()
+                    )
+                    if process.returncode:
+                        raise HabitatError(
+                            "SBX could not install the provider credential"
+                        )
+            async with super().resident(
+                *command, workdir=workdir, env=env, stderr=stderr
+            ) as stream:
+                yield stream
+        finally:
+            if scope:
+                with anyio.CancelScope(shield=True):
+                    await self.control("secret", "rm", "--force", *scope)
+
+    def workspace_command(
+        self,
+        command: tuple[str, ...],
+        *,
+        cwd: str,
+        additional_dirs: tuple[str, ...] = (),
+    ) -> tuple[str, ...]:
+        """Run workspace tools in a fresh mount namespace inside the VM."""
+        return (
+            "bwrap",
+            "--die-with-parent",
+            "--unshare-pid",
+            "--new-session",
+            *(arg for path in ("/usr", "/etc") for arg in ("--ro-bind", path, path)),
+            *(
+                arg
+                for name in ("bin", "lib", "lib64")
+                for arg in ("--symlink", f"usr/{name}", f"/{name}")
+            ),
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--setenv",
+            "HOME",
+            "/tmp",
+            *(
+                arg
+                for path in (cwd, *additional_dirs)
+                for arg in ("--bind", path, path)
+            ),
+            "--chdir",
+            cwd,
+            "--",
+            *command,
+        )
 
     @property
     def reh_directory(self) -> PurePosixPath:
@@ -335,7 +435,7 @@ class SbxHabitat(HostedHabitat):
             raise HabitatError("Prepare the sbx home volume before opening RPC")
         return home
 
-    async def prepare_reh(self) -> RehPaths:
+    async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths:
         if not self.managed:
             raise HabitatError("Prepare the sbx habitat before opening RPC")
         runtime = PurePosixPath("/run/octomate/reh")

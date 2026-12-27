@@ -6,13 +6,14 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path, PurePosixPath
-from typing import Unpack
+from typing import ClassVar, Unpack
 from unittest.mock import AsyncMock
 
 import anyio
 import pytest
 from anyio.abc import ByteStream
 from anyio.lowlevel import checkpoint
+from octomate_protocol.config import HabitatType
 from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
@@ -39,8 +40,12 @@ def scope() -> InvocationScope:
 
 @pytest.fixture
 def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatManager:
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=IMAGE, idle_timeout=0.01), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=IMAGE, idle_timeout=0.01),
+        Nerve(),
+        workspaces,
+        volumes=workspaces.volumes,
     )
     manager.residence(scope).habitat.mounts["home"] = PurePosixPath(
         "/volumes/profiles/sbx"
@@ -64,7 +69,7 @@ def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatM
         if args[0] == "inspect":
             return json.dumps({"mounts": mounts}).encode()
         if args[0] == "exec":
-            assert args[2] == "python"
+            assert args[2] == "printenv"
             assert isinstance(manager.config, SbxHabitatConfig)
             internet_access = str(manager.config.internet_access).lower()
             root = manager.workspaces.root(scope.user_id)
@@ -277,9 +282,15 @@ async def test_manager_uses_the_habitat_base_class(
     calls: list[str] = []
 
     class OtherHabitat(ManagedHabitat):
+        type: ClassVar[HabitatType] = "srt"
+
         def __init__(self) -> None:
             super().__init__(
-                config=manager.config, user_id=scope.user_id, host_path=tmp_path
+                config=manager.config,
+                mode=manager.config.modes[0],
+                user_id=scope.user_id,
+                host_path=tmp_path,
+                protected_paths=frozenset(),
             )
 
         @property
@@ -304,7 +315,7 @@ async def test_manager_uses_the_habitat_base_class(
         def reh_directory(self) -> PurePosixPath:
             return PurePosixPath("/runtime")
 
-        async def prepare_reh(self) -> RehPaths:
+        async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths:
             pytest.fail("acquisition must not start REH")
 
         @asynccontextmanager
@@ -317,13 +328,28 @@ async def test_manager_uses_the_habitat_base_class(
         async def stop(self) -> None:
             calls.append("stop")
 
+        async def remove(self) -> None:
+            calls.append("remove")
+
     state = manager.residence(scope)
-    state.habitat = OtherHabitat()
+    other = OtherHabitat()
+    state.habitat = other
+    assert other.host_home == tmp_path / "profiles" / "srt"
+    profile = Volume(
+        owner_id=scope.user_id,
+        usage=other.type,
+        storage=HostDirectory(other.host_home),
+        protected_paths=[".agent/auth.json"],
+    )
+    assert other.mount_key(profile) == "home"
+    await manager.protect_home(state, profile)
+    assert other.protected_paths == {PurePosixPath(".agent/auth.json")}
     async with manager.enter(scope, uuid7()):
         assert state.status.phase == "ready"
         assert manager.status(scope).habitat == "another-runtime"
+    await manager.stop(state, reason="release")
     await manager.close()
-    assert calls == ["start", "stop"]
+    assert calls == ["start", "stop", "remove"]
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
     command.assert_not_called()
@@ -336,7 +362,7 @@ async def test_reuse_does_not_create_or_replace_a_habitat(
     assert isinstance(command, AsyncMock)
     await manager.residence(scope).habitat.prepare()
     assert not any(
-        c.args[0] == "exec" and c.args[2] == "python" for c in command.await_args_list
+        c.args[0] == "exec" and c.args[2] == "printenv" for c in command.await_args_list
     )
     command.reset_mock()
     async with manager.enter(scope, uuid7()):
@@ -383,9 +409,9 @@ async def test_sbx_refuses_a_symlink_in_a_mount(
             pytest.fail("Shared mount followed a symlink")
 
 
-@pytest.mark.parametrize("field", range(9))
+@pytest.mark.parametrize("field", [None, *range(9)])
 async def test_configuration_mismatch_stops_runtime_without_replacing_it(
-    manager: HabitatManager, scope: InvocationScope, field: int
+    manager: HabitatManager, scope: InvocationScope, field: int | None
 ) -> None:
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
@@ -402,7 +428,8 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
         b"true",
         b"[]",
     ]
-    metadata[field] = b"mismatch"
+    if field is not None:
+        metadata[field] = b"mismatch"
 
     async def existing(*args: str, **options: Unpack[SbxOptions]) -> bytes:
         if args[0] == "ls":
@@ -413,10 +440,13 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
             return json.dumps(
                 {"mounts": habitat.host_mounts(PurePosixPath("/volumes/profiles/sbx"))}
             ).encode()
+        if args[0] == "exec" and field is None:
+            raise HabitatError("sbx exec failed (exit 1)")
         return b"\n".join(metadata)
 
     command.side_effect = existing
-    with pytest.raises(HabitatError, match="settings differ"):
+    reason = "Cannot verify" if field is None else "settings differ"
+    with pytest.raises(HabitatError, match=reason):
         async with manager.enter(scope, uuid7()):
             pytest.fail("mismatched habitat was accepted")
     assert isinstance(manager.status(scope), HabitatFailedEvent)
@@ -585,6 +615,7 @@ async def test_preflight_checks_host_cli_version_and_ssh_forwarding(
     prefix: str,
 ) -> None:
     habitat = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         host_path=Path("root"),
@@ -628,6 +659,7 @@ async def test_linux_preflight_requires_supported_host_and_accessible_kvm(
     error: str | None,
 ) -> None:
     habitat = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         host_path=Path("root"),

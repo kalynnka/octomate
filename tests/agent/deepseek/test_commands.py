@@ -15,6 +15,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.agents import DeepseekConfig
+from octomate.config.habitat import SrtHabitatConfig
 from octomate.schemas.commands import CommandContext
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.types.json import JsonObject
@@ -41,14 +42,14 @@ def client(payload: JsonObject) -> AsyncMock:
 
 
 @pytest.fixture
-async def agent(client: AsyncMock) -> AsyncGenerator[DeepseekTentacle]:
+async def agent(
+    client: AsyncMock, request: pytest.FixtureRequest
+) -> AsyncGenerator[DeepseekTentacle]:
     host = Octomate()
-    agent = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=DeepseekConfig(),
-    )
+    if getattr(request, "param", "native") == "srt":
+        host.habitats["native"].config = SrtHabitatConfig(reh_dir=Path("/runtime"))
+    agent = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
+    host.connect(agent)
     connection = DeepseekConnection(client)
     agent.ink.started = True
     agent.ink.connections["core"] = connection
@@ -81,6 +82,15 @@ def context() -> CommandContext:
             external_id="session-1",
         ),
     )
+
+
+@pytest.mark.parametrize("agent", ["native", "srt"], indirect=True)
+async def test_untracked_session_never_uses_core(
+    agent: DeepseekTentacle, client: AsyncMock, context: CommandContext
+) -> None:
+    agent.ink.sessions.clear()
+    assert (await agent.probe_commands(context)).status == "unavailable"
+    client.remote.assert_not_awaited()
 
 
 async def test_catalog_preserves_native_metadata_without_prompting(
@@ -222,14 +232,11 @@ async def test_connection_startup_replaces_unavailable_catalog_and_shutdown_expi
     FakeDeepseekApi.reset()
     FakeDeepseekApi.results["commands/list"] = OkResult(value=[])
     host = Octomate()
-    agent = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=DeepseekConfig(),
-    )
+    agent = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
+    host.connect(agent)
     assert (await agent.discover_commands(context)).status == "unavailable"
     async with agent:
+        agent.ink.sessions["session-1"] = await agent.ink.acquire()
         assert (await agent.discover_commands(context)).status == "ready"
     assert (await agent.discover_commands(context)).status == "unavailable"
     await agent.commands.close()
@@ -256,6 +263,7 @@ async def test_cache_keeps_scoped_overrides_and_native_session_changes_separate(
             }
         ]
     )
+    agent.ink.sessions["session-2"] = agent.ink.sessions["session-1"]
     second = await agent.discover_commands(second_context)
     descriptor = next(entry for entry in second.descriptors if entry.name == "plan")
     assert isinstance(descriptor, DeepseekCommandDescriptor)
@@ -264,6 +272,7 @@ async def test_cache_keeps_scoped_overrides_and_native_session_changes_separate(
     assert (await agent.discover_commands(context)).descriptors == first.descriptors
     assert context.conversation is not None
     context.conversation.external_id = "session-3"
+    agent.ink.sessions["session-3"] = agent.ink.sessions["session-1"]
     refreshed = await agent.discover_commands(context)
     assert refreshed.descriptors == second.descriptors
     assert [call.args for call in client.remote.await_args_list] == [

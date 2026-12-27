@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -23,6 +24,7 @@ from tentacles.inkling import InklingTentacle
 from tentacles.inkling import base as inkling_base
 from tentacles.inkling.capabilities.ask import AskCapability
 from tentacles.inkling.naming import SessionName
+from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_conversation_manager
 from tests.support.users import a_user
@@ -110,9 +112,9 @@ async def test_group_naming_only_runs_inside_a_work_subthread(
     tentacle = InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("test"),
         models={"test": naming_model},
+        **octomate.managers,
     )
     address = ChannelAddress("test", chat_type, "room", "test")
     owner = await a_user("test")
@@ -144,9 +146,9 @@ async def test_new_prompts_name_and_revise_the_session_and_thread(
     tentacle = InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("test"),
         models={"test": naming_model},
+        **octomate.managers,
     )
     thread_id = (await tentacle.threads.ensure(ADDRESS)).id
 
@@ -202,10 +204,10 @@ async def test_naming_model_override_and_active_model_default(
     tentacle = InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("default"),
         models={"default": TestModel()},
         naming_model=naming_model if configured else None,
+        **octomate.managers,
     )
     async with invocation_for(
         tentacle,
@@ -215,8 +217,9 @@ async def test_naming_model_override_and_active_model_default(
         await tentacle.run(
             "Investigate this",
             conversation_address=ADDRESS,
-            invocation=invocation,
-            model=TestModel() if configured else naming_model,
+            invocation=replace(
+                invocation, model=TestModel() if configured else naming_model
+            ),
             output_type=str,
         )
     assert len(naming_requests) == 1
@@ -251,9 +254,9 @@ async def test_naming_and_foreground_stream_run_concurrently(
     tentacle = InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("default"),
         models={"default": naming_model},
+        **octomate.managers,
     )
     thread_id = (await tentacle.threads.ensure(ADDRESS)).id
     async with invocation_for(
@@ -276,8 +279,9 @@ async def test_naming_and_foreground_stream_run_concurrently(
             tentacle.run_stream_events(
                 "New question",
                 conversation_address=ADDRESS,
-                invocation=invocation,
-                model=FunctionModel(stream_function=reply),
+                invocation=replace(
+                    invocation, model=FunctionModel(stream_function=reply)
+                ),
                 output_type=str,
             ) as stream,
         ):
@@ -307,9 +311,9 @@ async def test_child_name_does_not_replace_the_parent_thread_title(
     tentacle = InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("test"),
         models={"test": naming_model},
+        **octomate.managers,
     )
     thread_id = (await tentacle.threads.ensure(ADDRESS)).id
     parent = await octomate.conversations.ensure(thread_id, agent_tentacle_id="inkling")
@@ -348,9 +352,9 @@ async def test_naming_failure_preserves_the_reply_and_existing_name(
     tentacle = InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("test"),
         models={"test": naming_model},
+        **octomate.managers,
     )
     thread_id = (await tentacle.threads.ensure(ADDRESS)).id
     conversation = await octomate.conversations.ensure(
@@ -391,9 +395,9 @@ async def test_cancelling_a_run_cleans_up_its_naming_task(
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         models={"test": naming_model},
+        **host.managers,
     )
     monkeypatch.setattr(inkling_base, "generate_name", name)
 
@@ -426,11 +430,11 @@ async def test_a_prompt_names_a_deferred_turn_but_its_resume_does_not(
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         models={"test": TestModel(call_tools=["ask_questions"])},
         naming_model=naming_model,
         capabilities=[AskCapability()],
+        **host.managers,
     )
     thread_id = (await tentacle.threads.ensure(ADDRESS)).id
     async with invocation_for(
@@ -448,11 +452,12 @@ async def test_a_prompt_names_a_deferred_turn_but_its_resume_does_not(
     ) as invocation:
         await tentacle.run(
             conversation_address=ADDRESS,
-            invocation=invocation,
+            invocation=replace(
+                invocation, model=TestModel(call_tools=[], custom_output_text="Done")
+            ),
             deferred_tool_results=DeferredToolResults(
                 calls={call.tool_call_id: "Proceed" for call in result.output.calls}
             ),
-            model=TestModel(call_tools=[], custom_output_text="Done"),
             output_type=str,
         )
     assert len(naming_requests) == 1

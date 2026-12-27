@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx2
@@ -37,7 +38,7 @@ def app(owner: User) -> Octomate:
             auth=auth_config(),
             habitats={
                 "native": NativeHabitatConfig(),
-                "workspace": SrtHabitatConfig(),
+                "workspace": SrtHabitatConfig(reh_dir=Path("/runtime")),
                 "sandbox": SbxHabitatConfig(image=IMAGE),
                 "other-sandbox": SbxHabitatConfig(image=IMAGE),
             },
@@ -67,10 +68,11 @@ async def test_snapshot_is_owner_scoped_and_does_not_create_residences(
     statuses = response.json()
     assert [row["type"] for row in statuses] == [
         "native",
-        "workspace",
-        "hosted",
-        "hosted",
+        "srt",
+        "sbx",
+        "sbx",
     ]
+    assert all("provider" not in row for row in statuses)
     assert all(row["event"] is None for row in statuses)
     assert all(owner.id not in manager.residences for manager in app.habitats.values())
     assert list(app.tentacles) == []

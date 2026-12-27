@@ -51,10 +51,8 @@ from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
 from octomate.managers.thread import ThreadManager
 from octomate.mcp.server import octomate_mcp
-from octomate.providers import ProviderRegistry
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import FileData, FileSegment, MessageSegment
 from octomate.schemas.triage import (
     AgentRoute,
@@ -63,6 +61,7 @@ from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelTentacle
 from octomate.types.deferred import ASK_QUESTIONS_TOOL_NAME
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import (
     InklingOutput,
@@ -221,7 +220,7 @@ async def capture(
     host = Octomate(config=config)
     conversations = host.conversations
     threads = host.threads
-    registry = ProviderRegistry(config.providers)
+    registry = host.providers
     inkling = config.tentacles.get("inkling")
     if not isinstance(inkling, InklingConfig):
         raise RuntimeError("a capture needs the inkling tentacle configured")
@@ -247,10 +246,9 @@ async def capture(
         accomplice = InklingTentacle(
             "capture-accomplice",
             host,
-            auth=host.auth,
-            habitats=host.habitats[inkling.habitat],
+            config=inkling,
             models={model_config.name: registry.build_model(model_config)},
-            conversation_manager=conversations,
+            **host.managers,
         )
 
     await anyio.Path(output_dir).mkdir(parents=True, exist_ok=True)

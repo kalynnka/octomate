@@ -5,16 +5,14 @@ import os
 import socket
 import stat
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory
 from typing import ClassVar
 
 import anyio
 from anyio.abc import SocketStream
-from anyio.to_thread import run_sync
 from octomate_protocol.config import HabitatType
 from pydantic_ai.workspaces import (
     CommandResult,
@@ -32,13 +30,10 @@ from octomate.schemas.volumes import Volume
 class NativeHabitat(Habitat):
     """Native agent execution with an on-demand host REH filesystem service."""
 
-    type: ClassVar[HabitatType] = HabitatType.native
+    type: ClassVar[HabitatType] = "native"
     config: NativeHabitatConfig = field(default_factory=NativeHabitatConfig)
 
     host_path: Path = field(default_factory=Path.cwd)
-    runtime: TemporaryDirectory[str] | None = field(
-        default=None, init=False, repr=False
-    )
 
     @property
     def reh_directory(self) -> PurePosixPath:
@@ -48,12 +43,14 @@ class NativeHabitat(Habitat):
             )
         return PurePosixPath(self.config.reh_dir.resolve())
 
-    async def prepare_reh(self) -> RehPaths:
-        self.runtime = await run_sync(
-            lambda: TemporaryDirectory(prefix="octomate-native-reh-", dir="/tmp")
+    async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths:
+        runtime = await stack.enter_async_context(
+            anyio.TemporaryDirectory(prefix="octomate-native-reh-", dir="/tmp")
         )
-        root = Path(self.runtime.name)
-        return RehPaths(runtime=PurePosixPath(root), socket=root / "rpc.sock")
+        return RehPaths(
+            runtime=PurePosixPath(runtime),
+            socket=Path(runtime) / "rpc.sock",
+        )
 
     @cached_property
     def id(self) -> str:
@@ -78,9 +75,6 @@ class NativeHabitat(Habitat):
 
     async def stop(self) -> None:
         await self.stop_reh()
-        if self.runtime is not None:
-            await run_sync(self.runtime.cleanup)
-            self.runtime = None
 
     @asynccontextmanager
     async def resident(

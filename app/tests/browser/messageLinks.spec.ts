@@ -24,7 +24,7 @@ for (const width of [1280, 390]) {
     }))
     let answered = false
     let run: WebSocketRoute
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+    await page.routeWebSocket(/\/api\/live/, socket => {
       if (socket.url().includes('thread_key=key')) run = socket
     })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))

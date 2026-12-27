@@ -1,6 +1,8 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SyntheticEvent } from 'react'
 import { ComposerPrimitive, useAui, useAuiEvent, useAuiState } from '@assistant-ui/react'
+import { useQuery } from '@tanstack/react-query'
+import { agentOrder, preferencesQuery } from '@/lib/api/client'
 import { useWorkbench } from '@/state/workbench'
 import { CommentNotes } from '@/features/workbench/changes/CommentNotes'
 import { useAuth } from '@/state/auth'
@@ -11,7 +13,7 @@ import type { CommandContextBody } from '@/lib/api/events'
 import { channelMeta } from '@/lib/api/live'
 import { Icon } from '@/components/Icon'
 import { Skeleton } from '@/components/Skeleton'
-import { ellipsis, fieldLabel, label, mono } from '@/components/text'
+import { effortLabel, ellipsis, fieldLabel, label, mono } from '@/components/text'
 import { CommandPanel } from './CommandPanel'
 import { ReplyPreview } from './cards'
 import { messageQuote } from './ledger'
@@ -82,23 +84,28 @@ function RouteSelector() {
   const { setNtMenu, setNtRoute, closeNtMenu } = useConsole((s) => s.actions)
   const { data: routesData } = useRoutes()
   const { data: agents } = useAgents(true, false)
+  const { data: preferences } = useQuery(preferencesQuery)
   const selectedModel = routesData?.routes.find((route) => route.id === ntRouteId)?.model ?? null
-  const effortRoute = modelRoute(agents?.find((agent) => agent.id === ntAgent), selectedModel)
+  const effortRoute = modelRoute(agents?.find((agent) => agent.id === ntAgent), selectedModel, preferences)
   const nativeEffort = routeEffort(effortRoute, ntEffort)
   const groups: RouteGroup[] = useMemo(() => {
     const byAgent = new Map<string, { id: string | null; model: string }[]>()
     for (const r of routesData?.routes ?? []) {
       const models = byAgent.get(r.agent) ?? []
-      models.push({ id: r.id, model: r.model ?? 'Harness default' })
+      const preferred = preferences?.agents?.[r.agent]?.model
+      if (r.model === null && preferred) continue
+      const option = { id: r.id, model: r.model ?? 'Harness default' }
+      if (r.model === preferred) models.unshift(option)
+      else models.push(option)
       byAgent.set(r.agent, models)
     }
-    return [...byAgent.entries()].map(([name, models]) => ({
+    return agentOrder([...byAgent.keys()], preferences).map(name => ({
       name,
       code: name.slice(0, 2).toUpperCase(),
       desc: 'bound agent',
-      models,
+      models: byAgent.get(name)!,
     }))
-  }, [routesData])
+  }, [routesData, preferences])
   const open = ntMenu === 'sel'
   useEffect(() => {
     if (open) menu.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus()
@@ -136,7 +143,7 @@ function RouteSelector() {
           <span style={{ color: 'var(--color-accent)' }}><TextSwap>{ntAgent}</TextSwap></span>
           <span style={{ color: 'var(--fg-3)' }}>·</span>
           <span style={{ color: 'var(--fg-1)', minWidth: 0, ...ellipsis }}><TextSwap style={{ ...ellipsis }}>{ntModel}</TextSwap></span>
-          <TextSwap style={{ color: 'var(--fg-3)' }}>{`[${nativeEffort.effort}]`}</TextSwap>
+          <TextSwap style={{ color: 'var(--fg-3)', textTransform: 'none' }}>{`[${effortLabel(nativeEffort.effort)}]`}</TextSwap>
           <span style={{ fontSize: 7, color: 'var(--fg-3)', lineHeight: 1, marginTop: 1 }}>▾</span>
         </button>
         {open && (
@@ -287,6 +294,7 @@ function PermissionChip() {
   const detail = useConsole((s) => s.detail)
   const { setPermissionMode, setNtMenu, closeNtMenu } = useConsole((s) => s.actions)
   const { data: vocabularies } = usePermissionModes()
+  const { data: preferences } = useQuery(preferencesQuery)
   const trigger = useRef<HTMLButtonElement>(null)
   const menuId = useId()
 
@@ -297,7 +305,8 @@ function PermissionChip() {
   const nativeReadOnly = !ntOn && detail?.kind === 'native_thread'
   const switchable = !nativeReadOnly && vocabulary.length > 0
   const declared = ntOn ? ntPermissionMode : (session?.mode ?? null)
-  const mode = declared ?? postures?.default ?? null
+  const preferred = agent && !nativeReadOnly ? preferences?.agents?.[agent]?.permission_mode : undefined
+  const mode = declared ?? preferred ?? postures?.default ?? null
   if (mode === null) return null
   const selected = vocabulary.find((option) => option.value === mode)
   const open = ntMenu === 'perm' && switchable
@@ -611,8 +620,9 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
               || (catalog.data.status === 'ready' && !catalog.data.descriptors.length ? 'No native commands are available in this context.' : null))
   // `/effort` moves this conversation along the scale its route supports.
   const { data: agents } = useAgents(true, false)
+  const { data: preferences } = useQuery(preferencesQuery)
   const owner = agents?.find((one) => one.id === agentName)
-  const sessionRoute = modelRoute(owner, ntOn ? newRoute?.model ?? null : lastSes?.model ?? null)
+  const sessionRoute = modelRoute(owner, ntOn ? newRoute?.model ?? null : lastSes?.model ?? null, preferences)
   const scale = routeEffort(sessionRoute, ntOn ? ntEffort : lastSes?.effort ?? 'auto')
   const defaultLevel = routeEffort(sessionRoute, 'auto').effort
   const closed: Partial<Record<GatewayOp, string>> = {
@@ -666,9 +676,9 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
     agent: agentOptions,
     model: modelOptions,
     effort: [agentScale.effort, ...agentScale.efforts.filter((one) => one !== agentScale.effort)]
-      .map((value) => ({ value, about: value === agentScale.effort ? 'model default' : `${value} reasoning` })),
+      .map((value) => ({ value, about: value === agentScale.effort ? 'model default' : `${effortLabel(value)} reasoning` })),
     level: [defaultLevel, ...scale.efforts.filter((one) => one !== defaultLevel)]
-      .map((value) => ({ value, about: value === defaultLevel ? 'model default' : `${value} reasoning` })),
+      .map((value) => ({ value, about: value === defaultLevel ? 'model default' : `${effortLabel(value)} reasoning` })),
     destination: surfaces.map((row) => ({ value: surfaceValue(row), about: row.sub })),
   }
   const defaults = { effort: agentScale.effort, level: defaultLevel }
@@ -1304,7 +1314,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
                   <span style={{ color: 'var(--fg-1)', minWidth: 0, ...ellipsis }}><TextSwap style={{ ...ellipsis }}>{sesModel}</TextSwap></span>
                 </>
               )}
-              {lastSes?.effort && <span style={{ color: 'var(--fg-3)' }}><TextSwap>{`[${lastSes.effort}]`}</TextSwap></span>}
+              {lastSes?.effort && <span style={{ color: 'var(--fg-3)', textTransform: 'none' }}><TextSwap>{`[${effortLabel(lastSes.effort)}]`}</TextSwap></span>}
             </span>
           )}
           <div style={{ marginLeft: 8, flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>

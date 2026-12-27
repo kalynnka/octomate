@@ -9,8 +9,9 @@ from asyncio import TaskGroup
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from itertools import groupby
-from typing import TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
+import anyio
 from arcanus import Cursor, Page, Relation
 from arcanus.criteria import Ordering, with_identity_tiebreak
 from arcanus.expression import Expression
@@ -62,7 +63,7 @@ from octomate.managers.conversation import (
 )
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
-from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.managers.project import ProjectManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Impulse, Nerve, UserTopic
@@ -112,9 +113,16 @@ from octomate.types.conversations import ChatType
 from octomate.types.threads import ThreadStatus
 from octomate.utils import is_zh_char, separate_zh_chars
 
+if TYPE_CHECKING:
+    from octomate.managers.conversation import ConversationManager
+    from octomate.managers.invocation import InvocationManager, ResolvedPreferences
+    from octomate.managers.workspaces import WorkspaceManager
+    from octomate.tentacles.agent import AgentTentacle
+    from octomate.types.model import ModelCatalog
+
 RECAP_HEADER = (
-    "Recent messages in this chat. They are context and have been answered "
-    "already — do not reply to them."
+    "Use this recap as background only. Address the current messages together, "
+    "taking later corrections into account."
 )
 
 
@@ -1296,6 +1304,127 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 cursor.target = target
             await session.commit()
 
+    async def fork(
+        self,
+        agent: AgentTentacle[Any, Any],
+        source: Conversation,
+        destination: ThreadKey,
+        *,
+        sender: UserProfile,
+        workspaces: WorkspaceManager,
+        conversations: ConversationManager,
+        invocations: InvocationManager,
+        prepared: ResolvedPreferences,
+    ) -> Thread:
+        """Fork owned native or driven history onto an independent surface.
+
+        Native imports use `fork_transcript`. Driven forks use Ink and
+        copy the history, settings and project workspace, retaining the source
+        session. The caller opens the destination and holds the runtime's turn
+        guard while forking a driven conversation.
+        """
+        owner_id = sender.user_id
+        if owner_id is None:
+            raise ValueError("A fork requires a registered owner")
+        preferences = prepared.agents[agent.id]
+        if isinstance(preferences, str):
+            raise ValueError(preferences)
+        source = await conversations.get(source.id)
+        if source.agent_tentacle_id != agent.id or source.subagent_id:
+            raise ValueError("Only a root conversation of this runtime can be forked")
+        source_thread = await self.get(source.thread_id, with_messages=False)
+        if source_thread is None:
+            raise FileNotFoundError("No conversation")
+        driven = source_thread.kind != "native_thread"
+        if driven and not agent.supports_session_fork:
+            raise NotImplementedError(
+                f"Agent {agent.id!r} does not support session forking"
+            )
+        surface = await self.get(
+            source_thread.parent_thread_id or source_thread.id,
+            with_messages=False,
+            user_id=owner_id,
+        )
+        if surface is None:
+            raise FileNotFoundError("No conversation")
+        if not driven:
+            if source.transcript_file_id is None:
+                raise ValueError("The session transcript has not been uploaded yet")
+            await self.files.get(source.transcript_file_id, owner_id=owner_id)
+        selected = await workspaces.projects_for(source_thread, owner_id)
+        project = selected[0] if selected else None
+        if (
+            not driven
+            and project is not None
+            and not await anyio.Path(project.root).is_dir()
+        ):
+            project = None
+            selected = []
+        thread = await self.ensure(
+            destination,
+            project=project,
+            owner_id=owner_id,
+            additional_projects=selected[1:],
+        )
+        if thread.owner_id is None or thread.owner_id != owner_id:
+            raise PermissionError("Only the thread owner may control this task")
+        if thread.id == source_thread.id:
+            raise ValueError("A fork requires an independent destination thread")
+        target = await conversations.ensure(thread.id, agent_tentacle_id=agent.id)
+        async with invocations.invoke(
+            agent,
+            thread=thread,
+            conversation=target,
+            owner_id=owner_id,
+            preferences=preferences,
+            catalog=prepared.catalogs[agent.id],
+        ) as invocation:
+            if driven:
+                external_id = await agent.fork_session(source, invocation)
+                if source.external_id is not None and external_id in (
+                    None,
+                    source.external_id,
+                ):
+                    raise ValueError(
+                        "The runtime did not create an independent session."
+                    )
+                await conversations.fork(source, target, external_id=external_id)
+                await self.record_handoff(
+                    thread,
+                    to_agent_tentacle_id=agent.id,
+                    to_model=source.model,
+                    source_conversation_id=source.id,
+                    target_conversation_id=target.id,
+                )
+            else:
+                await agent.fork_transcript(source, invocation)
+        return await self.record_fork(
+            source,
+            thread,
+            sender=sender,
+            title=self.fork_title(source, source_thread),
+        )
+
+    @staticmethod
+    async def validate_fork(
+        agent: AgentTentacle[Any, Any],
+        source: Conversation,
+        *,
+        sender: UserProfile,
+        catalog: ModelCatalog,
+    ) -> None:
+        """Refuse unusable native history before a destination is created,
+        including a session last run on a model this agent does not serve."""
+        if sender.user_id is None:
+            raise ValueError("A native fork requires a registered owner")
+        _, completed = await agent.read_fork_transcript(source, owner_id=sender.user_id)
+        model = completed.model_name
+        if model is not None and catalog.resolve(model) is None:
+            raise ValueError(
+                f"This session last ran {model!r}, which {agent.id!r} does not offer "
+                "with the selected provider."
+            )
+
     async def record_fork(
         self,
         source: Conversation,
@@ -1397,9 +1526,26 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             source_model_message_id=source_model_message_id,
         )
         async with async_session() as session:
+            if target_conversation_id is not None or to_model is not None:
+                target = await session.one_or_none(
+                    Conversation,
+                    expressions=[Conversation["id"] == target_conversation_id]
+                    if target_conversation_id is not None
+                    else [
+                        Conversation["thread_id"] == thread.id,
+                        Conversation["agent_tentacle_id"] == to_agent_tentacle_id,
+                        Conversation["subagent_id"] == "",
+                    ],
+                    options=[noload("*")],
+                )
+                if target is not None:
+                    target.model = to_model
+                    handoff.target_conversation_id = target.id
             session.add(handoff)
             await session.commit()
         thread.handoffs.append(handoff)
+        if conversation := thread.active_conversation:
+            conversation.model = to_model
         await self.publish(
             thread,
             ThreadHandoffRecordedEvent(thread_id=thread.id, handoff=handoff),

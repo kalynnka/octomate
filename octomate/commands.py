@@ -1,17 +1,19 @@
 """Authenticated command discovery and execution for browser clients."""
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import JsonValue
 
 from octomate.auth import browser_request, current_user
-from octomate.base import Octomate
 from octomate.dependencies import (
-    application,
+    agent_tentacles,
+    channel_tentacles,
     conversation_manager,
+    invocation_manager,
     thread_manager,
+    user_manager,
     workspace_manager,
 )
 from octomate.dependencies import (
@@ -19,7 +21,9 @@ from octomate.dependencies import (
 )
 from octomate.events import ReflexAsleepEvent, ReflexAwakeEvent
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.invocation import InvocationManager
 from octomate.managers.thread import ThreadManager
+from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import AgentTopic, Nerves, ThreadTopic
 from octomate.schemas.commands import (
@@ -33,6 +37,8 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import User
 from octomate.signals import CommandSignal
+from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.channel import ChannelTentacle
 
 command_router = APIRouter(
     prefix="/api/commands",
@@ -48,7 +54,12 @@ async def command_context(
         Body(description="The originating channel surface."),
     ],
     user: Annotated[User, Depends(current_user)],
-    app: Annotated[Octomate, Depends(application)],
+    agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
+    channels: Annotated[
+        dict[str, ChannelTentacle[Any, Any]], Depends(channel_tentacles)
+    ],
+    users: Annotated[UserManager, Depends(user_manager)],
+    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
     conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
     workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
@@ -72,10 +83,10 @@ async def command_context(
     """Resolve inspection context; reject foreign-agent conversations with HTTP 422
     before discovery, workspace lookup, or graph execution.
     """
-    channel = app.channels.get(address.channel_tentacle_id)
+    channel = channels.get(address.channel_tentacle_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="Command channel is unavailable")
-    agent = app.agents.get(agent_id)
+    agent = agents.get(agent_id)
     if agent is None or agent_id not in channel.agent_ids:
         raise HTTPException(
             status_code=404, detail="Command agent is unavailable on this channel"
@@ -104,21 +115,31 @@ async def command_context(
                 status_code=422,
                 detail="Command conversation belongs to another agent",
             )
-        surface = await threads.surface(thread)
-        model = surface.active_model
-        permission_mode = conversation.permission_mode or agent.default_permission_mode
+        model = conversation.model
+        permission_mode = conversation.permission_mode
         project = await thread.project
-        volume = await workspaces.volumes.find(
+        volume = await workspaces.volumes.find_workspace(
             user.id, thread.id, project.id if project is not None else None
         )
         cwd = volume.path if volume is not None else None
 
+    saved = await users.saved_preferences(user.id)
+    preferences = invocations.preferences(saved.get("agents", {}))[agent.id]
+    model = model or preferences.get("model")
+    permission_mode = permission_mode or preferences.get("permission_mode")
     try:
-        model = agent.resolve_model(model)
-        if permission_mode is not None:
-            agent.check_permission_mode(permission_mode)
+        catalog = agent.providers.models(agent.id, provider=preferences.get("provider"))
+        model = catalog.select(agent.id, model)
+        agent.check_permission_mode(permission_mode)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    discovery_error = None
+    if conversation is not None and conversation.external_id:
+        try:
+            invocations.validate(agent, preferences)
+        except ValueError as error:
+            discovery_error = str(error)
+    selection = preferences["habitat"]
     return CommandContext(
         agent_id=agent_id,
         user_id=user.id,
@@ -126,7 +147,10 @@ async def command_context(
         cwd=cwd,
         conversation=conversation,
         model=model,
-        permission_mode=permission_mode or agent.default_permission_mode,
+        permission_mode=permission_mode,
+        profile=(selection.name, selection.mode),
+        provider=preferences.get("provider"),
+        discovery_error=discovery_error,
     )
 
 
@@ -145,7 +169,7 @@ async def command_context(
 )
 async def discover_commands(
     context: Annotated[CommandContext, Depends(command_context)],
-    app: Annotated[Octomate, Depends(application)],
+    agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
     refresh: Annotated[
         bool, Body(description="Rediscover rather than reuse a completed catalog.")
     ] = False,
@@ -157,7 +181,11 @@ async def discover_commands(
     ] = "",
 ) -> CommandCatalog:
     """Discover or complete commands without creating a conversation or model turn."""
-    agent = app.agents[context.agent_id]
+    agent = agents[context.agent_id]
+    if context.discovery_error:
+        return CommandCatalog(
+            context=context, status="unavailable", message=context.discovery_error
+        )
     return await agent.discover_commands(context, refresh=refresh, prefix=prefix)
 
 

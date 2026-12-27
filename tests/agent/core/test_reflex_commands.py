@@ -31,7 +31,7 @@ from octomate.events import (
     RunResultEvent,
     RunStartedEvent,
 )
-from octomate.managers.habitat import Interruption
+from octomate.managers.invocation import Interruption
 from octomate.nerve import ThreadTopic
 from octomate.reflex.graph import driven_reflex_graph
 from octomate.reflex.nodes.awake import Awake
@@ -68,7 +68,7 @@ from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.fastapi.base import FastapiTentacle
 from octomate.tentacles.stream import ReactStreamEvent
 from tests.agent.core.test_command_execution import ExecutingAgent
-from tests.support.agents import FakeAgent
+from tests.support.agents import FakeAgent, override_model
 from tests.support.channels import FakeChannelTentacle
 from tests.support.nerve import drawing, held, kicked
 from tests.support.users import a_linked_profile, a_user
@@ -216,7 +216,8 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
 ) -> None:
     app, agent, channel, signal = scenario
     channel.config.stream = ChannelStreamConfig(enabled=stream)
-    agent.gateway = gateway
+    agent.config.gateway = gateway
+    assert agent.info(agent.catalog).gateway is gateway
     capabilities = AsyncMock(return_value=[])
     monkeypatch.setattr(agent, "user_capabilities", capabilities)
     state = ReflexState(
@@ -229,6 +230,7 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
         if signal.context.conversation is not None
         else None,
     )
+    state.preferences = await app.invocations.prepare(None, app.agents, {})
     async with (
         drawing(channel),
         app.nerves.events.publish(signal.context.address) as impulses,
@@ -242,6 +244,8 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
                 conversation_manager=app.conversations,
                 thread_manager=app.threads,
                 action_manager=app.deferred_actions,
+                users=app.users,
+                invocations=app.invocations,
                 gateway=app.gateway,
                 impulses=impulses,
             ),
@@ -284,7 +288,7 @@ async def test_command_agent_stream_is_recorded_bound_and_delivered_without_anot
     result = AgentRunResult[ChannelOutput]("Command reply")
     agent.requires_runtime = True
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         session = app.gateway.get(conversation.id)
         assert session is not None
         assert agent.prepared_invocation is not None
@@ -350,7 +354,7 @@ async def test_command_defers_through_reflex_then_resumes_as_an_ordinary_agent_r
     assert conversation is not None
     thread = await app.threads.get(conversation.thread_id, with_messages=False)
     assert thread is not None
-    agent.models["opus"] = "selected-model"
+    override_model(agent, "opus", runtime="selected-model")
     await app.threads.record_handoff(
         thread, to_agent_tentacle_id=agent.id, to_model="opus"
     )
@@ -363,7 +367,7 @@ async def test_command_defers_through_reflex_then_resumes_as_an_ordinary_agent_r
         ]
     )
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         assert isinstance(agent.suspender, ReflexSuspender)
         assert agent.suspender.decision is None
         if not defer_first:
@@ -423,7 +427,7 @@ async def test_command_teleport_before_first_event_continues_the_agent_run(
         },
     )
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         assert isinstance(agent.suspender, ReflexSuspender)
         assert agent.suspender.decision is None
         await agent.suspender.suspend(requests)
@@ -438,7 +442,7 @@ async def test_command_teleport_before_first_event_continues_the_agent_run(
     assert runs[0].run_name == "teleport"
     assert signal.context.conversation is not None
     assert runs[0].thread_id == signal.context.conversation.thread_id
-    assert runs[0].model == agent.models["test"]
+    assert runs[0].model == agent.runtime_model("test")
     assert runs[0].deferred_results is not None
     assert "move" in runs[0].deferred_results.calls
     assert len(agent.intents) == 1
@@ -458,7 +462,7 @@ async def test_command_gateway_handoff_continues_on_the_receiving_agent(
     conversation = signal.context.conversation
     assert conversation is not None
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         session = app.gateway.get(conversation.id)
         assert session is not None
         session.decision = SummonDecision(
@@ -558,7 +562,7 @@ async def test_command_failure_closes_native_stream_before_releasing_guard(
     assert conversation is not None
     closed = asyncio.Event()
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         owner = asyncio.current_task()
         try:
             yield MessageSentEvent(segments=[TextSegment(data={"text": "Working"})])
@@ -634,7 +638,7 @@ async def test_a_commands_events_reach_its_trunkline_thread(
         ),
     )
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         yield AgentRunResultEvent(AgentRunResult("Done"))
 
     if model_run:

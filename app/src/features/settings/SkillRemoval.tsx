@@ -42,17 +42,12 @@ export function SkillRemoval({ skill, onRemoved, compact = false }: { skill: Api
       setArming(false)
     }
   }
-  const label = compact ? <span role="img" aria-label={`Delete ${name}`}>−</span> : 'Delete'
+  const label = arming ? 'Confirm delete' : `Delete ${name}`
   return <div className="trk-skill-removal">
-    <div>
-      <Button disabled={busy} title={arming ? `Click again to delete ${scope}` : `Delete ${scope}`}
-        style={{
-          color: arming ? 'var(--trk-on-fill)' : 'color-mix(in srgb, var(--color-red) 60%, var(--fg-1))',
-          borderColor: 'var(--color-red)',
-          background: arming ? 'var(--color-red)' : 'color-mix(in srgb, var(--color-red) 10%, transparent)',
-        }}
-        onClick={() => void remove()}>{busy ? 'Deleting…' : arming ? 'Confirm delete' : label}</Button>
-    </div>
+    <Button disabled={busy} variant={arming ? 'confirm' : 'danger'}
+      ariaLabel={compact && !busy ? label : undefined}
+      title={arming ? `Click again to delete ${scope}` : `Delete ${scope}`}
+      onClick={() => void remove()}>{busy ? 'Deleting…' : arming ? (compact ? 'Confirm' : label) : 'Delete'}</Button>
     {error && <div role="alert"><Refusal>{error}</Refusal></div>}
   </div>
 }

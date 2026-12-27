@@ -14,7 +14,7 @@ for (const width of [1280, 390]) {
     }
     const conversation: ApiConversation = {
       id: 'conversation', external_id: null, thread_id: thread.id, agent_tentacle_id: 'codex', subagent_id: '',
-      parent_conversation_id: null, name: null, status: 'active', permission_mode: null, effort: null, allowed_tools: [],
+      parent_conversation_id: null, name: null, status: 'active', model: 'gpt-6.1-sol', permission_mode: null, effort: null, allowed_tools: [],
       runs: [{ id: 'run', kind: width === 1280 ? 'external' : 'octomate', conversation_id: 'conversation', name: null, model_name: 'gpt-6.1-sol',
         permission_mode: null, cwd: '/work/chat/thread-a', parent_run_id: null, parent_tool_call_id: null, started_at: timestamp }],
     }
@@ -37,30 +37,30 @@ for (const width of [1280, 390]) {
         { part_kind: 'builtin-tool-return', tool_name: 'exec', tool_call_id: 'code', content: 'Inspection complete.' },
       ],
     }
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     // Every API request stays in the fixture, away from the developer's backend.
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/agents') return route.fulfill({ json: [{
+      if (path === '/api/agents') return route.fulfill({ json: [{
         id: 'codex', icon_url: '/agent-icons/openai.svg', description: '', gateway: true, default_model: null,
         permission_modes: [], default_permission_mode: null, routes: [], driven_sessions: 0, native_sessions: 1,
       }] })
-      if (path === '/api/trunkline/threads') {
+      if (path === '/api/threads') {
         await threadsReady
         return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       }
-      if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
+      if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [conversation] })
       if (path.endsWith('/thread-a/conversations/messages')) return route.fulfill({ json: { items: [response], total: 1, has_more: false, next_cursor: null } })
       if (path.endsWith('/thread-a/messages')) return route.fulfill({ json: { items: [prompt], total: 1, has_more: false, next_cursor: null } })
       if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/thread-a/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
-      if (['/api/trunkline/channels', '/api/trunkline/routes',
-        '/api/trunkline/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
+      if (['/api/system/channels', '/api/agents/routes',
+        '/api/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
       return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
     })
     const errors: string[] = []

@@ -1,5 +1,5 @@
 /**
- * The console's data source — live against /api/trunkline, no mock
+ * The console's data source — live against /api, no mock
  * stand-ins. An unreachable relay surfaces as an error state (empty ledger,
  * `relay offline` in the status bar). Surfaces whose endpoints do not exist
  * yet (control, status) render their empty states; see

@@ -33,7 +33,7 @@ send('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'Test', 
 async function mockViews(page: Page, options: { html?: string; htmlArtifact?: boolean; captured?: boolean; title?: string; modes?: Record<string, 'wide'>; fail?: boolean; csp?: Record<string, string[]>; path?: string; listChanged?: boolean; authorize?: boolean; beforeRead?: () => Promise<void> } = {}) {
   const reads: string[] = []
   if (!options.authorize) await page.addInitScript(() => {
-    if (sessionStorage.getItem('octomate.mcp.tokens')) return
+    if (window !== window.top || sessionStorage.getItem('octomate.mcp.tokens')) return
     sessionStorage.setItem('octomate.mcp.user', 'owner')
     sessionStorage.setItem('octomate.mcp.tokens', JSON.stringify({ access_token: 'test-access', token_type: 'Bearer', refresh_token: 'test-refresh', scope: 'mcp', issuer: location.origin + '/' }))
     sessionStorage.setItem('octomate.mcp.client', JSON.stringify({ client_id: 'trunkline', issuer: location.origin + '/' }))
@@ -47,8 +47,7 @@ async function mockViews(page: Page, options: { html?: string; htmlArtifact?: bo
   let session = 0
   await page.route(url => url.pathname === '/mcp', async route => {
     const request = route.request()
-    if (request.method() === 'GET') return route.fulfill({ status: 405 })
-    if (request.method() === 'DELETE') return route.fulfill({ status: 204 })
+    if (request.method() === 'GET' || request.method() === 'DELETE') return route.fulfill({ status: 204 })
     const { id, method, params } = request.postDataJSON()
     if (id === undefined) return route.fulfill({ status: 202 })
     const label = request.headers()['x-octomate-artifact']!
@@ -67,7 +66,7 @@ async function mockViews(page: Page, options: { html?: string; htmlArtifact?: bo
       json: { jsonrpc: '2.0', id, result: results[method] },
     })
   })
-  await page.route(/\/api\/(artifacts\/[^/]+|trunkline\/threads\/thread\/artifacts\/row-[ab])$/, async (route) => {
+  await page.route(/\/api\/(artifacts\/[^/]+|threads\/thread\/artifacts\/row-[ab])$/, async (route) => {
     reads.push(route.request().url())
     await options.beforeRead?.()
     if (options.fail) return route.fulfill({ status: 404, json: { detail: 'Artifact installation unavailable' } })
@@ -122,6 +121,7 @@ for (const [apiOrigin, outcome] of [parentOrigin, 'http://127.0.0.1:8766'].flatM
     const registeredId = process.env.VITE_MCP_CLIENT_ID ?? 'registered-host'
     const preRegistered = outcome !== 'deny' || !!process.env.VITE_MCP_CLIENT_ID
     if (preRegistered && !process.env.VITE_MCP_CLIENT_ID) await page.addInitScript(({ clientId, issuer }) => {
+      if (window !== window.top) return
       sessionStorage.setItem('octomate.mcp.user', 'owner')
       sessionStorage.setItem('octomate.mcp.client', JSON.stringify({ client_id: clientId, issuer }))
     }, { clientId: registeredId, issuer: apiOrigin + '/' })
@@ -281,7 +281,7 @@ test('page refresh keeps an early-saved artifact after its originating tool card
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
   await mockViews(page, { htmlArtifact: true, html: '<p id="result">Saved chart</p>' })
-  await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+  await page.routeWebSocket(/\/api\/live/, () => {})
   const at = '2026-11-04T02:00:00Z'
   const thread: ApiThread = {
     id: 'thread', kind: 'thread', chat_type: 'thread', chat_id: 'owner',
@@ -302,11 +302,11 @@ test('page refresh keeps an early-saved artifact after its originating tool card
     ] },
     { id: 'zzz2', run_id: 'run', kind: 'response', timestamp: at, thread_messages: [], parts: [{ part_kind: 'text', content: 'The chart is ready.' }] },
   ]
-  await page.route('**/api/trunkline/**', async route => {
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const path = new URL(route.request().url()).pathname
     if (path.includes('/artifacts/')) return route.fallback()
-    if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
-    if (path === '/api/trunkline/threads/thread') return route.fulfill({ json: thread })
+    if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+    if (path === '/api/threads/thread') return route.fulfill({ json: thread })
     const items = path.endsWith('/conversations/messages') ? [...messages].reverse() : [artifact]
     if (path.endsWith('/messages')) return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: null } })
     if (path.endsWith('/projects')) return route.fulfill({ json: [] })

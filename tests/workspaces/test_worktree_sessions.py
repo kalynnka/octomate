@@ -9,11 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate import Octomate
 from octomate.database import async_session
 from octomate.habitat import NativeHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread, ThreadKey
+from octomate.schemas.user import HabitatPreferences
 from octomate.schemas.volumes import Volume
+from tests.support.agents import FakeAgent
 from tests.support.users import a_user
 from tests.workspaces.test_worktree_preparation import git
 
@@ -29,7 +31,7 @@ async def project_session(
         for name in ("primary", "additional")
     ]
     home = await app.volumes.slot(owner.id, "native")
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     async with home():
         await habitat.prepare(home)
         for project in projects:
@@ -75,10 +77,12 @@ async def test_continuation_reopens_the_same_checkouts_after_manager_restart(
 ) -> None:
     app, thread, projects = project_session
     conversation = Conversation(thread_id=thread.id, agent_tentacle_id="test")
-    async with app.habitats["native"].invoke(
+    async with app.invocations.invoke(
+        FakeAgent(id=conversation.agent_tentacle_id, octomate=app),
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+        owner_id=thread.owner_id,
         thread=thread,
         conversation=conversation,
-        owner_id=thread.owner_id,
     ) as invocation:
         workspace = invocation.workspace
         volumes = [workspace.volume, *workspace.additional_volumes]
@@ -106,10 +110,12 @@ async def test_continuation_reopens_the_same_checkouts_after_manager_restart(
     loaded = await restarted.threads.get(thread.id, with_messages=False)
     assert loaded is not None
     assert loaded.worktree
-    async with restarted.habitats["native"].invoke(
+    async with restarted.invocations.invoke(
+        FakeAgent(id=conversation.agent_tentacle_id, octomate=restarted),
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+        owner_id=thread.owner_id,
         thread=loaded,
         conversation=conversation,
-        owner_id=thread.owner_id,
     ) as continued:
         assert [
             volume.id
@@ -135,10 +141,12 @@ async def test_different_threads_get_independent_worktrees(
     )
 
     async def invoke(selected: Thread) -> Invocation:
-        async with app.habitats["native"].invoke(
+        async with app.invocations.invoke(
+            FakeAgent(id="test", octomate=app),
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+            owner_id=selected.owner_id,
             thread=selected,
             conversation=Conversation(thread_id=selected.id, agent_tentacle_id="test"),
-            owner_id=selected.owner_id,
         ) as invocation:
             return invocation
 
@@ -176,10 +184,12 @@ async def test_blank_repository_fails_before_an_invocation_is_yielded(
         worktree=True,
     )
     with pytest.raises(ExceptionGroup, match="TaskGroup"):
-        async with app.habitats["native"].invoke(
+        async with app.invocations.invoke(
+            FakeAgent(id="test", octomate=app),
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+            owner_id=thread.owner_id,
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="test"),
-            owner_id=thread.owner_id,
         ):
             pytest.fail("An invalid repository must fail before the agent starts")
     assert not (blank.root / ".git").exists()

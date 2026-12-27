@@ -27,23 +27,25 @@ from octomate.habitat.reh.filesystem import FileType
 from octomate.habitat.reh.workspace import RehFileStream
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.files import FileManager, prefetch
-from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import File, FileVariant
 from octomate.schemas.segments import FileSegment, HabitatFileData, StoredFileData
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import HabitatPreferences, UserProfile
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
 from octomate.types.files import AsyncFileStream
+from tests.support.agents import FakeAgent
 from tests.support.managers import (
-    a_habitat_manager,
+    FakeUserManager,
     a_thread,
     a_thread_manager,
     a_workspace_manager,
+    an_invocation_manager,
 )
 from tests.support.users import a_user
 
@@ -72,7 +74,7 @@ async def destination(
     )
     conversation = Conversation(thread_id=thread_id, agent_tentacle_id="test")
     if request.param == "native":
-        native = NativeHabitat()
+        native = NativeHabitat(mode="native")
         native.mounts["attachments"] = PurePosixPath(attachments_path)
         yield (
             Invocation(
@@ -157,6 +159,7 @@ async def destination(
     client = RehClient(AsyncMock(spec=ClientConnection), max_message_bytes=65536 + 1024)
     client.call = AsyncMock(side_effect=call)
     remote = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=owner.id,
         host_path=host,
@@ -167,7 +170,10 @@ async def destination(
     remote.rpc = AsyncMock(return_value=client)
     yield (
         Invocation(
-            id=uuid7(), conversation=conversation, workspace=workspace, habitat=remote
+            id=uuid7(),
+            conversation=conversation,
+            workspace=workspace,
+            habitat=remote,
         ),
         attachments_path,
     )
@@ -513,6 +519,17 @@ async def test_live_reads_only_the_selected_checkout(
         )
 
 
+async def test_invocation_cannot_claim_another_threads_workspace(
+    files: FileManager, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, _ = destination
+    other = replace(invocation.workspace, thread_id=uuid7())
+    borrowed = replace(invocation, workspace=other)
+    assert borrowed.thread_id == invocation.conversation.thread_id
+    with pytest.raises(PermissionError, match="owning thread"):
+        await files.reference("result.bin", invocation=borrowed)
+
+
 async def test_live_rejects_foreign_references_and_attachment_escapes(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
@@ -601,8 +618,10 @@ async def test_shared_filesystem_keeps_workspace_roots_independent(
     habitat = invocation.habitat
     shared = habitat.filesystem
     assert invocation.attachments is not None
-    other = replace(invocation.workspace, thread_id=uuid7())
-    sibling = replace(invocation, workspace=other)
+    sibling = replace(
+        invocation,
+        conversation=Conversation(thread_id=uuid7(), agent_tentacle_id="test"),
+    )
     assert sibling.attachments is not None
     for thread in (invocation.attachments, sibling.attachments):
         (attachments / thread.name).mkdir()
@@ -637,13 +656,19 @@ async def test_copy_survives_invocation_teardown_and_reentry(
     async with async_session() as session:
         thread = await session.one(Thread, expressions=[Thread["id"] == thread_id])
     conversation = Conversation(thread_id=thread_id, agent_tentacle_id="test")
-    manager = a_habitat_manager(a_workspace_manager(root=tmp_path / "volumes"))
+    invocations = an_invocation_manager(
+        FakeUserManager(), a_workspace_manager(root=tmp_path / "volumes")
+    )
     stored = await files.write(
         UploadFile(BytesIO(b"retained attachment"), filename="notes.txt"),
         owner_id=thread.owner_id,
     )
-    async with manager.invoke(
-        thread=thread, conversation=conversation, owner_id=thread.owner_id
+    async with invocations.invoke(
+        FakeAgent(id=conversation.agent_tentacle_id),
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+        owner_id=thread.owner_id,
+        thread=thread,
+        conversation=conversation,
     ) as first:
         materialized = await files.materialize(stored.id, invocation=first)
         assert first.workspace.attachments is not None
@@ -651,8 +676,12 @@ async def test_copy_survives_invocation_teardown_and_reentry(
             first.habitat.path(first.workspace.attachments) / materialized.relative_path
         )
     assert await anyio.Path(path).read_bytes() == b"retained attachment"
-    async with manager.invoke(
-        thread=thread, conversation=conversation, owner_id=thread.owner_id
+    async with invocations.invoke(
+        FakeAgent(id=conversation.agent_tentacle_id),
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+        owner_id=thread.owner_id,
+        thread=thread,
+        conversation=conversation,
     ) as second:
         assert second.id != first.id
         assert second.thread_id == materialized.thread_id

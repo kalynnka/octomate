@@ -24,7 +24,7 @@ from octomate.config.agents import DeepseekConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.sbx.base import published_ports_adapter
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
@@ -67,10 +67,6 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     fixture = (
         Path(__file__).parents[2] / "agent/deepseek/fixtures/dsh_remote_mock.mjs"
     ).read_text()
-    fixture = fixture.replace(
-        "printf OCTOMATE_SMOKE",
-        "uname -s; printf habitat-proof > proof.txt; cat proof.txt; xargs cat < attachment-path.txt > attachment-read.txt",
-    )
     host = Octomate(
         config=OctomateConfig(
             auth=auth_config(),
@@ -96,9 +92,17 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     (core_home / "settings.yaml").write_text(settings)
     address = ChannelAddress("im", "thread", "dsh-owner", user_id="dsh-owner")
     project = await host.projects.create(owner.id, name="dsh-habitat")
+    extra = await host.projects.create(owner.id, name="additional")
+    fixture = fixture.replace(
+        "printf OCTOMATE_SMOKE",
+        "uname -s; printf habitat-proof > proof.txt; cat proof.txt; "
+        "xargs cat < attachment-path.txt > attachment-read.txt; "
+        f"printf extra-proof > ../{extra.id}/proof.txt",
+    )
     thread = await host.threads.ensure(
         ThreadKey.model_validate(address),
         project=project,
+        additional_projects=[extra],
         owner_id=project.owner_id,
     )
 
@@ -117,15 +121,14 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     patch.write_text(f"- insert:\n    - id: octomate-smoke\n      name: {plugin}\n")
     tentacle = DeepseekTentacle(
         host,
-        auth=host.auth,
-        habitats=host.habitats["shared-sbx"],
         config=DeepseekConfig.model_validate(
             {
-                "habitat": "shared-sbx",
+                "habitat": {"name": "shared-sbx"},
                 "native": {"port": 0, "dsh_home": core_home},
                 "extra_args": ["--patch", str(patch)],
             }
         ),
+        **host.managers,
     )
     approval = AsyncMock(return_value=OkResult(value="allowed-once"))
     question = AsyncMock(
@@ -190,8 +193,9 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 conversation_address=address,
                 thread_id=thread.id,
                 owner_id=owner.id,
+                model="octomate-test:mock",
             ) as invocation:
-                assert invocation.habitat is sandbox
+                assert invocation.habitat.reh is sandbox.reh
                 if boot is not None:
                     assert (
                         await sandbox.control(
@@ -216,7 +220,6 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                     prompt,
                     conversation_address=address,
                     invocation=invocation,
-                    model="octomate-test:mock",
                 )
                 assert result.output == "Octomate Remote API works"
                 assert (
@@ -225,6 +228,9 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 assert (
                     invocation.workspace.path / "proof.txt"
                 ).read_text() == "habitat-proof"
+                assert (
+                    sandbox.host_path / "projects" / str(extra.id) / "proof.txt"
+                ).read_text() == "extra-proof"
                 current = await tentacle.ink.acquire(
                     sandbox,
                     home=invocation.home,

@@ -12,7 +12,7 @@ from octomate.config.habitat import NativeHabitatConfig
 from octomate.database import async_session
 from octomate.habitat import NativeHabitat
 from octomate.habitat.base import Habitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.thread import Thread
@@ -39,7 +39,7 @@ def a_native_invocation(conversation: Conversation, cwd: Path) -> Invocation:
     return Invocation(
         id=uuid7(),
         conversation=conversation,
-        habitat=NativeHabitat(config=NativeHabitatConfig()),
+        habitat=NativeHabitat(mode="native", config=NativeHabitatConfig()),
         workspace=Workspace(
             thread_id=conversation.thread_id,
             volume=Volume(storage=HostDirectory(cwd), ephemeral=True),
@@ -56,7 +56,11 @@ async def invocation_for(
     conversation_id: UUID7 | None = None,
     conversation: Conversation | None = None,
     owner_id: UUID7 | None = None,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> AsyncGenerator[Invocation]:
+    if agent.id not in agent.octomate.tentacles:
+        agent.octomate.connect(agent)
     if conversation is None:
         conversation = await agent.resolve_conversation(
             thread_id,
@@ -80,7 +84,11 @@ async def invocation_for(
             async with async_session() as database:
                 database.add(thread)
                 await database.commit()
-    async with agent.inhabit(
+    async with agent.invocations.invoke(
+        agent,
+        model=model,
+        effort=effort,
+        preferences=await agent.octomate.invocations.resolve(agent, owner_id),
         thread=thread,
         conversation=conversation,
         owner_id=owner_id,

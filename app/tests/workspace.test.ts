@@ -48,7 +48,7 @@ test('a prepared thread stays warm for 30 idle seconds and expires after its las
   const connecting = WorkspaceClient.connect('thread/child')
   await Promise.resolve()
   const socket = Socket.sockets[0]
-  assert.equal(socket.url, 'wss://console.test/api/threads/thread%2Fchild/workspace/rpc')
+  assert.equal(socket.url, 'wss://console.test/api/workspace/rpc?thread_id=thread%2Fchild')
   assert.equal(socket.binaryType, 'arraybuffer')
   let connected = false
   void connecting.then(() => { connected = true })
@@ -73,7 +73,7 @@ test('concurrent clients share setup, route out-of-order replies and cancel only
   const opening = WorkspaceClient.connect('b')
   await Promise.resolve()
   assert.equal(Socket.sockets.length, 1)
-  assert.deepEqual(socket.sent, [{ header: [104, 1], body: 'b' }])
+  assert.deepEqual(socket.sent, [{ header: [104, 1], body: { thread_id: 'b' } }])
   socket.deliver([200, 1], null)
   const other = await opening
   const closed = assert.rejects(first.roots(), { code: 'Closed' })
@@ -96,6 +96,20 @@ test('concurrent clients share setup, route out-of-order replies and cancel only
   assert.equal(socket.closed, true)
 })
 
+test('projects and threads can reuse a socket without sharing a session', async () => {
+  const thread = await WorkspaceClient.connect('a')
+  const socket = Socket.sockets[0]
+  const opening = WorkspaceClient.connect('project:a')
+  await Promise.resolve()
+  assert.equal(Socket.sockets.length, 1)
+  assert.deepEqual(socket.sent, [{ header: [104, 1], body: { project_id: 'a' } }])
+  socket.deliver([200, 1], null)
+  const project = await opening
+  thread.close()
+  project.close()
+  WorkspaceClient.reset()
+})
+
 test('only a different habitat routes the thread to another socket', async () => {
   await WorkspaceClient.connect('a')
   const socket = Socket.sockets[0]
@@ -109,7 +123,7 @@ test('only a different habitat routes the thread to another socket', async () =>
   socket.deliver([205, 2], { code: 'DifferentHabitat', message: 'Other' })
   await other
   assert.equal(Socket.sockets.length, 2)
-  assert.match(Socket.sockets[1].url, /threads\/c\/workspace/)
+  assert.equal(Socket.sockets[1].url, 'wss://console.test/api/workspace/rpc?thread_id=c')
   assert.equal(socket.closed, false)
 })
 
@@ -139,7 +153,7 @@ test('a failed first workspace cannot reject a second thread waiting for routing
   await failed
   await waiting
   assert.equal(Socket.sockets.length, 2)
-  assert.match(Socket.sockets[1].url, /threads\/b\/workspace/)
+  assert.equal(Socket.sockets[1].url, 'wss://console.test/api/workspace/rpc?thread_id=b')
 })
 
 test('roots, directory and metadata replies resolve by ID, including symlink flags', async () => {
@@ -209,7 +223,7 @@ test('new queries and threads clear old hits and ignore late matches and queued 
   const third = search.start('b', { query: 'next' })
   await second
   assert.deepEqual(states.at(-1), { status: 'searching', groups: new Map() })
-  assert.deepEqual(socket.sent.at(-1), { header: [104, 1], body: 'b' })
+  assert.deepEqual(socket.sent.at(-1), { header: [104, 1], body: { thread_id: 'b' } })
   socket.deliver([200, 1], null)
   await setImmediate()
   assert.deepEqual(socket.sent.at(-1)?.header, [102, 3, 'workspace', 'search', 1])

@@ -73,12 +73,7 @@ async def db(in_memory_engine: AsyncEngine) -> None:
 def stream_client() -> tuple[TestClient, DeepseekTentacle]:
     octomate = Octomate(config=OctomateConfig(auth=auth_config()))
     tentacle = octomate.connect(
-        DeepseekTentacle(
-            octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
-            config=DeepseekConfig(),
-        )
+        DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
     )
 
     @asynccontextmanager

@@ -64,8 +64,12 @@ async def test_active_agent_uses_latest_root_conversation_or_handoff(
         owner_id=owner_id,
     )
     assert thread.active_agent_tentacle_id is None
-    older = Conversation(thread_id=thread.id, agent_tentacle_id="codex")
-    newer = Conversation(thread_id=thread.id, agent_tentacle_id="claude")
+    older = Conversation(
+        thread_id=thread.id, agent_tentacle_id="codex", model="current"
+    )
+    newer = Conversation(
+        thread_id=thread.id, agent_tentacle_id="claude", model="sonnet"
+    )
     child = Conversation(
         thread_id=thread.id,
         agent_tentacle_id="inkling",
@@ -100,8 +104,20 @@ async def test_active_agent_uses_latest_root_conversation_or_handoff(
         child.id,
     ]
     assert thread.active_agent_tentacle_id == "claude"
-    thread.handoffs.append(Handoff(thread_id=thread.id, to_agent_tentacle_id="codex"))
+    assert thread.active_model == "sonnet"
+    thread.handoffs.append(
+        Handoff(
+            thread_id=thread.id,
+            to_agent_tentacle_id="codex",
+            target_conversation_id=older.id,
+            to_model="previous",
+        )
+    )
     assert thread.active_agent_tentacle_id == "codex"
+    assert thread.active_model == "current"
+    thread.conversations[0].model = None
+    assert thread.active_model is None
+    assert thread.handoffs[-1].to_model == "previous"
 
 
 @pytest.fixture(autouse=True)

@@ -10,10 +10,7 @@ from octomate.config.agents.codex import (
     CodexReasoningSummary,
     CodexRuntimeConfig,
 )
-from octomate.config.agents.common import (
-    AgentConfig,
-    AgentRouteModelName,
-)
+from octomate.config.agents.common import AgentConfig
 from octomate.config.agents.deepseek import (
     ConfigPath,
     DeepseekConfig,
@@ -28,6 +25,7 @@ from octomate.config.agents.inkling import (
     TruncateAction,
     TruncationStrategy,
 )
+from octomate.types.model import AgentRouteModelName
 
 __all__ = [
     "AgentConfig",

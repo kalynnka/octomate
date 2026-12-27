@@ -55,7 +55,9 @@ async def test_title_uses_an_isolated_turn_on_the_threads_client(
     rpc.thread_start.return_value.thread.id = "temporary"
     monkeypatch.setattr(client, "_client", rpc)
     monkeypatch.setattr(
-        ink, "local_mcp_servers", AsyncMock(return_value={"local": {"command": "mcp"}})
+        ink,
+        "workspace_config",
+        AsyncMock(return_value=("openai", {"local": {"command": "mcp"}})),
     )
     turn = AsyncMock()
     turn.return_value.run.return_value.final_response = (

@@ -31,12 +31,13 @@ try {
   settings.filesystem.allowRead = settings.filesystem.allowRead.filter(
     (entry) => entry.path !== config.root,
   );
+  const projects = [scope.cwd, ...config.additional_dirs, ...scope.additional_dirs];
   settings.filesystem.allowRead.push(
-    ...[scope.cwd, ...config.additional_dirs, temp, ...scope.read_paths].map(literal),
+    ...[...projects, temp, ...scope.read_paths].map(literal),
   );
   settings.filesystem.allowWrite = [literal(temp)];
   if (!scope.read_only && !config.read_only) {
-    settings.filesystem.allowWrite.push(...[scope.cwd, ...config.additional_dirs].map(literal));
+    settings.filesystem.allowWrite.push(...projects.map(literal));
   }
   await mkdir(join(temp, 'home'));
   await SandboxManager.initialize(

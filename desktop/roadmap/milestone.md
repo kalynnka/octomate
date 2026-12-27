@@ -37,6 +37,7 @@ The [user model](../../octomate/schemas/user.py) already permits an unset passwo
 
 ## 3. Agent setup
 
+- [ ] **Next step for provider assignment.** Move provider selection into shared agent configuration, separate the ACP adapter setting and let each agent declare supported API formats. Remove the Codex-specific startup check. Decide how to handle saved selections when an operator removes a provider or disables a habitat mode.
 - [ ] Support first launch with no agents. Today [the API channel requires an agent](../../octomate/config/channels.py). Decide how setup remains accessible until one is ready. Test on a clean account.
 - [ ] Discover supported agents from the user's existing installations and configuration. Distinguish installed, configured and usable agents. Enable ready agents automatically without copying credentials or overriding explicit choices.
 - [ ] Allow manual addition, editing and disabling of agents and providers, including multiple named [ACP agents](../../octomate/config/acp.py). Verify that a rescan and restart preserve manual settings and disabled entries.

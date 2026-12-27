@@ -87,7 +87,10 @@ async def test_load_sampling_allows_a_process_to_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = SbxHabitat(
-        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), host_path=tmp_path
+        mode="hosted",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=tmp_path,
     )
     sampled = asyncio.Event()
 
@@ -122,7 +125,8 @@ async def test_single_user_resource_cost(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     config = SbxHabitatConfig(image=image)
-    manager = HabitatManager(config, Nerve(), a_workspace_manager())
+    workspaces = a_workspace_manager()
+    manager = HabitatManager(config, Nerve(), workspaces, volumes=workspaces.volumes)
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sandbox = manager.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)

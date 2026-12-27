@@ -1,7 +1,7 @@
 """Compress message history and share identical uploads within each owner.
 
 Revision ID: 831ca624c47e
-Revises: 9e9ec631c887
+Revises: b7e6e5203515
 Create Date: 2026-12-24 23:33:41.697616
 
 """
@@ -16,7 +16,7 @@ from octomate.models.messages import MessageParts
 
 # revision identifiers, used by Alembic.
 revision: str = "831ca624c47e"
-down_revision: str | Sequence[str] | None = "9e9ec631c887"
+down_revision: str | Sequence[str] | None = "b7e6e5203515"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

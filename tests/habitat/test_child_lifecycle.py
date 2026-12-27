@@ -4,12 +4,12 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
 import anyio
 import pytest
-from octomate_protocol.config import HabitatType
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import (
     AgentInfo,
@@ -22,15 +22,18 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
+from octomate.config.agents import InklingConfig
+from octomate.config.agents.common import AgentHabitatConfig
 from octomate.config.habitat import HabitatConfig, NativeHabitatConfig, SbxHabitatConfig
+from octomate.config.models import ModelConfig
 from octomate.habitat import ManagedHabitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.gateway import GatewayRefusal, OctomateSession
 from octomate.managers.steps import StepStore
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.triage import AgentRoute
+from octomate.types.model import ModelMeta
 from tentacles.inkling import InklingTentacle
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
@@ -87,15 +90,14 @@ def commission_timeout() -> float:
 @pytest.mark.parametrize("ending", ["complete", "cancel", "timeout", "failure"])
 async def test_child_lifecycle_preserves_peer_and_parentage(
     host: Octomate,
-    tmp_path: Path,
     commission_config: HabitatConfig,
     commission_timeout: float,
     separate: bool,
     ending: str,
 ) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
     owner = await a_user("commission-owner", profiles={"im": "alice"})
+    source = host.workspaces.root(owner.id) / "projects" / "source"
+    source.mkdir(parents=True)
     project = a_project(source, owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     origin = ChannelAddress("im", "thread", "alice", "alice", channel_thread_id="work")
@@ -129,31 +131,40 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         }
 
     model = FunctionModel(stream_function=respond)
+    child_name = "child" if separate else "parent"
+    child_manager = host.habitats[child_name]
     parent = InklingTentacle(
         "parent",
         host,
-        auth=host.auth,
-        habitats=host.habitats["parent"],
+        config=InklingConfig(
+            gateway=False,
+            habitat=AgentHabitatConfig(name="parent"),
+            models=[ModelConfig(name="scripted")],
+        ),
         models={"scripted": model},
-        gateway=False,
+        **host.managers,
     )
     child = InklingTentacle(
         "child",
         host,
-        auth=host.auth,
-        habitats=host.habitats["child" if separate else "parent"],
+        config=InklingConfig(
+            gateway=False,
+            habitat=AgentHabitatConfig(name=child_name),
+            permission_mode="bypassPermissions",
+            models=[ModelConfig(name="scripted")],
+        ),
         models={"scripted": model},
-        permission_mode="bypassPermissions",
-        gateway=False,
+        **host.managers,
     )
+    host.connect(child)
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
     peer_id = uuid7()
     async with (
         invocation_for(
             parent, conversation_address=origin, thread_id=thread.id, owner_id=owner.id
         ) as invocation,
-        child.habitats.enter(scope, peer_id)
-        if commission_config.type is not HabitatType.native
+        child_manager.enter(scope, peer_id)
+        if commission_config.type != "native"
         else nullcontext(),
     ):
         profile = await host.users.profile("im", "alice")
@@ -178,10 +189,11 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             threads=host.threads,
             workspaces=host.workspaces,
             users=host.users,
+            invocations=host.invocations,
         )
         peer = (
-            child.habitats.residence(scope).habitat
-            if commission_config.type is not HabitatType.native
+            child_manager.residence(scope).habitat
+            if commission_config.type != "native"
             else invocation.habitat
         )
         await peer.run(["true"], workdir=str(invocation.cwd))
@@ -204,8 +216,8 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             pid = int(pid_file.read_text())
             if isinstance(peer, ManagedHabitat):
                 assert peer.user_id == owner.id
-                assert (peer is invocation.habitat) is not separate
-                assert len(child.habitats.residence(scope).invocations) == (
+                assert (peer.reh is invocation.habitat.reh) is not separate
+                assert len(child_manager.residence(scope).invocations) == (
                     2 if separate else 3
                 )
             if ending in {"complete", "failure"}:
@@ -230,7 +242,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             )
             assert result.exit_code == 0
             if isinstance(peer, ManagedHabitat):
-                assert child.habitats.residence(scope).invocations == (
+                assert child_manager.residence(scope).invocations == (
                     {peer_id} if separate else {peer_id, invocation.id}
                 )
             [saved] = await host.conversations.subagents(invocation.conversation.id)
@@ -270,8 +282,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             result = await parent.run(
                 "parent continues",
                 conversation_address=origin,
-                invocation=invocation,
-                model=model,
+                invocation=replace(invocation, model=model),
             )
             parent_history = await host.conversations.get(invocation.conversation.id)
             [parent_run] = parent_history.runs

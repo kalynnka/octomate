@@ -36,6 +36,26 @@ async def test_concurrent_chat_resolution_reuses_one_volume(
         assert await session.count(Volume) == 1
 
 
+async def test_profile_lookup_is_read_only_and_scoped_to_owner_and_habitat(
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+) -> None:
+    owner = await a_user()
+    other = await a_user("other")
+    manager = VolumeManager(host_storage=HostStorageManager(tmp_path))
+    original = await manager.slot(owner.id, "srt")
+
+    profile = await manager.find_profile(owner.id, "srt")
+    assert profile is not None
+    assert profile.id == original.id
+    assert profile.storage is original.storage
+    assert profile.last_used_at == original.last_used_at
+    assert await manager.find_profile(other.id, "srt") is None
+    assert await manager.find_profile(owner.id, "native") is None
+    async with async_session() as session:
+        assert await session.count(Volume) == 1
+
+
 @pytest.mark.parametrize("usage", ["native", "srt", "sbx", "environments"])
 async def test_shared_slots_survive_new_manager_instances(
     in_memory_engine: AsyncEngine,
@@ -97,11 +117,11 @@ async def test_project_lookup_is_shared_read_only_and_owner_scoped(
     project = await ProjectManager(volumes=manager).create(owner.id, name="shared")
     original = await project.volume
     for thread in (await a_thread("first"), await a_thread("second")):
-        loaded = await manager.find(owner.id, thread, project.id)
+        loaded = await manager.find_workspace(owner.id, thread, project.id)
         assert loaded is not None
         assert loaded.id == original.id
         assert loaded.last_used_at == original.last_used_at
         assert loaded.storage is original.storage
-        assert await manager.find(other.id, thread, project.id) is None
+        assert await manager.find_workspace(other.id, thread, project.id) is None
     async with async_session() as session:
         assert await session.count(Volume) == 1

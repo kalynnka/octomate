@@ -39,7 +39,7 @@ tailscale serve --bg http://127.0.0.1:8000
 |---|---|
 | `/` | `Trunkline` 静态文件与前端 SPA 路由 |
 | `/api/...` | 透传 Cookie 及写请求的 `X-Octomate-Request` Header |
-| `/api/trunkline/live` | 长连接 WebSocket 升级（实时 Thread 推送） |
+| `/api/live` | 长连接 WebSocket 升级（实时 Thread 推送） |
 | `/hooks/<runtime>` | 带鉴权的 `POST` 请求 |
 | `/hooks/<runtime>/stream` | 长连接 WebSocket 升级（Transcript Tailer 流） |
 | `/mcp` | Streamable HTTP，透传 `Authorization` 与 `X-Octomate-*` Header |

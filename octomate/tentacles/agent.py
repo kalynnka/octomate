@@ -7,20 +7,18 @@ import asyncio
 import logging
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import (
-    AbstractAsyncContextManager,
     AsyncExitStack,
     aclosing,
     asynccontextmanager,
-    nullcontext,
     suppress,
 )
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType, TracebackType
-from typing import TYPE_CHECKING, ClassVar, Self, overload
+from types import TracebackType
+from typing import TYPE_CHECKING, ClassVar, Self, Unpack, overload
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -45,20 +43,23 @@ from pydantic_ai.agent.abstract import (
     RunOutputDataT,
 )
 from pydantic_ai.messages import UserContent
-from pydantic_ai.models import KnownModelName, Model
+from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
 from starlette.datastructures import Headers
+from yarl import URL
 
 from octomate.config.agents import AgentConfig, AgentRouteModelName
+from octomate.config.habitat import HabitatMode
 from octomate.database import async_session
 from octomate.events import RunErrorEvent
 from octomate.fibers import MemoryFiber
 from octomate.habitat import Habitat, HabitatError
 from octomate.managers.conversation import ConversationNotFound
 from octomate.managers.files import FileOffsetConflict
-from octomate.managers.habitat import Interruption, Invocation, RunInterrupted
+from octomate.managers.habitat import HabitatManager
+from octomate.managers.invocation import Interruption, Invocation, RunInterrupted
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.agent import AgentInfo
 from octomate.schemas.auth import ApiKey, RuntimeApiKey
@@ -73,10 +74,9 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.mcp import NativeAppCall
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.project import Project
 from octomate.schemas.runs import ExternalAgentRun
-from octomate.schemas.thread import Thread, ThreadKey
+from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import AgentRoute
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
@@ -96,19 +96,31 @@ from octomate.signals import (
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelCatalog
 from octomate.types.permissions import PermissionMode
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
+    from octomate.base import Managers, Octomate
+    from octomate.config.providers import ProviderConfig
+    from octomate.managers.artifacts import ArtifactManager
     from octomate.managers.auth import AuthManager
     from octomate.managers.commands import CommandManager
     from octomate.managers.conversation import ConversationManager
+    from octomate.managers.deferred import DeferredActionManager
     from octomate.managers.files import FileManager
-    from octomate.managers.habitat import HabitatManager
+    from octomate.managers.gateway import GatewayManager
+    from octomate.managers.invocation import InvocationManager
+    from octomate.managers.mcp import McpManager
+    from octomate.managers.oauth import OAuthManager
     from octomate.managers.project import ProjectManager
+    from octomate.managers.skills import SkillManager
     from octomate.managers.thread import ThreadManager
+    from octomate.managers.user import UserManager
+    from octomate.managers.volumes import VolumeManager
     from octomate.managers.workspaces import WorkspaceManager
+    from octomate.mcp.base import KnownBearers
+    from octomate.providers import ProviderRegistry
     from octomate.reflex.state import ReflexGraphResult
     from octomate.tentacles.channel import ChannelOutput
     from octomate.tentacles.deferred import DeferredSuspender
@@ -153,52 +165,92 @@ class AgentInk:
 class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     """Base class for Octomate agents wrapping pydantic-ai run entrypoints."""
 
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native",)
+    requires_os_sandbox: ClassVar[bool] = False  # Nested sandbox when hosted.
+    requires_publishing: ClassVar[bool] = False  # Hosted control port.
+    # Whether the agent keeps a live in-process run that can park on a human
+    # deferral (approval/question) and resume by delivering the response to its
+    # waiter, instead of resuming durably through the triage graph. In-process
+    # agents populate `pending` (batch id -> waiter); the rest never touch it.
+    in_process: ClassVar[bool] = False
+    # Browser-loadable brand mark, replaceable by the deployment's agent config.
+    default_icon_url: ClassVar[URL | None] = None
+
     resources: AsyncExitStack  # Closed after the receiver and active reflexes.
-    nerves: Nerves
     signals: MemoryFiber[Signal] | None = None
     sensing_task: asyncio.Task[None] | None = None
     closing: bool = False
     reflexes: dict[
         ThreadKey, dict[asyncio.Task[ReflexGraphResult | None], Interruption]
     ]  # Owned execution tasks and their stop controls.
-    invocations: dict[UUID7, Interruption]
 
     ink: AgentInk  # Runtime operations, including a no-op adapter for Octomate history.
+    nerves: Nerves
     commands: CommandManager
+    providers: ProviderRegistry
+    invocations: InvocationManager
+    habitats: dict[str, HabitatManager]
     projects: ProjectManager
     threads: ThreadManager
     files: FileManager
     conversations: ConversationManager
+    deferred_actions: DeferredActionManager
     workspaces: WorkspaceManager
+    volumes: VolumeManager
+    users: UserManager
     auth: AuthManager | None
-    habitats: HabitatManager
-    # Programmatically assembled agents may have no deployment config.
-    config: AgentConfig | None = None
+    oauth: OAuthManager
+    bearers: KnownBearers
+    mcp: McpManager
+    gateway: GatewayManager
+    skills: SkillManager
+    artifacts: ArtifactManager
+    config: AgentConfig
+
+    # Capability blurb the triage agent reads when routing to a reception agent.
+    # Subclasses refine this default; overridable at init.
+    description: str = "General-purpose agent for handling user requests."
+
+    pendings: dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]
+
+    permission_modes: tuple[PermissionMode, ...] = ()
+    default_permission_mode: str | None
 
     def __init__(
         self,
         id: str,
         octomate: Octomate,
         *,
-        nerves: Nerves,
-        commands: CommandManager,
-        projects: ProjectManager,
-        threads: ThreadManager,
-        files: FileManager,
-        auth: AuthManager | None,
-        habitats: HabitatManager,
+        config: AgentConfig,
+        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(id=id, octomate=octomate)
         self.resources = AsyncExitStack()
-        self.nerves = nerves
         self.reflexes = {}
-        self.invocations = {}
-        self.commands = commands
-        self.projects = projects
-        self.threads = threads
-        self.files = files
-        self.auth = auth
-        self.habitats = habitats
+        self.nerves = managers["nerves"]
+        self.commands = managers["commands"]
+        self.providers = managers["providers"]
+        self.invocations = managers["invocations"]
+        self.habitats = managers["habitats"]
+        self.projects = managers["projects"]
+        self.threads = managers["threads"]
+        self.files = managers["files"]
+        self.conversations = managers["conversations"]
+        self.deferred_actions = managers["deferred_actions"]
+        self.workspaces = managers["workspaces"]
+        self.volumes = managers["volumes"]
+        self.users = managers["users"]
+        self.auth = managers["auth"]
+        self.oauth = managers["oauth"]
+        self.bearers = managers["bearers"]
+        self.mcp = managers["mcp"]
+        self.gateway = managers["gateway"]
+        self.skills = managers["skills"]
+        self.artifacts = managers["artifacts"]
+        self.config = config
+        self.default_permission_mode = config.permission_mode
+        if self.permission_modes:
+            self.check_permission_mode(self.default_permission_mode)
 
     def routers(self) -> tuple[APIRouter, ...]:
         return self.hook_router, self.transcript_router
@@ -244,7 +296,10 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             # FastAPI binds these router-local dependencies when registering the routes.
             key: ApiKey = Depends(verify_hook_key),  # noqa: B008
         ) -> Conversation:
-            if not self.habitats.residenced(key.user_id, conversation_id):
+            if not any(
+                manager.residenced(key.user_id, conversation_id)
+                for manager in self.habitats.values()
+            ):
                 raise HTTPException(
                     404, "No active habitat invocation on that conversation"
                 )
@@ -273,7 +328,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 data = await self.files.read(
                     conversation.transcript_file_id, owner_id=key.user_id
                 )
-            except (ConversationNotFound, FileNotFoundError):
+            except ConversationNotFound, FileNotFoundError:
                 raise HTTPException(404, "No such transcript") from None
             return Response(data, media_type="application/jsonl")
 
@@ -383,38 +438,23 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         for key in keys:
             await auth.revoke_api_key(key.user_id, key.id)
 
-    # Capability blurb the triage agent reads when routing to a reception agent.
-    # Subclasses refine this default; overridable at init.
-    description: str = "General-purpose agent for handling user requests."
-
-    # Model metadata supplied by the runtime.
-    model_meta: Mapping[AgentRouteModelName, ModelMeta] = MappingProxyType({})
-
-    # Whether this agent's driven turns offer the gateway spells; the only switch,
-    # read by `ReflexDeps.gateway_agents`. Subclasses assign it from their config
-    # in `__init__`.
-    gateway: bool = True
-
-    # Browser-loadable brand mark, replaceable by the deployment's agent config.
-    default_icon_url: ClassVar[str | None] = None
-
     @property
-    def icon_url(self) -> str | None:
-        if self.config is not None and self.config.icon_url is not None:
-            return self.config.icon_url
+    def icon_url(self) -> URL | None:
+        if self.config.icon_url is not None:
+            return URL(self.config.icon_url, encoded=True)
         return self.default_icon_url
 
-    @property
-    def info(self) -> AgentInfo:
+    def info(self, catalog: ModelCatalog) -> AgentInfo:
+        icon_url = self.icon_url
         return AgentInfo(
             id=self.id,
-            icon_url=self.icon_url,
+            icon_url=str(icon_url) if icon_url is not None else None,
             description=self.description,
-            gateway=self.gateway,
-            default_model=self.default_model,
+            gateway=self.config.gateway,
+            default_model=None if self.closing else catalog.default_model,
             permission_modes=self.permission_modes,
             default_permission_mode=self.default_permission_mode,
-            routes=self.routes,
+            routes=self.routes(catalog),
             driven_sessions=sum(self.driven_sessions.values()),
             native_sessions=sum(self.native_sessions.values()),
         )
@@ -439,8 +479,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         return set()
 
     async def observe_run(
-        self, events: AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]
-    ) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]:
+        self, events: AsyncGenerator[ReactStreamEvent[RunOutputDataT]]
+    ) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT]]:
         """Collect a run to completion even when its observer closes or cancels.
 
         Agent harnesses opt in by wrapping their event generators with this
@@ -490,10 +530,21 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                         exc_info=error,
                     )
 
-    @cached_property
-    def routes(self) -> list[AgentRoute]:
-        """Every served model, using discovered or configured routing metadata."""
-        return self.build_routes()
+    def runtime_model(self, name: AgentRouteModelName) -> Model | str:
+        """Translate a resolved route into the model argument accepted by this SDK."""
+        return name
+
+    @property
+    def catalog(self) -> ModelCatalog:
+        return self.providers.models(self.id)
+
+    def routes(self, catalog: ModelCatalog) -> list[AgentRoute]:
+        if self.closing:
+            return []
+        return [
+            AgentRoute(agent_id=self.id, model=name, meta=meta)
+            for name, meta in catalog.models.items()
+        ]
 
     @asynccontextmanager
     async def driving(
@@ -514,21 +565,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             if sessions[session_id] == 0:
                 del sessions[session_id]
 
-    def build_routes(self) -> list[AgentRoute]:
-        return [
-            AgentRoute(
-                agent_id=self.id,
-                model=model,
-                meta=self.model_meta.get(model)
-                or ModelMeta(self.description, efforts=()),
-            )
-            for model in self.models
-        ]
-
     async def __aenter__(self) -> Self:
         """Enter after the subclass has prepared its models and metadata."""
         self.closing = False
-        self.routes = self.build_routes()
         signals = MemoryFiber[Signal]()
         self.resources.enter_context(
             self.nerves.signals.accept(AgentTopic(self.id), signals)
@@ -571,70 +610,20 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         finally:
             self.signals = None
             self.sensing_task = None
-            self.routes = []
             await self.resources.__aexit__(exc_type, exc_value, traceback)
 
-    @cached_property
-    def default_model(self) -> str | None:
-        """Configured first model, replaced by discovery with the harness's default."""
-        return next(iter(self.models), None)
+    def check_provider(self, name: str, mode: HabitatMode) -> ProviderConfig:
+        provider = self.providers.resolve(name, configured_only=True)
+        self.config.validate_provider(provider, mode)
+        return provider
 
-    def resolve_model(
-        self, model: AgentRouteModelName | None = None
-    ) -> AgentRouteModelName | None:
-        """Preserve an omitted model; resolve exact or unambiguous model names."""
-        if model is None:
-            return None
-        if not self.models:
-            raise ValueError(f"agent {self.id!r} has no available model catalog")
-        served = self.served_model(model)
-        if served is not None:
-            return served
-
-        raise ValueError(
-            f"agent {self.id!r} does not serve model {model!r} with an unambiguous provider"
-        )
-
-    def served_model(self, name: str) -> str | None:
-        """The catalog entry a stored model name means: the entry itself, or, for
-        a name saved without its provider, the one entry it can be. None when this
-        agent serves no such model."""
-        if name in self.models:
-            return name
-        if name and ":" not in name:
-            matches = [key for key in self.models if key.partition(":")[2] == name]
-            if len(matches) == 1:
-                return matches[0]
-        return None
-
-    # Whether the agent keeps a live in-process run that can park on a human
-    # deferral (approval/question) and resume by delivering the response to its
-    # waiter, instead of resuming durably through the triage graph. In-process
-    # agents populate `pending` (batch id -> waiter); the rest never touch it.
-    in_process: ClassVar[bool] = False
-    pendings: dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]
-
-    permission_modes: tuple[PermissionMode, ...] = ()
-
-    def check_permission_mode(self, mode: str) -> None:
-        """Reject selections absent from this tentacle's current catalog."""
-        if not any(option.value == mode for option in self.permission_modes):
+    def check_permission_mode(
+        self, mode: str | None, *, catalog: tuple[PermissionMode, ...] | None = None
+    ) -> None:
+        """Validate a selection against the active or incoming catalog."""
+        modes = self.permission_modes if catalog is None else catalog
+        if mode is not None and not any(option.value == mode for option in modes):
             raise ValueError(f"{mode!r} is not one of {self.id}'s modes")
-
-    def check_effort(self, model: AgentRouteModelName | None, effort: str) -> None:
-        """Reject a level the route for `model` does not support."""
-        model = self.resolve_model(model or self.default_model)
-        if model is None:
-            raise ValueError(
-                "The runtime's model is unknown; select a model to set effort"
-            )
-        route = next((route for route in self.routes if route.model == model), None)
-        efforts = route.meta.efforts if route is not None else ()
-        if effort not in efforts:
-            raise ValueError(
-                f"{self.id} ({model}) does not take effort {effort!r}; it supports "
-                f"{'/'.join(efforts) or 'none'}"
-            )
 
     def check_conversation(
         self, conversation: Conversation, *, thread_id: UUID7 | None = None
@@ -671,29 +660,12 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self.check_conversation(conversation, thread_id=thread_id)
         return conversation
 
-    async def resolve_effort(
+    async def set_permission_mode(
         self,
         conversation: Conversation,
+        mode: str | None,
         *,
-        model: AgentRouteModelName | None,
-        effort: str | None = None,
-    ) -> str | None:
-        """Validate the run's override or stored effort against its selected model.
-
-        With no explicit model, use the conversation's last reported model, then
-        the harness's catalog default for a conversation that has not run yet.
-        """
-        selected = effort if effort is not None else conversation.effort
-        if selected is None:
-            return None
-        effective_model = model or await self.conversations.latest_model(
-            conversation.id
-        )
-        self.check_effort(effective_model, selected)
-        return selected
-
-    async def set_permission_mode(
-        self, conversation: Conversation, mode: str | None
+        default: str | None = None,
     ) -> Conversation:
         """Validate and save a selection, updating a live runtime when supported.
 
@@ -703,7 +675,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         """
         if conversation.agent_tentacle_id != self.id:
             raise ValueError("conversation belongs to another agent")
-        effective = mode if mode is not None else self.default_permission_mode
+        effective = (
+            mode if mode is not None else default or self.default_permission_mode
+        )
         if effective is not None:
             self.check_permission_mode(effective)
             await self.apply_permission_mode(conversation, effective)
@@ -720,22 +694,10 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         axes at the next turn start; Inkling reads storage at each deferral.
         """
 
-    @property
-    def default_permission_mode(self) -> str | None:
-        """The posture this agent's conversations run under when they declare none —
-        its configured default, in its own vocabulary.
-
-        A row's NULL is not "no posture", it is "nothing said here"; this is what
-        decides instead, and it is what the console reports for such a row rather than
-        showing a blank. None only for an agent that answers to no posture at all."""
-        return None
-
-    models: dict[AgentRouteModelName, Model | str]
-
     async def discover_models(self) -> None:
         """Refresh models and metadata once the harness connection is ready.
 
-        Harnesses call this during entry and install results with set_model_catalog.
+        Harnesses register their discoveries with the provider registry during entry.
         Agents with config-supplied catalogs keep their existing models and metadata.
         """
 
@@ -774,31 +736,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             message=f"{self.id} does not expose command discovery.",
         )
 
-    @asynccontextmanager
-    async def inhabit(
-        self,
-        *,
-        thread: Thread,
-        conversation: Conversation,
-        owner_id: UUID7 | None,
-        interruption: Interruption | None = None,
-    ) -> AsyncGenerator[Invocation]:
-        """Own invocation resources and expose its harness stop control while active."""
-        control = interruption or Interruption()
-        control.check()
-        async with self.habitats.invoke(
-            thread=thread,
-            conversation=conversation,
-            owner_id=owner_id,
-            interruption=control,
-        ) as invocation:
-            control.check()
-            self.invocations[invocation.id] = control
-            try:
-                yield invocation
-            finally:
-                self.invocations.pop(invocation.id, None)
-
     async def sensing(self, signals: MemoryFiber[Signal]) -> None:
         """Receive signals, apply controls and live answers, and start reflexes."""
         async for signal in signals:
@@ -808,7 +745,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self,
         signal: Signal,
         *,
-        source: AsyncGenerator[ReactStreamEvent[str], None] | None = None,
+        source: AsyncGenerator[ReactStreamEvent[str]] | None = None,
     ) -> None:
         """Dispatch one signal. An uploader waits for its turn before reading on."""
         match signal:
@@ -817,11 +754,11 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                     await control.request()
                 return
             case AsleepSignal(invocation_id=invocation_id):
-                if invocation_id is not None and invocation_id in self.invocations:
-                    await self.invocations[invocation_id].request()
+                if invocation_id is not None:
+                    await self.invocations.interrupt(self.id, invocation_id)
                 return
             case DeferredActionBatchResponse():
-                batch = await self.octomate.deferred_actions.get_batch(signal.batch_id)
+                batch = await self.deferred_actions.get_batch(signal.batch_id)
                 origin = batch.source_address
                 if batch.response_mode != "resume":
                     pending = self.pendings.get(batch.id)
@@ -880,7 +817,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         origin: ChannelAddress,
         interruption: Interruption,
-        source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = None,
+        source: AsyncGenerator[ReactStreamEvent[ChannelOutput]] | None = None,
     ) -> ReflexGraphResult | None:
         """Execute the driven or native entry under this agent's thread ownership."""
         # Graph nodes depend on AgentTentacle; load them after this class exists.
@@ -928,8 +865,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         ):
             profile = signal.user_profile
         elif isinstance(signal, DeferredActionBatchResponse):
-            batch = await host.deferred_actions.get_batch(signal.batch_id)
-            profile = await host.users.profile(
+            batch = await self.deferred_actions.get_batch(signal.batch_id)
+            profile = await self.users.profile(
                 batch.source_address.channel_tentacle_id, batch.source_address.user_id
             )
             if profile is None:
@@ -944,12 +881,14 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         async with self.nerves.events.publish(source_address, retain=True) as impulses:
             state = ReflexState(user_profile=profile, interruption=interruption)
             deps = ReflexDeps(
-                workspaces=host.workspaces,
+                workspaces=self.workspaces,
                 tentacles=host.tentacles,
-                conversation_manager=host.conversations,
-                thread_manager=host.threads,
-                action_manager=host.deferred_actions,
-                gateway=host.gateway,
+                conversation_manager=self.conversations,
+                thread_manager=self.threads,
+                action_manager=self.deferred_actions,
+                users=self.users,
+                invocations=self.invocations,
+                gateway=self.gateway,
                 impulses=impulses,
                 executor=self.id,
                 origin=origin,
@@ -983,31 +922,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         """
         return False
 
-    def inhabit_command(
-        self,
-        context: CommandContext,
-        descriptor: CommandDescriptor,
-        *,
-        thread: Thread | None,
-        interruption: Interruption | None = None,
-    ) -> AbstractAsyncContextManager[Invocation | None]:
-        """Select the resource context the reflex enters for this command.
-
-        Creating the context does not acquire resources. Core enters it with the
-        validated thread and turn owner, then closes it after command consumption.
-        A command that needs none yields None without preparation.
-        """
-        if not self.needs_invocation(descriptor):
-            return nullcontext(None)
-        if thread is None or context.conversation is None:
-            raise ValueError("A runtime command requires a conversation")
-        return self.inhabit(
-            thread=thread,
-            conversation=context.conversation,
-            owner_id=context.user_id,
-            interruption=interruption,
-        )
-
     async def execute_command(
         self,
         context: CommandContext,
@@ -1016,7 +930,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[AgentOutputT], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[AgentOutputT]]:
         """Invoke a revalidated runtime entry without passing through chat triage.
 
         Direct controls yield one CommandOutcome without invoking `run`. Entries
@@ -1044,12 +958,14 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             message=f"{self.id} does not support explicit command execution.",
         )
 
-    def set_model_catalog(
-        self, models: dict[str, Model | str], model_meta: dict[str, ModelMeta]
+    def set_permission_catalog(
+        self, modes: tuple[PermissionMode, ...], default: str | None = None
     ) -> None:
-        self.models = models
-        self.model_meta = model_meta
-        self.routes = self.build_routes()
+        """Install the harness modes and prefer an explicit operator default."""
+        selected = self.config.permission_mode or default
+        self.check_permission_mode(selected, catalog=modes)
+        self.permission_modes = modes
+        self.default_permission_mode = selected
 
     async def user_capabilities(
         self,
@@ -1081,117 +997,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 spoken.append("Approved." if verdict else "Denied.")
         return "\n\n".join(spoken)
 
-    async def fork(
-        self,
-        source: Conversation,
-        destination: ThreadKey,
-        *,
-        sender: UserProfile,
-        model: AgentRouteModelName | None = None,
-    ) -> Thread:
-        """Fork owned native or driven history onto an independent surface.
-
-        Native imports use `fork_transcript`. Driven forks use Ink and
-        copy the history, settings and project workspace, retaining the source
-        session. The caller opens the destination and holds the runtime's turn
-        guard while forking a driven conversation.
-        """
-        owner_id = sender.user_id
-        if owner_id is None:
-            raise ValueError("A fork requires a registered owner")
-        source = await self.conversations.get(source.id)
-        if source.agent_tentacle_id != self.id or source.subagent_id:
-            raise ValueError("Only a root conversation of this runtime can be forked")
-        threads = self.threads
-        source_thread = await threads.get(source.thread_id, with_messages=False)
-        if source_thread is None:
-            raise FileNotFoundError("No conversation")
-        driven = source_thread.kind != "native_thread"
-        if driven and not self.supports_session_fork:
-            raise NotImplementedError(
-                f"Agent {self.id!r} does not support session forking"
-            )
-        surface = await threads.get(
-            source_thread.parent_thread_id or source_thread.id,
-            with_messages=False,
-            user_id=owner_id,
-        )
-        if surface is None:
-            raise FileNotFoundError("No conversation")
-        if not driven:
-            if source.transcript_file_id is None:
-                raise ValueError("The session transcript has not been uploaded yet")
-            await self.files.get(source.transcript_file_id, owner_id=owner_id)
-        selected = await self.workspaces.projects_for(source_thread, owner_id)
-        project = selected[0] if selected else None
-        if (
-            not driven
-            and project is not None
-            and not await anyio.Path(project.root).is_dir()
-        ):
-            project = None
-            selected = []
-        thread = await threads.ensure(
-            destination,
-            project=project,
-            owner_id=owner_id,
-            additional_projects=selected[1:],
-        )
-        if thread.owner_id is None or thread.owner_id != owner_id:
-            raise PermissionError("Only the thread owner may control this task")
-        if thread.id == source_thread.id:
-            raise ValueError("A fork requires an independent destination thread")
-        target = await self.conversations.ensure(thread.id, agent_tentacle_id=self.id)
-        if driven:
-            async with self.inhabit(
-                thread=thread, conversation=target, owner_id=owner_id
-            ) as invocation:
-                external_id = await self.ink.fork_session(
-                    source.external_id,
-                    cwd=invocation.cwd,
-                    habitat=invocation.habitat,
-                    home=invocation.home,
-                    env=invocation.habitat.environment,
-                )
-            if source.external_id is not None and (
-                external_id is None or external_id == source.external_id
-            ):
-                raise ValueError("The runtime did not create an independent session.")
-            await self.conversations.fork(source, target, external_id=external_id)
-            await threads.record_handoff(
-                thread,
-                to_agent_tentacle_id=self.id,
-                to_model=model,
-                source_conversation_id=source.id,
-                target_conversation_id=target.id,
-            )
-        else:
-            workspace = await self.workspaces.resolve(
-                thread.id, project, owner_id, additional_projects=selected[1:]
-            )
-            await self.fork_transcript(
-                source, target, owner_id=owner_id, cwd=workspace.path
-            )
-        return await threads.record_fork(
-            source,
-            thread,
-            sender=sender,
-            title=threads.fork_title(source, source_thread),
-        )
-
-    async def validate_fork(self, source: Conversation, *, sender: UserProfile) -> None:
-        """Refuse unusable native history before a destination is created,
-        including a session last run on a model this agent does not serve."""
-        if sender.user_id is None:
-            raise ValueError("A native fork requires a registered owner")
-        _, completed = await self.read_fork_transcript(source, owner_id=sender.user_id)
-        model = completed.model_name
-        if model is not None and self.served_model(model) is None:
-            raise ValueError(
-                f"This session last ran {model!r}, which {self.id!r} does not offer "
-                "here; the server's runtime needs updating to continue it."
-            )
-
     async def read_fork_transcript(
         self, source: Conversation, *, owner_id: UUID7
     ) -> tuple[bytes, ExternalAgentRun]:
@@ -1201,16 +1006,22 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             f"Agent {self.id!r} does not support conversation forking"
         )
 
+    async def fork_session(
+        self, source: Conversation, invocation: Invocation
+    ) -> str | None:
+        """Fork the runtime session using the destination invocation's resources."""
+        return await self.ink.fork_session(
+            source.external_id,
+            cwd=invocation.cwd,
+            habitat=invocation.habitat,
+            home=invocation.home,
+            env=invocation.environment,
+        )
+
     async def fork_transcript(
-        self,
-        source: Conversation,
-        target: Conversation,
-        *,
-        owner_id: UUID7,
-        cwd: Path,
+        self, source: Conversation, invocation: Invocation
     ) -> Conversation:
-        """Import an owner's native history into the empty `target`, as a session
-        this runtime resumes in `cwd`."""
+        """Import native history into the destination invocation's empty session."""
         raise NotImplementedError(
             f"Agent {self.id!r} does not support conversation forking"
         )
@@ -1246,8 +1057,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,
@@ -1275,8 +1084,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,
@@ -1304,8 +1111,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,
@@ -1329,8 +1134,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         conversation_address: ChannelAddress,
         invocation: Invocation,
         run_name: str | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         instructions: str | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
     ) -> AgentRunResult[AgentOutputT]:
@@ -1352,8 +1155,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 invocation=invocation,
                 interactive=False,
                 run_name=run_name,
-                model=model,
-                effort=effort,
                 instructions=instructions,
                 capabilities=capabilities,
             )
@@ -1396,8 +1197,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,
@@ -1424,8 +1223,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,
@@ -1452,8 +1249,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
         deps: AgentDepsT | None = None,

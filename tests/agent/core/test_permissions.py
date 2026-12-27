@@ -13,20 +13,24 @@ from pydantic import ValidationError
 
 from octomate import Octomate
 from octomate.config.agents import CodexConfig, DeepseekConfig
-from octomate.config.base import OctomateConfig
 from tentacles.claude import ClaudeTentacle
 from tentacles.codex import CodexTentacle
 from tentacles.deepseek import DeepseekTentacle
 from tests.agent.deepseek.test_tentacle import FakeDeepseekApi, patch_gateway
 
 
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [(None, "audit-only"), ("workspace-write", "workspace-write")],
+)
 async def test_permission_discovery_keeps_custom_names_and_descriptions(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, configured: str | None, expected: str
 ) -> None:
     patch_gateway(monkeypatch)
     FakeDeepseekApi.reset()
     FakeDeepseekApi.results["permissionPresets/catalog"] = OkResult(
         value={
+            "defaultPreset": "audit-only",
             "options": [
                 {
                     "value": "audit-only",
@@ -34,27 +38,35 @@ async def test_permission_discovery_keeps_custom_names_and_descriptions(
                     "description": "Read without editing.",
                 },
                 {"value": "workspace-write", "name": "Workspace"},
-            ]
+            ],
         }
     )
     host = Octomate()
     tentacle = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=DeepseekConfig(permission_mode="audit-only"),
+        host, config=DeepseekConfig(permission_mode=configured), **host.managers
     )
+    assert tentacle.default_permission_mode == configured
     async with tentacle:
         assert [mode.value for mode in tentacle.permission_modes] == [
             "audit-only",
             "workspace-write",
         ]
-        assert tentacle.info.permission_modes[0].name == "Audit"
-        assert tentacle.info.permission_modes[0].description == "Read without editing."
-        assert tentacle.info.default_permission_mode == "audit-only"
+        assert tentacle.info(tentacle.catalog).permission_modes[0].name == "Audit"
+        assert (
+            tentacle.info(tentacle.catalog).permission_modes[0].description
+            == "Read without editing."
+        )
+        assert tentacle.info(tentacle.catalog).default_permission_mode == expected
+        assert tentacle.config.permission_mode == configured
         tentacle.check_permission_mode("audit-only")
         with pytest.raises(ValueError, match="not one of deepseek's modes"):
             tentacle.check_permission_mode("bypassPermissions")
+
+        previous = tentacle.permission_modes
+        with pytest.raises(ValueError, match="not one of deepseek's modes"):
+            tentacle.set_permission_catalog((), "missing")
+        assert tentacle.permission_modes == previous
+        assert tentacle.default_permission_mode == expected
 
 
 @pytest.mark.parametrize("options", [[], [{"value": "audit-only", "name": "Audit"}]])
@@ -64,15 +76,10 @@ async def test_permission_discovery_rejects_an_unavailable_default(
     patch_gateway(monkeypatch)
     FakeDeepseekApi.reset()
     FakeDeepseekApi.results["permissionPresets/catalog"] = OkResult.model_validate(
-        {"value": {"options": options}}
+        {"value": {"options": options, "defaultPreset": "workspace-write"}}
     )
     host = Octomate()
-    tentacle = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=DeepseekConfig(),
-    )
+    tentacle = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
     with pytest.raises(ValueError, match="not one of deepseek's modes"):
         async with tentacle:
             pytest.fail("An unavailable default must fail startup")
@@ -87,12 +94,7 @@ async def test_permission_discovery_failure_is_not_replaced_with_a_fixed_catalog
         error=RpcError(code="unavailable", message="No permission service")
     )
     host = Octomate()
-    tentacle = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=DeepseekConfig(),
-    )
+    tentacle = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
     with pytest.raises(RuntimeError, match="No permission service"):
         async with tentacle:
             pytest.fail("Discovery errors must fail startup")
@@ -124,9 +126,6 @@ def test_old_deny_all_config_requires_an_explicit_preset_choice() -> None:
         CodexConfig.model_validate({"permission_mode": "deny_all"})
 
 
-@pytest.mark.parametrize("sandbox", ["read_only", "workspace_write", "full_access"])
-def test_separate_sandbox_config_is_not_silently_ignored(sandbox: str) -> None:
-    with pytest.raises(ValidationError, match="select a named habitat"):
-        OctomateConfig.model_validate(
-            {"tentacles": {"codex": {"type": "codex", "sandbox": sandbox}}}
-        )
+def test_agent_ignores_unknown_top_level_settings() -> None:
+    config = CodexConfig.model_validate({"sandbox": "full_access", "mode": "hosted"})
+    assert config == CodexConfig()

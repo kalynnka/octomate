@@ -19,7 +19,7 @@ from octomate.auth import current_user
 from octomate.config.channels import ChannelConfig, FastapiChannelConfig
 from octomate.database import async_session
 from octomate.events import RunEndedEvent
-from octomate.managers.habitat import Interruption
+from octomate.managers.invocation import Interruption
 from octomate.mcp.dependencies import native_session
 from octomate.mcp.gateway import NATIVE_TELEPORT_STARTED, gateway_mcp
 from octomate.nerve import ChannelTopic, ThreadTopic
@@ -31,6 +31,7 @@ from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import User
 from octomate.signals import NativeAwakeSignal, NativeGatewaySignal
 from octomate.tentacles.fastapi import FastapiTentacle
+from octomate.types.model import ModelCatalog, ModelMeta
 from tests.agent.codex.test_transcript_fork import ForkCase
 from tests.agent.codex.test_transcript_fork import case as case
 from tests.support.agents import FakeAgent
@@ -47,7 +48,6 @@ async def client(case: ForkCase) -> AsyncGenerator[httpx2.AsyncClient]:
         owner = await session.get(User, case.owner_id)
     assert owner is not None
     app.dependency_overrides[current_user] = lambda: owner
-    app.connect(case.tentacle)
     channel = app.connect(
         FastapiTentacle(
             "trunkline", app, config=FastapiChannelConfig(agents=[case.tentacle.id])
@@ -86,7 +86,7 @@ async def teleport_to_trunkline(case: ForkCase, client: httpx2.AsyncClient) -> T
     """The console's teleport of the native thread into a new Trunkline thread, and
     the thread it landed in."""
     app = case.tentacle.octomate
-    path = f"/api/trunkline/threads/{case.source.thread_id}"
+    path = f"/api/threads/{case.source.thread_id}"
     options = (await client.get(f"{path}/operations")).json()
     [address] = [
         one
@@ -149,7 +149,7 @@ async def test_native_session_rejects_direct_operations(
         )
     else:
         response = await client.patch(
-            f"/api/trunkline/conversations/{case.source.id}/{operation}",
+            f"/api/threads/conversations/{case.source.id}/{operation}",
             json={operation.replace("-", "_"): None if clear else "unsupported"},
         )
     assert response.status_code == 409
@@ -191,7 +191,7 @@ async def test_native_session_cannot_resolve_a_deferred_batch(
         response_mode="resume",
     )
     response = await client.post(
-        f"/api/trunkline/batches/{batch.id}/resolve",
+        f"/api/threads/batches/{batch.id}/resolve",
         json={"approvals": {str(next(iter(batch.approvals)).id): True}},
     )
     assert response.status_code == 409
@@ -234,7 +234,7 @@ async def test_a_native_session_lands_in_an_owned_thread_its_agent_carries_on(
     kick = Mock()
     monkeypatch.setattr(app.nerves.signals, "dispatch", kick)
     sent = await client.post(
-        f"/api/trunkline/threads/{stored.channel_thread_id}/messages",
+        f"/api/threads/{stored.channel_thread_id}/messages",
         json={"text": "continue the work"},
     )
     assert sent.status_code == 202
@@ -249,7 +249,7 @@ async def test_a_native_session_lands_in_an_owned_thread_its_agent_carries_on(
     assert pending[-1].message_text == "continue the work"
 
     refused = await client.post(
-        f"/api/trunkline/threads/{stored.channel_thread_id}/messages",
+        f"/api/threads/{stored.channel_thread_id}/messages",
         json={"text": "switch agent", "model": "another-agent:"},
     )
     assert refused.status_code == 409
@@ -257,7 +257,7 @@ async def test_a_native_session_lands_in_an_owned_thread_its_agent_carries_on(
 
     other = await a_user("other-reader")
     app.dependency_overrides[current_user] = lambda: other
-    assert (await client.get(f"/api/trunkline/threads/{stored.id}")).status_code == 404
+    assert (await client.get(f"/api/threads/{stored.id}")).status_code == 404
 
 
 @pytest.mark.parametrize("availability", ["available", "missing", "disabled"])
@@ -289,7 +289,7 @@ async def test_a_native_session_lands_on_its_project_only_where_it_is_served(
 
     available = availability == "available"
     assert stored.project_id == (project.id if available else None)
-    volume = await app.volumes.find(
+    volume = await app.volumes.find_workspace(
         case.owner_id, stored.id, project.id if available else None
     )
     assert volume is not None
@@ -315,12 +315,12 @@ async def test_thread_access_does_not_grant_transcript_ownership(
         ),
     )
     app.dependency_overrides[current_user] = lambda: other
-    visible = await client.get(f"/api/trunkline/threads/{case.source.thread_id}")
+    visible = await client.get(f"/api/threads/{case.source.thread_id}")
     assert visible.status_code == 200
     kick = Mock()
     monkeypatch.setattr(app.nerves.signals, "dispatch", kick)
     response = await client.post(
-        f"/api/trunkline/threads/{case.source.thread_id}/teleport",
+        f"/api/threads/{case.source.thread_id}/teleport",
         json={
             "destination": {
                 "channel_tentacle_id": "trunkline",
@@ -359,11 +359,14 @@ async def test_native_teleport_imports_completed_history_before_resuming(
         )
         await far.probe()
         await a_linked_profile(app.users, "far", "alice", case.owner_id)
-    case.tentacle.models = {"gpt-6-luna": "test"}
+    case.tentacle.providers.register_models(
+        case.tentacle.id,
+        ModelCatalog({"gpt-6-luna": ModelMeta()}, default_model="gpt-6-luna"),
+    )
     runner = FakeAgent(id=case.tentacle.id)
     monkeypatch.setattr(case.tentacle, "run", runner.run)
     monkeypatch.setattr(case.tentacle, "run_stream_events", runner.run_stream_events)
-    path = f"/api/trunkline/threads/{case.source.thread_id}"
+    path = f"/api/threads/{case.source.thread_id}"
     options = (await client.get(f"{path}/operations")).json()
     assert options["teleport"]["reason"] is None
     [address] = [
@@ -433,12 +436,17 @@ async def test_a_native_session_that_asks_to_carry_on_runs_where_it_lands(
     case: ForkCase, client: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = case.tentacle.octomate
-    case.tentacle.models = {"gpt-6-luna": "test"}
+    case.tentacle.providers.register_models(
+        case.tentacle.id,
+        ModelCatalog(
+            {"openai:gpt-6-luna": ModelMeta()}, default_model="openai:gpt-6-luna"
+        ),
+    )
     runner = FakeAgent(id=case.tentacle.id)
     monkeypatch.setattr(case.tentacle, "run", runner.run)
     monkeypatch.setattr(case.tentacle, "run_stream_events", runner.run_stream_events)
     options = (
-        await client.get(f"/api/trunkline/threads/{case.source.thread_id}/operations")
+        await client.get(f"/api/threads/{case.source.thread_id}/operations")
     ).json()
     [address] = [
         one
@@ -470,7 +478,7 @@ async def test_a_native_session_that_asks_to_carry_on_runs_where_it_lands(
     )
 
     [run] = runner.turns
-    assert run.model == "test"
+    assert run.model == "gpt-6-luna"
     assert "Continuing the conversation here." in str(run.prompt)
 
 
@@ -483,12 +491,12 @@ async def test_observed_teleport_resumes_at_destination_while_source_stays_live(
 ) -> None:
     agent = case.tentacle
     app = agent.octomate
-    agent.models = {"gpt-6-luna": "test"}
+    agent.providers.register_models(
+        agent.id, ModelCatalog({"gpt-6-luna": ModelMeta()}, default_model="gpt-6-luna")
+    )
     runner = FakeAgent(id=agent.id)
     monkeypatch.setattr(agent, "run_stream_events", runner.run_stream_events)
-    options = await client.get(
-        f"/api/trunkline/threads/{case.source.thread_id}/operations"
-    )
+    options = await client.get(f"/api/threads/{case.source.thread_id}/operations")
     [destination] = options.json()["teleport"]["destinations"]
     user = await app.users.get(case.owner_id)
     assert user is not None
@@ -502,7 +510,13 @@ async def test_observed_teleport_resumes_at_destination_while_source_stays_live(
         assert session is not None
         active = app.active_reflexes[key]
         caller = await native_session(
-            app.tentacles, app.threads, app.workspaces, agent.id, user.username
+            app.tentacles,
+            app.invocations,
+            app.users,
+            app.threads,
+            app.workspaces,
+            agent.id,
+            user.username,
         )
         server = gateway_mcp(
             fixed_session(caller),
@@ -556,11 +570,16 @@ async def test_a_native_session_with_a_prompt_answers_it_where_it_lands(
 ) -> None:
     """The prompt is the user's next message there, so the turn reads it with the
     import notice still waiting, as a message typed there would."""
-    case.tentacle.models = {"gpt-6-luna": "test"}
+    case.tentacle.providers.register_models(
+        case.tentacle.id,
+        ModelCatalog(
+            {"openai:gpt-6-luna": ModelMeta()}, default_model="openai:gpt-6-luna"
+        ),
+    )
     runner = FakeAgent(id=case.tentacle.id)
     monkeypatch.setattr(case.tentacle, "run", runner.run)
     monkeypatch.setattr(case.tentacle, "run_stream_events", runner.run_stream_events)
-    path = f"/api/trunkline/threads/{case.source.thread_id}"
+    path = f"/api/threads/{case.source.thread_id}"
     options = (await client.get(f"{path}/operations")).json()
     [address] = [
         one
@@ -580,7 +599,7 @@ async def test_a_native_session_with_a_prompt_answers_it_where_it_lands(
 
     assert "run_error" not in kinds
     [run] = runner.turns
-    assert run.model == "test"
+    assert run.model == "gpt-6-luna"
     assert "Ship it" in str(run.prompt)
     assert f"Forked from conversation {case.source.id}." in str(run.prompt)
 
@@ -605,8 +624,11 @@ async def test_native_teleport_validates_history_before_opening_destination(
     message: str,
 ) -> None:
     app = case.tentacle.octomate
-    case.tentacle.models = (
-        {"gpt-6-sol": "test"} if invalid == "model" else {"gpt-6-luna": "test"}
+    case.tentacle.providers.register_models(
+        case.tentacle.id,
+        ModelCatalog(
+            {"gpt-6-sol" if invalid == "model" else "gpt-6-luna": ModelMeta()}
+        ),
     )
     far = app.connect(
         FakeChannelTentacle(
@@ -650,7 +672,7 @@ async def test_native_teleport_validates_history_before_opening_destination(
         )
     async with app.nerves.events.subscribe(ThreadTopic(await source_key(case))) as live:
         response = await client.post(
-            f"/api/trunkline/threads/{case.source.thread_id}/teleport",
+            f"/api/threads/{case.source.thread_id}/teleport",
             json={
                 "destination": {
                     "channel_tentacle_id": "far",

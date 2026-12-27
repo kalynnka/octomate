@@ -30,6 +30,7 @@ from tests.agent.codex.test_tentacle import (
     native_thread_handles as native_thread_handles,
 )
 from tests.agent.inkling.test_mcp import a_turn
+from tests.support.agents import inkling_config
 from tests.support.managers import FakeConversationManager, RecordingWorkspaceManager
 from tests.tools.test_commission import _gate
 
@@ -52,11 +53,11 @@ async def test_failed_child_keeps_its_parent_and_tool_call_links(
     child = InklingTentacle(
         "helper",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("scripted", gateway=False),
         models={"scripted": FunctionModel(stream_function=respond)},
-        gateway=False,
+        **host.managers,
     )
+    host.connect(child)
     gate.agents = {child.id: child}
     assert gate.thread_id is not None
     conversation = await host.conversations.ensure(
@@ -73,7 +74,7 @@ async def test_failed_child_keeps_its_parent_and_tool_call_links(
             child=conversation,
             run_name="commission",
             prompt="work",
-            model=child.models["scripted"],
+            model="scripted",
             effort=None,
         )
     stored = await host.conversations.get(conversation.id)
@@ -91,7 +92,9 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
     reset_fake_codex([])
     conversations = FakeConversationManager()
     child = _tentacle(conversations)
-    child.habitats.workspaces = child.workspaces = RecordingWorkspaceManager()
+    child.workspaces = RecordingWorkspaceManager()
+    child.octomate.connect(child)
+    child.habitats["native"].workspaces = child.workspaces
     gate, _, _, context = await _gate(
         agents={child.id: child}, conversations=conversations
     )
@@ -159,7 +162,8 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
             [run] = conversation.runs
             assert run.parent_run_id == context["parent_run_id"]
             assert run.parent_tool_call_id == context["parent_tool_call_id"]
-            assert not child.invocations
+            assert gate.invocations is not None
+            assert not gate.invocations.interruptions
             assert not child.driven_sessions
             assert not child.run_tasks
         finally:

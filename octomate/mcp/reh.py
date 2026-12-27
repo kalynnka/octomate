@@ -15,7 +15,7 @@ from pydantic_core import to_jsonable_python
 from websockets.exceptions import ConnectionClosed
 
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.habitat import HabitatError, HostedHabitat
+from octomate.habitat import HabitatError, ManagedHabitat
 from octomate.habitat.reh.client import RehClient, RehError, RpcValue, encode
 from octomate.mcp.dependencies import SessionResolver
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
@@ -23,7 +23,7 @@ from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
 if TYPE_CHECKING:
     from octomate.base import Octomate
     from octomate.managers.gateway import OctomateSession
-    from octomate.managers.habitat import Invocation
+    from octomate.managers.invocation import Invocation
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,10 @@ class RehMcpGateway(RehClient):
     @classmethod
     async def endpoint(cls, host: Octomate, invocation: Invocation) -> str:
         habitat = invocation.habitat
-        if not isinstance(habitat, HostedHabitat):
+        if (
+            not isinstance(habitat, ManagedHabitat)
+            or invocation.habitat.mode != "hosted"
+        ):
             raise HabitatError("REH MCP requires a hosted habitat")
         if (
             isinstance(habitat.config, SbxHabitatConfig)

@@ -1,12 +1,22 @@
-"""Model and command metadata in Claude Code's initialize response."""
+"""Model, permission and command metadata in Claude Code's initialize response."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import get_args
 
 from claude_agent_sdk.types import EffortLevel as ClaudeEffort
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic.alias_generators import to_camel
 
 from octomate.schemas.commands import CommandDescriptor
+from octomate.types.model import ModelCatalog
+from octomate.types.permissions import ClaudePermissionMode
 
 claude_effort_adapter = TypeAdapter(ClaudeEffort)
+claude_permission_adapter = TypeAdapter(ClaudePermissionMode)
+CLAUDE_PERMISSION_MODES: tuple[ClaudePermissionMode, ...] = get_args(
+    ClaudePermissionMode
+)
 
 # Only annotate commands actually returned by initialize; SDK and terminal
 # command surfaces differ. Session-local settings would be reset on the next run.
@@ -56,6 +66,26 @@ CONTROL_COMMANDS: dict[str, ClaudeCommandDescriptor] = {
 }
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ClaudeModelCatalog(ModelCatalog):
+    aliases: Mapping[str, str]
+
+    def resolve(self, name: str) -> str | None:
+        """Claude transcripts omit context windows. Prefer the larger window for replay."""
+        if name in self.models:
+            return name
+        bare = name.rpartition(":")[2]
+        alias = self.aliases.get(bare) or self.aliases.get(bare.partition("[")[0])
+        if alias is not None:
+            return alias
+        windows = [
+            key
+            for key in self.models
+            if key.partition(":")[2].partition("[")[0] == bare
+        ]
+        return max(windows, key=lambda key: "[" in key, default=None)
+
+
 class ClaudeModelInfo(BaseModel):
     """One model in Claude Code's catalog, as its initialize response lists it."""
 
@@ -83,6 +113,7 @@ class ClaudeServerInfo(BaseModel):
     """Claude Code's initialize response, cached by the SDK during connection."""
 
     models: list[ClaudeModelInfo] = Field(min_length=1)
+    current_permission_mode: ClaudePermissionMode | None = None
     account: ClaudeAccountInfo = Field(default_factory=ClaudeAccountInfo)
     commands: list[ClaudeCommandDescriptor] | None = Field(
         default=None,

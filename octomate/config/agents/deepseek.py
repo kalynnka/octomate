@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
-from octomate_protocol.config import HabitatType
+import yaml
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -15,8 +17,15 @@ from pydantic import (
     field_validator,
 )
 
-from octomate.config.agents.common import AgentConfig, ProtectedPaths
+from octomate.config.agents.common import (
+    AgentConfig,
+    ProtectedPaths,
+    probe_cli,
+)
+from octomate.config.habitat import HabitatMode
+from octomate.config.providers import DeepSeekProviderConfig, ProviderConfig
 from octomate.types.permissions import DeepseekPermissionMode
+from octomate.types.providers import AgentProbeResult, HostProvider
 
 # A filesystem path from config, with `~` meaning what the person writing it meant:
 # pydantic keeps `~/...` literal, and `Path("~/x").resolve()` yields `<cwd>/~/x` rather
@@ -68,6 +77,21 @@ class DeepseekNativeConfig(BaseModel):
     )
 
 
+def dsh_configured(native: DeepseekNativeConfig) -> bool:
+    # DSH has no login status command. Its store also holds unrelated MCP keys.
+    if os.environ.get("DEEPSEEK_API_KEY", "").strip():
+        return True
+    home = Path(os.environ.get("DSH_HOME") or native.dsh_home).expanduser()
+    credentials = home / ".credentials.yaml"
+    if not credentials.is_file():
+        return False
+    match yaml.safe_load(credentials.read_text()):
+        case {"version": 1, "refs": {"DEEPSEEK_API_KEY": str(key)}}:
+            return bool(key.strip())
+        case _:
+            return False
+
+
 class DeepseekConfig(AgentConfig):
     """WIP DeepSeek Harness runner, registered as the `deepseek` agent tentacle.
 
@@ -81,12 +105,6 @@ class DeepseekConfig(AgentConfig):
     """
 
     model_config = ConfigDict(extra="ignore")
-
-    habitat_types: ClassVar[tuple[HabitatType, ...]] = (
-        HabitatType.native,
-        HabitatType.workspace,
-        HabitatType.hosted,
-    )
 
     type: Literal["deepseek"] = "deepseek"  # ty: ignore[incompatible-mutable-override]
     protected_paths: ProtectedPaths = (".dsh/.credentials.yaml",)
@@ -119,13 +137,9 @@ class DeepseekConfig(AgentConfig):
             "own `--no-open` is dropped and retried."
         ),
     )
-    permission_mode: DeepseekPermissionMode = Field(
-        default="workspace-write",
-        description=(
-            "Permission preset a dsh conversation falls back to when it carries "
-            "none of its own. dsh's preset bundles sandbox mode and approval "
-            "policy; switched per session via the `/permission` command."
-        ),
+    permission_mode: DeepseekPermissionMode | None = Field(
+        default=None,
+        description="Override the default permission preset reported by dsh.",
     )
     agent_preset: str | None = Field(
         default=None,
@@ -167,3 +181,24 @@ class DeepseekConfig(AgentConfig):
                 "browser_url must be an origin without credentials, path, query, or fragment"
             )
         return value
+
+    def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None:
+        # DSH uses the DeepSeek Messages endpoint, not an OpenAI Chat endpoint.
+        if not isinstance(provider, DeepSeekProviderConfig):
+            raise ValueError(f"DSH requires a DeepSeek provider, got {provider.name!r}")
+        super().validate_provider(provider, mode)
+
+    def probe_host_provider(self) -> AgentProbeResult:
+        executable = shutil.which(self.native.executable)
+        if not executable:
+            return AgentProbeResult("unavailable")
+        try:
+            if not dsh_configured(self.native):
+                return AgentProbeResult("unconfigured")
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return AgentProbeResult("check failed")
+        status, _ = probe_cli(Path(executable), "--version", login_status=False)
+        return AgentProbeResult(
+            status,
+            HostProvider(self.type) if status == "credentials detected" else None,
+        )

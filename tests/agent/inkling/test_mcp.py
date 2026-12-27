@@ -31,13 +31,13 @@ from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.messages import ModelRequest
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.triage import AgentRoute
+from octomate.types.model import ModelMeta
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
-from tests.support.agents import FakeAgent
+from tests.support.agents import FakeAgent, inkling_config
 from tests.support.invocations import invocation_for
 from tests.support.managers import FakeConversationManager, host_with_conversations
 from tests.support.mcp import served_inkling_mcp
@@ -70,6 +70,7 @@ async def a_turn(*, authenticated: bool = True) -> tuple[Octomate, OctomateSessi
         threads=host.threads,
         workspaces=host.workspaces,
         users=host.users,
+        invocations=host.invocations,
     )
     return host, scope
 
@@ -111,7 +112,11 @@ async def test_inkling_streams_local_todos_independently_of_mcp(
         model, output_type=[str, list[MessageSegment], DeferredToolRequests]
     )
     inkling = InklingTentacle(
-        "inkling", host, auth=host.auth, habitats=host.habitats["native"], agent=agent
+        "inkling",
+        host,
+        config=inkling_config("scripted"),
+        agent=agent,
+        **host.managers,
     )
     assert scope.thread_id is not None
     assert scope.conversation_address is not None
@@ -137,7 +142,7 @@ async def test_inkling_streams_local_todos_independently_of_mcp(
         ]
     assert "add_todo" not in offered[0]
     assert "add_todo" in offered[1]
-    assert ("inspect" in offered[0]) is with_mcp
+    assert ("gateway_inspect" in offered[0]) is with_mcp
     [created] = snapshots
     assert scope.conversation_id is not None
     assert created.conversation_id == scope.conversation_id
@@ -163,7 +168,11 @@ async def test_anonymous_inkling_run_does_not_mount_core_mcp_tools() -> None:
         model, output_type=[str, list[MessageSegment], DeferredToolRequests]
     )
     inkling = InklingTentacle(
-        "inkling", host, auth=host.auth, habitats=host.habitats["native"], agent=agent
+        "inkling",
+        host,
+        config=inkling_config("scripted"),
+        agent=agent,
+        **host.managers,
     )
     scope = OctomateSession(
         user_profile=an_owned_profile(),
@@ -206,9 +215,9 @@ async def test_registered_inkling_run_requires_configured_authentication(
     inkling = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         models={"test": TestModel()},
+        **host.managers,
     )
     assert scope.thread_id is not None
     assert scope.conversation_address is not None
@@ -234,7 +243,10 @@ async def test_mcp_accomplices_leave_parent_run_attribution_to_core_persistence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     host, initial = await a_turn()
-    child = FakeAgent(id="claude", octomate=host, models={"opus": "fake-model"})
+    child = FakeAgent(
+        id="claude", octomate=host, injected_models={"opus": "fake-model"}
+    )
+    host.connect(child)
     child.reception_output = "Three findings"
     scope = replace(
         initial,
@@ -314,11 +326,11 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
     child = InklingTentacle(
         "helper",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test", gateway=False),
         models={"test": FunctionModel(stream_function=report)},
-        gateway=False,
+        **host.managers,
     )
+    host.connect(child)
     scope = replace(
         initial,
         agents={"helper": child},
@@ -334,7 +346,7 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
     )
     calls: list[tuple[str, dict[str, JsonValue], str]] = [
         (
-            "commission",
+            "gateway_commission",
             {"name": "audit", "agent_id": "helper", "model": "test", "brief": "Audit"},
             "call-commission",
         )
@@ -343,7 +355,11 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
         calls.extend(
             [
                 ("approve_step", {}, "call-approval"),
-                ("whisper", {"name": "audit", "message": "Follow up"}, "call-whisper"),
+                (
+                    "gateway_whisper",
+                    {"name": "audit", "message": "Follow up"},
+                    "call-whisper",
+                ),
             ]
         )
     steps = iter(calls)
@@ -377,10 +393,9 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
     inkling = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test", permission_mode="bypassPermissions"),
         agent=agent,
-        permission_mode="bypassPermissions",
+        **host.managers,
     )
     assert scope.thread_id is not None
     assert scope.conversation_address is not None

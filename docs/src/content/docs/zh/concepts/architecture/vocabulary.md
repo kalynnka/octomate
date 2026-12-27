@@ -55,4 +55,4 @@ description: Octomate 代码库与文档中所有核心领域术语与架构词�
 | `Spill` | 存入 SQLite（`tool_output_spills`）的超长工具返回，提供内联预览与无损回读句柄（`read_tool_result`） |
 | `Segment` | 强类型富文本消息段（文本、Markdown、提及、图片、文件、卡片、引用） |
 | `Surface` | `Thread` 所在的宿主位置：自身（连续 DM / 平铺 Thread）或发起它的父级 Group Chat |
-| `Client API` | HTTP + WebSocket 客户端接口（当前挂载于 `/api/trunkline/...`，正向通用多端 Client API 演进） |
+| `Client API` | HTTP + WebSocket 客户端接口（当前挂载于 `/api/...`，正向通用多端 Client API 演进） |

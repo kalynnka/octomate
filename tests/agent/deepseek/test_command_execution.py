@@ -2,16 +2,23 @@
 
 import asyncio
 from collections.abc import AsyncGenerator
-from dataclasses import replace
+from dataclasses import asdict, replace
 from unittest.mock import AsyncMock
 
+import httpx2
 import pytest
 from octomate_protocol.deepseek import ErrResult, OkResult, RpcError, RpcResult
 from pydantic_ai.exceptions import AgentRunError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
-from octomate.config import ChannelConfig, ChannelStreamConfig
+from octomate.auth import current_user
+from octomate.config import (
+    ChannelConfig,
+    ChannelStreamConfig,
+    FastapiChannelConfig,
+    OctomateConfig,
+)
 from octomate.config.agents import DeepseekConfig
 from octomate.database import async_session
 from octomate.reflex.state import ReflexResult
@@ -26,6 +33,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadCommand
 from octomate.signals import CommandSignal
+from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.json import JsonObject
 from tentacles.deepseek import DeepseekTentacle
 from tentacles.deepseek.wire import (
@@ -62,14 +70,18 @@ async def scenario(
             }
         ]
     )
-    app = Octomate()
-    agent = app.connect(
-        DeepseekTentacle(
-            app,
-            auth=app.auth,
-            habitats=app.habitats["native"],
-            config=DeepseekConfig(type="deepseek"),
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "habitats": {
+                    "native": {"type": "native"},
+                    "tools": {"type": "srt", "reh_dir": "/runtime"},
+                }
+            }
         )
+    )
+    agent = app.connect(
+        DeepseekTentacle(app, config=DeepseekConfig(type="deepseek"), **app.managers)
     )
     channel = app.connect(
         FakeChannelTentacle(
@@ -104,21 +116,7 @@ async def scenario(
     await app.threads.record_handoff(
         thread, to_agent_tentacle_id=agent.id, to_model=None
     )
-    signal = CommandSignal(
-        CommandContext(
-            agent_id=agent.id,
-            user_id=user.id,
-            address=address,
-            cwd=(await app.workspaces.resolve(thread.id, None, user.id)).path,
-            conversation=conversation,
-            permission_mode=agent.default_permission_mode,
-        ),
-        CommandIntent(command_id="plan", arguments=' \t"objective"\n--flag=✓  '),
-        "command-1",
-    )
-    monkeypatch.setattr(
-        app.conversations, "latest_cwd", AsyncMock(return_value=signal.context.cwd)
-    )
+    workspace = await app.workspaces.resolve(thread.id, None, user.id)
     remote = FakeDeepseekApi.remote
 
     async def execute(
@@ -173,13 +171,80 @@ async def scenario(
 
     monkeypatch.setattr(FakeDeepseekApi, "remote", execute)
     try:
-        async with agent:
+        async with workspace(), agent:
+            app.invocations.register(agent)
+            signal = CommandSignal(
+                CommandContext(
+                    agent_id=agent.id,
+                    user_id=user.id,
+                    address=address,
+                    cwd=workspace.path,
+                    conversation=conversation,
+                    permission_mode=agent.default_permission_mode,
+                ),
+                CommandIntent(
+                    command_id="plan", arguments=' \t"objective"\n--flag=✓  '
+                ),
+                "command-1",
+            )
+            monkeypatch.setattr(
+                app.conversations,
+                "latest_cwd",
+                AsyncMock(return_value=signal.context.cwd),
+            )
             yield app, agent, channel, signal
             assert not (await agent.ink.acquire()).subscribers
             assert not agent.bridge_contexts
             assert not agent.driven_sessions
     finally:
         await app.commands.close()
+
+
+async def test_catalog_after_restart_follows_the_owners_saved_habitat(
+    scenario: Scenario,
+) -> None:
+    app, agent, _, signal = scenario
+    context = signal.context
+    assert context.conversation is not None
+    owner = await app.users.get(context.user_id)
+    assert owner is not None
+    app.dependency_overrides[current_user] = lambda: owner
+    app.connect(
+        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=[agent.id]))
+    )
+    body = {
+        "agent_id": agent.id,
+        "address": asdict(context.address),
+        "conversation_id": str(context.conversation.id),
+    }
+    path = "/api/system/profile/preferences"
+    assert not agent.ink.sessions
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        catalog = await client.post("/api/commands/catalog", json=body)
+        assert catalog.json()["status"] == "ready"
+        process = agent.ink.processes[f"core:{context.conversation.id}"]
+        assert (
+            process.dsh_home
+            == app.workspaces.host_storage.slot(owner.id, "native") / ".dsh"
+        )
+        for name in ("tools", "removed"):
+            saved = {
+                "agents": {agent.id: {"habitat": {"name": name, "mode": "workspace"}}}
+            }
+            assert (await client.put(path, json=saved)).status_code == 204
+            catalog = await client.post("/api/commands/catalog", json=body)
+            assert catalog.json()["status"] == "unavailable"
+            assert (await client.get(path)).json() == saved
+        assert not app.habitats["tools"].residences
+        assert (await client.put(path, json={})).status_code == 204
+        catalog = await client.post("/api/commands/catalog", json=body)
+        assert catalog.json()["status"] == "ready"
+    assert not calls_of("session/create")
+    assert not calls_of("session/prompt")
 
 
 @pytest.mark.parametrize(

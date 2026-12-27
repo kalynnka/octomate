@@ -6,6 +6,7 @@ import os
 import socket
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -40,6 +41,7 @@ from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
 from tests.integration.native_sandbox.matrix import NativeCall, ToolOutcome
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
+from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
 
 ADDRESS = ChannelAddress(
@@ -106,10 +108,9 @@ async def inkling_runner(
         tentacle = InklingTentacle(
             "inkling",
             octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
+            config=inkling_config("test", permission_mode="bypassPermissions"),
             agent=agent,
-            permission_mode="bypassPermissions",
+            **octomate.managers,
         )
         async with invocation_for(
             tentacle,
@@ -144,7 +145,7 @@ async def codex_runner(
             env={"CODEX_HOME": str(home), "HOME": str(home), "OPENAI_API_KEY": ""},
             config_overrides=(
                 'model_provider="audit"',
-                'model="gpt-5"',
+                'model="gpt-6-luna"',
                 "model_providers.audit="
                 + json.dumps(
                     {
@@ -157,21 +158,9 @@ async def codex_runner(
             ),
         )
         tentacle = CodexTentacle(
-            octomate,
-            habitats=octomate.habitats["native"],
-            config=CodexConfig(runtime=runtime),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            auth=octomate.auth,
-            gateway_manager=octomate.gateway,
+            octomate, config=CodexConfig(runtime=runtime), **octomate.managers
         )
+        octomate.connect(tentacle)
         async with tentacle:
 
             async def call(
@@ -191,6 +180,11 @@ async def codex_runner(
                     thread_id=thread_id,
                     owner_id=owner_id,
                 ) as invocation:
+                    # Title generation repeats the probe prompt without the shell tool.
+                    if not invocation.conversation.name:
+                        await octomate.conversations.set_name(
+                            invocation.conversation, "Sandbox probe"
+                        )
                     await tentacle.run(
                         "Execute the synthetic probe once.",
                         conversation_address=ADDRESS,
@@ -202,7 +196,10 @@ async def codex_runner(
                 )
                 return state.outcome
 
-            yield call
+            try:
+                yield call
+            finally:
+                del octomate.tentacles[tentacle.id]
 
 
 @asynccontextmanager
@@ -225,19 +222,8 @@ async def claude_runner(
         monkeypatch.setenv("ANTHROPIC_BASE_URL", url)
         tentacle = ClaudeTentacle(
             octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
             config=ClaudeCodeConfig(permission_mode="bypassPermissions"),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            mcp=octomate.mcp,
+            **octomate.managers,
         )
         try:
 
@@ -265,8 +251,7 @@ async def claude_runner(
                     await tentacle.run(
                         "Execute the synthetic probe once.",
                         conversation_address=ADDRESS,
-                        invocation=invocation,
-                        model="claude-sonnet-4-6",
+                        invocation=replace(invocation, model="claude-sonnet-4-6"),
                     )
                 assert state.outcome is not None, (
                     "Claude never returned its native tool result"
@@ -336,8 +321,6 @@ async def deepseek_runner(
         port = reservation.getsockname()[1]
     tentacle = DeepseekTentacle(
         octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
         config=DeepseekConfig.model_validate(
             {
                 "native": {
@@ -348,6 +331,7 @@ async def deepseek_runner(
                 "extra_args": ["--patch", str(patch)],
             }
         ),
+        **octomate.managers,
     )
 
     async def call(kind: Literal["shell", "file"], argument: str) -> ToolOutcome:
@@ -373,13 +357,13 @@ async def deepseek_runner(
                 conversation_address=ADDRESS,
                 thread_id=thread_id,
                 owner_id=owner_id,
+                model="octomate-test:mock",
             ) as invocation,
         ):
             await tentacle.run(
                 "Execute the synthetic probe once.",
                 conversation_address=ADDRESS,
                 invocation=invocation,
-                model="octomate-test:mock",
                 interactive=False,
             )
         return TypeAdapter(ToolOutcome).validate_json(

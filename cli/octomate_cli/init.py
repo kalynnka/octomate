@@ -18,7 +18,6 @@ from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
 from rich.text import Text
 
-from octomate_cli.credentials import setup as setup_credentials
 from octomate_cli.habitat import HabitatProvider
 from octomate_cli.habitat import setup as setup_habitat
 from octomate_cli.installation import DeploymentTarget, Installation
@@ -27,7 +26,7 @@ from octomate_cli.wizard import tentacles_step
 from octomate_cli.wizard.agents import AGENTS, acp_step, inkling_step
 from octomate_cli.wizard.base import brand_color, console
 from octomate_cli.wizard.channels import CHANNELS
-from octomate_cli.wizard.habitat import AGENT_SERVICES, habitat_step
+from octomate_cli.wizard.habitat import habitat_step
 from octomate_cli.wizard.mcp import MCPS
 
 
@@ -106,6 +105,9 @@ def init(
         str | None,
         typer.Option(help="Immutable sbx agent image (repository@sha256:digest)."),
     ] = None,
+    reh_dir: Annotated[
+        Path | None, typer.Option(help="VSCodium REH installation directory for SRT.")
+    ] = None,
     yes: Annotated[
         bool,
         typer.Option(
@@ -169,12 +171,13 @@ def init(
             or habitat is not None
             or agent_habitat is not None
             or sandbox_image is not None
+            or reh_dir is not None
             or acp_command is not None
             or acp_arg is not None
             or inkling_model is not None
         ):
             raise typer.BadParameter(
-                "Prepared installations retain their settings. Omit --source, --port, --agent, --channel, --habitat, --agent-habitat, --sandbox-image, --acp-command, --acp-arg and --inkling-model to validate again."
+                "Prepared installations retain their settings. Omit --source, --port, --agent, --channel, --habitat, --agent-habitat, --sandbox-image, --reh-dir, --acp-command, --acp-arg and --inkling-model to validate again."
             )
         validate_existing(service, account.pw_dir)
         return
@@ -216,6 +219,14 @@ def init(
         interactive=not yes,
         target=target,
     )
+    if HabitatProvider.srt in habitats.values():
+        if reh_dir is None:
+            if yes:
+                raise typer.BadParameter("SRT requires --reh-dir.")
+            reh_dir = Path(Prompt.ask("VSCodium REH directory", console=console))
+        reh_dir = reh_dir.expanduser().resolve()
+    elif reh_dir is not None:
+        raise typer.BadParameter("--reh-dir requires an agent selecting srt.")
     if target == DeploymentTarget.docker and "deepseek" in tentacles.agents:
         raise typer.BadParameter(
             "The Docker image includes Claude and Codex. DSH needs a custom image; add it after preparation."
@@ -234,14 +245,12 @@ def init(
         acp_args,
         inkling_model,
         habitats,
+        reh_dir,
     )
-    if HabitatProvider.srt in habitats.values():
-        setup_habitat("srt", check=yes)
+    if reh_dir is not None:
+        setup_habitat("srt", check=yes, reh_dir=reh_dir)
     if HabitatProvider.sbx in habitats.values():
         setup_habitat("sbx", check=yes)
-        for name in tentacles.agents:
-            if habitats[name] == HabitatProvider.sbx and name in AGENT_SERVICES:
-                setup_credentials("sbx", service=AGENT_SERVICES[name], check=yes)
     prepare_step(
         service,
         source,
@@ -257,6 +266,7 @@ def init(
         acp_args,
         inkling_model,
         habitats,
+        reh_dir,
     )
 
 
@@ -439,6 +449,7 @@ def review_step(
     acp_args: list[str] | None = None,
     inkling_model: str | None = None,
     habitats: dict[str, HabitatProvider] | None = None,
+    reh_dir: Path | None = None,
 ) -> None:
     root = service.directory
     environment = service.environment
@@ -460,6 +471,7 @@ def review_step(
             or "native",
         ),
         ("Sandbox image", sandbox_image or "None"),
+        ("SRT runtime", str(reh_dir) if reh_dir else "None"),
         (
             "Agents Tentacles",
             ", ".join(AGENTS[name].label for name in agent),
@@ -546,6 +558,7 @@ def prepare_step(
     acp_args: list[str] | None = None,
     inkling_model: str | None = None,
     habitats: dict[str, HabitatProvider] | None = None,
+    reh_dir: Path | None = None,
 ) -> None:
     root = service.directory
     environment = service.environment
@@ -624,6 +637,7 @@ def prepare_step(
                         ),
                         *(["--mcp-presets"] if mcps else []),
                         *(["--sandbox-image", sandbox_image] if sandbox_image else []),
+                        *(["--reh-dir", str(reh_dir)] if reh_dir else []),
                         *(
                             argument
                             for name, backend in (habitats or {}).items()

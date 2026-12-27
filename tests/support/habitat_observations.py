@@ -2,7 +2,6 @@
 
 import json
 
-from octomate_protocol.config import HabitatType
 from pydantic import TypeAdapter
 from uuid_utils.compat import uuid7
 
@@ -14,21 +13,14 @@ thread_id = uuid7()
 invocation_id = uuid7()
 events: list[HabitatEvent] = []
 statuses: list[HabitatStatus] = []
-for name, kind, provider in (
-    ("native", HabitatType.native, "native"),
-    ("workspace", HabitatType.workspace, "srt"),
-    ("sandbox", HabitatType.hosted, "sbx"),
-    ("research", HabitatType.hosted, "sbx"),
+for name, kind in (
+    ("native", "native"),
+    ("workspace", "srt"),
+    ("sandbox", "sbx"),
+    ("research", "sbx"),
 ):
     statuses.append(
-        HabitatStatus.model_validate(
-            {
-                "name": name,
-                "type": kind,
-                "provider": provider,
-                "event": None,
-            }
-        )
+        HabitatStatus.model_validate({"name": name, "type": kind, "event": None})
     )
 for status in statuses[1:]:
     for sequence, phase in enumerate(
@@ -36,7 +28,7 @@ for status in statuses[1:]:
     ):
         identity = {
             "user_id": owner_id,
-            "habitat": f"{status.provider}-{status.name}-{owner_id.hex}",
+            "habitat": f"{status.type}-{status.name}-{owner_id.hex}",
             "name": status.name,
             "sequence": sequence,
             "thread_id": thread_id,

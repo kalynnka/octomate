@@ -14,17 +14,18 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 import anyio
 from fastmcp.apps.config import UI_MIME_TYPE
 from httpx2 import URL
-from octomate_protocol.gateway import GatewayTool, gateway_tool
+from octomate_protocol.gateway import GatewayTool
 from openai_codex import AsyncThread, AsyncTurnHandle, ImageInput, InputItem, TextInput
 from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex._approval_mode import _approval_mode_settings
 from openai_codex._inputs import _normalize_run_input, _to_wire_input
 from openai_codex.api import ApprovalMode, Sandbox
-from openai_codex.errors import CodexError
+from openai_codex.errors import CodexError, JsonRpcError
 from openai_codex.generated.v2_all import (
     ApprovalsReviewer,
     AskForApproval,
@@ -51,6 +52,7 @@ from openai_codex.generated.v2_all import (
     ModeKind,
     Model,
     ModelListResponse,
+    ModelProviderListResponse,
     NetworkAccessGuardianApprovalReviewAction,
     NotLoadedThreadStatus,
     Personality,
@@ -76,14 +78,13 @@ from pydantic_ai.messages import BinaryContent, TextContent, UserContent
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
+from octomate.config.agents.common import public_host_url
 from octomate.habitat import (
     HabitatError,
-    HostedHabitat,
     ManagedHabitat,
-    WorkspaceHabitat,
 )
 from octomate.habitat.base import Habitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.schemas.mcp import McpAppResource
 from octomate.schemas.messages import ModelRequest, ModelResponse
@@ -114,6 +115,11 @@ from tentacles.codex.transcript import (
     rollout_line_adapter,
 )
 from tentacles.codex.workspace import execution
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+
+    from octomate.inference.base import Provider
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +231,7 @@ class CodexInk(AgentInk):
         agent_id: str,
         mcp_url: URL,
         handler: RequestHandler,
+        provider: Provider[AsyncOpenAI] | None = None,
     ) -> None:
         self.handler = handler
         self.agent_id = agent_id
@@ -258,6 +265,7 @@ class CodexInk(AgentInk):
             )
         self.pool = CodexClientPool(
             sdk_runtime,
+            provider=provider,
             handler=handler,
             instrument=config.instrument,
             handle_request=self.handle_request,
@@ -298,16 +306,19 @@ class CodexInk(AgentInk):
 
     @contextlib.asynccontextmanager
     async def workspace(
-        self, invocation: Invocation, sandbox: Sandbox
+        self,
+        invocation: Invocation,
+        sandbox: Sandbox,
     ) -> AsyncGenerator[TurnEnvironmentParams | None]:
         """Retain the harness while a run owns its workspace execution boundary."""
-        if not isinstance(invocation.habitat, WorkspaceHabitat):
+        if invocation.habitat.mode != "workspace":
             yield None
             return
         client = await self.pool.acquire(
             invocation.habitat,
             home=invocation.home,
-            env=invocation.habitat.environment,
+            env=invocation.environment,
+            provider=invocation.provider,
         )
         async with execution(client, invocation, sandbox) as environment:
             yield environment
@@ -434,7 +445,7 @@ class CodexInk(AgentInk):
             raise ValueError("Codex returned skills for another workspace")
         return entry
 
-    async def models(self) -> CodexModelCatalog:
+    async def models(self, *, discover_provider: bool = False) -> CodexModelCatalog:
         """Read the configured provider and all advertised, visible models."""
         client = await self.pool.acquire()
         settings = await client._client.request(
@@ -442,7 +453,22 @@ class CodexInk(AgentInk):
             {"includeLayers": False},
             response_model=ConfigReadResponse,
         )
-        provider = settings.config.model_provider or "openai"
+        provider_id = settings.config.model_provider or "openai"
+        endpoint = None
+        if discover_provider:
+            try:
+                providers = await client._client.request(
+                    "modelProvider/list", {}, response_model=ModelProviderListResponse
+                )
+            except JsonRpcError as exc:
+                logger.warning("Codex modelProvider/list failed (code %s)", exc.code)
+            else:
+                endpoint = next(
+                    (p.base_url for p in providers.data if p.id == provider_id), None
+                )
+        namespace = provider_id
+        if client.provider is not None and provider_id == client.provider_id:
+            namespace = client.provider.name
         models: list[Model] = []
         cursor: str | None = None
         while True:
@@ -461,16 +487,18 @@ class CodexInk(AgentInk):
             (model.model for model in models if model.is_default), None
         )
         return CodexModelCatalog(
-            provider=provider,
+            namespace=namespace,
             models=models,
             default_model=default_model,
             configured_effort=settings.config.model_reasoning_effort,
+            base_url=public_host_url(endpoint),
         )
 
     async def open_thread(
         self,
         *,
         thread_id: str | None,
+        provider: Provider[AsyncOpenAI] | None = None,
         habitat: Habitat | None = None,
         home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
@@ -484,7 +512,6 @@ class CodexInk(AgentInk):
         developer_instructions: str | None,
         ephemeral: bool | None,
         model: str | None,
-        model_provider: str | None,
         personality: Personality | None,
         sandbox: Sandbox,
         environment: TurnEnvironmentParams | None = None,
@@ -493,17 +520,21 @@ class CodexInk(AgentInk):
         """Reuse a loaded thread only while its workspace and MCP identity match."""
         if not self.running:
             raise RuntimeError("Codex runtime is not running")
-        client = await self.pool.acquire(
-            habitat, home=home, env=env, thread_id=thread_id
+        source = (
+            self.pool.thread_routes.get(thread_id) if thread_id is not None else None
         )
-        if client.habitat is not None and model_provider is not None:
-            # Model discovery uses core; authentication belongs to the guest runtime.
-            settings = await client._client.request(
-                "config/read",
-                {"cwd": cwd, "includeLayers": False},
-                response_model=ConfigReadResponse,
-            )
-            model_provider = settings.config.model_provider or "openai"
+        client = await self.pool.acquire(
+            habitat,
+            home=home,
+            env=env,
+            thread_id=thread_id,
+            provider=provider,
+        )
+        model_provider = client.provider_id
+        local_servers = None
+        if model_provider is None and model is not None:
+            # The invocation's CLI profile can differ from the discovery profile.
+            model_provider, local_servers = await self.workspace_config(client, cwd)
         binding = ThreadBinding(
             conversation_id=conversation_id,
             mcp_identity=gateway_url or api_key_id,
@@ -514,9 +545,12 @@ class CodexInk(AgentInk):
         )
         provider_changed = False
         if thread_id is not None:
-            thread = AsyncThread(client, thread_id)
+            # Only the source app-server knows whether its loaded thread is idle.
+            if source is None or source.transport.closing:
+                source = client
+            thread = AsyncThread(source, thread_id)
             metadata = await thread.read(include_turns=False)
-            provider_changed = (
+            provider_changed = source is not client or (
                 model_provider is not None
                 and model_provider != metadata.thread.model_provider
             )
@@ -540,6 +574,7 @@ class CodexInk(AgentInk):
                         response_model=ThreadSettingsUpdateResponse,
                     )
                 metadata.thread.model = model or metadata.thread.model
+                self.pool.bind_thread(client, thread_id)
                 return thread, metadata.thread
             if loaded and not isinstance(metadata.thread.status.root, IdleThreadStatus):
                 raise RuntimeError(
@@ -556,7 +591,12 @@ class CodexInk(AgentInk):
                     response_model=ThreadUnsubscribeResponse,
                 )
         thread_config = await self.thread_config(
-            cwd, mcp_bearer, conversation_id, client=client, gateway_url=gateway_url
+            cwd,
+            mcp_bearer,
+            conversation_id,
+            client=client,
+            gateway_url=gateway_url,
+            local_servers=local_servers,
         )
         if client is self.pool.core_client and not ephemeral and self.shared_home:
             thread_config["thread_unload_delay_secs"] = 0
@@ -675,9 +715,9 @@ class CodexInk(AgentInk):
         finally:
             del self.releasing[thread_id]
 
-    async def local_mcp_servers(
+    async def workspace_config(
         self, client: SharedCodex, cwd: str
-    ) -> dict[str, JsonObject]:
+    ) -> tuple[str, dict[str, JsonObject]]:
         settings = await client._client.request(
             "config/read",
             {"cwd": cwd, "includeLayers": False},
@@ -698,9 +738,10 @@ class CodexInk(AgentInk):
                 }
         if profile != WORKSPACE_PROFILE:
             raise ValueError("The native workspace permission profile was overridden")
-        return config_tables_adapter.validate_python(
+        servers = config_tables_adapter.validate_python(
             (settings.config.model_extra or {}).get("mcp_servers", {})
         )
+        return settings.config.model_provider or "openai", servers
 
     async def thread_config(
         self,
@@ -710,9 +751,11 @@ class CodexInk(AgentInk):
         *,
         client: SharedCodex | None = None,
         gateway_url: str | None = None,
+        local_servers: dict[str, JsonObject] | None = None,
     ) -> JsonObject:
         client = await self.pool.acquire() if client is None else client
-        local_servers = await self.local_mcp_servers(client, cwd)
+        if local_servers is None:
+            _, local_servers = await self.workspace_config(client, cwd)
         servers: JsonObject = {}
         if client.habitat is None:
             # Retain transports so removing a host entry cannot invalidate a warm thread.
@@ -725,7 +768,11 @@ class CodexInk(AgentInk):
                 }
                 for name, server in local_servers.items()
             }
-        if isinstance(client.habitat, HostedHabitat) and mcp_bearer is not None:
+        if (
+            client.habitat is not None
+            and client.habitat.mode == "hosted"
+            and mcp_bearer is not None
+        ):
             raise ValueError("A hosted Codex thread cannot receive a Core bearer")
         if mcp_bearer is None and gateway_url is None:
             return {"mcp_servers": servers}
@@ -747,7 +794,7 @@ class CodexInk(AgentInk):
             }
             if mcp_bearer is not None
             else {},
-            "tools": {gateway_tool(GatewayTool.TELEPORT): {"approval_mode": "prompt"}},
+            "tools": {GatewayTool.TELEPORT.mcp_name: {"approval_mode": "prompt"}},
         }
         return {"mcp_servers": servers}
 
@@ -867,6 +914,7 @@ class CodexInk(AgentInk):
         owner_id: UUID7,
         habitat: Habitat,
         env: dict[str, str],
+        provider: Provider[AsyncOpenAI] | None = None,
         home: Path | PurePosixPath | None = None,
     ) -> AsyncGenerator[str]:
         """Keep a private Codex import on success; remove it if the fork fails."""
@@ -880,8 +928,8 @@ class CodexInk(AgentInk):
         metadata.payload["session_id"] = imported_id
         imported = metadata.model_dump_json().encode() + b"\n" + remainder
         name = f"rollout-{metadata.timestamp:%Y-%m-%dT%H-%M-%S}-{imported_id}.jsonl"
-        if isinstance(habitat, ManagedHabitat):
-            client = await self.pool.acquire(habitat, env=env)
+        if isinstance(habitat, ManagedHabitat) and habitat.mode == "hosted":
+            client = await self.pool.acquire(habitat, env=env, provider=provider)
             home = PurePosixPath(env["CODEX_HOME"])
             path = home / "sessions" / "users" / owner_id.hex / name
             result = await habitat.run(
@@ -944,6 +992,7 @@ class CodexInk(AgentInk):
         session_id: str | None,
         *,
         cwd: Path | PurePosixPath,
+        provider: Provider[AsyncOpenAI] | None = None,
         habitat: Habitat | None = None,
         home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
@@ -952,7 +1001,9 @@ class CodexInk(AgentInk):
         """Fork stored native history without carrying the source's MCP identity."""
         if not session_id:
             raise ValueError("Cannot fork a Codex conversation without a session id")
-        client = await self.pool.acquire(habitat, home=home, env=env or {})
+        client = await self.pool.acquire(
+            habitat, home=home, env=env or {}, provider=provider
+        )
         config = await self.thread_config(str(cwd), None, None, client=client)
         forked = await client._client.thread_fork(
             session_id,
@@ -1368,7 +1419,7 @@ class CodexInk(AgentInk):
     async def generate_thread_title(self, thread: Thread, prompt: str) -> str:
         """Use the foreground runtime without adding a turn to its history."""
         client = await self.pool.acquire(thread_id=thread.id)
-        servers = await self.local_mcp_servers(client, thread.cwd.root)
+        _, servers = await self.workspace_config(client, thread.cwd.root)
         started = await client._client.thread_start(
             ThreadStartParams(
                 thread_source=ThreadSource("thread_title"),

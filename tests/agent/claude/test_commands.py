@@ -51,22 +51,7 @@ def client(payload: JsonObject, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 @pytest.fixture
 def agent(client: AsyncMock) -> ClaudeTentacle:
     host = Octomate()
-    return ClaudeTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=ClaudeCodeConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        mcp=host.mcp,
-    )
+    return ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
 
 
 @pytest.fixture
@@ -259,6 +244,18 @@ async def test_absent_empty_and_malformed_catalogs_are_distinct(
     if commands is None:
         assert catalog.limitations
     client.__aexit__.assert_awaited_once()
+
+
+async def test_permission_default_follows_the_initialize_response(
+    agent: ClaudeTentacle, payload: JsonObject
+) -> None:
+    payload["current_permission_mode"] = "plan"
+    await agent.discover_models()
+    assert agent.info(agent.catalog).default_permission_mode == "plan"
+
+    del payload["current_permission_mode"]
+    await agent.discover_models()
+    assert agent.info(agent.catalog).default_permission_mode is None
 
 
 async def test_conversations_share_commands_until_the_host_runtime_is_reinspected(

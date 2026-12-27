@@ -215,7 +215,8 @@ async def test_start_turn_denies_only_unanswered_calls_on_new_prompt(
         assert nxt.deferred_results is not None
         assert nxt.deferred_results.approvals == {
             call.tool_call_id: ToolDenied(
-                "Not carried out: a new message arrived before this call was answered."
+                "A new message arrived before a result was recorded. "
+                "Check the current state before repeating an action with side effects."
             )
             for call in calls[answered:]
         }

@@ -19,7 +19,7 @@ import asyncio
 import logging
 from contextlib import suppress
 from dataclasses import replace
-from typing import TYPE_CHECKING, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -49,8 +49,14 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import (
+    AgentPreferenceMap,
+    AgentPreferences,
+    User,
+    UserProfile,
+)
 from octomate.signals import DrivenAwakeSignal, StillAwake
+from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import (
     ChannelInk,
     ChannelTentacle,
@@ -63,6 +69,11 @@ from octomate.types.permissions import AgentPermissionMode
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
+    from octomate.managers.conversation import ConversationManager
+    from octomate.managers.invocation import InvocationManager, ResolvedPreferences
+    from octomate.managers.project import ProjectManager
+    from octomate.managers.thread import ThreadManager
+    from octomate.tentacles.base import Tentacle
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +94,7 @@ class FastapiDirective(BaseModel):
     message_id: str | None = None
     reply: ReplyData | None = None
     model: str | None = None
+    agents: AgentPreferenceMap = Field(default_factory=dict, repr=False)
     projects: list[UUID7] = Field(default_factory=list)
     worktree: bool | None = None
     permission_mode: AgentPermissionMode | None = None
@@ -277,6 +289,11 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
 
     thread_strategy: ClassVar[ThreadStrategy] = "flat_thread"
 
+    tentacles: dict[str, Tentacle]
+    projects: ProjectManager
+    threads: ThreadManager
+    conversations: ConversationManager
+    invocations: InvocationManager
     config: FastapiChannelConfig  # ty: ignore[incompatible-mutable-override]
 
     def __init__(
@@ -292,6 +309,11 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
             chromo=FastapiChromo(),
             config=config,
         )
+        self.tentacles = octomate.tentacles
+        self.projects = octomate.projects
+        self.threads = octomate.threads
+        self.conversations = octomate.conversations
+        self.invocations = octomate.invocations
         self.siphon = FastapiSiphon(self)
 
     def routers(self) -> tuple[APIRouter]:
@@ -303,24 +325,37 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         return (build_fastapi_router(self.octomate, channel_id=self.id),)
 
     @property
+    def agents(self) -> dict[str, AgentTentacle[Any, Any]]:
+        return {
+            id: tentacle
+            for id, tentacle in self.tentacles.items()
+            if isinstance(tentacle, AgentTentacle)
+        }
+
+    @property
     def agent_ids(self) -> list[str]:
         """All registered agents, with the configured entry order first."""
-        return list(dict.fromkeys([*self.config.agents, *self.octomate.agents]))
+        return list(dict.fromkeys([*self.config.agents, *self.agents]))
 
-    def routable_agents(self) -> list[AgentModelConfig]:
+    def routable_agents(
+        self, preferences: ResolvedPreferences
+    ) -> list[AgentModelConfig]:
         """Every agent's models, with only the configured entry agent's default."""
         routes: list[AgentModelConfig] = []
-        agents = self.octomate.agents
+        agents = self.agents
         agent_ids = self.agent_ids
         for agent_id in agent_ids:
             agent = agents.get(agent_id)
-            if agent is None or not agent.models:
+            if agent is None or agent.closing:
+                continue
+            catalog = preferences.catalogs[agent.id]
+            if not catalog.models:
                 continue
             default_model: str | None = None
             if agent_id == agent_ids[0]:
-                default_model = agent.resolve_model()
+                default_model = catalog.select(agent.id)
                 routes.append(AgentModelConfig(agent=agent_id, model=default_model))
-            for model in agent.models:
+            for model in catalog.models:
                 if model != default_model:
                     routes.append(AgentModelConfig(agent=agent_id, model=model))
         return routes
@@ -329,9 +364,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         """Resolve the owner's enabled selection in primary-first order."""
         async with asyncio.TaskGroup() as tasks:
             selected = [
-                tasks.create_task(
-                    self.octomate.projects.get(owner_id, project_id=project_id)
-                )
+                tasks.create_task(self.projects.get(owner_id, project_id=project_id))
                 for project_id in ids
             ]
         projects = []
@@ -342,7 +375,9 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
             projects.append(project)
         return projects
 
-    async def claim_route(self, thread: Thread, selected_model: str | None) -> None:
+    async def claim_route(
+        self, thread: Thread, selected_model: str | None, preferences: AgentPreferences
+    ) -> None:
         """The route is chosen at thread creation only: the first directive's
         pick records the entry handoff. Once a thread has an owner the route is
         fixed — a mid-thread model switch busts the provider's KV cache — so a
@@ -359,25 +394,20 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
             )
         if selected_model is None:
             return
-        chosen = next(
-            (
-                agent_config
-                for agent_config in self.routable_agents()
-                if f"{agent_config.agent}{ROUTE_SEP}{agent_config.model or ''}"
-                == selected_model
-            ),
-            None,
-        )
-        if chosen is None:
+        agent_id, separator, name = selected_model.partition(ROUTE_SEP)
+        agent = self.agents.get(agent_id)
+        if agent is None or not separator:
             return
-        conversation = await self.octomate.conversations.ensure(
-            thread.id, agent_tentacle_id=chosen.agent, with_runs=False
+        catalog = agent.providers.models(agent_id, provider=preferences.get("provider"))
+        model = catalog.select(agent_id, name or None)
+        conversation = await self.conversations.ensure(
+            thread.id, agent_tentacle_id=agent_id, with_runs=False
         )
-        await self.octomate.threads.record_handoff(
+        await self.threads.record_handoff(
             thread,
             source_agent_tentacle_id=None,
-            to_agent_tentacle_id=chosen.agent,
-            to_model=chosen.model,
+            to_agent_tentacle_id=agent_id,
+            to_model=model,
             reason="console route selection",
             target_conversation_id=conversation.id,
         )
@@ -443,12 +473,10 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
                 "a permission mode is one agent's vocabulary and this thread is "
                 "routed to none; pick a route on the directive that creates it"
             )
-        conversation = await self.octomate.conversations.ensure(
+        conversation = await self.conversations.ensure(
             thread.id, agent_tentacle_id=agent_tentacle_id, with_runs=False
         )
-        await self.octomate.agents[agent_tentacle_id].set_permission_mode(
-            conversation, mode
-        )
+        await self.agents[agent_tentacle_id].set_permission_mode(conversation, mode)
 
     async def handle_directive(self, directive: FastapiDirective) -> None:
         if not self.agent_ids:
@@ -480,32 +508,51 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         ):
             raise StillAwake()
         projects = await self.chosen_projects(directive.user.id, directive.projects)
-        thread = await self.octomate.threads.ensure(
+        thread = await self.threads.ensure(
             address,
             project=projects[0] if projects else None,
             additional_projects=projects[1:],
             worktree=directive.worktree,
             owner_id=directive.user.id,
         )
-        await self.claim_route(thread, directive.model)
+        preferences = AgentPreferences()
+        if directive.model is not None or directive.effort is not None:
+            agent_id = (
+                thread.active_agent_tentacle_id
+                or (directive.model or "").partition(ROUTE_SEP)[0]
+            )
+            if agent := self.agents.get(agent_id):
+                preferences = await self.invocations.resolve(
+                    agent, directive.user.id, overrides=directive.agents
+                )
+        await self.claim_route(thread, directive.model, preferences)
         if directive.permission_mode is not None:
             await self.claim_posture(thread, directive.permission_mode)
         if directive.effort is not None:
             agent_id = thread.active_agent_tentacle_id
             if agent_id is None:
                 raise ValueError("Select a route before setting its effort")
-            conversation = await self.octomate.conversations.ensure(
+            conversation = await self.conversations.ensure(
                 thread.id, agent_tentacle_id=agent_id, with_runs=False
             )
-            effort = await self.octomate.agents[agent_id].resolve_effort(
-                conversation, model=thread.active_model, effort=directive.effort
+            agent = self.agents[agent_id]
+            effort = await self.invocations.resolve_effort(
+                agent,
+                conversation,
+                model=conversation.model or preferences.get("model"),
+                effort=directive.effort,
+                preferences=preferences,
             )
-            await self.octomate.conversations.set_effort(conversation, effort)
+            await self.conversations.set_effort(conversation, effort)
         event.sender = await self.users.link_verified_profile(
             self.id, str(directive.user.id), directive.user
         )
-        [thread_message] = await self.octomate.threads.record_inbounds([event])
+        [thread_message] = await self.threads.record_inbounds([event])
         self.nerves.signals.dispatch(
             AgentTopic(thread.active_agent_tentacle_id or self.agent_ids[0]),
-            DrivenAwakeSignal([event], trigger_message=thread_message),
+            DrivenAwakeSignal(
+                [event],
+                trigger_message=thread_message,
+                agent_preferences=directive.agents,
+            ),
         )

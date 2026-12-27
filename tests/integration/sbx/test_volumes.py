@@ -17,7 +17,8 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager, Invocation
+from octomate.managers.habitat import HabitatManager
+from octomate.managers.invocation import Invocation
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import InvocationScope
@@ -43,7 +44,11 @@ async def test_memory_is_shared_by_sbx_names_and_survives_restart(
     workspaces = a_workspace_manager()
     managers = {
         name: HabitatManager(
-            SbxHabitatConfig(image=image), Nerve(), workspaces, name=name
+            SbxHabitatConfig(image=image),
+            Nerve(),
+            workspaces,
+            volumes=workspaces.volumes,
+            name=name,
         )
         for name in ("first", "second")
     }
@@ -69,7 +74,7 @@ async def test_memory_is_shared_by_sbx_names_and_survives_restart(
                     await a_thread(str(turn)),
                     None,
                     alice.id,
-                    habitat=manager.config.provider,
+                    habitat=manager.config.type,
                 ) as workspace,
                 manager.enter(scope, uuid7(), *workspace.volumes) as residence,
             ):
@@ -112,10 +117,12 @@ async def test_host_credentials_stay_private_during_install_use_and_restart(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
         SbxHabitatConfig(image=image, internet_access=False),
         Nerve(),
-        a_workspace_manager(),
+        workspaces,
+        volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     residence = manager.residence(scope)
@@ -181,7 +188,9 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     owner, other = await a_user("owner"), await a_user("other")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(SbxHabitatConfig(image=image), Nerve(), workspaces)
+    manager = HabitatManager(
+        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
+    )
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
     sandbox = manager.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
@@ -189,7 +198,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
         async with (
             workspaces.open(await a_thread("theirs"), None, other.id) as theirs,
             workspaces.open(
-                await a_thread(), None, owner.id, habitat=manager.config.provider
+                await a_thread(), None, owner.id, habitat=manager.config.type
             ) as workspace,
             manager.enter(scope, uuid7(), *workspace.volumes),
         ):
@@ -234,6 +243,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
             assert " /volumes/profiles " not in paths.stdout
             assert " /volumes/home " not in paths.stdout
             assert " /volumes/tree " in paths.stdout
+            assert workspace.thread_id is not None
             invocation = Invocation(
                 id=uuid7(),
                 conversation=Conversation(
@@ -246,10 +256,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
                 codex_bin="/usr/local/bin/codex",
                 cwd=cwd,
                 config_overrides=DRIVEN_CONFIG_OVERRIDES,
-                env={
-                    **invocation.habitat.environment,
-                    "CODEX_HOME": str(sandbox.path(home) / ".codex"),
-                },
+                env={**invocation.environment, "CODEX_HOME": ""},
             )
             async with SharedCodex(
                 config, AsyncMock(), instrument=False, habitat=sandbox

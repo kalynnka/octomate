@@ -38,6 +38,7 @@ from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.types.conversations import ChatType
+from octomate.types.model import AgentRouteModelName
 from octomate.types.permissions import AgentPermissionMode
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ class ChannelAddress:
     metadata: Annotated[
         AddressMetadata,
         Field(
-            description="Discovery hints, not address identity: inside is passed to inspect to browse a container; barred explains why landing is unavailable. Preserve channel-specific extras."
+            description="Discovery hints do not affect address identity. Pass inside when browsing a container. The barred field explains why landing is unavailable. Preserve channel-specific extras."
         ),
     ] = field(default_factory=AddressMetadata, compare=False)
 
@@ -241,6 +242,10 @@ class Conversation(Transmuter, PydanticConversation):
 
     name: str | None = None
     status: str = "active"
+    model: AgentRouteModelName | None = Field(
+        default=None,
+        description="Explicit model route. Omit to inherit the user's default.",
+    )
     permission_mode: AgentPermissionMode | None = Field(
         default=None,
         description=(

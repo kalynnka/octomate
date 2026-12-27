@@ -386,7 +386,9 @@ async def execution(
     client = AsyncMock()
     client.__aenter__.return_value = client
     client.receive_response = MagicMock()
-    client.get_server_info.return_value = fixture["initialize"]
+    info = fixture["initialize"]
+    assert isinstance(info, dict)
+    client.get_server_info.return_value = {**info, "current_permission_mode": "default"}
     captured_options: list[ClaudeAgentOptions] = []
 
     def create(options: ClaudeAgentOptions) -> AsyncMock:
@@ -400,25 +402,9 @@ async def execution(
             octomate=app, config=ChannelConfig(type="fake", agents=["claude"])
         )
     )
-    agent = app.connect(
-        ClaudeTentacle(
-            app,
-            auth=app.auth,
-            habitats=app.habitats["native"],
-            config=ClaudeCodeConfig(),
-            commands=app.commands,
-            projects=app.projects,
-            threads=app.threads,
-            files=app.files,
-            conversations=app.conversations,
-            deferred_actions=app.deferred_actions,
-            workspaces=app.workspaces,
-            users=app.users,
-            bearers=app.bearers,
-            mcp=app.mcp,
-        )
-    )
+    agent = app.connect(ClaudeTentacle(app, config=ClaudeCodeConfig(), **app.managers))
     await agent.discover_models()
+    app.invocations.register(agent)
     client.reset_mock()
     captured_options.clear()
     user = await a_user("alice", profiles={KEY.channel_tentacle_id: KEY.user_id})
@@ -443,7 +429,7 @@ async def execution(
             address=KEY,
             cwd=workspace.path,
             conversation=conversation,
-            model=agent.resolve_model(),
+            model=agent.catalog.select(agent.id),
             permission_mode=agent.default_permission_mode,
         )
         try:
@@ -493,9 +479,7 @@ async def test_direct_commands_persist_receipts_and_native_session_without_model
         )
         assert isinstance(validated, tuple)
         outcome = await stack.enter_async_context(
-            agent.commands.execute(
-                agent, context, intent, validated, delivery_id="direct"
-            )
+            agent.commands.execute(agent, intent, validated, delivery_id="direct")
         )
         assert isinstance(outcome, CommandResult)
     expected = streams[script][-1]["result"]
@@ -612,8 +596,7 @@ async def test_runs_apply_saved_effort(
     agent, context, client, options = execution
     conversation = context.conversation
     assert conversation is not None
-    model = next(iter(agent.models))
-    agent.routes = agent.build_routes()
+    model = next(iter(agent.catalog.models))
     context = replace(context, model=model)
     await agent.conversations.set_effort(conversation, "max" if saved else None)
     client.receive_response.side_effect = lambda: native_messages(streams["skill"])
@@ -624,6 +607,7 @@ async def test_runs_apply_saved_effort(
             conversation_address=context.address,
             thread_id=conversation.thread_id,
             conversation_id=conversation.id,
+            model=context.model,
             owner_id=context.user_id,
         ) as prepared:
             async for _ in agent.execute_command(context, intent, invocation=prepared):
@@ -635,12 +619,12 @@ async def test_runs_apply_saved_effort(
             thread_id=conversation.thread_id,
             conversation_id=conversation.id,
             owner_id=context.user_id,
+            model=model,
         ) as invocation:
             await agent.run(
                 "review",
                 conversation_address=context.address,
                 invocation=invocation,
-                model=model,
             )
     assert options[-1].effort == ("max" if saved else None)
 
@@ -670,9 +654,7 @@ async def test_model_command_preserves_arguments_context_stream_and_history(
         )
         assert isinstance(validated, tuple)
         stream = await stack.enter_async_context(
-            agent.commands.execute(
-                agent, context, intent, validated, delivery_id="model"
-            )
+            agent.commands.execute(agent, intent, validated, delivery_id="model")
         )
         assert isinstance(stream, AsyncGenerator)
         events = [event async for event in stream]
@@ -747,9 +729,7 @@ async def test_unknown_or_changed_commands_never_reach_query(
         )
         if isinstance(validated, tuple):
             outcome = await stack.enter_async_context(
-                agent.commands.execute(
-                    agent, context, intent, validated, delivery_id="stale"
-                )
+                agent.commands.execute(agent, intent, validated, delivery_id="stale")
             )
         else:
             outcome = validated
@@ -781,9 +761,7 @@ async def test_abandoned_stream_closes_the_already_started_sdk_client(
         )
         assert isinstance(validated, tuple)
         stream = await stack.enter_async_context(
-            agent.commands.execute(
-                agent, context, intent, validated, delivery_id="abandoned"
-            )
+            agent.commands.execute(agent, intent, validated, delivery_id="abandoned")
         )
         assert isinstance(stream, AsyncGenerator)
         if consume:
@@ -824,7 +802,7 @@ async def test_cancelling_before_first_model_event_closes_client(
             assert isinstance(validated, tuple)
             await stack.enter_async_context(
                 agent.commands.execute(
-                    agent, context, intent, validated, delivery_id="cancelled"
+                    agent, intent, validated, delivery_id="cancelled"
                 )
             )
             pytest.fail("The command should remain pending")
@@ -863,9 +841,7 @@ async def test_native_error_results_fail_receipts_and_keep_actual_model_history(
         )
         assert isinstance(validated, tuple)
         outcome = await stack.enter_async_context(
-            agent.commands.execute(
-                agent, context, intent, validated, delivery_id="failed"
-            )
+            agent.commands.execute(agent, intent, validated, delivery_id="failed")
         )
         if model_run:
             assert isinstance(outcome, AsyncGenerator)
@@ -901,9 +877,7 @@ async def test_missing_terminal_result_never_reports_success(
         )
         assert isinstance(validated, tuple)
         outcome = await stack.enter_async_context(
-            agent.commands.execute(
-                agent, context, intent, validated, delivery_id="incomplete"
-            )
+            agent.commands.execute(agent, intent, validated, delivery_id="incomplete")
         )
         assert isinstance(outcome, CommandError)
         assert outcome.status == "failed"

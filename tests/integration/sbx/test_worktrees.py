@@ -16,7 +16,9 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
+from octomate.schemas.user import HabitatPreferences
 from tests.integration.sbx import remove_sandbox
+from tests.support.agents import FakeAgent
 from tests.workspaces.test_worktree_preparation import git
 from tests.workspaces.test_worktree_sessions import project_session as project_session
 
@@ -55,24 +57,38 @@ async def test_worktree_continues_across_habitats(
                 return result
 
             monkeypatch.setattr(SrtHabitat, "environment", property(test_environment))
-        manager = HabitatManager(config, app.nerves.events, app.workspaces)
+        manager = HabitatManager(
+            config, app.nerves.events, app.workspaces, volumes=app.volumes
+        )
     else:
         image = os.environ.get("SBX_TEST_IMAGE")
         if not image:
             pytest.fail("Set SBX_TEST_IMAGE for habitat switching")
         manager = HabitatManager(
-            SbxHabitatConfig(image=image), app.nerves.events, app.workspaces
+            SbxHabitatConfig(image=image),
+            app.nerves.events,
+            app.workspaces,
+            volumes=app.volumes,
         )
         sandbox = manager.residence(
             InvocationScope(user_id=owner, conversation_id=conversation.id)
         ).habitat
         assert isinstance(sandbox, SbxHabitat)
         sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
+    app.habitats[manager.name] = manager
     sbx_cleanup.push_async_callback(manager.close)
     identities = []
     for turn, current in enumerate((native, manager, native)):
-        async with current.invoke(
-            thread=thread, conversation=conversation, owner_id=owner
+        async with app.invocations.invoke(
+            FakeAgent(id=conversation.agent_tentacle_id, octomate=app),
+            preferences={
+                "habitat": HabitatPreferences(
+                    name=current.name, mode=current.config.modes[0]
+                )
+            },
+            owner_id=owner,
+            thread=thread,
+            conversation=conversation,
         ) as invocation:
             volumes = [invocation.volume, *invocation.workspace.additional_volumes]
             identities.append([volume.id for volume in volumes])

@@ -33,7 +33,7 @@ async def test_update_selected_changes(workspace_client: WorkspaceClient) -> Non
     c = workspace_client
     repo = c.root / "clone"
     repo.mkdir()
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     await git(habitat, repo, "init", "-b", "main", "--template=")
     name = "-[a]\nfile"
     file = repo / name
@@ -108,7 +108,7 @@ async def test_status_then_selected_diff(workspace_client: WorkspaceClient) -> N
     c.principal.scopes = ["api:read"]
     repository = c.root / "a clone"
     repository.mkdir()
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     await git(habitat, repository, "init", "-b", "main", "--template=")
     name = "-[a] file.txt"
     file = repository / name
@@ -239,9 +239,9 @@ async def test_ignored_entries_follow_git_in_each_open_folder(
     repo = c.root / "a clone"
     src = repo / "src"
     src.mkdir(parents=True)
-    await git(NativeHabitat(), repo, "init", "--template=")
+    await git(NativeHabitat(mode="native"), repo, "init", "--template=")
     (repo / "tracked.log").touch()
-    await git(NativeHabitat(), repo, "add", "tracked.log")
+    await git(NativeHabitat(mode="native"), repo, "add", "tracked.log")
     (repo / ".gitignore").write_text("*.log\ncache/\n")
     (repo / "cache").mkdir()
     (repo / "-new\nfile.log").touch()
@@ -267,7 +267,7 @@ async def test_review_stays_in_workspace(
 ) -> None:
     c = workspace_client
     volume = str(c.project.volume_id)
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     await git(habitat, c.root.parent, "init", "--template=")
     (c.root / "escape").symlink_to(tmp_path)
     with c.http.websocket_connect(c.url) as socket:
@@ -367,7 +367,7 @@ async def test_patch_limits_do_not_block_status(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    await git(NativeHabitat(), c.root, "init", "--template=")
+    await git(NativeHabitat(mode="native"), c.root, "init", "--template=")
     (c.root / "lines").write_text("text\n" * 10001)
     (c.root / "bytes").write_text("x" * 2**20)
     volume = str(c.project.volume_id)

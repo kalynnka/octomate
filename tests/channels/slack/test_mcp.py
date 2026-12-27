@@ -434,7 +434,8 @@ async def test_a_connected_caller_is_listed_slacks_tools_and_acts_as_themselves(
             await connected(octomate, ink, client)
             status = await client.call_tool(CONFIRM_TOOL, SLACK)
         assert status.data == (
-            "personal/slack is connected and available through namespace discovery."
+            "Authorization for personal/slack is active. Check the current tool catalog. "
+            "If it is stale, call `mcp_refresh_catalog` with `namespace='personal/slack'`."
         )
 
         async with (

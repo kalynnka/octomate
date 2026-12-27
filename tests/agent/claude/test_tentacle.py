@@ -5,7 +5,7 @@ import contextlib
 import gc
 import json
 from collections.abc import AsyncIterator, Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import gettempdir
 from types import SimpleNamespace, TracebackType
@@ -151,22 +151,7 @@ def _tentacle(
     config: ClaudeCodeConfig | None = None,
 ) -> ClaudeTentacle:
     host = host_with_conversations(conversations=conversations)
-    return ClaudeTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=config or ClaudeCodeConfig(),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        mcp=host.mcp,
-    )
+    return ClaudeTentacle(host, config=config or ClaudeCodeConfig(), **host.managers)
 
 
 async def test_a_registered_owners_run_points_package_managers_at_their_cache(
@@ -937,7 +922,7 @@ async def test_run_honors_per_run_model(
         tentacle, conversation_address=KEY, thread_id=_THREAD
     ) as invocation:
         await tentacle.run(
-            "hi", conversation_address=KEY, invocation=invocation, model=model
+            "hi", conversation_address=KEY, invocation=replace(invocation, model=model)
         )
 
     assert getattr(FakeClaudeClient.last_options, "model", None) == model
@@ -993,10 +978,11 @@ async def test_models_are_discovered_on_connect(
 ) -> None:
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", FakeClaudeClient)
     tentacle = _tentacle(FakeConversationManager())
-    assert tentacle.models == {}
+    assert tentacle.catalog.models == {}
     async with tentacle:
-        assert tentacle.models == {"anthropic:a-future-model": "a-future-model"}
-        assert tentacle.default_model is None
+        assert list(tentacle.catalog.models) == ["anthropic:a-future-model"]
+        assert tentacle.runtime_model("anthropic:a-future-model") == "a-future-model"
+        assert tentacle.catalog.default_model is None
 
 
 class PickerClaudeClient(FakeClaudeClient):
@@ -1040,13 +1026,15 @@ async def test_the_catalog_names_each_model_by_what_it_runs(
     tentacle = _tentacle(FakeConversationManager())
 
     async with tentacle:
-        assert tentacle.models == {
+        assert {
+            name: tentacle.runtime_model(name) for name in tentacle.catalog.models
+        } == {
             "anthropic:claude-opus-5-5": "claude-opus-5-5",
             "anthropic:claude-opus-5-5[1m]": "claude-opus-5-5[1m]",
             "anthropic:claude-sonnet-5-5": "claude-sonnet-5-5",
         }
         # Two names for one model are one entry, described by the first.
-        assert tentacle.model_meta["anthropic:claude-opus-5-5"].description == (
+        assert tentacle.catalog.models["anthropic:claude-opus-5-5"].description == (
             "Opus 5.5 · Best for everyday, complex tasks"
         )
 
@@ -1074,7 +1062,7 @@ async def test_a_stored_model_name_finds_the_entry_it_means(
     tentacle = _tentacle(FakeConversationManager())
 
     async with tentacle:
-        assert tentacle.served_model(name) == served
+        assert tentacle.catalog.resolve(name) == served
 
 
 def test_build_structured_result_validates_into_model() -> None:

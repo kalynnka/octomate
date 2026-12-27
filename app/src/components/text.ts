@@ -1,5 +1,9 @@
 import type { CSSProperties } from 'react'
 
+export function effortLabel(level: string) {
+  return level.charAt(0).toUpperCase() + level.slice(1)
+}
+
 /** Fira Code run — the console's data voice. */
 export const mono = (fontSize: number, fontWeight = 400): CSSProperties => ({
   fontFamily: 'var(--font-mono)',

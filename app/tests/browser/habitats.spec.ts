@@ -22,7 +22,7 @@ for (const width of [1280, 390]) {
       if (message.text().includes('has been classified as a bounce tracker')) return
       if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text())
     })
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     await page.routeWebSocket(/\/api\/habitats\/live/, socket => {
       sockets.push(socket)
     })
@@ -42,7 +42,8 @@ for (const width of [1280, 390]) {
         return route.fulfill({ json: inventory })
       }
       if (path === '/api/auth/me') return route.fulfill({ json: user })
-      if (path === '/api/trunkline/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
+      if (path === '/api/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+      if (path === '/api/system/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
@@ -81,6 +82,9 @@ for (const width of [1280, 390]) {
     const sandbox = panel.getByRole('article', { name: 'Habitat sandbox', exact: true })
     const research = panel.getByRole('article', { name: 'Habitat research', exact: true })
     const native = panel.getByRole('article', { name: 'Habitat native', exact: true })
+    await expect(native.locator('header strong')).toHaveText('Native')
+    await expect(native.locator('header span')).toHaveText('native')
+    await expect(workspace.locator('header strong')).toHaveText('Workspace')
     await expect(native).toContainText('Native execution')
     await expect(native.getByRole('button')).toHaveCount(0)
     await expect(workspace).toContainText('Not observed')

@@ -431,19 +431,8 @@ def stream_client(*, storage: Path | None = None) -> tuple[TestClient, CodexTent
     tentacle = octomate.connect(
         CodexTentacle(
             octomate,
-            habitats=octomate.habitats["native"],
             config=CodexConfig(permission_mode="auto_review"),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            auth=octomate.auth,
-            gateway_manager=octomate.gateway,
+            **octomate.managers,
         )
     )
 
@@ -671,7 +660,7 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
         assert artifact.mode == "wide"
         for url in (
             f"/api/artifacts/{artifact.id}",
-            f"/api/trunkline/threads/{entry.thread_id}/artifacts/{entry.id}",
+            f"/api/threads/{entry.thread_id}/artifacts/{entry.id}",
         ):
             response = client.get(url)
             assert response.status_code == 200, response.text
@@ -1271,7 +1260,9 @@ def test_uploaded_turn_enters_reflex_only_when_live(
         catchup = sum(len(line_bytes(record)) for record in records[:3])
     client, tentacle = stream_client(storage=tmp_path)
     monkeypatch.setattr(
-        tentacle, "inhabit", Mock(side_effect=AssertionError("launched agent"))
+        tentacle.octomate.invocations,
+        "invoke",
+        Mock(side_effect=AssertionError("launched agent")),
     )
     host = tentacle.octomate
     key = ThreadKey.model_validate(SESSION_ADDRESS)

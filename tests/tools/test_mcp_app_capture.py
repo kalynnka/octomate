@@ -464,7 +464,7 @@ async def test_ledger_http_replay_exposes_only_references_without_tool_calls(
     ) as client:
         for _ in range(2):
             response = await client.get(
-                f"/api/trunkline/threads/{turn.thread.id}/messages",
+                f"/api/threads/{turn.thread.id}/messages",
                 params={"unbound": "true", "limit": 1},
             )
             assert response.status_code == 200

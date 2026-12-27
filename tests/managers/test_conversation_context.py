@@ -3,6 +3,7 @@
 import asyncio
 import json
 from dataclasses import fields
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import get_type_hints
 from unittest.mock import Mock
@@ -10,7 +11,7 @@ from unittest.mock import Mock
 import pytest
 from arcanus.materia.sqlalchemy import AsyncSession, lazyload
 from pydantic import UUID7, TypeAdapter, ValidationError
-from pydantic_ai import Agent, AgentRunResult, DeferredToolRequests, RunContext
+from pydantic_ai import Agent, AgentRunResult, DeferredToolRequests
 from pydantic_ai import Conversation as PydanticConversation
 from pydantic_ai.conversation import ConversationTypeAdapter
 from pydantic_ai.conversation_store import ConversationConflict
@@ -35,7 +36,8 @@ from pydantic_ai.messages import (
 from pydantic_ai.messages import ModelRequest as PydanticModelRequest
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
-from pydantic_ai_harness.compaction import SummarizingCompaction
+from pydantic_ai_harness.compaction import SummarizingCompaction, compact_now
+from pydantic_ai_harness.file_system import ReadFileCallPart, WriteFileCallPart
 from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
     RunRecord,
@@ -169,6 +171,31 @@ async def test_archive_round_trips_request_and_response_binary_parts(
     assert isinstance(file, FilePart)
     assert file.content.data == image.data
     assert file.content.media_type == image.media_type
+
+
+async def test_archive_preserves_typed_tool_calls(conversation: Conversation) -> None:
+    calls = [
+        ReadFileCallPart(
+            tool_name="read_file", args={"path": "a"}, tool_call_id="read"
+        ),
+        WriteFileCallPart(
+            tool_name="write_file",
+            args={"path": "b", "content": "hi"},
+            tool_call_id="write",
+        ),
+    ]
+    manager = a_conversation_manager()
+    response = ModelResponse(parts=[TextPart("Copy"), *calls])
+    await manager.record_agent_run(conversation, str(uuid7()), [response])
+    restored = await manager.get(conversation.id, with_runs=False, with_messages=True)
+    text, *stored = restored.messages[0].parts
+    assert text == TextPart("Copy")
+    assert len(stored) == len(calls)
+    for part, call in zip(stored, calls, strict=True):
+        assert isinstance(part, ToolCallPart)
+        assert part.tool_kind == call.tool_kind
+        assert part.tool_call_id == call.tool_call_id
+        assert part.args == call.args
 
 
 async def test_store_loads_effective_context_and_carryover(
@@ -537,6 +564,8 @@ async def test_context_reuses_rows_and_replaces_cumulative_usage(
     store = ConversationStore(manager)
     initial = await manager.get(conversation.id, with_runs=False, with_messages=True)
     assert initial.new_message_index == 0
+    started = datetime.now(UTC)
+    duration = timedelta(seconds=1, microseconds=234567)
     run = await manager.record_agent_run(
         conversation,
         str(uuid7()),
@@ -545,6 +574,9 @@ async def test_context_reuses_rows_and_replaces_cumulative_usage(
             ModelResponse(
                 parts=[TextPart("remembered")],
                 model_id="provider:model",
+                request_timestamp=started,
+                duration=duration,
+                pricing_provider="billing-provider",
                 canonical_system="provider",
             ),
         ],
@@ -586,6 +618,9 @@ async def test_context_reuses_rows_and_replaces_cumulative_usage(
         response = restored.messages[-1]
         assert isinstance(response, ModelResponse)
         assert response.model_id == "provider:model"
+        assert response.request_timestamp == started
+        assert response.duration == duration
+        assert response.pricing_provider == "billing-provider"
         assert response.canonical_system == "provider"
         assert [m.id for m in restored.ledger_messages] == [m.id for m in run.messages]
         assert restored.usage == usage
@@ -992,13 +1027,9 @@ async def test_upstream_summary_survives_storage_and_continuation(
     )
     assert run is not None
     model = TestModel(custom_output_text="stored summary")
-    strategy = SummarizingCompaction[None](
-        model=model, max_messages=3, keep_messages=2, preserve_first_user_message=False
-    )
+    strategy = SummarizingCompaction[None](model=model, keep_messages=2)
     messages = ModelMessagesTypeAdapter.validate_python([vars(m) for m in run.messages])
-    compacted = await strategy.compact(
-        messages, RunContext(deps=None, model=model, usage=RunUsage())
-    )
+    compacted = await compact_now(strategy, messages, model=model)
     assert len(compacted) == 3
     assert isinstance(compacted[0].parts[0], CompactionPart)
     summary = ModelRequest.model_validate(vars(compacted[0]))

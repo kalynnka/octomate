@@ -43,8 +43,9 @@ async def test_terminal_callbacks_share_rpc_and_reap_children(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     habitat = manager.residence(scope).habitat
@@ -150,15 +151,26 @@ async def test_turns_stream_resume_and_use_guest_paths(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
-    host = Octomate(config=OctomateConfig(auth=auth_config()))
+    provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
+        json.dumps([{"id": "slot", "supported": ["openai-chat"], "required": True}])
+    )
+    host = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "auth": auth_config(),
+                "providers": [
+                    {"type": "deepseek", "name": "work", "api_key": "synthetic-private"}
+                ],
+            }
+        )
+    )
     host.habitats["native"].config = SbxHabitatConfig(image=image)
     agent = host.connect(
         AcpAgentTentacle(
             "custom",
             host,
-            auth=host.auth,
-            habitats=host.habitats["native"],
             config=AcpAgentConfig(provider=provider),
+            **host.managers,
         )
     )
     owner = await a_user("acp-owner")
@@ -181,8 +193,12 @@ async def test_turns_stream_resume_and_use_guest_paths(
     sbx_cleanup.push_async_callback(host.habitats["native"].close)
     external_id = None
     await sbx_cleanup.enter_async_context(agent)
-    assert set(agent.models) == {"fast", "careful"}
+    assert set(agent.catalog.models) == {"fast", "careful"}
     for method in ("session/new", "session/load"):
+        if method == "session/load":
+            await host.users.update_preferences(
+                owner.id, {"agents": {agent.id: {"provider": "work"}}}
+            )
         async with invocation_for(
             agent,
             conversation_address=thread.key.address(sender.channel_user_id),
@@ -199,7 +215,7 @@ async def test_turns_stream_resume_and_use_guest_paths(
             assert any(isinstance(event, PartStartEvent) for event in events)
             assert isinstance(events[-1], AgentRunResultEvent)
             assert events[-1].result.output == "guest ACP answer"
-            assert invocation.habitat is sandbox
+            assert invocation.habitat.reh is sandbox.reh
             conversation = await host.conversations.get(
                 invocation.conversation.id, with_runs=False
             )
@@ -219,6 +235,16 @@ async def test_turns_stream_resume_and_use_guest_paths(
             assert records[0]["home"] == str(home)
             assert records[0]["codex_home"] is None
             messages = [record["message"] for record in records]
+            assert b"synthetic-private" not in raw
+            if method == "session/load":
+                assert messages[2]["method"] == "providers/set"
+                assert messages[2]["params"]["headers"]["Authorization"].startswith(
+                    "Bearer "
+                )
+            else:
+                assert not any(
+                    message.get("method") == "providers/set" for message in messages
+                )
             request = next(
                 item["params"] for item in messages if item.get("method") == method
             )
@@ -256,8 +282,9 @@ async def test_permission_and_cancellation_cross_guest_stdio(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sandbox = manager.residence(scope).habitat

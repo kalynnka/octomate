@@ -25,7 +25,7 @@ from octomate.events import (
     RunResultEvent,
     RunStartedEvent,
 )
-from octomate.managers.habitat import Interruption, RunInterrupted
+from octomate.managers.invocation import Interruption, RunInterrupted
 from octomate.nerve import AgentTopic, Impulse, ThreadTopic
 from octomate.reflex.graph import React, ReflexDeps, ReflexResult, ReflexState
 from octomate.reflex.state import ActiveReflex
@@ -90,7 +90,7 @@ def transcript(tmp_path: Path) -> list[str]:
 
 async def uploaded(
     tailer: CodexTranscriptTailer, state: TailState, lines: list[str]
-) -> AsyncGenerator[ReactStreamEvent[str], None]:
+) -> AsyncGenerator[ReactStreamEvent[str]]:
     offset = state.offset
     for raw in lines:
         end = offset + len(raw.encode()) + 1
@@ -225,9 +225,15 @@ async def react_context(
 ) -> GraphRunContext[ReflexState, ReflexDeps]:
     tailer, state, _ = attached
     app = Octomate()
-    agent = FakeAgent(id="codex", gateway=False)
-    agent.octomate = app
-    for method in ("inhabit", "run_stream_events", "resolve_conversation"):
+    agent = FakeAgent(id="codex")
+    agent.config.gateway = False
+    app.connect(agent)
+    monkeypatch.setattr(
+        app.invocations,
+        "invoke",
+        AsyncMock(side_effect=AssertionError("called invoke")),
+    )
+    for method in ("run_stream_events", "resolve_conversation"):
         monkeypatch.setattr(
             agent, method, AsyncMock(side_effect=AssertionError(f"called {method}"))
         )
@@ -237,6 +243,8 @@ async def react_context(
         conversation_manager=tailer.conversation_manager,
         action_manager=app.deferred_actions,
         workspaces=app.workspaces,
+        users=app.users,
+        invocations=app.invocations,
         gateway=app.gateway,
         impulses=state.impulses,
     )
@@ -246,17 +254,18 @@ async def react_context(
         state.conversation.thread_id, with_messages=False
     )
     assert thread is not None
-    return GraphRunContext(
-        state=ReflexState(
-            user_profile=state.sender,
-            thread=thread,
-            conversation_id=state.conversation.id,
-            selection=AgentRouteKey(agent.id, None),
-            source_target=target,
-            target=target,
-        ),
-        deps=deps,
+    reflex = ReflexState(
+        user_profile=state.sender,
+        thread=thread,
+        conversation_id=state.conversation.id,
+        selection=AgentRouteKey(agent.id, None),
+        source_target=target,
+        target=target,
     )
+    reflex.preferences = await app.invocations.prepare(
+        state.sender.user_id, app.agents, {}
+    )
+    return GraphRunContext(state=reflex, deps=deps)
 
 
 @pytest.mark.parametrize("boundary", ["completed", "cancelled", "disconnect"])
@@ -320,7 +329,7 @@ async def test_react_closes_source_before_finishing(
     tailer, state, _ = attached
     closed = False
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         nonlocal closed
         try:
             async with aclosing(uploaded(tailer, state, transcript)) as events:
@@ -347,7 +356,7 @@ async def test_react_handles_external_boundary_without_model_result(
     _, state, receiving = attached
     ended = RunEndedEvent(external=True, outcome=outcome)
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         yield RunStartedEvent(address=state.address, external=True)
         yield ended
 
@@ -427,7 +436,7 @@ async def test_drive_brackets_failure_on_first_source_read(
     _, suspender, _ = await deps.resources(react_context.state)
     closed = False
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         nonlocal closed
         try:
             initial = [item.event for item in held(receiving)]
@@ -463,7 +472,7 @@ async def test_drive_rejects_events_after_terminal_boundary(
 ) -> None:
     _, state, receiving = attached
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         yield RunEndedEvent(external=True, outcome="completed")
         yield RunStartedEvent(address=state.address, external=True)
 
@@ -500,7 +509,7 @@ async def test_drive_reports_source_cleanup_failure_before_ending(
 
     monkeypatch.setattr(react_context.deps.impulses, "send", fail_send)
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         try:
             yield AgentRunResultEvent(AgentRunResult(output="answer"))
         finally:
@@ -550,7 +559,7 @@ async def test_only_agent_shutdown_ends_an_attached_upload_normally(
     await app.threads.ensure(key, native=True, owner_id=state.sender.user_id)
     waiting = asyncio.Event()
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         yield RunStartedEvent(address=state.address, external=True)
         waiting.set()
         await asyncio.Future[None]()
@@ -601,7 +610,7 @@ async def test_signal_receiver_can_interrupt_an_attached_turn(
     async def stop() -> None:
         stopped.set()
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         yield RunStartedEvent(address=state.address, external=True)
         [control] = agent.reflexes[key].values()
         async with control.handling(stop):

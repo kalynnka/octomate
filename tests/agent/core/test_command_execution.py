@@ -10,19 +10,20 @@ from contextlib import (
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic_ai import AgentCapability
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
-from octomate.config.habitat import SbxHabitatConfig
+from octomate.config import OctomateConfig
+from octomate.config.habitat import NativeHabitatConfig, SbxHabitatConfig
 from octomate.database import async_session
 from octomate.events import MessageSentEvent
 from octomate.managers.commands import CommandManager, ValidatedCommand
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.nerve import Nerves
 from octomate.schemas.commands import (
     CommandContext,
@@ -36,7 +37,7 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileData, FileSegment, TextSegment
 from octomate.schemas.thread import Thread, ThreadCommand, ThreadMessage
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import HabitatPreferences, User, UserProfile
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.signals import CommandSignal
 from octomate.tentacles.channel import ChannelOutput
@@ -139,14 +140,18 @@ class ExecutingAgent(DiscoveringAgent):
 
 @pytest.fixture
 def app() -> Octomate:
-    app = Octomate()
+    app = Octomate(
+        config=OctomateConfig(
+            habitats={"native": NativeHabitatConfig(), "other": NativeHabitatConfig()}
+        )
+    )
     app.connect(FakeChannelTentacle(octomate=app))
     return app
 
 
 @pytest.fixture
 def agent(app: Octomate) -> ExecutingAgent:
-    return app.connect(ExecutingAgent(workspaces=app.workspaces))
+    return app.connect(ExecutingAgent(octomate=app))
 
 
 @pytest.fixture
@@ -242,7 +247,7 @@ async def test_direct_execution_preserves_input_and_invalidates_catalogs(
         )
         assert isinstance(validated, ValidatedCommand)
         result = await stack.enter_async_context(
-            manager.execute(agent, context, intent, validated, delivery_id="command-1")
+            manager.execute(agent, intent, validated, delivery_id="command-1")
         )
         assert isinstance(result, CommandResult)
         assert context.conversation is not None
@@ -276,7 +281,7 @@ async def test_direct_execution_preserves_input_and_invalidates_catalogs(
 async def test_execution_uses_injected_managers_with_a_separate_agent_host(
     app: Octomate, agent: ExecutingAgent, context: CommandContext, runtime: bool
 ) -> None:
-    agent.octomate = Octomate()
+    Octomate().connect(agent)
     agent.requires_runtime = runtime
     intent = CommandIntent(command_id="skill")
     async with AsyncExitStack() as stack:
@@ -285,9 +290,7 @@ async def test_execution_uses_injected_managers_with_a_separate_agent_host(
         )
         assert isinstance(validated, ValidatedCommand)
         result = await stack.enter_async_context(
-            app.commands.execute(
-                agent, context, intent, validated, delivery_id="command-1"
-            )
+            app.commands.execute(agent, intent, validated, delivery_id="command-1")
         )
         assert isinstance(result, CommandResult)
     assert len(agent.intents) == 1
@@ -324,7 +327,7 @@ async def test_validation_and_execution_share_guard_without_repeating_validation
             assert isinstance(busy, CommandError)
             assert busy.status == "busy"
         async with app.commands.execute(
-            agent, context, intent, validated, delivery_id="command-1"
+            agent, intent, validated, delivery_id="command-1"
         ) as output:
             assert isinstance(output, CommandResult)
         assert context.conversation.id in app.gateway.sessions
@@ -349,9 +352,7 @@ async def test_direct_outcome_requires_a_result_and_successful_cleanup(
         )
         assert isinstance(validated, ValidatedCommand)
         result = await stack.enter_async_context(
-            app.commands.execute(
-                agent, context, intent, validated, delivery_id="command-1"
-            )
+            app.commands.execute(agent, intent, validated, delivery_id="command-1")
         )
         assert isinstance(result, CommandResult | CommandError)
         assert result.status == ("completed" if behavior == "direct" else "failed")
@@ -556,9 +557,7 @@ async def test_backend_failure_releases_guard_and_invalidates_catalog(
             else nullcontext()
         )
         result = await stack.enter_async_context(
-            app.commands.execute(
-                agent, context, intent, validated, delivery_id="command-1"
-            )
+            app.commands.execute(agent, intent, validated, delivery_id="command-1")
         )
         assert isinstance(result, CommandError)
         assert result.status == "failed"
@@ -606,7 +605,6 @@ async def test_stream_owns_guard_until_cleanup_and_forwards_run_hooks(
             events = await stack.enter_async_context(
                 app.commands.execute(
                     agent,
-                    context,
                     intent,
                     validated,
                     deferred_suspender=suspender,
@@ -796,9 +794,7 @@ async def test_delivery_replay_uses_the_ledger_after_manager_recreation(
         )
         assert isinstance(validated, ValidatedCommand)
         original = await stack.enter_async_context(
-            app.commands.execute(
-                agent, context, intent, validated, delivery_id="command-1"
-            )
+            app.commands.execute(agent, intent, validated, delivery_id="command-1")
         )
         assert isinstance(original, CommandResult)
     if missing_outcome:
@@ -810,6 +806,7 @@ async def test_delivery_replay_uses_the_ledger_after_manager_recreation(
     manager = CommandManager(
         tentacles=app.tentacles,
         users=app.users,
+        invocations=app.invocations,
         conversations=app.conversations,
         threads=app.threads,
         workspaces=app.workspaces,
@@ -843,7 +840,7 @@ async def test_concurrent_duplicate_is_busy_and_a_new_delivery_can_run(
             if isinstance(validated, ValidatedCommand):
                 result = await stack.enter_async_context(
                     app.commands.execute(
-                        agent, context, intent, validated, delivery_id=delivery_id
+                        agent, intent, validated, delivery_id=delivery_id
                     )
                 )
             else:
@@ -876,9 +873,7 @@ async def test_delivery_id_cannot_be_reused_for_another_request(
         )
         assert isinstance(validated, ValidatedCommand)
         await stack.enter_async_context(
-            app.commands.execute(
-                agent, context, intent, validated, delivery_id="command-1"
-            )
+            app.commands.execute(agent, intent, validated, delivery_id="command-1")
         )
     other = await app.users.ensure_profile("im", UserProfile(channel_user_id="bob"))
     async with async_session() as session:
@@ -909,9 +904,7 @@ async def test_replay_still_requires_current_access(
         )
         assert isinstance(validated, ValidatedCommand)
         await stack.enter_async_context(
-            app.commands.execute(
-                agent, context, intent, validated, delivery_id="command-1"
-            )
+            app.commands.execute(agent, intent, validated, delivery_id="command-1")
         )
     async with async_session() as session:
         user = await session.get(User, context.user_id)
@@ -948,7 +941,7 @@ async def test_persistence_failure_never_repeats_runtime_effects(
             with pytest.raises(RuntimeError, match="storage"):
                 await stack.enter_async_context(
                     app.commands.execute(
-                        agent, context, intent, validated, delivery_id="command-1"
+                        agent, intent, validated, delivery_id="command-1"
                     )
                 )
     assert not app.gateway.sessions
@@ -983,9 +976,7 @@ async def test_stream_outcome_is_recorded_after_consumption_and_cleanup(
             )
             assert isinstance(validated, ValidatedCommand)
             events = await stack.enter_async_context(
-                app.commands.execute(
-                    agent, context, intent, validated, delivery_id="command-1"
-                )
+                app.commands.execute(agent, intent, validated, delivery_id="command-1")
             )
             assert not isinstance(events, CommandResult | CommandError)
             if behavior == "stream_cleanup_error":
@@ -1036,9 +1027,7 @@ async def test_recording_outcomes_does_not_mutate_the_callers_receipt(
         )
         assert isinstance(validated, ValidatedCommand)
         result = await stack.enter_async_context(
-            app.commands.execute(
-                agent, context, intent, validated, delivery_id="command-1"
-            )
+            app.commands.execute(agent, intent, validated, delivery_id="command-1")
         )
         if not isinstance(result, CommandResult | CommandError):
             assert len([event async for event in result]) == 1
@@ -1056,20 +1045,32 @@ async def test_core_keeps_command_workspace_until_adapter_cleanup(
     agent: ExecutingAgent,
     context: CommandContext,
     behavior: Literal["direct", "stream_complete"],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent.requires_runtime = True
     agent.behavior = behavior
+    selected = HabitatPreferences(name="other", mode="native")
+    await app.users.update_preferences(
+        context.user_id, {"agents": {agent.id: {"habitat": selected}}}
+    )
     command = CommandIntent(command_id="skill")
+    preferences = await app.invocations.prepare(context.user_id, {agent.id: agent}, {})
+    lookup = Mock(wraps=agent.providers.models)
+    monkeypatch.setattr(agent.providers, "models", lookup)
     async with app.commands.validate(
-        agent, context, command, delivery_id="runtime-command"
+        agent, context, command, delivery_id="runtime-command", prepared=preferences
     ) as validated:
         assert isinstance(validated, ValidatedCommand)
+        assert validated.prepared is preferences
         async with app.commands.execute(
-            agent, context, command, validated, delivery_id="runtime-command"
+            agent, command, validated, delivery_id="runtime-command"
         ) as result:
+            lookup.assert_not_called()
             prepared = agent.prepared_invocation
             assert prepared is not None
             assert prepared.owner_id == context.user_id
+            assert prepared.habitat.config is app.habitats[selected.name].config
+            assert prepared.habitat.mode == selected.mode
             assert context.conversation is not None
             assert prepared.thread_id == context.conversation.thread_id
             assert prepared.conversation.id == context.conversation.id
@@ -1092,17 +1093,29 @@ async def test_only_runtime_commands_require_a_supported_habitat(
     app: Octomate, agent: ExecutingAgent, context: CommandContext, runtime: bool
 ) -> None:
     agent.requires_runtime = runtime
-    agent.habitats.config = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
+    app.habitats["native"].config = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
     command = CommandIntent(command_id="skill")
     async with app.commands.validate(
         agent, context, command, delivery_id="habitat-policy"
     ) as validated:
+        if runtime:
+            assert isinstance(validated, CommandError)
+            assert "requested 'native'" in validated.message
+            assert context.conversation is not None
+            assert (
+                await app.threads.find_message(
+                    context.conversation.thread_id, "habitat-policy", "inbound"
+                )
+                is None
+            )
+            assert not agent.intents
+            return
         assert isinstance(validated, ValidatedCommand)
         async with app.commands.execute(
-            agent, context, command, validated, delivery_id="habitat-policy"
+            agent, command, validated, delivery_id="habitat-policy"
         ) as result:
-            assert isinstance(result, CommandError if runtime else CommandResult)
-    assert len(agent.intents) == (0 if runtime else 1)
+            assert isinstance(result, CommandResult)
+    assert len(agent.intents) == 1
     assert agent.prepared_invocation is None
 
 
@@ -1141,7 +1154,7 @@ async def test_workspace_cleanup_failure_is_recorded_as_command_failure(
             assert isinstance(validated, ValidatedCommand)
             result = await stack.enter_async_context(
                 app.commands.execute(
-                    agent, context, command, validated, delivery_id="cleanup-failure"
+                    agent, command, validated, delivery_id="cleanup-failure"
                 )
             )
             if isinstance(result, CommandResult | CommandError):

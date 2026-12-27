@@ -24,7 +24,7 @@ class Workspace:
     making those paths accessible belongs to the habitat provider.
     """
 
-    thread_id: UUID7
+    thread_id: UUID7 | None  # Project browsing has no thread or checkout.
 
     project: Project | None = None
     additional_projects: list[Project] = field(default_factory=list)
@@ -42,6 +42,12 @@ class Workspace:
     home: Volume | None = None  # The registered owner's persistent agent home.
 
     def __post_init__(self) -> None:
+        if self.thread_id is None and (
+            self.project is None or self.worktree or self.additional_projects
+        ):
+            raise ValueError(
+                "A standalone workspace requires one project without a worktree"
+            )
         if self.additional_projects and self.project is None:
             raise ValueError("Additional projects require a primary project")
         for volume in self.volumes:

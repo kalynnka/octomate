@@ -84,8 +84,6 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
         AcpAgentTentacle(
             "dsh-acp",
             host,
-            auth=host.auth,
-            habitats=host.habitats["native"],
             config=AcpAgentConfig(
                 gateway=False,
                 provider=AcpProvider(
@@ -97,6 +95,7 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
                     },
                 ),
             ),
+            **host.managers,
         )
     )
     permission = AsyncMock(

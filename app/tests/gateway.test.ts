@@ -113,7 +113,7 @@ for (const action of ['teleport', 'summon'] as const) {
     await castGateway('source/id', payload)
     assert.equal(fetch.mock.callCount(), 1)
     const [url, init] = fetch.mock.calls[0].arguments
-    assert.equal(url, `/api/trunkline/threads/source%2Fid/${action}`)
+    assert.equal(url, `/api/threads/source%2Fid/${action}`)
     assert.equal(init?.method, 'POST')
     assert.equal(new Headers(init?.headers).get('X-Octomate-Request'), '1')
     assert.equal(new Request('https://example.test', init).credentials, 'same-origin')
@@ -124,17 +124,17 @@ for (const action of ['teleport', 'summon'] as const) {
 test('eligibility preserves the backend reasons and routes', async () => {
   const fetch = mock.method(globalThis, 'fetch', async () => Response.json(options))
   assert.deepEqual(await fetchThreadOperations('source/id'), options)
-  assert.equal(fetch.mock.calls[0].arguments[0], '/api/trunkline/threads/source%2Fid/operations')
+  assert.equal(fetch.mock.calls[0].arguments[0], '/api/threads/source%2Fid/operations')
 })
 
 test('a destination level is listed on its own, and a refusal keeps its reason', async () => {
   const server = { ...room, chat_id: '', metadata: { name: 'Community', inside: '201' } }
   const fetch = mock.method(globalThis, 'fetch', async () => Response.json([server]))
   assert.deepEqual(await fetchAddresses('source/id', 'discord'), [server])
-  assert.equal(fetch.mock.calls[0].arguments[0], '/api/trunkline/threads/source%2Fid/channels/discord/addresses')
+  assert.equal(fetch.mock.calls[0].arguments[0], '/api/threads/source%2Fid/channels/discord/addresses')
   fetch.mock.mockImplementation(async () => Response.json([room]))
   assert.deepEqual(await fetchAddresses('source/id', 'discord', '201'), [room])
-  assert.equal(fetch.mock.calls[1].arguments[0], '/api/trunkline/threads/source%2Fid/channels/discord/addresses?inside=201')
+  assert.equal(fetch.mock.calls[1].arguments[0], '/api/threads/source%2Fid/channels/discord/addresses?inside=201')
   fetch.mock.mockImplementation(async () => Response.json({ detail: 'This channel cannot be browsed for a destination.' }, { status: 409 }))
   await assert.rejects(fetchAddresses('source', 'lark'), (error: Error & { status?: number }) =>
     error.status === 409 && /cannot be browsed/.test(error.message))
@@ -214,7 +214,7 @@ test('a failed or unconfirmed operation reports its reason and arrives nowhere',
   assert.ok(!useConsole.getState().notices.some((one) => one.text.includes('Landing failed')))
   assert.equal(select.mock.callCount(), 0)
   // Each operation's socket closed with its run; only the open thread is watched.
-  assert.deepEqual(LiveSocket.opened.filter((socket) => !socket.closed).map((socket) => socket.url), ['ws://console.test/api/trunkline/live?replay=batch&thread_id=source'])
+  assert.deepEqual(LiveSocket.opened.filter((socket) => !socket.closed).map((socket) => socket.url), ['ws://console.test/api/live?replay=batch&thread_id=source'])
 })
 
 test('a move the agent makes after the operation is where it ends', async () => {
@@ -271,7 +271,7 @@ test('successful arrival selects the thread matching the complete channel addres
   mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => {
     if (String(url).endsWith('/teleport')) return live(gateway, result)
     const { pathname, searchParams } = new URL(String(url), 'http://console.test')
-    assert.equal(pathname, '/api/trunkline/threads')
+    assert.equal(pathname, '/api/threads')
     assert.equal(searchParams.get('limit'), '1')
     for (const field of ['channel_tentacle_id', 'chat_type', 'chat_id', 'channel_thread_id'] as const) {
       assert.deepEqual(JSON.parse(searchParams.get(field)!), { eq: destination[field] })
@@ -307,7 +307,7 @@ test('a result keeps the thread busy until the run settles, then refreshes opera
   useConsole.getState().actions.sendDirective('radio check')
   await tick()
   const socket = LiveSocket.last()
-  assert.equal(socket.url, 'ws://console.test/api/trunkline/live?thread_key=source-key')
+  assert.equal(socket.url, 'ws://console.test/api/live?thread_key=source-key')
   socket.deliver({ event_kind: 'reflex_awake' }, result, { event_kind: 'result_text_delta', delta: 'Closing feedback' })
   await tick()
   assert.equal(useConsole.getState().running, true)
@@ -426,19 +426,19 @@ test('the summon route offers only the supplied routes and a real effort slider'
   assert.ok(open.includes('Code review'))
   assert.ok(open.includes('type="range"'))
   assert.ok(open.includes('aria-valuetext="Auto · agent default"'))
-  assert.ok(open.includes('model runs low–high'))
+  assert.ok(open.includes('model runs Low–High'))
   assert.ok(open.includes('>Auto<'))
   // A route that says what it runs at by default starts there, and Auto is gone.
   const known = { ...routes[0], meta: { ...routes[0].meta, default_effort: 'high' as const } }
   const preset = renderToStaticMarkup(createElement(SummonRoute, { routes: [known], route: known, ...forms.routeEffort(known, 'auto'), open: true, onOpen() {}, onRoute() {}, onEffort() {} }))
-  assert.ok(preset.includes('aria-valuetext="high · agent default"'))
+  assert.ok(preset.includes('aria-valuetext="High · agent default"'))
   assert.ok(preset.includes('max="1"'))
   assert.ok(!preset.includes('>Auto<'))
   const native = { ...routes[0], meta: { description: 'Native', efforts: ['none', 'max', 'ultra', 'plugin-effort'], default_effort: null } }
   const nativeScale = renderToStaticMarkup(createElement(SummonRoute, { routes: [native], route: native, ...forms.routeEffort(native, 'ultra'), open: true, onOpen() {}, onRoute() {}, onEffort() {} }))
-  assert.ok(nativeScale.includes('aria-valuetext="ultra"'))
-  for (const name of native.meta.efforts) assert.ok(nativeScale.includes(`>${name}<`))
-  assert.ok(!nativeScale.includes('>xhigh<'))
+  assert.ok(nativeScale.includes('aria-valuetext="Ultra"'))
+  for (const name of ['None', 'Max', 'Ultra', 'Plugin-effort']) assert.ok(nativeScale.includes(`>${name}<`))
+  assert.ok(!nativeScale.includes('>Xhigh<'))
   const none = renderToStaticMarkup(createElement(SummonRoute, { routes: [], route: undefined, efforts: ['auto'], effort: 'auto', open: true, onOpen() {}, onRoute() {}, onEffort() {} }))
   assert.match(none, /<button[^>]*disabled=""/)
   assert.ok(!none.includes('type="range"'))
@@ -602,8 +602,8 @@ test('the command finder groups sources, marks availability and shows the route 
   const levels = panel('/effort hi', {
     effort: { supported: ['auto', 'low', 'high'], preset: null, level: 'high', current: 'auto', route: 'claude · sonnet', onEffort() {} },
   })
-  assert.ok(levels.includes('aria-valuetext="high"'))
-  assert.ok(levels.includes('auto → high · claude · sonnet'))
+  assert.ok(levels.includes('aria-valuetext="High"'))
+  assert.ok(levels.includes('Auto → High · claude · sonnet'))
   assert.ok(!levels.includes('<kbd'))
   const offered = [{ value: 'claude', about: 'Code review' }, { value: 'codex', about: 'Refactors' }]
   const known = { ...routes[0], meta: { ...routes[0].meta, default_effort: 'high' as const } }
@@ -615,7 +615,7 @@ test('the command finder groups sources, marks availability and shows the route 
   assert.ok(!summon.includes('claude · native'))
   assert.ok(summon.includes('for claude'))
   assert.match(summon, /aria-pressed="true"[^>]*>sonnet<\/button>/)
-  assert.ok(summon.includes('aria-valuetext="high · agent default"'))
+  assert.ok(summon.includes('aria-valuetext="High · agent default"'))
   assert.ok(!summon.includes('<kbd'))
   assert.ok(summon.includes('Code review'))
   const manyModels = Array.from({ length: 11 }, (_, index) => ({ ...known, model: `model-${index}` }))
@@ -769,7 +769,7 @@ test('a synced native session can still use an eligible gateway operation', asyn
   const select = mock.method(useConsole.getState().actions, 'selectThread', async () => {})
   await useConsole.getState().actions.gateway('source', request)
   assert.deepEqual(select.mock.calls[0].arguments, ['lark', 'destination-id'])
-  assert.equal(LiveSocket.last().url, 'ws://console.test/api/trunkline/live?replay=batch&thread_id=source')
+  assert.equal(LiveSocket.last().url, 'ws://console.test/api/live?replay=batch&thread_id=source')
 })
 
 test('an agent\'s own command carries its feedback into the ledger and ends on its outcome', async () => {
@@ -799,7 +799,7 @@ test('an effort set from the composer lands on the conversation and says so', as
   useConsole.setState({ detail: { key: 'source', live: true, sendKey: 'source-key', msgCount: 0, sessions: [session], ledger: [], ctxK: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheRate: null } } })
   await useConsole.getState().actions.setEffort('high')
   const [url, init] = fetch.mock.calls[0].arguments
-  assert.equal(url, '/api/trunkline/conversations/conversation-id/effort')
+  assert.equal(url, '/api/threads/conversations/conversation-id/effort')
   assert.equal(init?.method, 'PATCH')
   assert.deepEqual(JSON.parse(String(init?.body)), { effort: 'high' })
   assert.equal(useConsole.getState().detail?.sessions[0].effort, 'high')
@@ -839,7 +839,7 @@ test('a direct command in the new composer keeps the thread unopened', async () 
   const body = JSON.parse(String(init?.body))
   assert.deepEqual({ ...body, delivery_id: undefined }, { ...context, command_id: status.id, arguments: '  --raw=value  ', delivery_id: undefined })
   // A composer with no thread yet watches the key of the thread it would start: none.
-  assert.equal(LiveSocket.last().url, 'ws://console.test/api/trunkline/live?thread_key=')
+  assert.equal(LiveSocket.last().url, 'ws://console.test/api/live?thread_key=')
   const state = useConsole.getState()
   assert.equal(state.ntStarted, false)
   assert.equal(state.ntOn, true)
@@ -866,6 +866,7 @@ for (const action of ['model', 'project', 'new_thread', 'worktree'] as const) {
     test(`${action} opens its shared control from ${existing ? 'an existing thread' : 'a draft'} without executing`, async () => {
       const fetch = mock.method(globalThis, 'fetch', async () => { throw new Error('must not execute or create a thread') })
       queryClient.setQueryData(['routes'], { routes: [{ id: 'claude:sonnet', agent: 'claude', model: 'sonnet' }] })
+      queryClient.setQueryData(['profile-preferences'], {})
       const projects: ApiProject[] = [{ id: 'sample-id', name: 'sample', root: '/sample', description: null, enabled: true }]
       useConsole.setState({ ntOn: !existing, ntStarted: false, ntProjects: projects, ntMenu: null, ntRouteId: null, composer: 'keep my draft', detail: existing ? {
         key: 'source', live: true, sendKey: 'source-key', msgCount: 0, sessions: [session], ledger: [], ctxK: 0,
@@ -962,6 +963,58 @@ for (const [text, disabled, model, permission] of [
   })
 }
 
+test('a new draft uses the entry agent’s preferred model without pinning effort or permissions', async () => {
+  queryClient.setQueryData(['routes'], { routes: [
+    { id: 'codex:', agent: 'codex', model: null },
+    { id: 'codex:small', agent: 'codex', model: 'small' },
+    { id: 'other:large', agent: 'other', model: 'large' },
+  ] })
+  queryClient.setQueryData(['profile-preferences'], { agents: {
+    codex: { model: 'small', efforts: { small: 'high' }, permission_mode: 'review' },
+  } })
+  useConsole.getState().actions.startNewThread()
+  await tick()
+  const draft = useConsole.getState()
+  assert.equal(draft.ntRouteId, 'codex:small')
+  assert.equal(draft.ntEffort, 'auto')
+  assert.equal(draft.ntPermissionMode, null)
+})
+
+test('agent ordering drops missing names, appends new agents and follows the current default', async () => {
+  const { agentOrder } = await server.ssrLoadModule('/src/lib/api/client.ts')
+  const order = ['claude', 'removed', 'codex', 'inkling']
+  const agents = ['codex', 'inkling', 'claude', 'new']
+  assert.deepEqual(agentOrder(agents, { agent: 'claude', agent_order: order }), ['claude', 'codex', 'inkling', 'new'])
+  assert.deepEqual(agentOrder(agents, { agent_order: order }), ['codex', 'claude', 'inkling', 'new'])
+})
+
+test('new drafts prefer the saved agent and its own default model unless explicitly routed', async () => {
+  queryClient.setQueryData(['routes'], { routes: [
+    { id: 'codex:small', agent: 'codex', model: 'small' },
+    { id: 'other:first', agent: 'other', model: 'first' },
+    { id: 'other:large', agent: 'other', model: 'large' },
+  ] })
+  queryClient.setQueryData(['agents'], [{ id: 'other', default_model: 'large' }])
+  queryClient.setQueryData(['profile-preferences'], { agent: 'other' })
+  const { actions } = useConsole.getState()
+  actions.startNewThread()
+  await tick()
+  assert.equal(useConsole.getState().ntRouteId, 'other:large')
+  actions.startNewThread()
+  actions.setNtRoute({ ntAgent: 'codex', ntModel: 'small', ntRouteId: 'codex:small' })
+  await tick()
+  assert.equal(useConsole.getState().ntRouteId, 'codex:small')
+})
+
+test('an unavailable default agent never silently selects another route', async () => {
+  queryClient.setQueryData(['routes'], { routes: [{ id: 'codex:small', agent: 'codex', model: 'small' }] })
+  queryClient.setQueryData(['profile-preferences'], { agent: 'removed' })
+  useConsole.getState().actions.startNewThread()
+  await tick()
+  assert.equal(useConsole.getState().ntRouteId, null)
+  assert.equal(useConsole.getState().ntAgent, 'removed')
+})
+
 test('effort choices match the native default and unambiguous runtime model names', () => {
   const route = { ...routes[0], agent_id: 'codex', model: 'openai:test-model' }
   const agent: ApiAgentInfo = {
@@ -972,6 +1025,9 @@ test('effort choices match the native default and unambiguous runtime model name
   for (const name of [null, 'test-model', 'openai:test-model']) {
     assert.deepEqual(forms.modelRoute(agent, name)?.meta.efforts, ['low', 'high'])
   }
+  const preferences = { agents: { codex: { model: route.model, efforts: { [route.model]: 'high' } } } }
+  assert.equal(forms.modelRoute({ ...agent, default_model: null }, null, preferences)?.meta.default_effort, 'high')
+  assert.equal(forms.modelRoute(agent, 'test-model', preferences)?.meta.default_effort, 'high')
   assert.equal(forms.modelRoute(agent, 'unknown'), undefined)
   assert.equal(forms.modelRoute({ ...agent, default_model: null }, null), undefined)
   assert.equal(forms.modelRoute({ ...agent, routes: [route, { ...route, model: 'other:test-model' }] }, 'test-model'), undefined)

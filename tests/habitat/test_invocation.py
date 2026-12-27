@@ -2,7 +2,7 @@ import asyncio
 from contextlib import AsyncExitStack
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import pytest
@@ -13,22 +13,27 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.acp import AcpAgentConfig, AcpProvider
+from octomate.config.agents import CodexConfig
+from octomate.config.base import OctomateConfig
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.habitat import HabitatError, NativeHabitat
 from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Interruption, Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import ThreadKey
+from octomate.schemas.user import HabitatPreferences
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.agent import AgentTentacle
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.volumes import HabitatUsage
+from tentacles.codex import CodexTentacle
 from tentacles.inkling import InklingTentacle
-from tests.support.agents import FakeAgent
+from tests.support.agents import FakeAgent, inkling_config
 from tests.support.invocations import prepare_mounts
 from tests.support.managers import a_project, a_registry, a_thread, a_workspace_manager
 from tests.support.users import a_user
@@ -43,6 +48,7 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
         for name in ("first", "first-extra", "second", "second-extra")
     ]
     habitat = NativeHabitat(
+        mode="native",
         mounts={
             "home": PurePosixPath("/guest/home"),
             "environments": PurePosixPath("/guest/environments"),
@@ -51,7 +57,7 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
                 volume.id: PurePosixPath("/guest") / volume.path.name
                 for volume in volumes
             },
-        }
+        },
     )
     for primary, additional in (volumes[:2], volumes[2:]):
         thread_id = uuid7()
@@ -100,9 +106,14 @@ async def test_named_habitats_share_profiles_only_within_a_provider(
         assert srt_home.path == root / "profiles/srt"
         assert sbx_home.path == root / "profiles/sbx"
         srt = SrtHabitat(
-            name="srt", user_id=owner.id, host_path=root, config=SrtHabitatConfig()
+            mode="workspace",
+            name="srt",
+            user_id=owner.id,
+            host_path=root,
+            config=SrtHabitatConfig(reh_dir=Path("/runtime")),
         )
         sbx = SbxHabitat(
+            mode="hosted",
             name="sbx",
             user_id=owner.id,
             host_path=root,
@@ -121,7 +132,7 @@ async def test_named_habitats_share_profiles_only_within_a_provider(
         sbx.name = "srt"
         await sbx.prepare(sbx_home)
         assert sbx.host_home == sbx_home.path
-        native = NativeHabitat(host_path=root)
+        native = NativeHabitat(mode="native", host_path=root)
         native_home = await app.volumes.slot(owner.id, "native")
         for habitat, foreign in (
             (native, srt_home),
@@ -164,13 +175,17 @@ async def test_providers_share_home_environments_and_project_mount_contract(
     chat = Volume(owner_id=owner_id, storage=HostDirectory(tmp_path / "chat"))
     habitat: Habitat
     if provider == "native":
-        habitat = NativeHabitat()
+        habitat = NativeHabitat(mode="native")
     elif provider == "srt":
         habitat = SrtHabitat(
-            config=SrtHabitatConfig(), user_id=owner_id, host_path=tmp_path
+            mode="workspace",
+            config=SrtHabitatConfig(reh_dir=Path("/runtime")),
+            user_id=owner_id,
+            host_path=tmp_path,
         )
     else:
         habitat = SbxHabitat(
+            mode="hosted",
             config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
             user_id=owner_id,
             host_path=tmp_path,
@@ -198,7 +213,7 @@ async def test_providers_share_home_environments_and_project_mount_contract(
             ),
         )
     else:
-        monkeypatch.setattr(habitat, "run", NativeHabitat().run)
+        monkeypatch.setattr(habitat, "run", NativeHabitat(mode="native").run)
     async with AsyncExitStack() as resources:
         for volume in (home, environments, *projects, chat):
             await resources.enter_async_context(volume())
@@ -225,14 +240,12 @@ async def test_native_invocation_borrows_the_owners_chat_workspace(
     owner_id = (await a_user()).id if registered else None
     thread_id = await a_thread()
     workspaces = a_workspace_manager()
-    habitat: Habitat = NativeHabitat()
+    habitat: Habitat = NativeHabitat(mode="native")
     await habitat.prepare()
     async with workspaces.open(thread_id, None, owner_id) as workspace:
         invocation = Invocation(
             id=uuid7(),
-            conversation=Conversation(
-                thread_id=workspace.thread_id, agent_tentacle_id="inkling"
-            ),
+            conversation=Conversation(thread_id=thread_id, agent_tentacle_id="inkling"),
             workspace=workspace,
             habitat=habitat,
         )
@@ -254,9 +267,10 @@ async def test_a_registered_owners_environments_outlive_their_chat_workspace(
 ) -> None:
     owner = await a_user()
     workspaces = a_workspace_manager()
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     async with workspaces.open(await a_thread(), None, owner.id) as workspace:
         await habitat.prepare(*workspace.volumes)
+        assert workspace.thread_id is not None
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(
@@ -294,13 +308,14 @@ async def test_an_unregistered_workspace_has_no_environments(
 ) -> None:
     workspaces = a_workspace_manager()
     async with workspaces.open(await a_thread(), None, None) as workspace:
+        assert workspace.thread_id is not None
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
             workspace=workspace,
-            habitat=NativeHabitat(),
+            habitat=NativeHabitat(mode="native"),
         )
         assert workspace.volumes == [workspace.volume]
         assert invocation.habitat.environment == {}
@@ -315,13 +330,14 @@ async def test_native_invocation_keeps_the_project_workspace_owner(
     project = a_project(root, owner_id=owner.id)
     workspaces = a_workspace_manager(projects=await a_registry(project))
     async with workspaces.open(await a_thread(), project, owner.id) as workspace:
+        assert workspace.thread_id is not None
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
             workspace=workspace,
-            habitat=NativeHabitat(),
+            habitat=NativeHabitat(mode="native"),
         )
         assert isinstance(workspace.volume, Volume)
         assert invocation.owner_id == workspace.volume.owner_id == owner.id
@@ -336,6 +352,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
     owner = await a_user()
     workspaces = a_workspace_manager()
     habitat = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=owner.id,
         host_path=workspaces.root(owner.id),
@@ -353,10 +370,11 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
     run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
     monkeypatch.setattr(habitat, "run", run)
     async with workspaces.open(
-        await a_thread(), None, owner.id, habitat=habitat.config.provider
+        await a_thread(), None, owner.id, habitat=habitat.type
     ) as workspace:
         await habitat.prepare(*workspace.volumes)
         assert isinstance(workspace.volume, Volume)
+        assert workspace.thread_id is not None
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(
@@ -410,7 +428,7 @@ async def test_project_native_cwd_is_known_before_materialization(
             project=project,
             volume=volume,
         ),
-        habitat=NativeHabitat(),
+        habitat=NativeHabitat(mode="native"),
     )
     assert invocation.volume.storage is storage
     assert invocation.cwd == volume.storage.path
@@ -424,6 +442,7 @@ async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
     owner_id = (await a_user()).id if registered else None
     workspaces = a_workspace_manager()
     habitat = SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=uuid7(),
         host_path=workspaces.root(uuid7()),
@@ -436,6 +455,7 @@ async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
     )
     workspace = await workspaces.resolve(await a_thread(), None, owner_id)
     message = "owners do not match" if registered else "registered user"
+    assert workspace.thread_id is not None
     with pytest.raises(ValueError, match=message):
         Invocation(
             id=uuid7(),
@@ -462,10 +482,12 @@ async def test_core_prepares_and_releases_native_chat(
         )
     )
     conversation = Conversation(thread_id=thread.id, agent_tentacle_id="inkling")
-    async with app.habitats["native"].invoke(
+    async with app.invocations.invoke(
+        FakeAgent(id=conversation.agent_tentacle_id, octomate=app),
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+        owner_id=owner_id,
         thread=thread,
         conversation=conversation,
-        owner_id=owner_id,
     ) as invocation:
         assert invocation.owner_id == owner_id
         assert invocation.thread_id == thread.id
@@ -511,10 +533,12 @@ async def test_core_uses_the_workspace_volume_lifecycle(
         project=project,
         owner_id=owner_id,
     )
-    async with app.habitats["native"].invoke(
+    async with app.invocations.invoke(
+        FakeAgent(id="inkling", octomate=app),
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+        owner_id=owner_id,
         thread=thread,
         conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
-        owner_id=owner_id,
     ) as invocation:
         assert invocation.owner_id == owner_id
         assert invocation.workspace.path.is_dir()
@@ -535,6 +559,31 @@ async def test_core_uses_the_workspace_volume_lifecycle(
         assert not invocation.workspace.path.exists()
 
 
+async def test_disabled_mode_is_rejected_before_creating_a_residence(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    app = Octomate()
+    owner = await a_user()
+    thread = await app.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="alice"),
+        owner_id=owner.id,
+    )
+    manager = app.habitats["native"]
+    manager.config = SrtHabitatConfig(reh_dir=Path("/runtime"), modes=("workspace",))
+    with pytest.raises(HabitatError, match="does not enable mode 'hosted'"):
+        async with app.invocations.invoke(
+            FakeAgent(id="codex", octomate=app),
+            preferences={
+                "habitat": HabitatPreferences(name=manager.name, mode="hosted")
+            },
+            owner_id=owner.id,
+            thread=thread,
+            conversation=Conversation(thread_id=thread.id, agent_tentacle_id="codex"),
+        ):
+            pytest.fail("A disabled mode must not start")
+    assert not manager.residences
+
+
 async def test_failed_volume_preparation_does_not_start_native_habitat(
     in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -551,10 +600,12 @@ async def test_failed_volume_preparation_does_not_start_native_habitat(
     )
 
     with pytest.raises(RuntimeError, match="storage failed"):
-        async with app.habitats["native"].invoke(
+        async with app.invocations.invoke(
+            FakeAgent(id="inkling", octomate=app),
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+            owner_id=owner.id,
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
-            owner_id=owner.id,
         ):
             pytest.fail("An invocation with failed preparation must not start")
 
@@ -578,10 +629,12 @@ async def test_core_and_workspace_contexts_share_the_same_storage(
             channel_thread_id="turn",
         )
     )
-    async with app.habitats["native"].invoke(
+    async with app.invocations.invoke(
+        FakeAgent(id="inkling", octomate=app),
+        preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+        owner_id=owner.id,
         thread=thread,
         conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
-        owner_id=owner.id,
     ) as invocation:
         (invocation.workspace.path / "work").write_text("retained")
         async with app.workspaces.open(thread.id, None, owner.id) as workspace:
@@ -596,6 +649,169 @@ async def test_core_and_workspace_contexts_share_the_same_storage(
     assert invocation.volume.storage.uses == 0
     assert invocation is not None
     assert not invocation.workspace.path.exists()
+
+
+async def test_codex_uses_the_selected_catalog_before_acquiring_a_runtime(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": {
+                    name: {
+                        "type": "openai",
+                        "api_key": "synthetic",
+                        "models": {
+                            "pro:v2": {"efforts": [level], "default_effort": level}
+                        }
+                        if level
+                        else {},
+                    }
+                    for name, level in (
+                        ("work", "high"),
+                        ("lab", "low"),
+                        ("shared", None),
+                    )
+                }
+            }
+        )
+    )
+    agent = app.connect(CodexTentacle(app, config=CodexConfig(), **app.managers))
+    app.providers.register_models(
+        agent.id,
+        ModelCatalog(
+            {"host:other": ModelMeta(efforts=("medium",), default_effort="medium")},
+            "host:other",
+        ),
+    )
+    app.invocations.register(agent)
+    owner = await a_user()
+    await app.users.update_preferences(
+        owner.id, {"agents": {agent.id: {"provider": "work"}}}
+    )
+    saved = await app.invocations.resolve(agent, owner.id)
+    assert saved["model"] == "work:pro:v2"
+    assert saved["efforts"] == {"work:pro:v2": "high"}
+    prepared = await app.invocations.prepare(
+        owner.id, app.agents, {agent.id: {"provider": "lab"}}
+    )
+    choice = prepared.agents[agent.id]
+    assert not isinstance(choice, str)
+    assert choice["model"] == "lab:pro:v2"
+    assert choice["efforts"] == {"lab:pro:v2": "low"}
+    assert not app.providers.providers
+    app.providers.configured_models["lab"] = ModelCatalog(
+        {"lab:basic": ModelMeta()}, "lab:basic", requires_model=True, namespace="lab"
+    )
+    thread = await app.threads.ensure(
+        ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id="room"),
+        owner_id=owner.id,
+    )
+    conversation = Conversation(thread_id=thread.id, agent_tentacle_id=agent.id)
+    async with app.invocations.invoke(
+        agent,
+        preferences=choice,
+        catalog=prepared.catalogs[agent.id],
+        effort="low",
+        owner_id=owner.id,
+        thread=thread,
+        conversation=conversation,
+    ) as invocation:
+        assert invocation.provider is app.providers.providers["lab"]
+        assert (invocation.model, invocation.effort) == ("pro:v2", "low")
+    choice["efforts"].clear()
+    assert await app.invocations.resolve(agent, owner.id) == saved
+    back = await app.invocations.resolve(
+        agent, owner.id, overrides={agent.id: {"provider": "shared"}}
+    )
+    assert "model" not in back
+    assert back["efforts"] == {"host:other": "medium"}
+    assert agent.catalog.default_model == "host:other"
+    switched = await app.invocations.resolve(
+        agent, owner.id, overrides={agent.id: {"provider": "lab"}}
+    )
+    assert switched["model"] == "lab:basic"
+    assert "efforts" not in switched
+
+    await app.users.update_preferences(
+        owner.id, {"agents": {agent.id: {"provider": "work", "model": "lab:pro:v2"}}}
+    )
+    rejected = await app.invocations.prepare(
+        owner.id, app.agents, {agent.id: {"provider": "lab"}}
+    )
+    assert "no longer serves model 'lab:pro:v2'" in str(rejected.agents[agent.id])
+
+
+async def test_overlapping_invocations_keep_their_own_provider(
+    in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": [
+                    {"name": name, "type": "openai", "api_key": f"synthetic-{name}"}
+                    for name in ("first", "second")
+                ]
+            }
+        )
+    )
+    runtime_model = TestModel()
+    agent = app.connect(
+        FakeAgent(
+            octomate=app, injected_models={"test": runtime_model, "opus": "runtime-b"}
+        )
+    )
+    owner = await a_user()
+    build = Mock(wraps=app.providers.build_provider)
+    monkeypatch.setattr(app.providers, "build_provider", build)
+    async with AsyncExitStack() as runs:
+        active = []
+        for name, model, effort in (
+            ("first", "test", "low"),
+            ("second", "opus", "high"),
+        ):
+            thread = await app.threads.ensure(
+                ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id=name),
+                owner_id=owner.id,
+            )
+            await app.users.update_preferences(
+                owner.id,
+                {
+                    "agents": {
+                        agent.id: {
+                            "provider": name,
+                            "model": model,
+                            "efforts": {model: effort},
+                        }
+                    }
+                },
+            )
+            control = Interruption()
+            preferences = await app.invocations.resolve(agent, owner.id)
+            assert build.call_count == len(active)
+            invocation = await runs.enter_async_context(
+                app.invocations.invoke(
+                    agent,
+                    preferences=preferences,
+                    owner_id=owner.id,
+                    interruption=control,
+                    thread=thread,
+                    conversation=Conversation(
+                        thread_id=thread.id, agent_tentacle_id=agent.id
+                    ),
+                )
+            )
+            assert invocation.interruption is control
+            active.append(invocation)
+        first, second = active
+        assert first.provider is app.providers.providers["first"]
+        assert second.provider is app.providers.providers["second"]
+        assert first.provider is not second.provider
+        assert first.model is runtime_model
+        assert first.effort == "low"
+        assert (second.model, second.effort) == ("runtime-b", "high")
+        assert build.call_count == 2
+        assert "provider=" not in repr(first)
 
 
 async def test_core_isolates_two_owners_in_a_shared_thread(
@@ -613,15 +829,19 @@ async def test_core_isolates_two_owners_in_a_shared_thread(
     )
     conversation = Conversation(thread_id=thread.id, agent_tentacle_id="inkling")
     async with (
-        app.habitats["native"].invoke(
-            thread=thread,
-            conversation=conversation,
+        app.invocations.invoke(
+            FakeAgent(id=conversation.agent_tentacle_id, octomate=app),
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             owner_id=alice.id,
-        ) as first,
-        app.habitats["native"].invoke(
             thread=thread,
             conversation=conversation,
+        ) as first,
+        app.invocations.invoke(
+            FakeAgent(id=conversation.agent_tentacle_id, octomate=app),
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             owner_id=bob.id,
+            thread=thread,
+            conversation=conversation,
         ) as second,
     ):
         assert first.id != second.id
@@ -642,10 +862,12 @@ async def test_core_releases_chat_on_failure_and_cancellation(
     )
     invocation: Invocation | None = None
     with pytest.raises(error):
-        async with app.habitats["native"].invoke(
+        async with app.invocations.invoke(
+            FakeAgent(id="inkling", octomate=app),
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+            owner_id=None,
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
-            owner_id=None,
         ) as invocation:
             raise error()
     assert invocation is not None
@@ -672,10 +894,12 @@ async def test_core_refuses_an_anonymous_project(
         owner_id=project.owner_id,
     )
     with pytest.raises(UnregisteredProjectError):
-        async with app.habitats["native"].invoke(
+        async with app.invocations.invoke(
+            FakeAgent(id="inkling", octomate=app),
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+            owner_id=None,
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
-            owner_id=None,
         ):
             pytest.fail("An anonymous project invocation must not start")
 
@@ -696,13 +920,14 @@ async def test_sandbox_dispatch_refuses_before_preparing_anything(
             channel_thread_id="turn",
         )
     )
-    agent = FakeAgent()
-    agent.habitats = app.habitats["native"]
+    agent = app.connect(FakeAgent(octomate=app))
     with pytest.raises(HabitatError, match="registered user"):
-        async with agent.inhabit(
+        async with app.invocations.invoke(
+            agent,
+            preferences=await app.invocations.resolve(agent, None),
+            owner_id=None,
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id=agent.id),
-            owner_id=None,
         ):
             pytest.fail("Sandbox execution must not fall back to the host")
     prepare.assert_not_awaited()
@@ -740,28 +965,37 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
         agent = AcpAgentTentacle(
             kind,
             app,
-            auth=app.auth,
-            habitats=app.habitats["native"],
             config=AcpAgentConfig(provider=AcpProvider(command="unused")),
+            **app.managers,
         )
     elif kind == "inkling":
         agent = InklingTentacle(
             kind,
             app,
-            auth=app.auth,
-            habitats=app.habitats["native"],
+            config=inkling_config("test"),
             models={"test": TestModel()},
+            **app.managers,
         )
     else:
-        agent = FakeAgent()
-        agent.habitats = app.habitats["native"]
+        agent = FakeAgent(octomate=app)
+    app.connect(agent)
+    preferences = await app.invocations.resolve(agent, owner.id)
+    saved = AsyncMock(wraps=app.users.saved_preferences)
+    monkeypatch.setattr(app.users, "saved_preferences", saved)
     try:
-        async with agent.inhabit(
+        async with app.invocations.invoke(
+            agent,
+            preferences=preferences,
+            owner_id=owner.id,
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id=agent.id),
-            owner_id=owner.id,
         ) as invocation:
+            saved.assert_not_awaited()
+            assert invocation.habitat.config is app.habitats["native"].config
             habitat = invocation.habitat
+            assert invocation.habitat.mode == (
+                "workspace" if kind == "inkling" else "hosted"
+            )
             assert isinstance(habitat, SbxHabitat)
             assert habitat.user_id == owner.id
             assert habitat.host_path == app.workspaces.root(owner.id)
@@ -769,9 +1003,41 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             assert invocation.cwd == (
                 PurePosixPath("/volumes/tree") / invocation.workspace.path.name
             )
-            assert invocation.home == PurePosixPath("/volumes/profiles/sbx")
+            assert invocation.home == (
+                habitat.host_path / "profiles/sbx-workspace"
+                if kind == "inkling"
+                else PurePosixPath("/volumes/profiles/sbx")
+            )
             residence = app.habitats["native"].residences[owner.id]
             assert residence.invocations == {invocation.id}
+            if kind == "acp":
+                other = FakeAgent(id="workspace", octomate=app)
+                other.config.habitat.mode = "workspace"
+                app.connect(other)
+                async with app.invocations.invoke(
+                    other,
+                    preferences=await app.invocations.resolve(other, owner.id),
+                    owner_id=owner.id,
+                    thread=thread,
+                    conversation=Conversation(
+                        thread_id=thread.id, agent_tentacle_id=other.id
+                    ),
+                ) as peer:
+                    assert peer.habitat is not habitat
+                    assert peer.habitat.reh is habitat.reh is residence.habitat.reh
+                    assert (
+                        peer.habitat.mounts
+                        is habitat.mounts
+                        is residence.habitat.mounts
+                    )
+                    assert (
+                        peer.habitat.resources
+                        is habitat.resources
+                        is residence.habitat.resources
+                    )
+                    assert residence.habitat.mode == "hosted"
+                    assert peer.habitat.mode == "workspace"
+                    assert invocation.habitat.mode == "hosted"
         assert not residence.invocations
         assert not invocation.workspace.path.exists()
     finally:
@@ -800,10 +1066,12 @@ async def test_failed_mounted_directory_preparation_prevents_dispatch(
     monkeypatch.setattr(NativeHabitat, "stop", stop)
     conversation = Conversation(thread_id=thread.id, agent_tentacle_id="unused")
     with pytest.raises(OSError, match="read-only volume"):
-        async with app.habitats["native"].invoke(
+        async with app.invocations.invoke(
+            FakeAgent(id=conversation.agent_tentacle_id, octomate=app),
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
+            owner_id=owner.id,
             thread=thread,
             conversation=conversation,
-            owner_id=owner.id,
         ):
             pytest.fail("An unprepared invocation was dispatched")
     stop.assert_awaited_once()
@@ -819,7 +1087,7 @@ async def test_native_mounts_persist_owner_files_and_reject_a_conflicting_link(
     )
     alias = volume.path.parent / ".mounts" / str(volume.id)
     async with volume():
-        first = NativeHabitat()
+        first = NativeHabitat(mode="native")
         await first.prepare(volume)
         assert alias.is_symlink()
         assert alias.readlink() == Path("../native")
@@ -827,7 +1095,7 @@ async def test_native_mounts_persist_owner_files_and_reject_a_conflicting_link(
         (first.path(volume) / "session").write_text("retained")
         alias.unlink()
         alias.symlink_to(volume.path, target_is_directory=True)
-        second = NativeHabitat()
+        second = NativeHabitat(mode="native")
         await second.prepare(volume)
         assert alias.readlink() == Path("../native")
         assert (second.path(volume) / "session").read_text() == "retained"

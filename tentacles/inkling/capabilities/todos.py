@@ -121,7 +121,7 @@ class TodoCapability(AbstractCapability[None]):
     manager: TodoManager = field(default_factory=TodoManager)
     id: str | None = "todos"
     description: str | None = (
-        "Persisted task list for planning and tracking multi-step work."
+        "Plan and track work with three or more steps across turns in this conversation."
     )
     defer_loading: bool = True
 

@@ -3,10 +3,9 @@ shows."""
 
 from __future__ import annotations
 
-from typing import Literal, get_args
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from typing_extensions import TypeIs
 
 # Matches `claude_agent_sdk.PermissionMode` without importing the SDK at config time.
 ClaudePermissionMode = Literal[
@@ -50,7 +49,3 @@ class PermissionMode(BaseModel):
         min_length=1, description="The agent's display name for this mode."
     )
     description: str | None = Field(default=None, description="What this mode permits.")
-
-
-def is_claude_mode(mode: str | None) -> TypeIs[ClaudePermissionMode]:
-    return mode in get_args(ClaudePermissionMode)

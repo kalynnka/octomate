@@ -61,6 +61,21 @@ A registered human across channels.
 | `password_hash` | `SecretStr \| None` | `Field(default=None, exclude=True, repr=False, description='Argon2id password hash; None until...` | — |
 | `profiles` | `RelationCollection[UserProfile]` | `Relationships(exclude=True)` | — |
 
+### `LocalOwner`
+
+```python
+class LocalOwner(BaseTransmuter)
+```
+
+The account bound to this installation for local authentication.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `id` | `Annotated[Literal[1], Identity]` | `Field(default=1, frozen=True)` | — |
+| `user_id` | `UUID7` | `Field(frozen=True)` | — |
+
 ### `ProfileInfo`
 
 `pydantic-model`

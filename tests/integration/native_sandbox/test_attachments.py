@@ -2,6 +2,7 @@
 
 import json
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from shlex import quote
@@ -15,14 +16,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
+from octomate.config.agents import ClaudeCodeConfig, CodexConfig
 from octomate.schemas.thread import ThreadKey
+from octomate.schemas.user import HabitatPreferences
 from tentacles.claude import ClaudeTentacle
 from tentacles.codex import CodexTentacle
-from tentacles.deepseek import DeepseekTentacle
 from tests.integration.native_sandbox.matrix import SandboxTree
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
 from tests.integration.native_sandbox.runners import ADDRESS, deepseek_runner
+from tests.support.agents import FakeAgent
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project, a_registry
 from tests.support.users import a_user
@@ -70,7 +72,7 @@ async def test_resident_attachment_edit_and_reentry(
                 env={"CODEX_HOME": str(home), "HOME": str(home), "OPENAI_API_KEY": ""},
                 config_overrides=(
                     'model_provider="audit"',
-                    'model="gpt-5"',
+                    'model="gpt-6-luna"',
                     "model_providers.audit="
                     + json.dumps(
                         {
@@ -84,19 +86,8 @@ async def test_resident_attachment_edit_and_reentry(
             )
             tentacle = CodexTentacle(
                 host,
-                habitats=host.habitats["native"],
                 config=CodexConfig(runtime=runtime, permission_mode="user_review"),
-                commands=host.commands,
-                projects=host.projects,
-                threads=host.threads,
-                files=host.files,
-                conversations=host.conversations,
-                deferred_actions=host.deferred_actions,
-                workspaces=host.workspaces,
-                users=host.users,
-                bearers=host.bearers,
-                auth=host.auth,
-                gateway_manager=host.gateway,
+                **host.managers,
             )
             await resources.enter_async_context(tentacle)
         else:
@@ -107,19 +98,8 @@ async def test_resident_attachment_edit_and_reentry(
             monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             tentacle = ClaudeTentacle(
                 host,
-                auth=host.auth,
-                habitats=host.habitats["native"],
                 config=ClaudeCodeConfig(permission_mode="acceptEdits"),
-                commands=host.commands,
-                projects=host.projects,
-                threads=host.threads,
-                files=host.files,
-                conversations=host.conversations,
-                deferred_actions=host.deferred_actions,
-                workspaces=host.workspaces,
-                users=host.users,
-                bearers=host.bearers,
-                mcp=host.mcp,
+                **host.managers,
             )
             resources.push_async_callback(tentacle.session_tailer.shutdown)
             resources.push_async_callback(tentacle.ink.close)
@@ -170,12 +150,18 @@ async def test_resident_attachment_edit_and_reentry(
                 if harness == "claude" and write:
                     state.tool = "Write"
                     state.arguments["content"] = "changed"
+                if harness == "codex" and turn == 0:
+                    await host.conversations.set_name(
+                        invocation.conversation, "Attachment test"
+                    )
                 await tentacle.run(
                     prompt,
                     conversation_address=ADDRESS,
-                    invocation=invocation,
+                    invocation=replace(
+                        invocation,
+                        model="claude-sonnet-4-6" if harness == "claude" else None,
+                    ),
                     interactive=False,
-                    model="claude-sonnet-4-6" if harness == "claude" else None,
                 )
                 assert state.outcome is not None
                 if turn == 0:
@@ -219,27 +205,31 @@ async def test_deepseek_attachment_file_read_after_reentry(
     owner = await a_user("attachment-owner")
     host = Octomate()
     project = a_project(sandbox_tree.workspace, owner_id=owner.id)
-    host.workspaces.projects = await a_registry(project)
+    extra = sandbox_tree.workspace.parent / "additional"
+    extra.mkdir()
+    additional = a_project(extra, owner_id=owner.id)
+    host.workspaces.projects = await a_registry(project, additional)
     host.volumes.host_storage.root = sandbox_tree.workspace.parent / "volumes"
     thread = await host.threads.ensure(
-        ThreadKey.model_validate(ADDRESS), project=project, owner_id=owner.id
+        ThreadKey.model_validate(ADDRESS),
+        project=project,
+        additional_projects=[additional],
+        owner_id=owner.id,
     )
     stored = await host.files.write(
         UploadFile(BytesIO(b"retained-attachment-proof"), filename="notes.txt"),
         owner_id=owner.id,
     )
-    tentacle = DeepseekTentacle(
-        host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
-        config=DeepseekConfig(),
+    conversation = await host.conversations.ensure(
+        thread.id, agent_tentacle_id="deepseek"
     )
     try:
-        async with invocation_for(
-            tentacle,
-            conversation_address=ADDRESS,
-            thread_id=thread.id,
+        async with host.invocations.invoke(
+            FakeAgent(id=conversation.agent_tentacle_id, octomate=host),
+            preferences={"habitat": HabitatPreferences(name="native", mode="native")},
             owner_id=owner.id,
+            thread=thread,
+            conversation=conversation,
         ) as invocation:
             prompt = await host.threads.prepare_prompt(
                 "Read the attachment",
@@ -251,6 +241,8 @@ async def test_deepseek_attachment_file_read_after_reentry(
         async with deepseek_runner(
             host, thread.id, tmp_path, monkeypatch, owner_id=owner.id
         ) as call:
+            await call("shell", "printf extra-proof > ../additional/proof.txt")
+            assert (extra / "proof.txt").read_text() == "extra-proof"
             for _ in range(2):
                 outcome = await call("file", path)
                 assert "retained-attachment-proof" in outcome.text, outcome

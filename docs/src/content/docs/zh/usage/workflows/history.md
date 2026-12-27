@@ -20,7 +20,7 @@ Octomate 使用 SQLite FTS5（`thread_messages_fts`）索引所有可见对话�
 
 ## 在 `Trunkline` 长对话内直接定位消息
 
-自己翻阅超长 Thread 时，可直接使用 `Trunkline` 内的时间线搜索栏（`POST /api/trunkline/threads/{thread_id}/messages/search`）一键跳到匹配的用户提问或 Agent 回复 —— 即使更早的历史消息尚未滚动分页加载出来也能精准跳转。
+自己翻阅超长 Thread 时，可直接使用 `Trunkline` 内的时间线搜索栏（`POST /api/threads/{thread_id}/messages/search`）一键跳到匹配的用户提问或 Agent 回复 —— 即使更早的历史消息尚未滚动分页加载出来也能精准跳转。
 
 ## 跨 Channel 可见范围与隐私边界
 

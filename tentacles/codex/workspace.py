@@ -18,8 +18,8 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
-from octomate.habitat import WorkspaceHabitat
-from octomate.managers.habitat import Invocation
+from octomate.habitat.base import ManagedHabitat
+from octomate.managers.invocation import Invocation
 from tentacles.codex.client import SharedCodex
 from tentacles.codex.schemas import EnvironmentAddResponse
 
@@ -30,18 +30,20 @@ async def execution(
 ) -> AsyncGenerator[TurnEnvironmentParams]:
     """Expose only this invocation's executor, then close its listener and processes."""
     owner = invocation.habitat
-    if not isinstance(owner, WorkspaceHabitat):
+    if not isinstance(owner, ManagedHabitat) or invocation.habitat.mode != "workspace":
         raise ValueError("Codex workspace execution requires a workspace habitat")
-    binary = Path(
-        await anyio.Path(
-            client.transport.config.codex_bin or bundled_codex_path()
-        ).resolve()
-    )
+    binary = Path("codex")
+    if owner.host_executables:
+        binary = Path(
+            await anyio.Path(
+                client.transport.config.codex_bin or bundled_codex_path()
+            ).resolve()
+        )
     async with owner.scope(
         Path(invocation.cwd),
-        read_only=sandbox == Sandbox.read_only,
+        read_only=not owner.os_sandbox and sandbox == Sandbox.read_only,
         additional_dirs=tuple(Path(path) for path in invocation.writable_dirs),
-        read_paths=(binary.parent,),
+        read_paths=(binary.parent,) if owner.host_executables else (),
     ) as habitat:
         token = token_urlsafe(32)
 
@@ -63,6 +65,7 @@ async def execution(
                 "--listen",
                 "stdio",
                 workdir=str(invocation.cwd),
+                env=habitat.environment,
             ) as stream:
                 reader = BufferedByteReceiveStream(stream)
 

@@ -1,6 +1,6 @@
 import { Fragment, useId, type CSSProperties, type ReactNode } from 'react'
 import type { ApiAgentRoute } from '@/lib/api/events'
-import { ellipsis, label, mono } from '@/components/text'
+import { effortLabel, ellipsis, label, mono } from '@/components/text'
 import { EffortSlider } from './GatewayRoute'
 import { commandArguments, commandGroup, commandHint, fuzzy, highlight, type ArgumentMatch, type CommandLine, type GatewayOp } from './commands'
 import type { EffortLevel } from './gateway'
@@ -270,7 +270,7 @@ export function CommandPanel({ id, line, matches, offered, total, agent, nativeN
               {effort
                 ? effort.level === effort.current
                   ? `current effort · ${effort.route}`
-                  : `${effort.current} → ${effort.level} · ${effort.route}`
+                  : `${effortLabel(effort.current)} → ${effortLabel(effort.level)} · ${effort.route}`
                 : argumentReason ?? picked?.about ?? command.description}
             </span>
           </span>

@@ -60,7 +60,6 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import DeferredQuestion
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import (
     FileData,
     FileSegment,
@@ -88,6 +87,7 @@ from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelOutput, ChannelSurfaces
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.types.model import ModelCatalog, ModelMeta
 from tests.support.agents import FakeAgent, RecordedRun
 from tests.support.channels import (
     FakeChannelTentacle,
@@ -110,6 +110,7 @@ from tests.support.managers import (
     a_registry,
     a_thread_manager,
     a_workspace_manager,
+    an_invocation_manager,
 )
 from tests.support.nerve import drawing, unwired
 from tests.support.scenarios import text_part_events
@@ -140,11 +141,15 @@ async def _run(
     host = FakeOctomate()
     host.gateway = deps.gateway
     host.threads = deps.thread_manager
+    host.workspaces = deps.workspaces
     host.deferred_actions = deps.action_manager
     for agent in deps.agents.values():
         if isinstance(agent, FakeAgent):
             agent.octomate = host
+            agent.adopt(host.workspaces)
+            deps.invocations.register(agent)
             agent.conversations = deps.conversation_manager
+    state.preferences = await deps.invocations.prepare(None, deps.agents, {})
     for channel in deps.channels.values():
         channel.octomate = host
     origin = state.source_target.address if state.source_target else None
@@ -229,7 +234,7 @@ def _deps(
     threads: FakeThreadManager | None = None,
 ) -> ReflexDeps:
     workspaces = workspaces if workspaces is not None else RecordingWorkspaceManager()
-    agent.adopt(workspaces)
+    users = FakeUserManager()
     return ReflexDeps(
         workspaces=workspaces,
         tentacles={
@@ -240,10 +245,12 @@ def _deps(
         },
         impulses=unwired(),
         conversation_manager=conversations,
-        thread_manager=threads or FakeThreadManager(),
+        thread_manager=threads or FakeThreadManager(users=users),
         action_manager=cast(
             DeferredActionManager, action_manager or FakeActionManager()
         ),
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=gateway or GatewayManager(),
     )
 
@@ -293,10 +300,10 @@ def _summon_deps(
             channel_tentacle_id=far.id, channel_user_id="ou_alice"
         )
     workspaces = RecordingWorkspaceManager()
-    entry.adopt(workspaces)
-    second.adopt(workspaces)
     return ReflexDeps(
         workspaces=workspaces,
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=GatewayManager(),
         impulses=unwired(),
         tentacles={
@@ -340,12 +347,15 @@ def test_available_routes_skip_disconnected_reception_agents() -> None:
     )
     other = FakeAgent(
         id="other",
-        models={"test": "fake-model"},
-        model_meta={"test": ModelMeta(description="fake agent")},
+        injected_models={"test": "fake-model"},
+        metadata={"test": ModelMeta(description="fake agent")},
     )
     workspaces = RecordingWorkspaceManager()
+    users = FakeUserManager()
     deps = ReflexDeps(
         workspaces=workspaces,
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=GatewayManager(),
         impulses=unwired(),
         tentacles={"chan1": channel, "other": other},
@@ -354,37 +364,65 @@ def test_available_routes_skip_disconnected_reception_agents() -> None:
         action_manager=cast(DeferredActionManager, FakeActionManager()),
     )
 
-    routes = deps.available_routes["chan1"]
+    routes = deps.gateway.available_routes(deps.channels, deps.agents)["chan1"]
 
     assert [(route.agent_id, route.model) for route in routes] == [("other", "test")]
-    assert deps.available_routes["chan1"] == routes
+    assert deps.gateway.available_routes(deps.channels, deps.agents)["chan1"] == routes
 
 
 def test_agent_routes_evict_models_the_agent_does_not_serve() -> None:
     served = ModelMeta(description="fake agent")
     agent = FakeAgent(
-        models={"test": "fake-model"},
-        model_meta={"test": served, "haiku": ModelMeta(description="phantom")},
+        injected_models={"test": "fake-model"},
+        metadata={"test": served, "haiku": ModelMeta(description="phantom")},
     )
 
-    assert agent.routes == [AgentRoute(agent_id="inkling", model="test", meta=served)]
+    assert agent.routes(agent.catalog) == [
+        AgentRoute(agent_id="inkling", model="test", meta=served)
+    ]
 
 
-def test_installing_a_catalog_refreshes_cached_routes_and_efforts() -> None:
-    agent = FakeAgent(models={}, model_meta={})
-    assert agent.routes == []
+async def test_prepared_routes_keep_the_validated_catalog_until_the_next_turn() -> None:
+    app = Octomate()
+    agent = app.connect(FakeAgent(injected_models={"test": "test"}))
+    first = await app.invocations.prepare(None, app.agents, {})
+    original = agent.catalog
+    updated = ModelCatalog({"test": ModelMeta(efforts=("high",))})
+    app.providers.register_models(agent.id, updated)
+    second = await app.invocations.prepare(None, app.agents, {})
+
+    assert first.catalogs[agent.id] is original
+    assert second.catalogs[agent.id] is updated
+
+    app.providers.register_models(agent.id, ModelCatalog({"other": ModelMeta()}))
+    stale = await app.invocations.prepare(None, app.agents, {})
+    assert isinstance(stale.agents[agent.id], str)
+    assert not stale.catalogs[agent.id].models
+
+
+def test_replacing_provider_models_refreshes_routes_and_efforts() -> None:
+    agent = FakeAgent(injected_models={}, metadata={})
+    assert agent.routes(agent.catalog) == []
+    assert agent.catalog.default_model is None
     claim = ModelMeta("First catalog", efforts=("low",))
-    agent.set_model_catalog({"provider:future": "future"}, {"provider:future": claim})
-    routes = agent.routes
+    agent.providers.register_models(
+        agent.id,
+        ModelCatalog({"provider:future": claim}, default_model="provider:future"),
+    )
+    assert agent.catalog.default_model == "provider:future"
+    routes = agent.routes(agent.catalog)
     assert len(routes) == 1
     assert routes[0].meta is claim
-    assert agent.routes is routes
 
     updated = ModelMeta("Updated capabilities", efforts=("high",))
-    agent.set_model_catalog({"provider:future": "future"}, {"provider:future": updated})
-    assert agent.routes is not routes
-    assert agent.routes[0].meta is updated
-    assert agent.routes[0].meta.efforts == ("high",)
+    agent.providers.register_models(
+        agent.id,
+        ModelCatalog({"provider:future": updated}),
+    )
+    assert agent.catalog.default_model is None
+    assert routes[0].meta is claim
+    assert agent.routes(agent.catalog)[0].meta is updated
+    assert agent.routes(agent.catalog)[0].meta.efforts == ("high",)
 
 
 async def test_agent_lifecycle_clears_routes_on_exit_and_prepares_them_on_entry() -> (
@@ -392,20 +430,21 @@ async def test_agent_lifecycle_clears_routes_on_exit_and_prepares_them_on_entry(
 ):
     claim = ModelMeta("Test agent", efforts=("high",))
     agent = FakeAgent(
-        models={"test": "fake-model"}, model_meta={"test": claim}, octomate=Octomate()
+        injected_models={"test": "fake-model"},
+        metadata={"test": claim},
+        octomate=Octomate(),
     )
-    assert agent.routes[0].meta is claim
+    assert agent.routes(agent.catalog)[0].meta is claim
 
     with pytest.raises(RuntimeError, match="failed turn"):
         async with agent:
             raise RuntimeError("failed turn")
-    assert agent.routes == []
+    assert agent.routes(agent.catalog) == []
 
     async with agent as entered:
         assert entered is agent
-        assert agent.routes[0].meta is claim
-        assert agent.routes is agent.routes
-    assert agent.routes == []
+        assert agent.routes(agent.catalog)[0].meta is claim
+    assert agent.routes(agent.catalog) == []
 
 
 def test_available_routes_are_the_exposed_agents_own_routes() -> None:
@@ -426,21 +465,27 @@ def test_available_routes_are_the_exposed_agents_own_routes() -> None:
     )
     other = FakeAgent(
         id="other",
-        models={"test": "fake-model"},
-        model_meta={"test": ModelMeta(description="fake agent")},
+        injected_models={"test": "fake-model"},
+        metadata={"test": ModelMeta(description="fake agent")},
     )
     second = FakeAgent(
         id="second",
-        models={"test": "fake-model", "deepseek:deepseek-v4-pro": "fake-model"},
-        model_meta={
+        injected_models={
+            "test": "fake-model",
+            "deepseek:deepseek-v4-pro": "fake-model",
+        },
+        metadata={
             "test": ModelMeta(description="fake agent"),
             "deepseek:deepseek-v4-pro": pro_claim,
         },
     )
-    third = FakeAgent(id="third", models={"test": "fake-model"}, model_meta={})
+    third = FakeAgent(id="third", injected_models={"test": "fake-model"}, metadata={})
     workspaces = RecordingWorkspaceManager()
+    users = FakeUserManager()
     deps = ReflexDeps(
         workspaces=workspaces,
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=GatewayManager(),
         impulses=unwired(),
         tentacles={"chan1": channel, "other": other, "second": second, "third": third},
@@ -449,7 +494,7 @@ def test_available_routes_are_the_exposed_agents_own_routes() -> None:
         action_manager=cast(DeferredActionManager, FakeActionManager()),
     )
 
-    routes = deps.available_routes["chan1"]
+    routes = deps.gateway.available_routes(deps.channels, deps.agents)["chan1"]
 
     assert [(route.agent_id, route.model) for route in routes] == [
         ("other", "test"),
@@ -473,8 +518,11 @@ def test_resolve_agent_honors_a_served_model_off_the_channel_list() -> None:
     )
     other = FakeAgent(id="other")
     workspaces = RecordingWorkspaceManager()
+    users = FakeUserManager()
     deps = ReflexDeps(
         workspaces=workspaces,
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=GatewayManager(),
         impulses=unwired(),
         tentacles={"chan1": channel, "other": other},
@@ -503,7 +551,7 @@ def test_saved_native_model_names_require_an_exact_unambiguous_match(
     selection: str,
     expected: str | None,
 ) -> None:
-    agent = FakeAgent(id="other", models=dict.fromkeys(models, "fake-model"))
+    agent = FakeAgent(id="other", injected_models=dict.fromkeys(models, "fake-model"))
     deps = _deps(
         agent=agent,
         channels={"im": _channel()},
@@ -923,7 +971,8 @@ async def test_a_second_turn_racing_a_live_conversation_fails_before_it_starts(
     the second at the door: the first arrival keeps its session, the second run
     raises before anything is presented, and the slot frees when the first ends."""
     address = _key()
-    agent = SlowAgent(id="other", reception_output="done", gateway=gateway)
+    agent = SlowAgent(id="other", reception_output="done")
+    agent.config.gateway = gateway
     conversations = FakeConversationManager()
     im = FakeChannelTentacle(config=_two_reception_config(stream=False))
     registry = GatewayManager()
@@ -965,7 +1014,8 @@ async def test_an_agent_with_gateway_off_mounts_none_on_any_channel() -> None:
     """Availability is the agent's own: with its flag off, no turn of it on any
     channel mounts a gateway capability."""
     address = _key()
-    agent = FakeAgent(id="other", reception_output="done", gateway=False)
+    agent = FakeAgent(id="other", reception_output="done")
+    agent.config.gateway = False
     conversations = FakeConversationManager()
     im = FakeChannelTentacle(config=_two_reception_config(stream=False))
     target = _source_target(address)
@@ -1082,7 +1132,7 @@ async def test_react_rejects_saved_effort_unsupported_by_current_model() -> None
     thread = _thread(address)
     agent = FakeAgent(
         id="other",
-        model_meta={"test": ModelMeta(description="Current model", efforts=("low",))},
+        metadata={"test": ModelMeta(description="Current model", efforts=("low",))},
     )
     conversations = FakeConversationManager()
     stored = await conversations.ensure(thread.id, agent_tentacle_id=agent.id)
@@ -1210,8 +1260,7 @@ async def test_a_handoff_row_names_the_turn_it_came_from() -> None:
     target = _source_target(address)
 
     workspaces = RecordingWorkspaceManager()
-    entry.adopt(workspaces)
-    second.adopt(workspaces)
+    users = FakeUserManager()
     await _run(
         React(),
         state=ReflexState(
@@ -1225,6 +1274,8 @@ async def test_a_handoff_row_names_the_turn_it_came_from() -> None:
         ),
         deps=ReflexDeps(
             workspaces=workspaces,
+            users=users,
+            invocations=an_invocation_manager(users, workspaces),
             gateway=GatewayManager(),
             impulses=unwired(),
             tentacles={"im": im, "other": entry, "second": second},
@@ -1459,6 +1510,8 @@ async def test_scheme_across_channels_hands_to_an_agent_that_runs_there(
     )
     deps = _summon_deps(im, entry, second, far)
     deps.thread_manager = FakeThreadManager(users=users)
+    deps.users = users
+    deps.invocations = an_invocation_manager(users, deps.workspaces)
     target = _source_target(address)
 
     result = await _run(
@@ -1545,13 +1598,14 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
         ),
     )
     workspaces = RecordingWorkspaceManager()
-    second.adopt(workspaces)
     deps = ReflexDeps(
         tentacles={"far": far, "second": second, "claude": FakeAgent(id="claude")},
         workspaces=workspaces,
         conversation_manager=FakeConversationManager(),
         thread_manager=FakeThreadManager(users=users),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
+        users=users,
+        invocations=an_invocation_manager(users, workspaces),
         gateway=GatewayManager(),
         impulses=unwired(),
     )
@@ -2201,7 +2255,6 @@ async def test_a_dm_handoff_routes_the_next_kick_to_its_conversation() -> None:
         },
         agent=entry,
     )
-    owner.adopt(deps.workspaces)
     deps.tentacles["second"] = owner
 
     result = await _run(
@@ -2766,12 +2819,13 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
     )
     project = await workspaces.projects.get(owner.id, name="inky")
     assert project is not None
+    users = UserManager()
     threads = a_thread_manager(
         projects=workspaces.projects,
         nerve=Nerve(),
-        users=UserManager(),
+        users=users,
     )
-    profile = await threads.users.profile("im", "alice")
+    profile = await users.profile("im", "alice")
     assert profile is not None
     address = ChannelAddress(
         channel_tentacle_id="im",
@@ -2799,6 +2853,8 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
         workspaces=workspaces,
     )
     deps.thread_manager = threads
+    deps.users = users
+    deps.invocations = an_invocation_manager(users, deps.workspaces)
     # The landing is recorded as a handoff, which names real conversation rows.
     deps.conversation_manager = a_conversation_manager()
     target = _source_target(address)
@@ -2928,7 +2984,8 @@ async def test_react_refuses_another_owners_project_before_dispatch(
     address = _key(thread_id="shared")
     thread = await threads.ensure(address, project=project, owner_id=alice.id)
     target = _source_target(address)
-    agent = FakeAgent(id="other", gateway=gateway)
+    agent = FakeAgent(id="other")
+    agent.config.gateway = gateway
     deps = _deps(
         conversations=FakeConversationManager(),
         channels={"im": _channel()},
@@ -2987,7 +3044,8 @@ async def test_react_refuses_an_anonymous_project_before_dispatch(
     address = _key(thread_id="shared")
     thread = await threads.ensure(address, project=project, owner_id=project.owner_id)
     target = _source_target(address)
-    agent = FakeAgent(id="other", gateway=False)
+    agent = FakeAgent(id="other")
+    agent.config.gateway = False
     deps = _deps(
         conversations=FakeConversationManager(),
         channels={"im": _channel()},

@@ -16,6 +16,7 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.agent import AgentInk
 from tentacles.inkling import InklingTentacle
+from tests.support.agents import inkling_config
 from tests.support.managers import a_conversation_manager, a_project, a_registry
 from tests.support.users import a_user
 
@@ -27,10 +28,11 @@ async def test_fork_refuses_another_owners_destination(
     agent = InklingTentacle(
         "inkling",
         app,
-        auth=app.auth,
-        habitats=app.habitats["native"],
+        config=inkling_config("test"),
         models={"test": TestModel()},
+        **app.managers,
     )
+    app.connect(agent)
     owner = await a_user("alice", profiles={"trunkline": "alice"})
     other = await a_user("bob")
     sender = UserProfile(channel_user_id="alice", user_id=owner.id)
@@ -59,7 +61,16 @@ async def test_fork_refuses_another_owners_destination(
         owner_id=other.id,
     )
     with pytest.raises(PermissionError, match="Only the thread owner"):
-        await agent.fork(source, destination.key, sender=sender)
+        await app.threads.fork(
+            agent,
+            source,
+            destination.key,
+            sender=sender,
+            conversations=app.conversations,
+            workspaces=app.workspaces,
+            invocations=app.invocations,
+            prepared=await app.invocations.prepare(owner.id, {agent.id: agent}, {}),
+        )
     assert await app.conversations.for_thread(destination.id) == []
     stored = await app.threads.get(source_thread.id)
     assert stored is not None
@@ -78,10 +89,11 @@ async def test_shared_fork_can_share_history_without_an_external_session(
     agent = InklingTentacle(
         "inkling",
         app,
-        auth=app.auth,
-        habitats=app.habitats["native"],
+        config=inkling_config("test"),
         models={"test": TestModel()},
+        **app.managers,
     )
+    app.connect(agent)
     owner = await a_user(profiles={"trunkline": "owner"})
     sender = UserProfile(channel_user_id="owner", user_id=owner.id)
     key = ThreadKey(
@@ -128,7 +140,7 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         ]
     )
     source = await app.conversations.ensure(
-        source_thread.id, agent_tentacle_id=agent.id
+        source_thread.id, agent_tentacle_id=agent.id, model="test"
     )
     await app.conversations.record_agent_run(
         source,
@@ -141,7 +153,8 @@ async def test_shared_fork_can_share_history_without_an_external_session(
     if external_id is not None:
         await app.conversations.set_external_id(source, external_id)
         with pytest.raises(ValueError, match="cannot have an external session id"):
-            await agent.fork(
+            await app.threads.fork(
+                agent,
                 source,
                 ThreadKey(
                     channel_tentacle_id="trunkline",
@@ -150,11 +163,15 @@ async def test_shared_fork_can_share_history_without_an_external_session(
                     channel_thread_id="destination",
                 ),
                 sender=sender,
-                model="test",
+                conversations=app.conversations,
+                workspaces=app.workspaces,
+                invocations=app.invocations,
+                prepared=await app.invocations.prepare(owner.id, {agent.id: agent}, {}),
             )
         return
 
-    target_thread = await agent.fork(
+    target_thread = await app.threads.fork(
+        agent,
         source,
         ThreadKey(
             channel_tentacle_id="trunkline",
@@ -163,7 +180,10 @@ async def test_shared_fork_can_share_history_without_an_external_session(
             channel_thread_id="destination",
         ),
         sender=sender,
-        model="test",
+        conversations=app.conversations,
+        workspaces=app.workspaces,
+        invocations=app.invocations,
+        prepared=await app.invocations.prepare(owner.id, {agent.id: agent}, {}),
     )
 
     source = await app.conversations.get(source.id)
@@ -174,7 +194,7 @@ async def test_shared_fork_can_share_history_without_an_external_session(
     assert (await a_conversation_manager().history(source.id))[0].id == (
         await a_conversation_manager().history(target.id)
     )[0].id
-    assert target_thread.active_model == "test"
+    assert target_thread.active_model == target.model == source.model == "test"
     assert target_thread.owner_id == owner.id
     assert [project.id for project in await target_thread.additional_projects] == [
         project.id for project in projects[1:]

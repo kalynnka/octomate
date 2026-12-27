@@ -26,11 +26,13 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import ClaudeCodeConfig, OctomateConfig
+from octomate.config.habitat import HabitatConfig
 from octomate.nerve import Impulse
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelCatalog, ModelMeta
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude.transcript import (
     CompactBoundary,
@@ -59,25 +61,16 @@ async def db(in_memory_engine: AsyncEngine) -> None:
     return
 
 
-async def a_native_session() -> tuple[Octomate, ClaudeTentacle, UserProfile]:
-    octomate = Octomate(config=OctomateConfig(auth=auth_config()))
+async def a_native_session(
+    *,
+    habitat: HabitatConfig | None = None,
+) -> tuple[Octomate, ClaudeTentacle, UserProfile]:
+    config = OctomateConfig(auth=auth_config())
+    if habitat is not None:
+        config.habitats["native"] = habitat
+    octomate = Octomate(config=config)
     tentacle = octomate.connect(
-        ClaudeTentacle(
-            octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
-            config=ClaudeCodeConfig(),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            mcp=octomate.mcp,
-        )
+        ClaudeTentacle(octomate, config=ClaudeCodeConfig(), **octomate.managers)
     )
     user = await a_user(profiles={SESSION_KEY.channel_tentacle_id: "lu"})
     await octomate.threads.ensure(SESSION_KEY, native=True, owner_id=user.id)
@@ -301,10 +294,19 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
     await tailer.finish_remote(state)
     source = await octomate.conversations.get(conversation.id)
     # The model the session's turns ran, as a transcript records it.
-    tentacle.models = {"anthropic:claude-opus-4-8": "claude-opus-4-8"}
-    await tentacle.validate_fork(source, sender=sender)
+    tentacle.providers.register_models(
+        tentacle.id,
+        ModelCatalog(
+            {"anthropic:claude-opus-4-8": ModelMeta()},
+            default_model="anthropic:claude-opus-4-8",
+        ),
+    )
+    await octomate.threads.validate_fork(
+        tentacle, source, sender=sender, catalog=tentacle.catalog
+    )
 
-    landed = await tentacle.fork(
+    landed = await octomate.threads.fork(
+        tentacle,
         source,
         ThreadKey(
             channel_tentacle_id="trunkline",
@@ -313,9 +315,15 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
             channel_thread_id="landing",
         ),
         sender=sender,
+        conversations=octomate.conversations,
+        workspaces=octomate.workspaces,
+        invocations=octomate.invocations,
+        prepared=await octomate.invocations.prepare(
+            sender.user_id, {tentacle.id: tentacle}, {}
+        ),
     )
 
-    volume = await octomate.volumes.find(sender.user_id, landed.id, None)
+    volume = await octomate.volumes.find_workspace(sender.user_id, landed.id)
     assert volume is not None
     home = await octomate.volumes.slot(sender.user_id, "native")
     project = (
@@ -366,10 +374,22 @@ async def test_a_session_on_a_model_this_server_does_not_offer_cannot_fork(
         )
     await tailer.finish_remote(state)
     source = await octomate.conversations.get(conversation.id)
-    tentacle.models = {"anthropic:claude-sonnet-5-5": "claude-sonnet-5-5"}
+    tentacle.providers.register_models(
+        tentacle.id,
+        ModelCatalog(
+            {"anthropic:claude-sonnet-5-5": ModelMeta()},
+            default_model="anthropic:claude-sonnet-5-5",
+        ),
+    )
 
+    selected = ModelCatalog({"work:claude-opus-4-8": ModelMeta()}, namespace="work")
+    await octomate.threads.validate_fork(
+        tentacle, source, sender=sender, catalog=selected
+    )
     with pytest.raises(ValueError, match="'claude-opus-4-8', which 'claude' does not"):
-        await tentacle.validate_fork(source, sender=sender)
+        await octomate.threads.validate_fork(
+            tentacle, source, sender=sender, catalog=tentacle.catalog
+        )
 
 
 async def test_a_native_session_with_nothing_kept_cannot_fork() -> None:
@@ -380,7 +400,9 @@ async def test_a_native_session_with_nothing_kept_cannot_fork() -> None:
     )
 
     with pytest.raises(ValueError, match="has not been uploaded"):
-        await tentacle.validate_fork(source, sender=sender)
+        await octomate.threads.validate_fork(
+            tentacle, source, sender=sender, catalog=tentacle.catalog
+        )
 
 
 async def test_native_compaction_reads_the_mounted_owner_home(
@@ -397,8 +419,12 @@ async def test_native_compaction_reads_the_mounted_owner_home(
     )
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     session_id, summary_id = str(uuid7()), str(uuid7())
-    async with agent.inhabit(
-        thread=thread, conversation=conversation, owner_id=sender.user_id
+    async with app.invocations.invoke(
+        agent,
+        preferences=await app.invocations.resolve(agent, sender.user_id),
+        thread=thread,
+        conversation=conversation,
+        owner_id=sender.user_id,
     ) as invocation:
         assert invocation.home is not None
         project = (

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from pathlib import PurePosixPath
 
 import anyio
 import pytest
@@ -13,6 +14,7 @@ from claude_agent_sdk import (
     ToolPermissionContext,
 )
 
+from octomate.config.agents.claude import CLAUDE_CREDENTIALS
 from octomate.habitat.srt import SrtHabitat
 from octomate.types.json import JsonObject
 from tentacles.claude.adapter import ClaudeRunAccumulator
@@ -23,14 +25,19 @@ pytestmark = pytest.mark.timeout(60)
 
 
 @pytest.mark.parametrize("mode", ["default", "plan"])
+@pytest.mark.parametrize("use_login", [True, False], ids=["login", "named-key"])
 async def test_claude_memory_reads_and_writes_inside_srt(
-    habitat: SrtHabitat, mode: PermissionMode
+    habitat: SrtHabitat, mode: PermissionMode, use_login: bool
 ) -> None:
-    work = habitat.host_path / "work"
-    config = habitat.host_path / "home" / ".claude"
+    work = habitat.host_path / "projects" / "work"
+    habitat.mounts["home"] = PurePosixPath(habitat.host_home)
+    habitat.protected_paths = frozenset({PurePosixPath(CLAUDE_CREDENTIALS)})
+    credential = habitat.host_home / CLAUDE_CREDENTIALS
+    config = credential.parent
     memory = config / "memory"
-    work.mkdir()
+    work.mkdir(parents=True)
     memory.mkdir(parents=True)
+    credential.write_text("synthetic-login")
     note = memory / "MEMORY.md"
     note.write_text("Persistent notes")
     options = ClaudeAgentOptions(
@@ -39,7 +46,10 @@ async def test_claude_memory_reads_and_writes_inside_srt(
         env={"CLAUDE_CONFIG_DIR": str(config)},
         permission_mode=mode,
     )
-    async with workspace(habitat, options) as (scoped, _):
+    async with workspace(habitat, options, use_login=use_login) as (scoped, _):
+        login = await scoped.run(["/bin/cat", str(credential)], workdir=str(work))
+        assert (login.exit_code == 0) is use_login
+        assert login.stdout == ("synthetic-login" if use_login else "")
         read = await scoped.run(["/bin/cat", str(note)], workdir=str(work))
         assert read.exit_code == 0
         assert read.stdout == "Persistent notes"

@@ -15,7 +15,11 @@ from octomate.config.channels import FastapiChannelConfig
 from octomate.managers.base import Manager
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
-from octomate.managers.habitat import Interruption
+from octomate.managers.invocation import (
+    Interruption,
+    InvocationManager,
+    ResolvedPreferences,
+)
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -54,6 +58,8 @@ class ValidatedCommand(NamedTuple):
     surface: Thread | None
     profile: UserProfile
     descriptor: CommandDescriptor
+    context: CommandContext
+    prepared: ResolvedPreferences | None = None
 
 
 class CommandManager(Manager):
@@ -72,6 +78,7 @@ class CommandManager(Manager):
     probes: dict[CommandCatalogKey, asyncio.Task[CommandCatalog]]
     tentacles: dict[str, Tentacle]
     users: UserManager
+    invocations: InvocationManager
     conversations: ConversationManager
     threads: ThreadManager
     workspaces: WorkspaceManager
@@ -82,6 +89,7 @@ class CommandManager(Manager):
         *,
         tentacles: dict[str, Tentacle],
         users: UserManager,
+        invocations: InvocationManager,
         conversations: ConversationManager,
         threads: ThreadManager,
         workspaces: WorkspaceManager,
@@ -89,6 +97,7 @@ class CommandManager(Manager):
     ) -> None:
         self.tentacles = tentacles
         self.users = users
+        self.invocations = invocations
         self.conversations = conversations
         self.threads = threads
         self.workspaces = workspaces
@@ -200,6 +209,7 @@ class CommandManager(Manager):
         *,
         delivery_id: str,
         session: OctomateSession | None = None,
+        prepared: ResolvedPreferences | None = None,
     ) -> AsyncGenerator[ValidatedCommand | CommandOutcome]:
         """Hold the turn guard while validating a delivery and its execution.
 
@@ -225,6 +235,19 @@ class CommandManager(Manager):
             )
             return
         async with self.gateway.driving(session, conversation_id=conversation_id):
+            if prepared is None:
+                prepared = await self.invocations.prepare(
+                    context.user_id, {agent.id: agent}, {}
+                )
+            preferences = prepared.agents[agent.id]
+            models = prepared.catalogs[agent.id]
+            if not isinstance(preferences, str):
+                selection = preferences["habitat"]
+                context = replace(
+                    context,
+                    profile=(selection.name, selection.mode),
+                    provider=preferences.get("provider"),
+                )
             catalog = await self.discover(agent, context, refresh=True)
             channel = self.tentacles.get(context.address.channel_tentacle_id)
             if (
@@ -259,6 +282,7 @@ class CommandManager(Manager):
                 return
             surface = None
             current = context
+            defaults = preferences if isinstance(preferences, dict) else {}
             route_matches = True
             if conversation_id is not None:
                 surface = await self.threads.get(
@@ -298,7 +322,7 @@ class CommandManager(Manager):
                     and surface.active_agent_tentacle_id == agent.id
                 )
                 project = await thread.project
-                volume = await self.workspaces.volumes.find(
+                volume = await self.workspaces.volumes.find_workspace(
                     context.user_id,
                     thread.id,
                     project.id if project is not None else None,
@@ -307,14 +331,18 @@ class CommandManager(Manager):
                     context,
                     conversation=conversation,
                     cwd=volume.path if volume is not None else None,
-                    model=surface.active_model,
+                    model=conversation.model or defaults.get("model"),
                     permission_mode=conversation.permission_mode
-                    or agent.default_permission_mode,
+                    or defaults.get("permission_mode"),
                 )
             try:
-                current = replace(current, model=agent.resolve_model(current.model))
-                if current.permission_mode is not None:
-                    agent.check_permission_mode(current.permission_mode)
+                # Rejected runtimes have no catalog. Only runtime commands need
+                # the rejection, once we know the descriptor and delivery.
+                if not isinstance(preferences, str):
+                    current = replace(
+                        current, model=models.select(agent.id, current.model)
+                    )
+                agent.check_permission_mode(current.permission_mode)
             except ValueError:
                 current = None
             if current is None or not route_matches or not context.matches(current):
@@ -381,14 +409,48 @@ class CommandManager(Manager):
                     )
                 case _ if self.threads.files.too_many_attachments(intent.attachments):
                     yield CommandError(status="failed", message="Too many attachments")
+                case descriptor if (
+                    descriptor.control is None
+                    and not agent.needs_invocation(descriptor)
+                ):
+                    yield ValidatedCommand(surface, profile, descriptor, context)
+                case _ if isinstance(preferences, str):
+                    yield CommandError(status="failed", message=preferences)
+                case CommandDescriptor(control="status" | "reasoning") as descriptor:
+                    model = context.model
+                    if model is None and conversation_id is not None:
+                        model = await self.conversations.latest_model(conversation_id)
+                    model = model or models.default_model
+                    status = descriptor.control == "status"
+                    effort = None if status else intent.arguments.strip() or None
+                    try:
+                        if status or effort is not None:
+                            effort = await self.invocations.resolve_effort(
+                                agent,
+                                context.conversation,
+                                model=model,
+                                effort=effort,
+                                preferences=preferences,
+                                catalog=models,
+                            )
+                    except ValueError as error:
+                        yield CommandError(status="unsupported", message=str(error))
+                        return
+                    yield ValidatedCommand(
+                        surface,
+                        profile,
+                        descriptor,
+                        replace(context, model=model, effort=effort),
+                    )
                 case descriptor:
-                    yield ValidatedCommand(surface, profile, descriptor)
+                    yield ValidatedCommand(
+                        surface, profile, descriptor, context, prepared
+                    )
 
     @asynccontextmanager
     async def execute[OutputT, DepsT](
         self,
         agent: AgentTentacle[OutputT, DepsT],
-        context: CommandContext,
         intent: CommandIntent,
         validated: ValidatedCommand,
         *,
@@ -396,9 +458,7 @@ class CommandManager(Manager):
         interruption: Interruption | None = None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: list[AgentCapability[DepsT]] | None = None,
-    ) -> AsyncGenerator[
-        CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT], None]
-    ]:
+    ) -> AsyncGenerator[CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT]]]:
         """Record and execute a delivery inside its successful `validate` scope.
 
         Validation and user preparation belong to the caller. Persist the receipt
@@ -411,6 +471,7 @@ class CommandManager(Manager):
         Direct adapter failures become failed outcomes; stream errors and
         cancellation propagate to the caller.
         """
+        context = validated.context
         conversation = context.conversation
         surface = validated.surface
         profile = validated.profile
@@ -443,7 +504,6 @@ class CommandManager(Manager):
         try:
             async with self.dispatch(
                 agent,
-                context,
                 intent,
                 validated,
                 receipt_id=receipt.id if receipt is not None else None,
@@ -458,11 +518,59 @@ class CommandManager(Manager):
             else:
                 self.invalidate(agent_id=agent.id)
 
+    async def fork(
+        self,
+        agent: AgentTentacle[Any, Any],
+        intent: CommandIntent,
+        validated: ValidatedCommand,
+    ) -> CommandOutcome:
+        context = validated.context
+        conversation = context.conversation
+        if conversation is None or validated.prepared is None:
+            raise ValueError("A fork requires a validated conversation")
+        if intent.arguments.strip():
+            return CommandError(
+                status="unsupported", message="/fork takes no arguments."
+            )
+        if conversation.external_id is None:
+            return CommandError(
+                status="unavailable",
+                message="Run this conversation before forking it.",
+            )
+        channel = self.tentacles[context.address.channel_tentacle_id]
+        if not isinstance(channel, ChannelTentacle):
+            raise ValueError("Forking requires a channel that can open a thread.")
+        source = await self.threads.get(conversation.thread_id, with_messages=False)
+        if source is None:
+            raise FileNotFoundError("No conversation")
+        destination = await channel.start_thread(
+            channel.parent_address(context.address),
+            self.threads.fork_title(conversation, source) or "Fork",
+        )
+        target = await self.threads.fork(
+            agent,
+            conversation,
+            ThreadKey.model_validate(destination),
+            sender=validated.profile,
+            conversations=self.conversations,
+            workspaces=self.workspaces,
+            invocations=self.invocations,
+            prepared=validated.prepared,
+        )
+        return CommandResult(
+            segments=[
+                TextSegment(
+                    data={
+                        "text": f"Forked into a new thread ({target.id}). Select it to continue; this conversation is unchanged."
+                    }
+                )
+            ]
+        )
+
     @asynccontextmanager
     async def dispatch[OutputT, DepsT](
         self,
         agent: AgentTentacle[OutputT, DepsT],
-        context: CommandContext,
         intent: CommandIntent,
         validated: ValidatedCommand,
         *,
@@ -470,10 +578,9 @@ class CommandManager(Manager):
         interruption: Interruption | None = None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: list[AgentCapability[DepsT]] | None = None,
-    ) -> AsyncGenerator[
-        CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT], None]
-    ]:
+    ) -> AsyncGenerator[CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT]]]:
         """Own native dispatch through cleanup, then record its terminal outcome."""
+        context = validated.context
         interrupted = CommandError(
             status="failed",
             message="Command execution did not finish; its effects may already have occurred.",
@@ -483,9 +590,9 @@ class CommandManager(Manager):
         completed = asyncio.Event()
 
         async def forward(
-            stream: AsyncGenerator[CommandOutcome | ReactStreamEvent[OutputT], None],
+            stream: AsyncGenerator[CommandOutcome | ReactStreamEvent[OutputT]],
             first_event: ReactStreamEvent[OutputT],
-        ) -> AsyncGenerator[ReactStreamEvent[OutputT], None]:
+        ) -> AsyncGenerator[ReactStreamEvent[OutputT]]:
             yield first_event
             async for event in stream:
                 if isinstance(event, CommandResult | CommandError):
@@ -497,40 +604,55 @@ class CommandManager(Manager):
 
         try:
             async with AsyncExitStack() as resources:
-                invocation = await resources.enter_async_context(
-                    agent.inhabit_command(
-                        context,
-                        validated.descriptor,
-                        thread=validated.surface,
-                        interruption=interruption,
+                invocation = None
+                if validated.prepared is not None and agent.needs_invocation(
+                    validated.descriptor
+                ):
+                    if validated.surface is None or context.conversation is None:
+                        raise ValueError("A runtime command requires a conversation")
+                    preferences = validated.prepared.agents[agent.id]
+                    if isinstance(preferences, str):
+                        raise ValueError(preferences)
+                    invocation = await resources.enter_async_context(
+                        self.invocations.invoke(
+                            agent,
+                            thread=validated.surface,
+                            conversation=context.conversation,
+                            owner_id=context.user_id,
+                            preferences=preferences,
+                            catalog=validated.prepared.catalogs[agent.id],
+                            model=context.model,
+                            interruption=interruption,
+                        )
                     )
-                )
-                if invocation is not None:
                     await resources.enter_async_context(
                         self.gateway.bind_invocation(invocation)
                     )
-                stream = agent.execute_command(
-                    context,
-                    intent,
-                    invocation=invocation,
-                    deferred_suspender=deferred_suspender,
-                    capabilities=capabilities,
-                )
-                resources.push_async_callback(stream.aclose)
-                result = await anext(stream)
-                if isinstance(result, CommandResult | CommandError):
-                    outcome = result
-                elif receipt_id is None:
-                    outcome = CommandError(
-                        status="failed",
-                        message="The command adapter emitted a run without a conversation.",
-                    )
+                if validated.descriptor.control == "fork":
+                    outcome = await self.fork(agent, intent, validated)
                 else:
-                    streaming = True
-                    forwarded = await resources.enter_async_context(
-                        aclosing(forward(stream, result))
+                    stream = agent.execute_command(
+                        context,
+                        intent,
+                        invocation=invocation,
+                        deferred_suspender=deferred_suspender,
+                        capabilities=capabilities,
                     )
-                    yield forwarded
+                    resources.push_async_callback(stream.aclose)
+                    result = await anext(stream)
+                    if isinstance(result, CommandResult | CommandError):
+                        outcome = result
+                    elif receipt_id is None:
+                        outcome = CommandError(
+                            status="failed",
+                            message="The command adapter emitted a run without a conversation.",
+                        )
+                    else:
+                        streaming = True
+                        forwarded = await resources.enter_async_context(
+                            aclosing(forward(stream, result))
+                        )
+                        yield forwarded
             if completed.is_set():
                 outcome = CommandResult()
         except asyncio.CancelledError:

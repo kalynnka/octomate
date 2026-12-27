@@ -59,6 +59,7 @@ Application host for shared services, tentacles, and routers.
 | `habitats` | `dict[str, HabitatManager]` | `field(init=False)` | — |
 | `tentacles` | `dict[str, Tentacle]` | `field(default_factory=dict)` | — |
 | `active_reflexes` | `dict[ThreadKey, ActiveReflex]` | `field(default_factory=dict, init=False)` | — |
+| `host_providers` | `list[ProviderOption]` | `field(default_factory=list, init=False, repr=False)` | — |
 | `log_styles` | `Iterator[Style]` | `field(default_factory=log_styles, init=False, repr=False)` | — |
 | `projects` | `ProjectManager` | — | The project registry owned by the workspace manager. |
 | `volumes` | `VolumeManager` | — | The volume registry shared with workspace preparation. |

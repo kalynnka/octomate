@@ -39,7 +39,7 @@ Keep Octomate on `127.0.0.1:8000` behind your private HTTPS proxy and ensure eve
 |---|---|
 | `/` | `Trunkline` static assets and client-side SPA routes |
 | `/api/...` | Forward cookies and `X-Octomate-Request` header on writes |
-| `/api/trunkline/live` | Long-lived WebSocket upgrade (live thread stream) |
+| `/api/live` | Long-lived WebSocket upgrade (live thread stream) |
 | `/hooks/<runtime>` | Authenticated `POST` requests |
 | `/hooks/<runtime>/stream` | Long-lived WebSocket upgrade (transcript tailer) |
 | `/mcp` | Streamable HTTP with `Authorization` and `X-Octomate-*` headers |

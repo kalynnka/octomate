@@ -17,7 +17,8 @@ from pydantic_ai.tools import DeferredToolResults
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import ChannelConfig, ChannelStreamConfig
+from octomate.config import ChannelConfig, ChannelStreamConfig, OctomateConfig
+from octomate.config.habitat import NativeHabitatConfig
 from octomate.database import async_session
 from octomate.events import (
     ReflexAsleepEvent,
@@ -28,7 +29,7 @@ from octomate.events import (
 )
 from octomate.fibers import FiberError, MemoryFiber
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.habitat import Interruption, Invocation
+from octomate.managers.invocation import Interruption, Invocation
 from octomate.nerve import AgentTopic, Impulse, InvocationTopic, ThreadTopic, Topic
 from octomate.reflex.state import (
     ActiveReflex,
@@ -41,7 +42,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileSegment, StoredFileData, TextSegment
 from octomate.schemas.thread import Kick, Thread, ThreadCursor, ThreadKey, ThreadMessage
 from octomate.schemas.triage import SummonDecision
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import HabitatPreferences, UserProfile
 from octomate.signals import (
     AsleepSignal,
     AwakeSignal,
@@ -54,6 +55,7 @@ from octomate.signals import (
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
+from octomate.types.model import ModelCatalog
 from octomate.types.threads import KickOutcome
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel
 from tests.support.agents import FakeAgent
@@ -133,7 +135,11 @@ class WaitingAgent(FakeAgent):
 
 @pytest.fixture
 async def host(in_memory_engine) -> Octomate:
-    app = Octomate()
+    app = Octomate(
+        config=OctomateConfig(
+            habitats={"native": NativeHabitatConfig(), "other": NativeHabitatConfig()}
+        )
+    )
     await a_user("alice", profiles={"im": "alice"})
     app.connect(
         FakeAgent(
@@ -719,6 +725,102 @@ async def test_message_after_final_read_wakes_after_sleep(
     assert next_run.prompt == "Alice (alice, user:alice):\nLater"
 
 
+async def test_linked_sender_can_choose_the_entry_agent(
+    host: Octomate, signal: DrivenAwakeSignal
+) -> None:
+    owner_id = signal.messages[0].sender.user_id
+    assert owner_id is not None
+    await host.users.update_preferences(owner_id, {"agent": "second"})
+    async with running_turn(host, signal) as receiver:
+        first = host.agents["first"]
+        assert isinstance(first, FakeAgent)
+        assert not first.turns
+        assert len(receiver.turns) == 1
+
+
+async def test_handoff_uses_the_linked_senders_preferences_for_the_receiver(
+    host: Octomate, signal: DrivenAwakeSignal
+) -> None:
+    owner_id = signal.messages[0].sender.user_id
+    assert owner_id is not None
+    selected = HabitatPreferences(name="other", mode="native")
+    await host.users.update_preferences(
+        owner_id, {"agents": {"second": {"habitat": selected}}}
+    )
+    async with running_turn(host, signal) as receiver:
+        assert (
+            receiver.turns[0].invocation.habitat.config
+            is host.habitats[selected.name].config
+        )
+        assert receiver.turns[0].invocation.habitat.mode == selected.mode
+
+
+async def test_handoff_keeps_the_catalog_prepared_for_the_turn(
+    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dispatch = host.nerves.signals.dispatch
+
+    def transmit(topic: Topic, sent: Signal) -> None:
+        if isinstance(sent, ContinueSignal):
+            host.providers.register_models("second", ModelCatalog({}))
+        dispatch(topic, signal_adapter.validate_json(signal_adapter.dump_json(sent)))
+
+    monkeypatch.setattr(host.nerves.signals, "dispatch", transmit)
+    async with running_turn(host, signal) as receiver:
+        assert not receiver.catalog.models
+        assert receiver.turns[0].model == "fake-model"
+    prepared = await host.invocations.prepare(
+        signal.messages[0].sender.user_id, host.agents, {}
+    )
+    assert isinstance(prepared.agents["second"], str)
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+async def test_only_the_agent_with_stale_preferences_is_rejected(
+    host: Octomate, signal: DrivenAwakeSignal, handoff: bool
+) -> None:
+    first, second = host.agents["first"], host.agents["second"]
+    assert isinstance(first, FakeAgent)
+    assert isinstance(second, WaitingAgent)
+    if not handoff:
+        first.reception_summon = None
+    second.release.set()
+    owner_id = signal.messages[0].sender.user_id
+    assert owner_id is not None
+    removed = HabitatPreferences(name="gone", mode="hosted")
+    await host.users.update_preferences(
+        owner_id, {"agents": {"second": {"habitat": removed}}}
+    )
+    signal.agent_preferences["second"] = {
+        "habitat": HabitatPreferences(name="native", mode="native")
+    }
+    errors = []
+    async with (
+        listening(host),
+        host.nerves.events.subscribe(
+            ThreadTopic(ThreadKey.model_validate(ADDRESS))
+        ) as events,
+        asyncio.timeout(5),
+    ):
+        await publish_signal(host, signal)
+        async for impulse in events:
+            if isinstance(impulse.event, RunErrorEvent):
+                errors.append(impulse.event.message)
+            if isinstance(impulse.event, ReflexAsleepEvent):
+                assert impulse.event.outcome == ("failed" if handoff else "completed")
+                break
+    assert len(first.turns) == 1
+    assert not second.turns
+    if handoff:
+        [message] = errors
+        assert "unknown habitat 'gone'" in message
+    else:
+        assert not errors
+    assert await host.users.saved_preferences(owner_id) == {
+        "agents": {"second": {"habitat": removed}}
+    }
+
+
 @pytest.mark.parametrize("ending", ["completed", "failed", "cancelled"])
 @pytest.mark.parametrize("target", ["thread", "invocation"])
 async def test_receiver_owns_execution_and_handoff(
@@ -728,6 +830,11 @@ async def test_receiver_owns_execution_and_handoff(
     ending: Literal["completed", "failed", "cancelled"],
     target: str,
 ) -> None:
+    selected = HabitatPreferences(name="other", mode="native")
+    signal.agent_preferences["first"] = {
+        "habitat": HabitatPreferences(name="native", mode="native")
+    }
+    signal.agent_preferences["second"] = {"habitat": selected}
     receiver = host.agents["second"]
     assert isinstance(receiver, WaitingAgent)
     receiver.fail = ending == "failed"
@@ -752,6 +859,11 @@ async def test_receiver_owns_execution_and_handoff(
         assert not hasattr(host, "awakes")
         assert not hasattr(host, "kick")
         await receiver.entered.wait()
+        assert (
+            receiver.turns[0].invocation.habitat.config
+            is host.habitats[selected.name].config
+        )
+        assert receiver.turns[0].invocation.habitat.mode == selected.mode
         assert receiver.reflexes
         assert not host.agents["first"].reflexes
         if ending != "completed":
@@ -763,7 +875,7 @@ async def test_receiver_owns_execution_and_handoff(
                 host,
                 AsleepSignal(thread=ThreadKey.model_validate(ADDRESS))
                 if target == "thread"
-                else AsleepSignal(invocation_id=next(iter(receiver.invocations))),
+                else AsleepSignal(invocation_id=receiver.turns[0].invocation.id),
             )
         else:
             receiver.release.set()
@@ -776,7 +888,7 @@ async def test_receiver_owns_execution_and_handoff(
     assert recipients == ["first", "second"]
     assert len(receiver.turns) == 1
     assert receiver.closed.is_set()
-    assert not receiver.invocations
+    assert not host.invocations.interruptions
     assert not host.nerves.signals.subscribers
     assert not host.nerves.events.retained
     assert sum(isinstance(event, ReflexAwakeEvent) for event in observed) == 1
@@ -876,6 +988,12 @@ async def test_continuation_requires_an_active_reflex(
     )
     with pytest.raises(RuntimeError, match="No active reflex"):
         await second.reflex(continuation, origin=ADDRESS, interruption=Interruption())
+    assert continuation.woke_at is not None
+    other = ActiveReflex(continuation.woke_at, second.id, owner_id=uuid7())
+    host.active_reflexes[ADDRESS.key] = other
+    with pytest.raises(RuntimeError, match="does not belong"):
+        await second.reflex(continuation, origin=ADDRESS, interruption=Interruption())
+    assert host.active_reflexes.pop(ADDRESS.key) is other
     assert not second.entered.is_set()
 
 
@@ -1146,7 +1264,7 @@ async def test_agent_resources_unwind_after_cleanup_failure(host: Octomate) -> N
             pass
 
     assert closed == [True]
-    assert not agent.routes
+    assert not agent.routes(agent.catalog)
     assert not host.nerves.signals.subscribers
 
 
@@ -1209,7 +1327,9 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
             DrivenAwakeSignal(signal.messages, agent_id=agent.id),
         )
         await agent.entered.wait()
-        invocation_id = next(iter(agent.invocations))
+        invocation = agent.turns[0].invocation
+        await host.agents["first"].sense(AsleepSignal(invocation_id=invocation.id))
+        assert not invocation.interruption.requested
         [first_task] = agent.reflexes[first]
         agent.entered.clear()
         host.nerves.signals.dispatch(
@@ -1224,7 +1344,7 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
         interruption = (
             AsleepSignal(thread=first)
             if target == "thread"
-            else AsleepSignal(invocation_id=invocation_id)
+            else AsleepSignal(invocation_id=invocation.id)
         )
         host.nerves.signals.dispatch(AgentTopic(agent.id), interruption)
         host.nerves.signals.dispatch(AgentTopic(agent.id), interruption)
@@ -1235,7 +1355,7 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
         await asyncio.gather(first_task, return_exceptions=True)
         assert not other_task.done()
         assert not other_task.cancelling()
-        assert invocation_id not in agent.invocations
+        assert (agent.id, invocation.id) not in host.invocations.interruptions
         host.nerves.signals.dispatch(AgentTopic(agent.id), interruption)
         agent.release.set()
         await other_task
@@ -1251,4 +1371,4 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
                 break
         await asyncio.gather(*agent.reflexes.get(first, set()))
     assert not agent.reflexes
-    assert not agent.invocations
+    assert not host.invocations.interruptions

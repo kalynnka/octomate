@@ -12,7 +12,7 @@ harness, and importing this module must not cost that.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Unpack
 
 from octomate.config.agents import (
     InklingConfig,
@@ -23,20 +23,14 @@ from octomate.config.agents import (
 from tentacles.inkling.base import InklingTentacle
 
 if TYPE_CHECKING:
-    from octomate import Octomate
-    from octomate.managers.auth import AuthManager
-    from octomate.managers.habitat import HabitatManager
-    from octomate.providers import ProviderRegistry
+    from octomate.base import Managers, Octomate
 
 
 def build_inkling(
     id: str,
     config: InklingConfig,
     octomate: Octomate,
-    *,
-    registry: ProviderRegistry,
-    auth: AuthManager | None,
-    habitats: HabitatManager,
+    **managers: Unpack[Managers],
 ) -> InklingTentacle:
     """The inkling tentacle, with its models and capability stack.
 
@@ -44,6 +38,8 @@ def build_inkling(
     model here means what `providers.yaml` says it means.
     """
     from pydantic_ai import AgentCapability
+    from pydantic_ai.capabilities import CompactionThreshold
+    from pydantic_ai_harness.compaction import CompactOnRequest
     from pydantic_ai_harness.tool_output_limits import (
         Band,
         Spill,
@@ -58,17 +54,14 @@ def build_inkling(
 
     from octomate.managers.spills import SpillStore
     from tentacles.inkling.capabilities.ask import AskCapability
-    from tentacles.inkling.capabilities.compaction import (
-        CompactOnRequest,
-        SummarizingCompaction,
-    )
+    from tentacles.inkling.capabilities.compaction import SummarizingCompaction
     from tentacles.inkling.capabilities.tools import ToolFailureCapability
     from tentacles.inkling.prompts import SYSTEM_PROMPT
 
-    compaction = SummarizingCompaction[None](max_fraction=0.9, keep_messages=20)
     capabilities: list[AgentCapability[None]] = [
-        compaction,
-        CompactOnRequest(compaction),
+        CompactionThreshold(fraction=0.9),
+        SummarizingCompaction(keep_messages=20),
+        CompactOnRequest(),
         # Observational only: it warns, it never edits a request. A collapsed prompt
         # cache is otherwise invisible — the run still succeeds, just slower and dearer.
         WarnOnCacheBusts(),
@@ -103,22 +96,18 @@ def build_inkling(
             )
         )
 
-    models = {model.name: registry.build_model(model) for model in config.models}
+    registry = managers["providers"]
     return InklingTentacle(
         id,
         octomate,
-        models=models,
-        auth=auth,
-        habitats=habitats,
         naming_model=(
             registry.build_model(config.naming_model)
             if config.naming_model is not None
             else None
         ),
-        permission_mode=config.permission_mode,
         request_limit=config.request_limit,
-        gateway=config.gateway,
         config=config,
         capabilities=capabilities,
         system_prompt=SYSTEM_PROMPT,
+        **managers,
     )

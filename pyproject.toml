@@ -20,7 +20,7 @@ dependencies = [
     "pyyaml>=6",
     "websockets>=15",
     "yarl>=1.20",
-    "pydantic-ai-slim>=2.77.0,<3",
+    "pydantic-ai-slim>=2.82.0,<3",
     "pydantic-graph>=2.20.0",
     "watchfiles>=1.1.1",
     "arcanus>=0.1.12",
@@ -54,13 +54,15 @@ dependencies = [
 [project.optional-dependencies]
 codex = [
     "openai-codex>=0.179.0",
+    "pydantic-ai-slim[openai]>=2.82.0,<3",
 ]
 claude = [
     "claude-agent-sdk>=0.2.200",
+    "pydantic-ai-slim[anthropic]>=2.82.0,<3",
 ]
 inkling = [
-    "pydantic-ai[bedrock]>=2.77.0,<3",
-    "pydantic-ai-harness[code-mode]>=0.77.0",
+    "pydantic-ai[bedrock]>=2.82.0,<3",
+    "pydantic-ai-harness[code-mode]>=0.82.0",
     "google-genai>=1.55.0",
 ]
 lark = [

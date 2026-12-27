@@ -43,8 +43,10 @@ class SandboxRunnerConfig(TypedDict):
 class WorkspaceConfig(TypedDict):
     capability: Literal["sandbox", "shell", "fs"]
     executable: str
+    node: str
     command: list[str]
     root: str
+    additional_dirs: tuple[str, ...]
 
 
 class SandboxRunnerPatch(TypedDict):
@@ -57,6 +59,7 @@ class SandboxRunnerPatch(TypedDict):
 class SandboxPolicyConfig(TypedDict):
     mode: Literal["workspace-write"]
     workspaceRoot: NotRequired[str]
+    additionalWritableRoots: list[str]
 
 
 class SandboxPolicyPatch(TypedDict):
@@ -74,6 +77,18 @@ class SandboxedBackendPatch(TypedDict):
         "@deepseek-ai/dsh-fs-sandbox",
     ]
     disabled: bool
+
+
+class RemoteWorkspaceConfig(TypedDict):
+    fd: int
+    executable: str
+    additional_dirs: tuple[str, ...]
+
+
+class RemoteWorkspacePlugin(TypedDict):
+    id: Literal["remote-workspace"]
+    name: Path
+    config: RemoteWorkspaceConfig
 
 
 class WorkspacePlugin(TypedDict):
@@ -106,7 +121,7 @@ class McpClientPlugin(TypedDict):
 
 
 class DrivenInsertPatch(TypedDict):
-    insert: list[WorkspacePlugin | McpClientPlugin]
+    insert: list[WorkspacePlugin | McpClientPlugin | RemoteWorkspacePlugin]
 
 
 class ApprovalConfig(TypedDict):

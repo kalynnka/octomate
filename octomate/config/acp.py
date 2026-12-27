@@ -1,9 +1,10 @@
 """Configuration for serving ACP and connecting installed ACP harnesses."""
 
-from typing import ClassVar, Literal
+from __future__ import annotations
+
+from typing import Literal
 
 from anyio import Path as AsyncPath
-from octomate_protocol.config import HabitatType
 from pydantic import BaseModel, Field, SecretStr
 
 from octomate.config.agents.common import AgentConfig
@@ -70,11 +71,6 @@ class AcpAgentConfig(AgentConfig):
     """
 
     type: Literal["acp_agent"] = "acp_agent"  # ty: ignore[incompatible-mutable-override]
-    habitat_types: ClassVar[tuple[HabitatType, ...]] = (
-        HabitatType.native,
-        HabitatType.workspace,
-        HabitatType.hosted,
-    )
 
     gateway: bool = Field(
         default=True,

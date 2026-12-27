@@ -93,11 +93,12 @@ def test_response_text() -> None:
 
 
 @pytest.mark.parametrize("as_json_str", [False, True])
-def test_response_send_text(as_json_str: bool) -> None:
+@pytest.mark.parametrize("tool_name", ["send", "gateway_send"])
+def test_response_send_text(as_json_str: bool, tool_name: str) -> None:
     args = _send_args("sent hi")
     payload: Any = json.dumps(args) if as_json_str else args
     message = ModelResponse(
-        parts=[ToolCallPart(tool_name="send", args=payload, tool_call_id="c1")]
+        parts=[ToolCallPart(tool_name=tool_name, args=payload, tool_call_id="c1")]
     )
     assert message.message_text == _sent_text("sent hi")
 

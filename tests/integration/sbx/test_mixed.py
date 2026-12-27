@@ -5,6 +5,8 @@ import importlib
 import os
 import platform
 from contextlib import AsyncExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pytest
@@ -12,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.config import OctomateConfig
+from octomate.dependencies import agent_habitat_managers
 from octomate.events import HabitatProgressEvent
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
@@ -31,37 +34,45 @@ async def test_named_habitats_share_isolate_and_expire(
         pytest.skip("Mixed acceptance requires --sbx --srt on macOS")
     image = os.environ.get("SBX_TEST_IMAGE")
     executable = os.environ.get("SRT_TEST_EXECUTABLE")
-    if not image or not executable:
-        pytest.fail("Set SBX_TEST_IMAGE and SRT_TEST_EXECUTABLE for mixed acceptance")
+    reh = os.environ.get("SRT_TEST_REH")
+    if not image or not executable or not reh:
+        pytest.fail(
+            "Set SBX_TEST_IMAGE, SRT_TEST_EXECUTABLE and SRT_TEST_REH for mixed acceptance"
+        )
     application = importlib.import_module("octomate.app")
     config = OctomateConfig.model_validate(
         {
             "habitats": {
                 "local-srt": {
-                    "provider": "srt",
+                    "type": "srt",
                     "executable": executable,
+                    "reh_dir": reh,
                     "idle_timeout": 0.1,
                 },
-                "shared-sbx": {"provider": "sbx", "image": image, "idle_timeout": 0.1},
+                "shared-sbx": {"type": "sbx", "image": image, "idle_timeout": 0.1},
             },
             "tentacles": {
-                "claude": {"type": "claude", "habitat": "local-srt"},
-                "codex": {"type": "codex", "habitat": "shared-sbx"},
-                "deepseek": {"type": "deepseek", "habitat": "shared-sbx"},
+                "claude": {"type": "claude", "habitat": {"name": "local-srt"}},
+                "codex": {"type": "codex", "habitat": {"name": "shared-sbx"}},
+                "deepseek": {"type": "deepseek", "habitat": {"name": "shared-sbx"}},
             },
         }
     )
     monkeypatch.setattr(application, "config", config)
     with patch("logfire.configure"), patch("logging.basicConfig"):
         app = application.create_app()
-    claude, codex, dsh = (app.agents[name] for name in ("claude", "codex", "deepseek"))
-    assert codex.habitats is dsh.habitats is app.habitats["shared-sbx"]
-    assert claude.habitats is app.habitats["local-srt"]
+    # SRT's owner socket must fit the macOS Unix socket path limit.
+    app.volumes.host_storage.root = Path(
+        sbx_cleanup.enter_context(TemporaryDirectory(dir="/private/tmp"))
+    )
+    managers = agent_habitat_managers(app)
+    assert managers["codex"] is managers["deepseek"] is app.habitats["shared-sbx"]
+    assert managers["claude"] is app.habitats["local-srt"]
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sibling = owner.model_copy(update={"conversation_id": uuid7()})
     other = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     for scope in (owner, other):
-        sandbox = codex.habitats.residence(scope).habitat
+        sandbox = managers["codex"].residence(scope).habitat
         assert isinstance(sandbox, SbxHabitat)
         sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
     for manager in app.habitats.values():
@@ -72,17 +83,17 @@ async def test_named_habitats_share_isolate_and_expire(
         app.nerves.events.subscribe(HabitatTopic(other.user_id)) as other_events,
     ):
         async with (
-            codex.habitats.enter(
-                owner, uuid7(), a_home_volume(codex.habitats, owner)
+            managers["codex"].enter(
+                owner, uuid7(), a_home_volume(managers["codex"], owner)
             ) as first,
-            dsh.habitats.enter(
-                sibling, uuid7(), a_home_volume(dsh.habitats, sibling)
+            managers["deepseek"].enter(
+                sibling, uuid7(), a_home_volume(managers["deepseek"], sibling)
             ) as shared,
-            dsh.habitats.enter(
-                other, uuid7(), a_home_volume(dsh.habitats, other)
+            managers["deepseek"].enter(
+                other, uuid7(), a_home_volume(managers["deepseek"], other)
             ) as separate,
-            claude.habitats.enter(
-                owner, uuid7(), a_home_volume(claude.habitats, owner)
+            managers["claude"].enter(
+                owner, uuid7(), a_home_volume(managers["claude"], owner)
             ) as srt,
         ):
             assert first is shared
@@ -99,7 +110,9 @@ async def test_named_habitats_share_isolate_and_expire(
                 first.habitat.run(
                     ["uname", "-s"], workdir=str(first.habitat.mount_path)
                 ),
-                srt.habitat.run(["uname", "-s"], workdir=str(srt.habitat.host_path)),
+                srt.habitat.run(
+                    ["uname", "-s"], workdir=str(srt.habitat.mounts["home"])
+                ),
             )
             assert linux.exit_code == macos.exit_code == 0, (linux.stderr, macos.stderr)
             assert linux.stdout.strip() == "Linux"

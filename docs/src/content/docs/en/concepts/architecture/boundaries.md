@@ -35,7 +35,7 @@ flowchart BT
 |---|---|---|
 | Core & concrete tentacles | Sibling import packages (`octomate/` for core + built-ins, `tentacles/` for external vendor integrations) packaged together in one wheel, lazily imported in `octomate/app.py`, with optional extras in `pyproject.toml` | Separate application assembly package (`octomate_app`) if desktop/transport decoupling warrants it |
 | `Octomate` host | Subclasses `FastAPI` in `octomate/base.py` | Pure domain coordinator constructed by application assembly, mounted into REST/WebSocket (and optional local RPC) transports |
-| Client API & `Trunkline` | Split into built-in `FastapiTentacle` (`octomate/tentacles/fastapi/` with domain routers under `/api/trunkline/...`) and static SPA `TrunklineTentacle` (`octomate/tentacles/trunkline.py`) | Generalized public Client API shared by `Trunkline` web, planned `Electron` desktop shell, CLI, and third-party clients |
+| Client API & `Trunkline` | Split into built-in `FastapiTentacle` (`octomate/tentacles/fastapi/` with domain routers under `/api/...`) and static SPA `TrunklineTentacle` (`octomate/tentacles/trunkline.py`) | Generalized public Client API shared by `Trunkline` web, planned `Electron` desktop shell, CLI, and third-party clients |
 | Shared packages | `protocol/` (`octomate_protocol`) and `cli/` (`octomate_cli`) already live in a `uv` workspace | Unchanged — keeps CLI lightweight and independent of server runtime deps |
 
 When adding new code today, keep every new module compliant with the target one-way arrows above so future package extraction stays purely mechanical. See [Tentacle Principles](/en/concepts/protocols/principles/).
