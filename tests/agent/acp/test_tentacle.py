@@ -157,6 +157,7 @@ async def test_native_acp_reopens_the_same_session_with_the_current_provider(
                         "type": kind,
                         "api_key": "key-one",
                         "base_url": "https://one.invalid/v1",
+                        "models": {"careful": {}},
                     },
                     {
                         "name": "two",
@@ -240,6 +241,12 @@ async def test_native_acp_reopens_the_same_session_with_the_current_provider(
                     "providers/set",
                     f"session/{method}",
                 ]
+                assert [
+                    item["params"]["value"]
+                    for item in requests
+                    if item.get("method") == "session/set_config_option"
+                    and item["params"]["configId"] == "engine"
+                ] == (["careful"] if selected == "one" else [])
                 assert requests[2]["params"] == {
                     field: "primary",
                     "apiType": protocol,

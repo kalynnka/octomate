@@ -138,6 +138,7 @@ APP_COMMANDS: frozenset[CommandDescriptor] = frozenset(
             name="reasoning",
             description="Choose the reasoning effort.",
             argument_hint="[level]",
+            requires_preferences=True,
         ),
         CommandDescriptor(
             id="builtin:status",

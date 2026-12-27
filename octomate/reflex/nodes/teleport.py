@@ -283,7 +283,10 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             raise ValueError("Teleport lands with a decision, a target and a thread")
         async with ctx.deps.finalizing(state):
             resolved = ctx.deps.resolve_agent(
-                state.target.channel_id, state.decision.agent_id, state.decision.model
+                state.target.channel_id,
+                state.decision.agent_id,
+                state.decision.model,
+                preferences=state.preferences,
             )
             state.decision = state.decision.model_copy(
                 update={"agent_id": resolved.agent, "model": resolved.model}

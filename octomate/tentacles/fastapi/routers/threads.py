@@ -472,11 +472,13 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
             )
         if effort is not None:
             try:
-                model = conversation.model
-                if model is None:
-                    model = (await invocations.resolve(agent, user.id)).get("model")
+                preferences = await invocations.resolve(agent, user.id)
                 await invocations.resolve_effort(
-                    agent, conversation, model=model, effort=effort
+                    agent,
+                    conversation,
+                    model=conversation.model or preferences.get("model"),
+                    effort=effort,
+                    preferences=preferences,
                 )
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error

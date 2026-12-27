@@ -49,7 +49,12 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
-from octomate.schemas.user import AgentPreferenceMap, User, UserProfile
+from octomate.schemas.user import (
+    AgentPreferenceMap,
+    AgentPreferences,
+    User,
+    UserProfile,
+)
 from octomate.signals import DrivenAwakeSignal, StillAwake
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import (
@@ -365,7 +370,9 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
             projects.append(project)
         return projects
 
-    async def claim_route(self, thread: Thread, selected_model: str | None) -> None:
+    async def claim_route(
+        self, thread: Thread, selected_model: str | None, preferences: AgentPreferences
+    ) -> None:
         """The route is chosen at thread creation only: the first directive's
         pick records the entry handoff. Once a thread has an owner the route is
         fixed — a mid-thread model switch busts the provider's KV cache — so a
@@ -382,25 +389,20 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
             )
         if selected_model is None:
             return
-        chosen = next(
-            (
-                agent_config
-                for agent_config in self.routable_agents()
-                if f"{agent_config.agent}{ROUTE_SEP}{agent_config.model or ''}"
-                == selected_model
-            ),
-            None,
-        )
-        if chosen is None:
+        agent_id, separator, name = selected_model.partition(ROUTE_SEP)
+        agent = self.agents.get(agent_id)
+        if agent is None or not separator:
             return
+        catalog = agent.providers.models(agent_id, provider=preferences.get("provider"))
+        model = catalog.select(agent_id, name or None)
         conversation = await self.conversations.ensure(
-            thread.id, agent_tentacle_id=chosen.agent
+            thread.id, agent_tentacle_id=agent_id
         )
         await self.threads.record_handoff(
             thread,
             source_agent_tentacle_id=None,
-            to_agent_tentacle_id=chosen.agent,
-            to_model=chosen.model,
+            to_agent_tentacle_id=agent_id,
+            to_model=model,
             reason="console route selection",
             target_conversation_id=conversation.id,
         )
@@ -508,7 +510,17 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
             worktree=directive.worktree,
             owner_id=directive.user.id,
         )
-        await self.claim_route(thread, directive.model)
+        preferences = AgentPreferences()
+        if directive.model is not None or directive.effort is not None:
+            agent_id = (
+                thread.active_agent_tentacle_id
+                or (directive.model or "").partition(ROUTE_SEP)[0]
+            )
+            if agent := self.agents.get(agent_id):
+                preferences = await self.invocations.resolve(
+                    agent, directive.user.id, overrides=directive.agents
+                )
+        await self.claim_route(thread, directive.model, preferences)
         if directive.permission_mode is not None:
             await self.claim_posture(thread, directive.permission_mode)
         if directive.effort is not None:
@@ -519,13 +531,12 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
                 thread.id, agent_tentacle_id=agent_id, with_runs=False
             )
             agent = self.agents[agent_id]
-            model = conversation.model
-            if model is None:
-                saved = await self.users.saved_preferences(directive.user.id)
-                preferences = self.users.preference(saved, {"agents": directive.agents})
-                model = preferences["agents"][agent_id].get("model")
             effort = await self.invocations.resolve_effort(
-                agent, conversation, model=model, effort=directive.effort
+                agent,
+                conversation,
+                model=conversation.model or preferences.get("model"),
+                effort=directive.effort,
+                preferences=preferences,
             )
             await self.conversations.set_effort(conversation, effort)
         event.sender = await self.users.link_verified_profile(

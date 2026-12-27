@@ -79,19 +79,18 @@ class UserManager(Manager, Locks[tuple[str, str] | UUID7]):
             )
             return user.preferences
 
+    def overlay[T](self, current: T, incoming: T) -> T:
+        if not isinstance(current, dict) or not isinstance(incoming, dict):
+            return deepcopy(incoming)
+        for key, value in incoming.items():
+            current[key] = self.overlay(current.get(key), value)
+        return current
+
     def preference(self, *layers: UserPreferences) -> UserPreferences:
         """Overlay saved settings and request overrides on a private copy of the defaults."""
-
-        def overlay[T](current: T, incoming: T) -> T:
-            if not isinstance(current, dict) or not isinstance(incoming, dict):
-                return deepcopy(incoming)
-            for key, value in incoming.items():
-                current[key] = overlay(current.get(key), value)
-            return current
-
         effective = deepcopy(self.defaults)
         for layer in layers:
-            overlay(effective, layer)
+            self.overlay(effective, layer)
         return effective
 
     async def update_preferences(

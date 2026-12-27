@@ -1054,7 +1054,11 @@ class CodexTentacle(AgentTentacle[str, None]):
             if effort is not None:
                 try:
                     await self.invocations.resolve_effort(
-                        self, conversation, model=context.model, effort=effort
+                        self,
+                        conversation,
+                        model=context.model,
+                        effort=effort,
+                        preferences=context.preferences,
                     )
                 except ValueError as error:
                     return CommandError(status="unsupported", message=str(error))

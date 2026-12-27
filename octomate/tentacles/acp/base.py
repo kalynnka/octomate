@@ -503,9 +503,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 )
             if client_workspace is not None:
                 client_workspace.session_id = session_id
-            selected_model = await native.select_model(
-                client.connection, invocation.model_name
-            )
+            model = invocation.model_name
+            if model and invocation.provider and invocation.provider.models:
+                model = model.removeprefix(f"{invocation.provider.key}:")
+            selected_model = await native.select_model(client.connection, model)
             await native.select_effort(client.connection, invocation.effort)
             await native.select_mode(
                 client.connection,

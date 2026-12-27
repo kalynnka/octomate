@@ -8,8 +8,15 @@ from typing import Annotated, Self, get_args
 from pydantic import Field
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ThinkingEffort
+from typing_extensions import TypedDict
 
 type ModelName = Annotated[str, Field(pattern=r"^\S+$")]
+type AgentRouteModelName = Annotated[str, Field(min_length=1)]
+
+
+class ModelPreferences(TypedDict, total=False):
+    model: AgentRouteModelName
+    efforts: dict[AgentRouteModelName, Annotated[str, Field(min_length=1)]]
 
 
 @dataclass(frozen=True)
@@ -74,6 +81,20 @@ class ModelCatalog:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "models", MappingProxyType(dict(self.models)))
+
+    @property
+    def defaults(self) -> ModelPreferences:
+        defaults = ModelPreferences()
+        if self.requires_model and self.default_model is not None:
+            defaults["model"] = self.default_model
+        efforts = {
+            name: meta.default_effort
+            for name, meta in self.models.items()
+            if meta.default_effort is not None
+        }
+        if efforts:
+            defaults["efforts"] = efforts
+        return defaults
 
     def select(self, agent_id: str, name: str | None = None) -> ModelName | None:
         """Validate a requested route and preserve SDK-managed defaults."""

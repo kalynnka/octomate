@@ -59,6 +59,7 @@ async def command_context(
         dict[str, ChannelTentacle[Any, Any]], Depends(channel_tentacles)
     ],
     users: Annotated[UserManager, Depends(user_manager)],
+    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
     conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
     workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
@@ -123,11 +124,12 @@ async def command_context(
         cwd = volume.path if volume is not None else None
 
     saved = await users.saved_preferences(user.id)
-    preferences = users.preference(saved)["agents"][agent.id]
+    preferences = invocations.preferences(saved.get("agents", {}))[agent.id]
     model = model or preferences.get("model")
     permission_mode = permission_mode or preferences.get("permission_mode")
     try:
-        model = agent.catalog.select(agent.id, model)
+        catalog = agent.providers.models(agent.id, provider=preferences.get("provider"))
+        model = catalog.select(agent.id, model)
         agent.check_permission_mode(permission_mode)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

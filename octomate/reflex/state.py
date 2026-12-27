@@ -515,6 +515,8 @@ class ReflexDeps:
         channel_id: str,
         agent_id: str | None,
         model: AgentRouteModelName | None = None,
+        *,
+        preferences: ResolvedPreferences | None = None,
     ) -> AgentModelConfig:
         """Resolve a channel route, or an explicitly selected executor without a channel."""
         channel = self.channels.get(channel_id)
@@ -534,9 +536,13 @@ class ReflexDeps:
         agent = self.agent(agent_id)
         if model is None:
             return AgentModelConfig(agent=agent_id, model=None)
-        return AgentModelConfig(
-            agent=agent_id, model=agent.catalog.select(agent_id, model)
+        choice = preferences.agents[agent_id] if preferences else None
+        if isinstance(choice, str):
+            raise ValueError(choice)
+        catalog = agent.providers.models(
+            agent_id, provider=choice.get("provider") if choice else None
         )
+        return AgentModelConfig(agent=agent_id, model=catalog.select(agent_id, model))
 
     async def report(self, state: ReflexState, error: Exception) -> None:
         """Publish that the turn failed, on the thread it came from. A turn that

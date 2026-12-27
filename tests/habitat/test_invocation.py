@@ -13,6 +13,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.acp import AcpAgentConfig, AcpProvider
+from octomate.config.agents import CodexConfig
 from octomate.config.base import OctomateConfig
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.habitat import HabitatError, NativeHabitat
@@ -28,7 +29,9 @@ from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.agent import AgentTentacle
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.volumes import HabitatUsage
+from tentacles.codex import CodexTentacle
 from tentacles.inkling import InklingTentacle
 from tests.support.agents import FakeAgent, inkling_config
 from tests.support.invocations import prepare_mounts
@@ -643,6 +646,95 @@ async def test_core_and_workspace_contexts_share_the_same_storage(
     assert invocation.volume.storage.uses == 0
     assert invocation is not None
     assert not invocation.workspace.path.exists()
+
+
+async def test_codex_uses_the_selected_catalog_before_acquiring_a_runtime(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": {
+                    name: {
+                        "type": "openai",
+                        "api_key": "synthetic",
+                        "models": {
+                            "pro:v2": {"efforts": [level], "default_effort": level}
+                        }
+                        if level
+                        else {},
+                    }
+                    for name, level in (
+                        ("work", "high"),
+                        ("lab", "low"),
+                        ("shared", None),
+                    )
+                }
+            }
+        )
+    )
+    agent = app.connect(CodexTentacle(app, config=CodexConfig(), **app.managers))
+    app.providers.register_models(
+        agent.id,
+        ModelCatalog(
+            {"host:other": ModelMeta(efforts=("medium",), default_effort="medium")},
+            "host:other",
+        ),
+    )
+    app.invocations.register(agent)
+    owner = await a_user()
+    await app.users.update_preferences(
+        owner.id, {"agents": {agent.id: {"provider": "work"}}}
+    )
+    saved = await app.invocations.resolve(agent, owner.id)
+    assert saved["model"] == "work:pro:v2"
+    assert saved["efforts"] == {"work:pro:v2": "high"}
+    prepared = await app.invocations.prepare(
+        owner.id, app.agents, {agent.id: {"provider": "lab"}}
+    )
+    choice = prepared.agents[agent.id]
+    assert not isinstance(choice, str)
+    assert choice["model"] == "lab:pro:v2"
+    assert choice["efforts"] == {"lab:pro:v2": "low"}
+    assert not app.providers.providers
+    thread = await app.threads.ensure(
+        ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id="room"),
+        owner_id=owner.id,
+    )
+    conversation = Conversation(thread_id=thread.id, agent_tentacle_id=agent.id)
+    async with app.invocations.invoke(
+        agent,
+        preferences=choice,
+        owner_id=owner.id,
+        thread=thread,
+        conversation=conversation,
+    ) as invocation:
+        assert invocation.provider is app.providers.providers["lab"]
+        assert (invocation.model, invocation.effort) == ("pro:v2", "low")
+    choice["efforts"].clear()
+    assert await app.invocations.resolve(agent, owner.id) == saved
+    back = await app.invocations.resolve(
+        agent, owner.id, overrides={agent.id: {"provider": "shared"}}
+    )
+    assert "model" not in back
+    assert back["efforts"] == {"host:other": "medium"}
+    assert agent.catalog.default_model == "host:other"
+    app.providers.configured_models["lab"] = ModelCatalog(
+        {"lab:basic": ModelMeta()}, "lab:basic", requires_model=True, namespace="lab"
+    )
+    switched = await app.invocations.resolve(
+        agent, owner.id, overrides={agent.id: {"provider": "lab"}}
+    )
+    assert switched["model"] == "lab:basic"
+    assert "efforts" not in switched
+
+    await app.users.update_preferences(
+        owner.id, {"agents": {agent.id: {"provider": "work", "model": "lab:pro:v2"}}}
+    )
+    rejected = await app.invocations.prepare(
+        owner.id, app.agents, {agent.id: {"provider": "lab"}}
+    )
+    assert "no longer serves model 'lab:pro:v2'" in str(rejected.agents[agent.id])
 
 
 async def test_overlapping_invocations_keep_their_own_provider(

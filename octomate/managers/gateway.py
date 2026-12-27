@@ -20,7 +20,6 @@ from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
 from pydantic_ai.tools import DeferredToolRequests
 
-from octomate.config.agents.common import AgentRouteModelName
 from octomate.config.channels import FastapiChannelConfig
 from octomate.events import WireEvent
 from octomate.managers.base import Manager
@@ -58,6 +57,7 @@ from octomate.schemas.user import User, UserProfile
 from octomate.signals import DrivenGatewaySignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.feelers.output import split_reply
+from octomate.types.model import AgentRouteModelName
 from octomate.types.threads import NATIVE_CHANNEL_USER_ID
 from octomate.utils import complete_on_cancel
 

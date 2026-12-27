@@ -120,6 +120,7 @@ async def discover(
         agents=app.agents,
         channels=app.channels,
         users=app.users,
+        invocations=app.invocations,
         user=user,
         agent_id=agent_id,
         address=address,

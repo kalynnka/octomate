@@ -275,6 +275,7 @@ class CommandManager(Manager):
                 return
             surface = None
             current = context
+            defaults = preferences if isinstance(preferences, dict) else {}
             route_matches = True
             if conversation_id is not None:
                 surface = await self.threads.get(
@@ -319,7 +320,6 @@ class CommandManager(Manager):
                     thread.id,
                     project.id if project is not None else None,
                 )
-                defaults = preferences if isinstance(preferences, dict) else {}
                 current = replace(
                     context,
                     conversation=conversation,
@@ -329,9 +329,10 @@ class CommandManager(Manager):
                     or defaults.get("permission_mode"),
                 )
             try:
-                current = replace(
-                    current, model=agent.catalog.select(agent.id, current.model)
+                models = agent.providers.models(
+                    agent.id, provider=defaults.get("provider")
                 )
+                current = replace(current, model=models.select(agent.id, current.model))
                 agent.check_permission_mode(current.permission_mode)
             except ValueError:
                 current = None

@@ -22,7 +22,6 @@ from pydantic import (
 from typing_extensions import TypedDict
 from uuid_utils.compat import uuid7
 
-from octomate.config.agents.common import AgentRouteModelName
 from octomate.config.habitat import HabitatMode, HabitatName
 from octomate.config.providers import ProviderName
 from octomate.models.user import LocalOwner as LocalOwnerModel
@@ -30,6 +29,7 @@ from octomate.models.user import User as UserModel
 from octomate.models.user import UserProfile as UserProfileModel
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.mcp import McpServerSummary
+from octomate.types.model import ModelPreferences
 
 # Placeholder channel_user_id for a profile with no real channel identity — an
 # agent's display shim, an unenriched default. "0" is the value the field has
@@ -90,10 +90,8 @@ class HabitatPreferences(BaseModel, extra="allow", frozen=True):
 
 
 @with_config(ConfigDict(extra="allow"))
-class AgentPreferences(TypedDict, total=False):
-    model: AgentRouteModelName
+class AgentPreferences(ModelPreferences, total=False):
     permission_mode: Annotated[str, Field(min_length=1)]
-    efforts: dict[AgentRouteModelName, Annotated[str, Field(min_length=1)]]
     provider: ProviderName
     habitat: HabitatPreferences
 

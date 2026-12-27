@@ -933,6 +933,51 @@ async def test_stale_preferences_block_every_turn_until_the_owner_clears_them(
         assert len(agent.turns) == 1
 
 
+async def test_directive_selects_a_model_outside_sdk_discovery() -> None:
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": {
+                    "work": {
+                        "type": "openai",
+                        "api_key": "synthetic",
+                        "models": {"basic": {}, "pro:v2": {"efforts": ["high"]}},
+                    }
+                }
+            }
+        )
+    )
+    agent = FakeAgent(id="codex", config=CodexConfig())
+    agent.permission_modes = CodexTentacle.permission_modes
+    app.connect(agent)
+    agent.injected_models["work:pro:v2"] = "pro:v2"
+    assert "work:pro:v2" not in agent.catalog.models
+    channel = app.connect(
+        FastapiTentacle(
+            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+        )
+    )
+    await channel.probe()
+    key = ThreadKey.model_validate(_console_address())
+    async with listening(app), app.nerves.events.subscribe(ThreadTopic(key)) as live:
+        await channel.handle_directive(
+            FastapiDirective(
+                user=console_user(),
+                thread_id="thread-1",
+                text="Start",
+                agents={agent.id: {"provider": "work"}},
+                model="codex:work:pro:v2",
+                effort="high",
+            )
+        )
+        await settled(live)
+    [turn] = agent.turns
+    assert turn.invocation.provider is app.providers.providers["work"]
+    assert (turn.model, turn.effort) == ("pro:v2", "high")
+    assert turn.invocation.conversation.model == "work:pro:v2"
+    assert await app.users.saved_preferences(CONSOLE_USER_ID) == {}
+
+
 async def test_a_followup_steers_the_running_trunkline_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -110,7 +110,10 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         # and which agents serve a channel is that channel's own config — resolving
         # against the origin swaps in whatever the origin happens to list first.
         resolved = deps.resolve_agent(
-            target.channel_id, decision.agent_id, decision.model
+            target.channel_id,
+            decision.agent_id,
+            decision.model,
+            preferences=state.preferences,
         )
         agent = deps.agent(resolved.agent)
         preferences = state.preferences.agents[agent.id]
@@ -125,9 +128,14 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         conversation = await agent.resolve_conversation(
             thread.id, conversation_address=target_address
         )
-        model = resolved.model or agent.catalog.select(
-            agent.id, conversation.model or preferences.get("model")
-        )
+        model = resolved.model
+        if model is None:
+            catalog = agent.providers.models(
+                agent.id, provider=preferences.get("provider")
+            )
+            model = catalog.select(
+                agent.id, conversation.model or preferences.get("model")
+            )
         decision = decision.model_copy(
             update={"agent_id": resolved.agent, "model": model}
         )

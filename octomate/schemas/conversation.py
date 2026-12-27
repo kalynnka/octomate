@@ -29,7 +29,6 @@ from pydantic_ai.messages import ModelMessage as PydanticModelMessage
 from typing_extensions import TypedDict
 from uuid_utils.compat import uuid7
 
-from octomate.config.agents.common import AgentRouteModelName
 from octomate.models.conversation import Conversation as ConversationModel
 from octomate.models.conversation import (
     ConversationCompaction as ConversationCompactionModel,
@@ -39,6 +38,7 @@ from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.types.conversations import ChatType
+from octomate.types.model import AgentRouteModelName
 from octomate.types.permissions import AgentPermissionMode
 
 if TYPE_CHECKING:

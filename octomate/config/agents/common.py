@@ -19,7 +19,6 @@ from octomate.config.providers import (
 from octomate.types.providers import AgentProbeResult, ProbeStatus
 from octomate.types.volumes import ProtectedPath
 
-type AgentRouteModelName = Annotated[str, Field(min_length=1)]
 type ProtectedPaths = Annotated[
     tuple[ProtectedPath, ...],
     Field(

@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
-from octomate.config.agents.common import AgentRouteModelName
 from octomate.habitat import Habitat, ManagedHabitat
 from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
@@ -29,6 +28,7 @@ from octomate.schemas.user import (
 )
 from octomate.schemas.volumes import Volume
 from octomate.schemas.workspaces import Workspace
+from octomate.types.model import AgentRouteModelName
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
@@ -219,21 +219,11 @@ class InvocationManager(Manager):
             self.habitats, agent, agent.config.habitat
         )
         defaults = AgentPreferences(
-            habitat=HabitatPreferences(name=manager.name, mode=mode)
+            habitat=HabitatPreferences(name=manager.name, mode=mode),
+            **agent.catalog.defaults,
         )
         if permission := agent.default_permission_mode:
             defaults["permission_mode"] = permission
-        catalog = agent.catalog
-        # Discovery can report a default even when the harness should choose at runtime.
-        if catalog.models and (model := catalog.select(agent.id)):
-            defaults["model"] = model
-        efforts = {
-            name: meta.default_effort
-            for name, meta in catalog.models.items()
-            if meta.default_effort is not None
-        }
-        if efforts:
-            defaults["efforts"] = efforts
         self.users.defaults["agents"][agent.id] = defaults
 
     def options(self, agent: AgentTentacle[Any, Any]) -> AgentOptions:
@@ -280,12 +270,37 @@ class InvocationManager(Manager):
             )
         return options
 
+    def preferences(self, *layers: AgentPreferenceMap) -> AgentPreferenceMap:
+        """Replace inherited model choices only when a layer switches catalogs."""
+        effective = self.users.preference()["agents"]
+        catalogs = self.providers.configured_models
+        for layer in layers:
+            for agent_id, changes in layer.items():
+                if "provider" not in changes or agent_id not in effective:
+                    continue
+                current = effective[agent_id]
+                previous = catalogs.get(current.get("provider", ""))
+                catalog = catalogs.get(changes["provider"])
+                if catalog is previous:
+                    continue
+                current.pop("model", None)
+                current.pop("efforts", None)
+                defaults = (catalog or self.providers.models(agent_id)).defaults
+                effective[agent_id] = {**current, **defaults}
+            self.users.overlay(effective, layer)
+        return effective
+
     async def resolve(
-        self, agent: AgentTentacle[Any, Any], owner_id: UUID7 | None
+        self,
+        agent: AgentTentacle[Any, Any],
+        owner_id: UUID7 | None,
+        *,
+        overrides: AgentPreferenceMap | None = None,
     ) -> AgentPreferences:
-        saved = await self.users.saved_preferences(owner_id)
-        preferences = self.users.preference(saved)["agents"][agent.id]
-        self.validate(agent, preferences)
+        prepared = await self.prepare(owner_id, {agent.id: agent}, overrides or {})
+        preferences = prepared.agents[agent.id]
+        if isinstance(preferences, str):
+            raise ValueError(preferences)
         return preferences
 
     async def prepare(
@@ -296,14 +311,11 @@ class InvocationManager(Manager):
     ) -> ResolvedPreferences:
         """Prepare each possible route, retaining a rejection only for the agent it affects."""
         saved = await self.users.saved_preferences(owner_id)
-        baseline = self.users.preference(saved)["agents"]
+        settings = saved.get("agents", {})
+        baseline = self.preferences(settings)
         if owner_id is None:
             overrides = {}
-        effective = (
-            self.users.preference(saved, {"agents": overrides})["agents"]
-            if overrides
-            else baseline
-        )
+        effective = self.preferences(settings, overrides) if overrides else baseline
         resolved = ResolvedPreferences(agent=saved.get("agent"), agents={})
         for agent in agents.values():
             try:
@@ -319,12 +331,10 @@ class InvocationManager(Manager):
     async def resolve_habitats(
         self, owner_id: UUID7 | None, *agents: AgentTentacle[Any, Any]
     ) -> dict[str, HabitatManager]:
-        preferences = self.users.preference(
-            await self.users.saved_preferences(owner_id)
-        )
+        saved = await self.users.saved_preferences(owner_id)
+        preferences = self.preferences(saved.get("agents", {}))
         return {
-            agent.id: self.validate(agent, preferences["agents"][agent.id])
-            for agent in agents
+            agent.id: self.validate(agent, preferences[agent.id]) for agent in agents
         }
 
     async def resolve_effort(
@@ -344,7 +354,9 @@ class InvocationManager(Manager):
             return None
         if model is None and conversation is not None:
             model = await self.conversations.latest_model(conversation.id)
-        catalog = agent.catalog
+        catalog = agent.providers.models(
+            agent.id, provider=preferences.get("provider") if preferences else None
+        )
         model = model or catalog.default_model
         if effort is None:
             return defaults.get(catalog.resolve(model) or model) if model else None
@@ -375,9 +387,11 @@ class InvocationManager(Manager):
         control.check()
         agent.check_permission_mode(conversation.permission_mode)
         selected = model or conversation.model or preferences.get("model")
-        model = (
-            agent.catalog.select(agent.id, selected) if selected is not None else None
-        )
+        if selected is not None:
+            catalog = agent.providers.models(
+                agent.id, provider=preferences.get("provider")
+            )
+            model = catalog.select(agent.id, selected)
         effort = await self.resolve_effort(
             agent, conversation, model=model, effort=effort, preferences=preferences
         )
@@ -428,7 +442,9 @@ class InvocationManager(Manager):
             manager, mode = HabitatManager.resolve(
                 self.habitats, agent, preferences["habitat"]
             )
-            catalog = agent.catalog
+            catalog = agent.providers.models(
+                agent.id, provider=preferences.get("provider")
+            )
             if (model := preferences.get("model")) and model not in catalog.models:
                 raise ValueError(f"{agent.id} no longer serves model {model!r}.")
             agent.check_permission_mode(preferences.get("permission_mode"))
