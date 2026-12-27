@@ -70,7 +70,7 @@ from octomate.types.permissions import AgentPermissionMode
 if TYPE_CHECKING:
     from octomate.base import Octomate
     from octomate.managers.conversation import ConversationManager
-    from octomate.managers.invocation import InvocationManager
+    from octomate.managers.invocation import InvocationManager, ResolvedPreferences
     from octomate.managers.project import ProjectManager
     from octomate.managers.thread import ThreadManager
     from octomate.tentacles.base import Tentacle
@@ -337,20 +337,25 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         """All registered agents, with the configured entry order first."""
         return list(dict.fromkeys([*self.config.agents, *self.agents]))
 
-    def routable_agents(self) -> list[AgentModelConfig]:
+    def routable_agents(
+        self, preferences: ResolvedPreferences
+    ) -> list[AgentModelConfig]:
         """Every agent's models, with only the configured entry agent's default."""
         routes: list[AgentModelConfig] = []
         agents = self.agents
         agent_ids = self.agent_ids
         for agent_id in agent_ids:
             agent = agents.get(agent_id)
-            if agent is None or not agent.catalog.models:
+            if agent is None or agent.closing:
+                continue
+            catalog = preferences.catalogs[agent.id]
+            if not catalog.models:
                 continue
             default_model: str | None = None
             if agent_id == agent_ids[0]:
-                default_model = agent.catalog.select(agent.id)
+                default_model = catalog.select(agent.id)
                 routes.append(AgentModelConfig(agent=agent_id, model=default_model))
-            for model in agent.catalog.models:
+            for model in catalog.models:
                 if model != default_model:
                     routes.append(AgentModelConfig(agent=agent_id, model=model))
         return routes

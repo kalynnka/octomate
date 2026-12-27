@@ -460,11 +460,9 @@ class ReflexDeps:
     async def octomate_session(
         self,
         agent: AgentTentacle[Any, Any],
-        *,
-        user_profile: UserProfile,
-        thread_id: UUID7 | None,
+        state: ReflexState,
+        channel_routes: dict[str, list[AgentRoute]],
         conversation_address: ChannelAddress,
-        conversation_id: uuid.UUID | None = None,
     ) -> OctomateSession | None:
         """One turn's gateway, or None for a driven turn with its gateway off.
 
@@ -478,13 +476,15 @@ class ReflexDeps:
         native = self.source is not None
         if not native and not agent.config.gateway:
             return None
+        thread_id = state.thread.id if state.thread else None
         session = OctomateSession(
-            channel_routes=self.available_routes,
+            channel_routes=channel_routes,
+            preferences=state.preferences,
             current_agent_id=agent.id,
             channels=self.channels,
             users=self.users,
             invocations=self.invocations,
-            user_profile=user_profile,
+            user_profile=state.user_profile,
             agents=self.agents,
             thread_id=thread_id,
             conversation_address=conversation_address,
@@ -494,8 +494,8 @@ class ReflexDeps:
             nerves=agent.nerves,
             native=native,
         )
-        if conversation_id is not None:
-            session.conversation_id = conversation_id
+        if state.conversation_id is not None:
+            session.conversation_id = state.conversation_id
         elif thread_id is not None:
             # The same (thread, agent) key the run resolves internally, so an
             # external runtime's tool call finds this turn's session by the
@@ -505,10 +505,6 @@ class ReflexDeps:
             )
             session.conversation_id = conversation.id
         return session
-
-    @property
-    def available_routes(self) -> dict[str, list[AgentRoute]]:
-        return self.gateway.available_routes(self.channels, self.agents)
 
     def resolve_agent(
         self,
@@ -665,19 +661,15 @@ class ReflexDeps:
             raise ValueError("The reflex requires a selected agent")
         target, destination, source = state.resolved_targets()
         agent = self.agent(selection.agent_id)
-        thread_id = state.thread.id if state.thread else None
+        routes = self.gateway.available_routes(
+            self.channels, self.agents, state.preferences
+        )
         state.summon_routes = [
             route
-            for route in self.available_routes.get(target.channel_id, [])
+            for route in routes.get(target.channel_id, [])
             if route.agent_id != agent.id
         ]
-        session = await self.octomate_session(
-            agent,
-            user_profile=state.user_profile,
-            thread_id=thread_id,
-            conversation_address=destination,
-            conversation_id=state.conversation_id,
-        )
+        session = await self.octomate_session(agent, state, routes, destination)
         if session is not None:
             state.owner_id = session.owner_id
         capabilities: list[AgentCapability[None]] = []
@@ -691,7 +683,7 @@ class ReflexDeps:
             target_mode=target.mode,
             decision=state.decision,
             model=selection.model,
-            thread_id=thread_id,
+            thread_id=state.thread.id if state.thread else None,
         )
         return session, suspender, capabilities
 

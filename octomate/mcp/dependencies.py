@@ -118,8 +118,14 @@ async def native_session(
         raise RuntimeError(
             f"the bearer verified as {username!r} but the registry holds no such user"
         )
+    agents = {
+        id: tentacle
+        for id, tentacle in tentacles.items()
+        if isinstance(tentacle, AgentTentacle)
+    }
     return OctomateSession(
         channel_routes=None,
+        preferences=await invocations.prepare(profile.user_id, agents, {}),
         current_agent_id=agent.id,
         channels={
             id: tentacle
@@ -129,11 +135,7 @@ async def native_session(
         users=users,
         invocations=invocations,
         user_profile=profile,
-        agents={
-            id: tentacle
-            for id, tentacle in tentacles.items()
-            if isinstance(tentacle, AgentTentacle)
-        },
+        agents=agents,
         native=True,
         threads=threads,
         workspaces=workspaces,

@@ -251,11 +251,11 @@ async def test_permission_default_follows_the_initialize_response(
 ) -> None:
     payload["current_permission_mode"] = "plan"
     await agent.discover_models()
-    assert agent.info.default_permission_mode == "plan"
+    assert agent.info(agent.catalog).default_permission_mode == "plan"
 
     del payload["current_permission_mode"]
     await agent.discover_models()
-    assert agent.info.default_permission_mode is None
+    assert agent.info(agent.catalog).default_permission_mode is None
 
 
 async def test_conversations_share_commands_until_the_host_runtime_is_reinspected(

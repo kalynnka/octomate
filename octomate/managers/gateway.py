@@ -63,7 +63,11 @@ from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
-    from octomate.managers.invocation import Invocation, InvocationManager
+    from octomate.managers.invocation import (
+        Invocation,
+        InvocationManager,
+        ResolvedPreferences,
+    )
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
     from octomate.managers.workspaces import WorkspaceManager
@@ -151,6 +155,7 @@ class OctomateSession:
     # actually serves; also what the accomplice spells run with.
     agents: dict[str, AgentTentacle[Any, Any]] | None = None
     invocations: InvocationManager | None = field(default=None, kw_only=True)
+    preferences: ResolvedPreferences | None = field(default=None, kw_only=True)
     thread_id: UUID7 | None = None
     # Where this run lives; also what `allow_here` and `private_blocked_by` read.
     conversation_address: ChannelAddress | None = None
@@ -184,7 +189,7 @@ class OctomateSession:
         if self.agents is None:
             raise RuntimeError("Gateway route discovery requires connected agents")
         self.channel_routes = GatewayManager.available_routes(
-            self.channels, self.agents
+            self.channels, self.agents, self.preferences
         )
         return self.channel_routes
 
@@ -227,7 +232,12 @@ class OctomateSession:
         thread = await self.threads.get(self.thread_id, with_messages=False)
         if thread is None:
             raise ValueError(f"unknown thread {self.thread_id}")
-        preferences = await self.invocations.resolve(agent, self.owner_id)
+        if self.preferences is None:
+            preferences = await self.invocations.resolve(agent, self.owner_id)
+        else:
+            preferences = self.preferences.agents[agent.id]
+            if isinstance(preferences, str):
+                raise GatewayRefusal(preferences)
         conversation = await agent.resolve_conversation(
             self.thread_id,
             conversation_address=self.conversation_address,
@@ -893,6 +903,10 @@ class OctomateSession:
         address without waiting for the agent; the source decision stays put.
         Native sessions need a destination, but no uploaded history.
         """
+        if self.preferences is not None:
+            choice = self.preferences.agents.get(agent_id)
+            if isinstance(choice, str):
+                raise GatewayRefusal(choice)
         if destination is None:
             if agent_id == self.current_agent_id:
                 raise GatewayRefusal(
@@ -1118,11 +1132,6 @@ class OctomateSession:
                 f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` to choose a valid route.'
             )
         route = self.resolve_route(agent_id, model, effort, spell="commission")
-        if route.model not in self.agents[agent_id].catalog.models:
-            raise GatewayRefusal(
-                f"Agent {agent_id!r} does not serve model {model!r}. "
-                f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` and copy a route exactly.'
-            )
         child = await conversations.ensure(
             self.thread_id,
             agent_tentacle_id=agent_id,
@@ -1284,22 +1293,20 @@ class GatewayManager(Manager):
     def available_routes(
         channels: dict[str, ChannelTentacle[Any, Any]],
         agents: dict[str, AgentTentacle[Any, Any]],
+        preferences: ResolvedPreferences | None = None,
     ) -> dict[str, list[AgentRoute]]:
-        """What each channel can route to: every connected agent it exposes, each
-        answering with its own discovered or configured model routes.
-
-        The one computation behind both `ReflexDeps.available_routes` and the
-        served gateway's ephemeral native session, so a driven turn and a native
-        call cannot disagree about what a channel offers."""
+        """Offer the selected providers' models in each channel's binding order."""
+        routes = {
+            name: agent.routes(
+                preferences.catalogs[agent.id] if preferences else agent.catalog
+            )
+            for name, agent in agents.items()
+        }
         return {
             channel_id: [
                 route
-                for agent_id in dict.fromkeys(
-                    connection
-                    for connection in channel.agent_ids
-                    if connection in agents
-                )
-                for route in agents[agent_id].routes
+                for agent_id in dict.fromkeys(channel.agent_ids)
+                for route in routes.get(agent_id, [])
             ]
             for channel_id, channel in channels.items()
         }

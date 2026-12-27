@@ -10,7 +10,6 @@ from pydantic_graph import GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
-from octomate.managers.invocation import ResolvedPreferences
 from octomate.reflex.nodes.awake import Awake
 from octomate.reflex.nodes.react import React
 from octomate.reflex.nodes.teleport import Teleport
@@ -58,9 +57,7 @@ async def context(
             agent_id="inkling", model="test", reason="Work", hint="", brief=""
         ),
     )
-    state.preferences = ResolvedPreferences(
-        agent=None, agents=dict(app.users.defaults["agents"])
-    )
+    state.preferences = await app.invocations.prepare(None, app.agents, {})
     async with app.nerves.events.publish(address) as impulses:
         yield GraphRunContext(
             state=state,

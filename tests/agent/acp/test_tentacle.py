@@ -343,7 +343,8 @@ async def test_acp_requires_unambiguous_format_and_slot(
         json.dumps([unknown, secondary])
     )
     async with agent:
-        assert app.invocations.validate(agent, saved) is app.habitats["native"]
+        manager, _ = app.invocations.validate(agent, saved)
+        assert manager is app.habitats["native"]
         assert {
             choice.provider for choice in app.invocations.options(agent)["choices"]
         } == {None, "chat", "deepseek"}
@@ -505,7 +506,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
         for line in (tmp_path / "custom-requests.jsonl").read_text().splitlines()
     ]
     assert messages[1]["method"] == f"session/{reopen}"
-    assert not agent.routes
+    assert not agent.routes(agent.catalog)
 
 
 @pytest.mark.parametrize("lifecycle", ["new", "load", "resume"])
@@ -622,13 +623,17 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
         thread.id, conversation_address=thread.key.address(sender.channel_user_id)
     )
     async with agent:
-        assert {route.model: route.meta.efforts for route in agent.info.routes} == {
+        assert {
+            route.model: route.meta.efforts
+            for route in agent.info(agent.catalog).routes
+        } == {
             "fast": ("low", "medium", "high"),
             "careful": ("high", "max"),
         }
         assert agent.catalog.default_model == "fast"
         assert {
-            route.model: route.meta.default_effort for route in agent.info.routes
+            route.model: route.meta.default_effort
+            for route in agent.info(agent.catalog).routes
         } == {
             "fast": "low" if catalog == "grouped" else None,
             "careful": None,

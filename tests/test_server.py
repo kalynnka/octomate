@@ -179,8 +179,8 @@ async def test_failed_tentacle_does_not_prevent_other_starts(
     monkeypatch.setattr("octomate.base.TENTACLE_START_TIMEOUT", 0.05)
 
     async with app.run_tentacles():
-        assert agent.routes
-    assert agent.routes == []
+        assert agent.routes(agent.catalog)
+    assert agent.routes(agent.catalog) == []
 
 
 async def test_api_startup_failure_does_not_enter_tentacles() -> None:

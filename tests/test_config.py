@@ -536,7 +536,8 @@ def test_hosted_codex_accepts_guest_login_or_a_named_provider(
     preferences = host.users.defaults["agents"]["codex"].copy()
     if provider is not None:
         preferences["provider"] = provider
-    assert host.invocations.validate(agent, preferences) is host.habitats["managed"]
+    manager, _ = host.invocations.validate(agent, preferences)
+    assert manager is host.habitats["managed"]
 
 
 def test_codex_config_parses_sdk_runtime_config() -> None:
@@ -1519,7 +1520,7 @@ def test_agent_icons_keep_runtime_defaults_and_configured_overrides(
     agent = host.agents[tentacle_id]
     expected = defaults[agent_type] if icon_url is None else icon_url
     assert agent.icon_url == (URL(expected) if expected is not None else None)
-    assert agent.info.icon_url == expected
+    assert agent.info(agent.catalog).icon_url == expected
     agent_config = agent.config
     assert agent_config is not None
     for override in [
@@ -1529,7 +1530,7 @@ def test_agent_icons_keep_runtime_defaults_and_configured_overrides(
         None,
     ]:
         agent_config.icon_url = override
-        assert agent.info.icon_url == (
+        assert agent.info(agent.catalog).icon_url == (
             defaults[agent_type] if override is None else override
         )
 
@@ -1577,8 +1578,8 @@ def test_acp_harnesses_are_independent_of_the_public_api(
     assert second.id == "second"
     assert first.config.provider.command == "first-agent"
     assert first.config.provider.args == ["--acp"]
-    assert first.info.gateway
-    assert not second.info.gateway
+    assert first.info(first.catalog).gateway
+    assert not second.info(second.catalog).gateway
     routes = [
         context.path
         for context in iter_route_contexts(app.routes)

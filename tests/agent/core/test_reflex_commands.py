@@ -31,7 +31,7 @@ from octomate.events import (
     RunResultEvent,
     RunStartedEvent,
 )
-from octomate.managers.invocation import Interruption, ResolvedPreferences
+from octomate.managers.invocation import Interruption
 from octomate.nerve import ThreadTopic
 from octomate.reflex.graph import driven_reflex_graph
 from octomate.reflex.nodes.awake import Awake
@@ -217,7 +217,7 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
     app, agent, channel, signal = scenario
     channel.config.stream = ChannelStreamConfig(enabled=stream)
     agent.config.gateway = gateway
-    assert agent.info.gateway is gateway
+    assert agent.info(agent.catalog).gateway is gateway
     capabilities = AsyncMock(return_value=[])
     monkeypatch.setattr(agent, "user_capabilities", capabilities)
     state = ReflexState(
@@ -230,9 +230,7 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
         if signal.context.conversation is not None
         else None,
     )
-    state.preferences = ResolvedPreferences(
-        agent=None, agents=dict(app.users.defaults["agents"])
-    )
+    state.preferences = await app.invocations.prepare(None, app.agents, {})
     async with (
         drawing(channel),
         app.nerves.events.publish(signal.context.address) as impulses,

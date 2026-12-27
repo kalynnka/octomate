@@ -13,6 +13,7 @@ from octomate.dependencies import agent_tentacles, application, invocation_manag
 from octomate.managers.invocation import InvocationManager
 from octomate.providers import ProviderOption
 from octomate.schemas.agent import AgentInfo, AgentOptions
+from octomate.schemas.user import User
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.fastapi.base import ROUTE_SEP, FastapiTentacle
 from octomate.types.permissions import AgentPermissionMode, PermissionMode
@@ -43,15 +44,19 @@ def build_agents_router(channel: FastapiTentacle) -> APIRouter:
     """Build agent, provider, route picker, and permission posture routes."""
     router = APIRouter(prefix="/agents")
 
-    @router.get("/routes", dependencies=[Security(current_user, scopes=["api:read"])])
-    async def routes() -> list[RouteInfo]:
+    @router.get("/routes")
+    async def routes(
+        user: Annotated[User, Security(current_user, scopes=["api:read"])],
+        invocations: Annotated[InvocationManager, Depends(invocation_manager)],
+    ) -> list[RouteInfo]:
+        preferences = await invocations.prepare(user.id, channel.agents, {})
         return [
             RouteInfo(
                 id=f"{agent_config.agent}{ROUTE_SEP}{agent_config.model or ''}",
                 agent=agent_config.agent,
                 model=agent_config.model,
             )
-            for agent_config in channel.routable_agents()
+            for agent_config in channel.routable_agents(preferences)
         ]
 
     @router.get(
@@ -120,15 +125,18 @@ def build_agents_router(channel: FastapiTentacle) -> APIRouter:
             )
         return providers
 
-    @router.get("", dependencies=[Security(current_user, scopes=["api:read"])])
+    @router.get("")
     async def list_agents(
+        user: Annotated[User, Security(current_user, scopes=["api:read"])],
+        invocations: Annotated[InvocationManager, Depends(invocation_manager)],
         agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
     ) -> list[AgentInfo]:
-        """List registered agents, their full model catalogs and live session counts.
+        """List registered agents, their selected provider catalogs and live session counts.
 
         Each catalog includes model descriptions and supported effort levels.
         `GET /agents/routes` lists only the route IDs a directive may name.
         """
-        return [agent.info for agent in agents.values()]
+        preferences = await invocations.prepare(user.id, agents, {})
+        return [agent.info(preferences.catalogs[agent.id]) for agent in agents.values()]
 
     return router

@@ -27,6 +27,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
+from octomate.config.channels import ChannelConfig
 from octomate.config.habitat import NativeHabitatConfig
 from octomate.events import (
     SubagentSettledEvent,
@@ -51,6 +52,7 @@ from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.model import ModelMeta
 from tentacles.inkling.mcp import Accomplices
 from tests.support.agents import FakeAgent, override_model
+from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,
@@ -488,6 +490,70 @@ async def test_an_accomplice_left_running_settles_as_cancelled_with_the_run() ->
     assert received[-1] == SubagentSettledEvent(
         invocation_id="call-a", status="cancelled"
     )
+
+
+async def test_commission_uses_the_turns_provider_and_efforts(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    owner = await a_user("alice", profiles={"im": "alice"})
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": {
+                    "team": {
+                        "type": "openai",
+                        "api_key": "synthetic",
+                        "models": {
+                            "custom": {"efforts": ["high"], "default_effort": "high"}
+                        },
+                    }
+                }
+            }
+        )
+    )
+    app.connect(FakeAgent(id="inkling"))
+    child = app.connect(FakeAgent(id="other"))
+    child.injected_models["team:custom"] = "custom"
+    app.connect(
+        FakeChannelTentacle(
+            config=ChannelConfig(type="fake", agents=["inkling", "other"])
+        )
+    )
+    gate, agents, conversations, ctx = await _gate(host=app, agents=app.agents)
+    profile = await app.users.profile("im", "alice")
+    assert profile is not None
+    thread = await app.threads.ensure(ADDRESS, owner_id=owner.id)
+    parent = await conversations.ensure(thread.id, agent_tentacle_id="inkling")
+    ctx["parent_id"] = parent.id
+    gate = replace(
+        gate,
+        thread_id=thread.id,
+        threads=app.threads,
+        user_profile=profile,
+        channels=app.channels,
+        channel_routes=None,
+        preferences=await app.invocations.prepare(
+            owner.id, agents, {"other": {"provider": "team"}}
+        ),
+    )
+    [route] = gate.other_routes
+    assert route.model == "team:custom"
+    assert route.meta.efforts == ("high",)
+    with pytest.raises(GatewayRefusal, match="does not accept effort"):
+        await gate.commission(
+            **ctx,
+            name="audit",
+            agent_id="other",
+            model=route.model,
+            effort="low",
+            brief="Audit.",
+        )
+    await gate.commission(
+        **ctx, name="audit", agent_id="other", model=route.model, brief="Audit."
+    )
+    [turn] = child.turns
+    assert turn.invocation.provider is app.providers.providers["team"]
+    assert (turn.model, turn.effort) == ("custom", "high")
 
 
 async def test_commission_inherits_the_parent_owner_in_a_project(

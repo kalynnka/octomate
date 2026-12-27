@@ -624,7 +624,10 @@ def test_inkling_derives_metadata_without_configured_claims() -> None:
         "xhigh",
         "max",
     )
-    assert tentacle.routes[0].meta == tentacle.catalog.models["openai:gpt-5.2"]
+    assert (
+        tentacle.routes(tentacle.catalog)[0].meta
+        == tentacle.catalog.models["openai:gpt-5.2"]
+    )
     meta = tentacle.catalog.models["openai:gpt-5.2"]
     meta.check_effort(tentacle.id, "openai:gpt-5.2", "high")
     with pytest.raises(ValueError, match="does not take effort"):
@@ -724,9 +727,9 @@ def test_inkling_build_keeps_configured_icon(icon_url: str | None) -> None:
     managers = host.managers.copy()
     managers["providers"] = make_registry()
     tentacle = build_inkling("inkling", config, host, **managers)
-    assert tentacle.info.icon_url == icon_url
+    assert tentacle.info(tentacle.catalog).icon_url == icon_url
     config.icon_url = "/updated-agent.svg"
-    assert tentacle.info.icon_url == "/updated-agent.svg"
+    assert tentacle.info(tentacle.catalog).icon_url == "/updated-agent.svg"
 
 
 @pytest.mark.parametrize(

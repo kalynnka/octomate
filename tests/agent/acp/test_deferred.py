@@ -359,7 +359,7 @@ async def test_discovered_mode_supplies_the_default_without_changing_config(
         invocations = tentacle.octomate.invocations
         invocations.register(tentacle)
         assert tentacle.config.permission_mode is None
-        assert tentacle.info.default_permission_mode == "default"
+        assert tentacle.info(tentacle.catalog).default_permission_mode == "default"
         assert invocations.options(tentacle)["default"]["permission_mode"] == "default"
 
 

@@ -227,7 +227,7 @@ async def react_context(
     app = Octomate()
     agent = FakeAgent(id="codex")
     agent.config.gateway = False
-    agent.octomate = app
+    app.connect(agent)
     monkeypatch.setattr(
         app.invocations,
         "invoke",
@@ -254,17 +254,18 @@ async def react_context(
         state.conversation.thread_id, with_messages=False
     )
     assert thread is not None
-    return GraphRunContext(
-        state=ReflexState(
-            user_profile=state.sender,
-            thread=thread,
-            conversation_id=state.conversation.id,
-            selection=AgentRouteKey(agent.id, None),
-            source_target=target,
-            target=target,
-        ),
-        deps=deps,
+    reflex = ReflexState(
+        user_profile=state.sender,
+        thread=thread,
+        conversation_id=state.conversation.id,
+        selection=AgentRouteKey(agent.id, None),
+        source_target=target,
+        target=target,
     )
+    reflex.preferences = await app.invocations.prepare(
+        state.sender.user_id, app.agents, {}
+    )
+    return GraphRunContext(state=reflex, deps=deps)
 
 
 @pytest.mark.parametrize("boundary", ["completed", "cancelled", "disconnect"])

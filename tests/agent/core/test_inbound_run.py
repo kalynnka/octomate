@@ -1237,7 +1237,7 @@ async def test_agent_resources_unwind_after_cleanup_failure(host: Octomate) -> N
             pass
 
     assert closed == [True]
-    assert not agent.routes
+    assert not agent.routes(agent.catalog)
     assert not host.nerves.signals.subscribers
 
 

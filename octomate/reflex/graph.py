@@ -140,6 +140,9 @@ async def run_reflex(
                     signal.address.key,
                     owner_id=state.user_profile.user_id,
                 )
+                state.preferences = await deps.invocations.prepare(
+                    state.user_profile.user_id, deps.agents, {}
+                )
                 state.conversation_id = signal.conversation_id
                 state.selection = AgentRouteKey(signal.agent_id, None)
                 state.source_target = state.target = deps.resolve_target(signal.address)

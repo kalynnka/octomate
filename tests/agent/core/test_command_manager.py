@@ -365,7 +365,7 @@ async def test_host_shutdown_drains_command_discovery(context: CommandContext) -
         await waiting
     assert not app.commands.probes
     assert not app.commands.catalogs
-    assert agent.routes == []
+    assert agent.routes(agent.catalog) == []
 
 
 async def test_new_composer_catalog_is_reused_until_conversation_exists(

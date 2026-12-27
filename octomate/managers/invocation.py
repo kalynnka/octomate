@@ -16,7 +16,7 @@ from octomate.habitat import Habitat, ManagedHabitat
 from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.user import UserManager
-from octomate.providers import ProviderRegistry
+from octomate.providers import EMPTY_CATALOG, ProviderRegistry
 from octomate.schemas.agent import AgentChoice, AgentOptions, UnavailableChoice
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.project import Project
@@ -28,7 +28,7 @@ from octomate.schemas.user import (
 )
 from octomate.schemas.volumes import Volume
 from octomate.schemas.workspaces import Workspace
-from octomate.types.model import AgentRouteModelName
+from octomate.types.model import AgentRouteModelName, ModelCatalog
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
@@ -199,6 +199,7 @@ class Invocation:
 class ResolvedPreferences:
     agent: str | None
     agents: dict[str, AgentPreferences | str]  # Settings or a per-agent error.
+    catalogs: dict[str, ModelCatalog]  # Rejected agents have an empty catalog.
 
 
 @dataclass(kw_only=True)
@@ -316,16 +317,18 @@ class InvocationManager(Manager):
         if owner_id is None:
             overrides = {}
         effective = self.preferences(settings, overrides) if overrides else baseline
-        resolved = ResolvedPreferences(agent=saved.get("agent"), agents={})
+        resolved = ResolvedPreferences(agent=saved.get("agent"), agents={}, catalogs={})
         for agent in agents.values():
             try:
-                self.validate(agent, baseline[agent.id])
+                _, catalog = self.validate(agent, baseline[agent.id])
                 if agent.id in overrides:
-                    self.validate(agent, effective[agent.id], saved=False)
+                    _, catalog = self.validate(agent, effective[agent.id], saved=False)
             except ValueError as error:
                 resolved.agents[agent.id] = str(error)
+                resolved.catalogs[agent.id] = EMPTY_CATALOG
             else:
                 resolved.agents[agent.id] = effective[agent.id]
+                resolved.catalogs[agent.id] = catalog
         return resolved
 
     async def resolve_habitats(
@@ -333,9 +336,10 @@ class InvocationManager(Manager):
     ) -> dict[str, HabitatManager]:
         saved = await self.users.saved_preferences(owner_id)
         preferences = self.preferences(saved.get("agents", {}))
-        return {
-            agent.id: self.validate(agent, preferences[agent.id]) for agent in agents
-        }
+        habitats: dict[str, HabitatManager] = {}
+        for agent in agents:
+            habitats[agent.id], _ = self.validate(agent, preferences[agent.id])
+        return habitats
 
     async def resolve_effort(
         self,
@@ -437,7 +441,7 @@ class InvocationManager(Manager):
         preferences: AgentPreferences,
         *,
         saved: bool = True,
-    ) -> HabitatManager:
+    ) -> tuple[HabitatManager, ModelCatalog]:
         try:
             manager, mode = HabitatManager.resolve(
                 self.habitats, agent, preferences["habitat"]
@@ -460,4 +464,4 @@ class InvocationManager(Manager):
             raise ValueError(
                 f"{error} Update or clear your saved preferences for {agent.id!r}."
             ) from error
-        return manager
+        return manager, catalog

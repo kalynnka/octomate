@@ -444,18 +444,17 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             return URL(self.config.icon_url, encoded=True)
         return self.default_icon_url
 
-    @property
-    def info(self) -> AgentInfo:
+    def info(self, catalog: ModelCatalog) -> AgentInfo:
         icon_url = self.icon_url
         return AgentInfo(
             id=self.id,
             icon_url=str(icon_url) if icon_url is not None else None,
             description=self.description,
             gateway=self.config.gateway,
-            default_model=self.catalog.default_model,
+            default_model=None if self.closing else catalog.default_model,
             permission_modes=self.permission_modes,
             default_permission_mode=self.default_permission_mode,
-            routes=self.routes,
+            routes=self.routes(catalog),
             driven_sessions=sum(self.driven_sessions.values()),
             native_sessions=sum(self.native_sessions.values()),
         )
@@ -539,13 +538,12 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     def catalog(self) -> ModelCatalog:
         return self.providers.models(self.id)
 
-    @property
-    def routes(self) -> list[AgentRoute]:
+    def routes(self, catalog: ModelCatalog) -> list[AgentRoute]:
         if self.closing:
             return []
         return [
             AgentRoute(agent_id=self.id, model=name, meta=meta)
-            for name, meta in self.catalog.models.items()
+            for name, meta in catalog.models.items()
         ]
 
     @asynccontextmanager

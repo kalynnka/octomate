@@ -657,9 +657,10 @@ async def test_native_session_discovers_routes_once_on_first_use(
     )
     routes.assert_not_called()
     offered = await session.inspect("routes", channel="im")
-    assert offered == host.agents["other"].routes
+    other = host.agents["other"]
+    assert offered == other.routes(other.catalog)
     assert await session.inspect("routes", channel="im") == offered
-    routes.assert_called_once_with(host.channels, host.agents)
+    routes.assert_called_once_with(host.channels, host.agents, session.preferences)
 
 
 async def test_native_client_requires_a_configured_owner() -> None:

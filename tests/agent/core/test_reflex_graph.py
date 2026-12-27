@@ -37,7 +37,6 @@ from octomate.habitat import NativeHabitat
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
-from octomate.managers.invocation import ResolvedPreferences
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -151,9 +150,7 @@ async def _run(
             agent.adopt(host.workspaces)
             deps.invocations.register(agent)
             agent.conversations = deps.conversation_manager
-    state.preferences = ResolvedPreferences(
-        agent=None, agents=dict(deps.users.defaults["agents"])
-    )
+    state.preferences = await deps.invocations.prepare(None, deps.agents, {})
     for channel in deps.channels.values():
         channel.octomate = host
     origin = state.source_target.address if state.source_target else None
@@ -368,10 +365,10 @@ def test_available_routes_skip_disconnected_reception_agents() -> None:
         action_manager=cast(DeferredActionManager, FakeActionManager()),
     )
 
-    routes = deps.available_routes["chan1"]
+    routes = deps.gateway.available_routes(deps.channels, deps.agents)["chan1"]
 
     assert [(route.agent_id, route.model) for route in routes] == [("other", "test")]
-    assert deps.available_routes["chan1"] == routes
+    assert deps.gateway.available_routes(deps.channels, deps.agents)["chan1"] == routes
 
 
 def test_agent_routes_evict_models_the_agent_does_not_serve() -> None:
@@ -381,12 +378,32 @@ def test_agent_routes_evict_models_the_agent_does_not_serve() -> None:
         metadata={"test": served, "haiku": ModelMeta(description="phantom")},
     )
 
-    assert agent.routes == [AgentRoute(agent_id="inkling", model="test", meta=served)]
+    assert agent.routes(agent.catalog) == [
+        AgentRoute(agent_id="inkling", model="test", meta=served)
+    ]
+
+
+async def test_prepared_routes_keep_the_validated_catalog_until_the_next_turn() -> None:
+    app = Octomate()
+    agent = app.connect(FakeAgent(injected_models={"test": "test"}))
+    first = await app.invocations.prepare(None, app.agents, {})
+    original = agent.catalog
+    updated = ModelCatalog({"test": ModelMeta(efforts=("high",))})
+    app.providers.register_models(agent.id, updated)
+    second = await app.invocations.prepare(None, app.agents, {})
+
+    assert first.catalogs[agent.id] is original
+    assert second.catalogs[agent.id] is updated
+
+    app.providers.register_models(agent.id, ModelCatalog({"other": ModelMeta()}))
+    stale = await app.invocations.prepare(None, app.agents, {})
+    assert isinstance(stale.agents[agent.id], str)
+    assert not stale.catalogs[agent.id].models
 
 
 def test_replacing_provider_models_refreshes_routes_and_efforts() -> None:
     agent = FakeAgent(injected_models={}, metadata={})
-    assert agent.routes == []
+    assert agent.routes(agent.catalog) == []
     assert agent.catalog.default_model is None
     claim = ModelMeta("First catalog", efforts=("low",))
     agent.providers.register_models(
@@ -394,7 +411,7 @@ def test_replacing_provider_models_refreshes_routes_and_efforts() -> None:
         ModelCatalog({"provider:future": claim}, default_model="provider:future"),
     )
     assert agent.catalog.default_model == "provider:future"
-    routes = agent.routes
+    routes = agent.routes(agent.catalog)
     assert len(routes) == 1
     assert routes[0].meta is claim
 
@@ -405,8 +422,8 @@ def test_replacing_provider_models_refreshes_routes_and_efforts() -> None:
     )
     assert agent.catalog.default_model is None
     assert routes[0].meta is claim
-    assert agent.routes[0].meta is updated
-    assert agent.routes[0].meta.efforts == ("high",)
+    assert agent.routes(agent.catalog)[0].meta is updated
+    assert agent.routes(agent.catalog)[0].meta.efforts == ("high",)
 
 
 async def test_agent_lifecycle_clears_routes_on_exit_and_prepares_them_on_entry() -> (
@@ -418,17 +435,17 @@ async def test_agent_lifecycle_clears_routes_on_exit_and_prepares_them_on_entry(
         metadata={"test": claim},
         octomate=Octomate(),
     )
-    assert agent.routes[0].meta is claim
+    assert agent.routes(agent.catalog)[0].meta is claim
 
     with pytest.raises(RuntimeError, match="failed turn"):
         async with agent:
             raise RuntimeError("failed turn")
-    assert agent.routes == []
+    assert agent.routes(agent.catalog) == []
 
     async with agent as entered:
         assert entered is agent
-        assert agent.routes[0].meta is claim
-    assert agent.routes == []
+        assert agent.routes(agent.catalog)[0].meta is claim
+    assert agent.routes(agent.catalog) == []
 
 
 def test_available_routes_are_the_exposed_agents_own_routes() -> None:
@@ -478,7 +495,7 @@ def test_available_routes_are_the_exposed_agents_own_routes() -> None:
         action_manager=cast(DeferredActionManager, FakeActionManager()),
     )
 
-    routes = deps.available_routes["chan1"]
+    routes = deps.gateway.available_routes(deps.channels, deps.agents)["chan1"]
 
     assert [(route.agent_id, route.model) for route in routes] == [
         ("other", "test"),

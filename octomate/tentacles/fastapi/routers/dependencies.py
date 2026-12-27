@@ -117,8 +117,10 @@ async def thread_gateway(
                     403, "Link your account on the source channel first."
                 )
     address = thread.key.address(profile.channel_user_id)
+    preferences = await invocations.prepare(user.id, agents, {})
     return OctomateSession(
-        channel_routes=gateway.available_routes(channels, agents),
+        channel_routes=gateway.available_routes(channels, agents, preferences),
+        preferences=preferences,
         nerves=nerves,
         current_agent_id=agent_id,
         channels=channels,

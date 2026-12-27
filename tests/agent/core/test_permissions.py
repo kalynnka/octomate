@@ -51,9 +51,12 @@ async def test_permission_discovery_keeps_custom_names_and_descriptions(
             "audit-only",
             "workspace-write",
         ]
-        assert tentacle.info.permission_modes[0].name == "Audit"
-        assert tentacle.info.permission_modes[0].description == "Read without editing."
-        assert tentacle.info.default_permission_mode == expected
+        assert tentacle.info(tentacle.catalog).permission_modes[0].name == "Audit"
+        assert (
+            tentacle.info(tentacle.catalog).permission_modes[0].description
+            == "Read without editing."
+        )
+        assert tentacle.info(tentacle.catalog).default_permission_mode == expected
         assert tentacle.config.permission_mode == configured
         tentacle.check_permission_mode("audit-only")
         with pytest.raises(ValueError, match="not one of deepseek's modes"):

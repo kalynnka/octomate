@@ -933,6 +933,94 @@ async def test_stale_preferences_block_every_turn_until_the_owner_clears_them(
         assert len(agent.turns) == 1
 
 
+async def test_provider_routes_are_scoped_to_the_owner_and_reject_only_stale_agents() -> (
+    None
+):
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": {
+                    "work": {
+                        "type": "openai",
+                        "api_key": "synthetic",
+                        "models": {
+                            "basic": {},
+                            "pro:v2": {"efforts": ["high"], "default_effort": "high"},
+                        },
+                        "default_model": "pro:v2",
+                    }
+                }
+            }
+        )
+    )
+    agent = FakeAgent(id="codex", config=CodexConfig(), injected_models={"sdk": "sdk"})
+    agent.permission_modes = CodexTentacle.permission_modes
+    app.connect(agent)
+    app.connect(FakeAgent(id="other", injected_models={"second": "second"}))
+    channel = app.connect(
+        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=["codex"]))
+    )
+    await channel.probe()
+    other = await a_user("other")
+    await app.users.update_preferences(
+        CONSOLE_USER_ID, {"agents": {"codex": {"provider": "work"}}}
+    )
+    app.dependency_overrides[current_user] = console_user
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        codex, _ = (await client.get("/api/agents")).json()
+        assert codex["default_model"] == "work:pro:v2"
+        basic, pro = codex["routes"]
+        assert [basic["model"], pro["model"]] == ["work:basic", "work:pro:v2"]
+        assert pro["meta"]["efforts"] == ["high"]
+        assert pro["meta"]["default_effort"] == "high"
+        routes = (await client.get("/api/agents/routes")).json()
+        assert [route["id"] for route in routes] == [
+            "codex:work:pro:v2",
+            "codex:work:basic",
+            "other:second",
+        ]
+
+        app.dependency_overrides[current_user] = lambda: other
+        codex, _ = (await client.get("/api/agents")).json()
+        assert codex["default_model"] == "sdk"
+        assert [r["model"] for r in codex["routes"]] == ["sdk"]
+        routes = (await client.get("/api/agents/routes")).json()
+        assert [route["id"] for route in routes] == ["codex:sdk", "other:second"]
+
+        app.dependency_overrides[current_user] = console_user
+        await app.users.update_preferences(
+            CONSOLE_USER_ID, {"agents": {"codex": {"provider": "removed"}}}
+        )
+        codex, _ = (await client.get("/api/agents")).json()
+        assert codex["id"] == "codex"
+        assert codex["default_model"] is None
+        assert codex["routes"] == []
+        routes = (await client.get("/api/agents/routes")).json()
+        assert [route["id"] for route in routes] == ["other:second"]
+
+
+async def test_closing_agent_stops_offering_prepared_routes() -> None:
+    app = Octomate()
+    agent = app.connect(FakeAgent(id="assistant"))
+    channel = app.connect(
+        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=[agent.id]))
+    )
+    preferences = await app.invocations.prepare(None, app.agents, {})
+    assert channel.routable_agents(preferences)
+
+    agent.closing = True
+    info = agent.info(preferences.catalogs[agent.id])
+    assert info.default_model is None
+    assert info.routes == []
+    assert channel.routable_agents(preferences) == []
+    assert (
+        app.gateway.available_routes(app.channels, app.agents, preferences)[channel.id]
+        == []
+    )
+
+
 async def test_directive_selects_a_model_outside_sdk_discovery() -> None:
     app = Octomate(
         config=OctomateConfig.model_validate(
@@ -1571,9 +1659,10 @@ async def test_routes_offer_and_run_all_registered_agents(
     )
     channel.config.agents = ["claude"]
 
+    preferences = await channel.invocations.prepare(None, channel.agents, {})
     offered = [
         (agent_config.agent, agent_config.model)
-        for agent_config in channel.routable_agents()
+        for agent_config in channel.routable_agents(preferences)
     ]
 
     assert offered == [("claude", RECEPTION_MODEL), ("inkling", RECEPTION_MODEL)]
@@ -1619,7 +1708,10 @@ async def test_model_choices_keep_only_the_configured_entry_default(
         octomate.connect(agent)
     await channel.probe()
 
-    assert [(route.agent, route.model) for route in channel.routable_agents()] == [
+    preferences = await channel.invocations.prepare(None, channel.agents, {})
+    assert [
+        (route.agent, route.model) for route in channel.routable_agents(preferences)
+    ] == [
         ("claude", None),
         ("claude", "anthropic:future-model"),
         *((agent_id, f"{agent_id}:future-model") for agent_id in other_agents),

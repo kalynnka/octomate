@@ -85,7 +85,7 @@ async def test_claude_uses_native_model_metadata(
         assert tentacle.catalog.default_model == f"{prefix}:default"
         assert tentacle.catalog.select(tentacle.id) is None
         assert tentacle.runtime_model(f"{prefix}:default") == "default"
-        assert tentacle.info.default_model == f"{prefix}:default"
+        assert tentacle.info(tentacle.catalog).default_model == f"{prefix}:default"
         assert tentacle.catalog.models[f"{prefix}:future-model"] == ModelMeta(
             "From the harness", efforts=("low", "high", "max")
         )
@@ -93,7 +93,7 @@ async def test_claude_uses_native_model_metadata(
             "Account default"
         )
         assert tentacle.catalog.models[f"{prefix}:small"].efforts == ()
-        assert [route.meta.efforts for route in tentacle.routes] == [
+        assert [route.meta.efforts for route in tentacle.routes(tentacle.catalog)] == [
             ("low", "high", "max"),
             (),
             (),
@@ -257,7 +257,7 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
         )
         assert detected.catalog is tentacle.catalog
         assert (
-            tentacle.info.default_model
+            tentacle.info(tentacle.catalog).default_model
             == f"{prefix}:{configured_model or 'recommended'}"
         )
         assert tentacle.catalog.select(tentacle.id) is None
@@ -266,7 +266,7 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
             efforts=("none", "high", "max", "ultra", "future-effort"),
             default_effort="high",
         )
-        assert [route.meta.efforts for route in tentacle.routes] == [
+        assert [route.meta.efforts for route in tentacle.routes(tentacle.catalog)] == [
             ("none", "high", "max", "ultra", "future-effort"),
             ("none", "high", "max", "ultra", "future-effort"),
         ]
@@ -437,7 +437,7 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
             "first:future-model",
             "second:future-model",
         }
-        assert tentacle.info.default_model == "second:future-model"
+        assert tentacle.info(tentacle.catalog).default_model == "second:future-model"
         assert tentacle.catalog.default_model == "second:future-model"
         assert tentacle.catalog.select(tentacle.id) is None
         assert tentacle.catalog.models["first:future-model"] == ModelMeta(
@@ -445,7 +445,7 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
         )
         assert all(
             route.meta.efforts == ("low", "max", "plugin-effort")
-            for route in tentacle.routes
+            for route in tentacle.routes(tentacle.catalog)
         )
         async with invocation_for(
             tentacle,
@@ -663,7 +663,7 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
     harness: AgentTentacle[Any, Any],
 ) -> None:
     tentacle = harness
-    assert tentacle.routes == []
+    assert tentacle.routes(tentacle.catalog) == []
     assert tentacle.catalog.default_model is None
     assert tentacle.catalog.select(tentacle.id) is None
     with pytest.raises(ValueError, match="no available model catalog"):
@@ -676,7 +676,7 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
         catalog = tentacle.catalog
         assert catalog is tentacle.providers.models(tentacle.id)
         assert list(catalog.models) == names
-        assert [route.model for route in tentacle.routes] == names
+        assert [route.model for route in tentacle.routes(tentacle.catalog)] == names
         assert catalog.default_model == (
             None if tentacle.id == "claude" else "source:excluded"
         )
@@ -696,8 +696,12 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
             tentacle.octomate,
             config=FastapiChannelConfig(agents=[tentacle.id]),
         )
-        assert [route.model for route in channel.routable_agents()] == [None, *names]
-    assert tentacle.routes == []
+        preferences = await channel.invocations.prepare(None, channel.agents, {})
+        assert [route.model for route in channel.routable_agents(preferences)] == [
+            None,
+            *names,
+        ]
+    assert tentacle.routes(tentacle.catalog) == []
 
 
 async def test_inkling_uses_the_shared_agent_lifecycle() -> None:
@@ -713,8 +717,8 @@ async def test_inkling_uses_the_shared_agent_lifecycle() -> None:
         assert entered is tentacle
         assert tentacle.catalog.default_model == "test"
         assert tentacle.catalog.select(tentacle.id) == "test"
-        routes = tentacle.routes
+        routes = tentacle.routes(tentacle.catalog)
         assert len(routes) == 2
         assert routes[0].meta == ModelMeta("test")
         assert host.providers.models("inkling").models["alias"] == routes[1].meta
-    assert tentacle.routes == []
+    assert tentacle.routes(tentacle.catalog) == []
