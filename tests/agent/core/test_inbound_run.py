@@ -55,6 +55,7 @@ from octomate.signals import (
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
+from octomate.types.model import ModelCatalog
 from octomate.types.threads import KickOutcome
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel
 from tests.support.agents import FakeAgent
@@ -754,6 +755,26 @@ async def test_handoff_uses_the_linked_senders_preferences_for_the_receiver(
         assert receiver.turns[0].invocation.habitat.mode == selected.mode
 
 
+async def test_handoff_keeps_the_catalog_prepared_for_the_turn(
+    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dispatch = host.nerves.signals.dispatch
+
+    def transmit(topic: Topic, sent: Signal) -> None:
+        if isinstance(sent, ContinueSignal):
+            host.providers.register_models("second", ModelCatalog({}))
+        dispatch(topic, signal_adapter.validate_json(signal_adapter.dump_json(sent)))
+
+    monkeypatch.setattr(host.nerves.signals, "dispatch", transmit)
+    async with running_turn(host, signal) as receiver:
+        assert not receiver.catalog.models
+        assert receiver.turns[0].model == "fake-model"
+    prepared = await host.invocations.prepare(
+        signal.messages[0].sender.user_id, host.agents, {}
+    )
+    assert isinstance(prepared.agents["second"], str)
+
+
 @pytest.mark.parametrize("handoff", [False, True])
 async def test_only_the_agent_with_stale_preferences_is_rejected(
     host: Octomate, signal: DrivenAwakeSignal, handoff: bool
@@ -967,6 +988,12 @@ async def test_continuation_requires_an_active_reflex(
     )
     with pytest.raises(RuntimeError, match="No active reflex"):
         await second.reflex(continuation, origin=ADDRESS, interruption=Interruption())
+    assert continuation.woke_at is not None
+    other = ActiveReflex(continuation.woke_at, second.id, owner_id=uuid7())
+    host.active_reflexes[ADDRESS.key] = other
+    with pytest.raises(RuntimeError, match="does not belong"):
+        await second.reflex(continuation, origin=ADDRESS, interruption=Interruption())
+    assert host.active_reflexes.pop(ADDRESS.key) is other
     assert not second.entered.is_set()
 
 

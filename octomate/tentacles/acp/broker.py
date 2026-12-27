@@ -51,7 +51,7 @@ from octomate.tentacles.agent import AgentTentacle
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
     from octomate.managers.deferred import DeferredActionManager
-    from octomate.managers.invocation import InvocationManager
+    from octomate.managers.invocation import InvocationManager, ResolvedPreferences
     from octomate.managers.project import ProjectManager
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
@@ -117,13 +117,13 @@ class AcpBroker:
             if isinstance(tentacle, AgentTentacle)
         }
 
-    @property
-    def routes(self) -> dict[str, AgentRouteKey]:
+    def routes(self, prepared: ResolvedPreferences) -> dict[str, AgentRouteKey]:
+        agents = self.agents
         return {
-            f"{agent.id}:{model or ''}": AgentRouteKey(agent.id, model)
-            for agent in self.agents.values()
-            if agent.catalog.models
-            for model in [None, *agent.catalog.models]
+            f"{agent_id}:{model or ''}": AgentRouteKey(agent_id, model)
+            for agent_id, catalog in prepared.catalogs.items()
+            if catalog.models and not agents[agent_id].closing
+            for model in [None, *catalog.models]
         }
 
     def session(self, session_id: str) -> AcpSession:
@@ -132,8 +132,11 @@ class AcpBroker:
             raise ValueError("Session is not attached to this connection")
         return session
 
-    async def config_options(
-        self, session: AcpSession
+    def config_options(
+        self,
+        session: AcpSession,
+        routes: dict[str, AgentRouteKey],
+        modes: schema.SessionModeState | None,
     ) -> list[schema.SessionConfigOptionSelect | schema.SessionConfigOptionBoolean]:
         options: list[
             schema.SessionConfigOptionSelect | schema.SessionConfigOptionBoolean
@@ -149,11 +152,10 @@ class AcpBroker:
                         value=value,
                         name=f"{route.agent_id} / {route.model or 'Default'}",
                     )
-                    for value, route in self.routes.items()
+                    for value, route in routes.items()
                 ],
             )
         ]
-        modes = await self.modes(session)
         if modes is not None:
             options.append(
                 schema.SessionConfigOptionSelect(
@@ -231,9 +233,12 @@ class AcpBroker:
             )
         if not self.initialized:
             raise acp.RequestError.invalid_request({"reason": "Initialize first"})
+        if method == "session/prompt":
+            return await self.prompt(schema.PromptRequest.model_validate(params))
+        prepared = await self.invocations.prepare(self.sender.user_id, self.agents, {})
         if method == "session/new":
             return await self.new_session(
-                schema.NewSessionRequest.model_validate(params)
+                schema.NewSessionRequest.model_validate(params), prepared
             )
         if method in {"session/load", "session/resume"}:
             request_type = (
@@ -241,25 +246,26 @@ class AcpBroker:
                 if method == "session/load"
                 else schema.ResumeSessionRequest
             )
-            return await self.reopen(request_type.model_validate(params))
+            return await self.reopen(request_type.model_validate(params), prepared)
         if method == "session/list":
             return await self.list_sessions(
-                schema.ListSessionsRequest.model_validate(params)
+                schema.ListSessionsRequest.model_validate(params), prepared
             )
-        if method == "session/prompt":
-            return await self.prompt(schema.PromptRequest.model_validate(params))
+        routes = self.routes(prepared)
         if method == "session/set_config_option":
             request = schema.SetSessionConfigOptionSelectRequest.model_validate(
                 params, strict=True
             )
             session = self.session(request.session_id)
-            if request.config_id == "model" and request.value in self.routes:
-                await self.select(session, self.routes[request.value])
+            if request.config_id == "model" and request.value in routes:
+                await self.select(session, routes[request.value], prepared)
             elif request.config_id == "mode":
                 await self.set_mode(session, request.value)
             else:
                 raise ValueError("Unknown configuration option")
-            options = await self.config_options(session)
+            options = self.config_options(
+                session, routes, await self.modes(session, prepared)
+            )
             await self.update(
                 request.session_id,
                 schema.ConfigOptionUpdate(
@@ -275,7 +281,9 @@ class AcpBroker:
                 request.session_id,
                 schema.ConfigOptionUpdate(
                     session_update="config_option_update",
-                    config_options=await self.config_options(session),
+                    config_options=self.config_options(
+                        session, routes, await self.modes(session, prepared)
+                    ),
                 ),
             )
             return schema.SetSessionModeResponse()
@@ -299,18 +307,26 @@ class AcpBroker:
         )
 
     async def new_session(
-        self, request: schema.NewSessionRequest
+        self, request: schema.NewSessionRequest, prepared: ResolvedPreferences
     ) -> schema.NewSessionResponse:
         if request.mcp_servers:
             raise ValueError("Session-supplied MCP servers are not supported")
-        if not self.routes:
-            raise ValueError("No agent models are available")
         owner_id = self.sender.user_id
         if owner_id is None:
             raise ValueError("Creating a session requires a registered owner")
-        selection = next(iter(self.routes.values()))
+        routes = self.routes(prepared)
+        if not routes:
+            raise ValueError("No agent models are available")
+        entry = prepared.agent or next(iter(prepared.agents))
+        selection = routes.get(f"{entry}:")
+        if selection is None:
+            if isinstance(reason := prepared.agents.get(entry), str):
+                raise ValueError(reason)
+            if prepared.agent is not None:
+                raise ValueError("The preferred agent is unavailable")
+            selection = next(iter(routes.values()))
         primary, additionals = await self.workspaces(
-            selection, request.cwd, request.additional_directories
+            selection, request.cwd, request.additional_directories, prepared
         )
         thread = await self.threads.ensure(
             ThreadKey(
@@ -327,17 +343,22 @@ class AcpBroker:
         session = AcpSession(
             thread, AcpTranslator(supports_plans=self.capabilities.plan is not None)
         )
-        await self.select(session, selection)
+        await self.select(session, selection, prepared)
+        modes = await self.modes(session, prepared)
         self.sessions[str(thread.id)] = session
         self.tentacle.clients[thread.id] = self
         return schema.NewSessionResponse(
             session_id=str(thread.id),
-            config_options=await self.config_options(session),
-            modes=await self.modes(session),
+            config_options=self.config_options(session, routes, modes),
+            modes=modes,
         )
 
     async def workspaces(
-        self, selection: AgentRouteKey, cwd: str, additional: list[str] | None
+        self,
+        selection: AgentRouteKey,
+        cwd: str,
+        additional: list[str] | None,
+        prepared: ResolvedPreferences,
     ) -> tuple[Project, list[Project]]:
         owner_id = self.sender.user_id
         if owner_id is None:
@@ -347,10 +368,7 @@ class AcpBroker:
             raise ValueError("Workspace directories must be absolute")
         if len(set(paths)) != len(paths):
             raise ValueError("Workspace directories contain duplicates")
-        habitats = await self.invocations.resolve_habitats(
-            owner_id, self.agents[selection.agent_id]
-        )
-        manager = habitats[selection.agent_id]
+        manager = self.invocations.habitat(prepared, selection.agent_id)
         available: dict[Path | PurePosixPath, Project] = {}
         cursor: str | None = None
         while True:
@@ -374,10 +392,14 @@ class AcpBroker:
             raise ValueError("Workspace projects contain duplicates")
         return projects[0], projects[1:]
 
-    async def select(self, session: AcpSession, selection: AgentRouteKey) -> None:
+    async def select(
+        self,
+        session: AcpSession,
+        selection: AgentRouteKey,
+        prepared: ResolvedPreferences,
+    ) -> None:
         async with session.settings_lock:
-            agents = self.agents
-            agent = agents[selection.agent_id]
+            agent = self.agents[selection.agent_id]
             previous = session.thread.active_agent_tentacle_id
             projects = (
                 await self.workspace_manager.projects_for(
@@ -387,12 +409,11 @@ class AcpBroker:
                 else []
             )
             if previous is not None and projects:
-                habitats = await self.invocations.resolve_habitats(
-                    session.thread.owner_id, agents[previous], agent
-                )
+                current = self.invocations.habitat(prepared, previous)
+                target = self.invocations.habitat(prepared, agent.id)
                 if any(
-                    habitats[previous].path(project.volume.value)
-                    != habitats[agent.id].path(project.volume.value)
+                    current.path(project.volume.value)
+                    != target.path(project.volume.value)
                     for project in projects
                 ):
                     raise ValueError(
@@ -428,7 +449,9 @@ class AcpBroker:
             )
             await agent.set_permission_mode(conversation, mode)
 
-    async def modes(self, session: AcpSession) -> schema.SessionModeState | None:
+    async def modes(
+        self, session: AcpSession, prepared: ResolvedPreferences
+    ) -> schema.SessionModeState | None:
         agent = self.agents[session.selection.agent_id]
         if not agent.permission_modes:
             return None
@@ -440,7 +463,9 @@ class AcpBroker:
         )
         current = conversation.permission_mode
         if current is None:
-            defaults = await self.invocations.resolve(agent, self.sender.user_id)
+            defaults = prepared.agents[agent.id]
+            if isinstance(defaults, str):
+                raise ValueError(defaults)
             current = defaults.get("permission_mode")
         if current is None:
             return None
@@ -455,7 +480,9 @@ class AcpBroker:
         )
 
     async def reopen(
-        self, request: schema.LoadSessionRequest | schema.ResumeSessionRequest
+        self,
+        request: schema.LoadSessionRequest | schema.ResumeSessionRequest,
+        prepared: ResolvedPreferences,
     ) -> schema.LoadSessionResponse | schema.ResumeSessionResponse:
         if request.mcp_servers:
             raise ValueError("Session-supplied MCP servers are not supported")
@@ -477,14 +504,15 @@ class AcpBroker:
         session = AcpSession(
             thread, AcpTranslator(supports_plans=self.capabilities.plan is not None)
         )
-        if session.selection not in self.routes.values():
+        routes = self.routes(prepared)
+        if session.selection not in routes.values():
             raise ValueError("The session's selected model is unavailable")
         primary, additionals = await self.workspaces(
-            session.selection, request.cwd, request.additional_directories
+            session.selection, request.cwd, request.additional_directories, prepared
         )
         if primary.id != thread.project_id:
             raise ValueError("Session cwd does not belong to its project")
-        cwd = await self.session_cwd(thread)
+        cwd = await self.session_cwd(thread, prepared)
         if cwd is not None and PurePosixPath(request.cwd) != cwd:
             raise ValueError("Session cwd does not match its working directory")
         # No await between checking and claiming the attachment.
@@ -499,15 +527,16 @@ class AcpBroker:
             self.tentacle.clients.pop(thread.id)
             raise
         self.sessions[str(thread.id)] = session
+        modes = await self.modes(session, prepared)
         if isinstance(request, schema.LoadSessionRequest):
             await self.replay(thread, session.translator)
             return schema.LoadSessionResponse(
-                config_options=await self.config_options(session),
-                modes=await self.modes(session),
+                config_options=self.config_options(session, routes, modes),
+                modes=modes,
             )
         return schema.ResumeSessionResponse(
-            config_options=await self.config_options(session),
-            modes=await self.modes(session),
+            config_options=self.config_options(session, routes, modes),
+            modes=modes,
         )
 
     async def replay(self, thread: Thread, translator: AcpTranslator) -> None:
@@ -542,7 +571,9 @@ class AcpBroker:
             for update in translator.replay(message):
                 await self.update(str(thread.id), update)
 
-    async def session_cwd(self, thread: Thread) -> Path | PurePosixPath | None:
+    async def session_cwd(
+        self, thread: Thread, prepared: ResolvedPreferences
+    ) -> Path | PurePosixPath | None:
         for conversation in thread.conversations:
             if conversation.subagent_id:
                 continue
@@ -557,11 +588,10 @@ class AcpBroker:
         project = await self.projects.get(thread.owner_id, thread=thread)
         if project is None:
             return None
-        habitats = await self.invocations.resolve_habitats(thread.owner_id, agent)
-        return habitats[agent.id].path(project.volume.value)
+        return self.invocations.habitat(prepared, agent.id).path(project.volume.value)
 
     async def list_sessions(
-        self, request: schema.ListSessionsRequest
+        self, request: schema.ListSessionsRequest, prepared: ResolvedPreferences
     ) -> schema.ListSessionsResponse:
         owner_id = self.sender.user_id
         if owner_id is None:
@@ -587,7 +617,7 @@ class AcpBroker:
         )
         sessions: list[schema.SessionInfo] = []
         for thread in page.items:
-            workspace = await self.session_cwd(thread)
+            workspace = await self.session_cwd(thread, prepared)
             if workspace is None:
                 continue
             if cwd is not None and cwd != workspace:
@@ -612,12 +642,15 @@ class AcpBroker:
             or session.thread.key in self.tentacle.octomate.active_reflexes
         ):
             raise StillAwake()
-        if session.selection not in self.routes.values():
-            raise ValueError("The selected model is unavailable")
         stop_reason: schema.StopReason = "cancelled"
         with CancelScope() as scope:
             session.prompt_scope = scope
             try:
+                prepared = await self.invocations.prepare(
+                    self.sender.user_id, self.agents, {}
+                )
+                if session.selection not in self.routes(prepared).values():
+                    raise ValueError("The selected model is unavailable")
                 stop_reason = await self.run_prompt(session, request)
             finally:
                 session.prompt_scope = None

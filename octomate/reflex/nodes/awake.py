@@ -324,7 +324,15 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             )
             stored = await ctx.deps.conversation_manager.get(conversation.id)
             if thread.kind == "native_thread":
-                await agent.validate_fork(stored, sender=sender)
+                preferences = ctx.state.preferences.agents[agent.id]
+                if isinstance(preferences, str):
+                    raise ValueError(preferences)
+                await ctx.deps.thread_manager.validate_fork(
+                    agent,
+                    stored,
+                    sender=sender,
+                    catalog=ctx.state.preferences.catalogs[agent.id],
+                )
             model = stored.model or (
                 stored.runs[-1].model_name if stored.runs else None
             )

@@ -123,7 +123,7 @@ from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import TeleportDecision
-from octomate.schemas.user import AgentPreferences, UserProfile
+from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import (
     agent_input_message_attributes,
@@ -708,15 +708,13 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         return data[:end], completed
 
     async def fork_transcript(
-        self,
-        source: Conversation,
-        target: Conversation,
-        *,
-        owner_id: UUID7,
-        cwd: Path,
-        preferences: AgentPreferences,
+        self, source: Conversation, invocation: Invocation
     ) -> Conversation:
         """Fork retained history into the target runtime and persist its lineage."""
+        target = invocation.conversation
+        owner_id = invocation.owner_id
+        if owner_id is None:
+            raise ValueError("A native fork requires a registered owner")
         conversations = self.conversations
         async with conversations.lock(target.key):
             target = await conversations.get(target.id, with_runs=False)
@@ -725,24 +723,14 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             if source.external_id is None:
                 raise ValueError("Native Claude Code history has not been uploaded")
             data, completed = await self.read_fork_transcript(source, owner_id=owner_id)
-            thread = await self.threads.get(target.thread_id, with_messages=False)
-            if thread is None:
-                raise FileNotFoundError("No destination thread")
-            async with self.invocations.invoke(
-                self,
-                thread=thread,
-                conversation=target,
-                owner_id=owner_id,
-                preferences=preferences,
-            ) as invocation:
-                external_id = await self.ink.fork_session(
-                    source.external_id,
-                    cwd=invocation.cwd,
-                    habitat=invocation.habitat,
-                    home=invocation.home,
-                    env=invocation.habitat.environment,
-                    transcript=data,
-                )
+            external_id = await self.ink.fork_session(
+                source.external_id,
+                cwd=invocation.cwd,
+                habitat=invocation.habitat,
+                home=invocation.home,
+                env=invocation.habitat.environment,
+                transcript=data,
+            )
             await conversations.fork(
                 source,
                 target,

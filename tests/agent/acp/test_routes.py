@@ -31,7 +31,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
-from octomate.config.agents import ClaudeCodeConfig
+from octomate.config.agents import ClaudeCodeConfig, CodexConfig
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.database import async_session
 from octomate.events import (
@@ -53,10 +53,12 @@ from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.types.model import ModelCatalog, ModelMeta
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink
+from tentacles.codex import CodexTentacle
 from tentacles.inkling.base import InklingTentacle
 from tentacles.inkling.capabilities.ask import AskCapability
 from tests.agent.claude.test_tentacle import FakeClaudeClient
 from tests.support.agents import (
+    FakeAgent,
     ScriptedStream,
     ScriptedTurn,
     inkling_config,
@@ -72,7 +74,21 @@ from tests.support.users import a_user, auth_config
 async def client(
     in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncGenerator[TestClient]:
-    app = Octomate(config=OctomateConfig(auth=auth_config()))
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "auth": auth_config(),
+                "providers": {
+                    name: {
+                        "type": "openai",
+                        "api_key": "synthetic",
+                        "models": {"pro:v2": {}},
+                    }
+                    for name in ("work", "lab")
+                },
+            }
+        )
+    )
     for name in ("first", "second"):
         model = FunctionModel(
             stream_function=ScriptedStream(turns=[f"{name} answer"] * 20)
@@ -255,6 +271,115 @@ async def test_unified_model_selection_stream_and_history(
         )
         assert len(await session.list(AgentRun)) == 2
         assert len(await session.list(ThreadMessage)) == 4
+
+
+async def test_session_tracks_selected_provider_and_rejects_stale_routes(
+    client: TestClient,
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    agent = FakeAgent(id="codex", config=CodexConfig(), injected_models={"sdk": "sdk"})
+    agent.permission_modes = CodexTentacle.permission_modes
+    app.connect(agent)
+    agent.injected_models.update({"work:pro:v2": "pro:v2", "lab:pro:v2": "pro:v2"})
+    async with async_session() as session:
+        owner = await session.one(User, expressions=[User["username"] == "alice"])
+    await app.users.update_preferences(
+        owner.id, {"agent": "codex", "agents": {"codex": {"provider": "work"}}}
+    )
+    assert client.portal is not None
+    with (
+        client.portal.wrap_async_context_manager(listening(app)),
+        client.websocket_connect("/api/acp") as socket,
+    ):
+        initialize(socket)
+        created = rpc(
+            socket, "session/new", {"cwd": workspace_cwd(socket), "mcpServers": []}
+        )
+        result = created[-1]["result"]
+        assert isinstance(result, dict)
+        session_id = result["sessionId"]
+        assert isinstance(session_id, str)
+        assert "codex:work:pro:v2" in str(result)
+        assert "codex:sdk" not in str(result)
+        assert "codex:lab:pro:v2" not in str(result)
+        assert prompt(socket, session_id)[-1]["result"] == {"stopReason": "end_turn"}
+        assert agent.turns[-1].invocation.provider is app.providers.providers["work"]
+        selection: dict[str, JsonValue] = {
+            "sessionId": session_id,
+            "configId": "model",
+            "value": "codex:work:pro:v2",
+        }
+        assert "error" not in rpc(socket, "session/set_config_option", selection)[-1]
+        await app.users.update_preferences(
+            owner.id, {"agents": {"codex": {"provider": "lab"}}}
+        )
+        assert "unavailable" in str(prompt(socket, session_id))
+        assert "error" in rpc(socket, "session/set_config_option", selection)[-1]
+        assert len(agent.turns) == 1
+        updated = rpc(
+            socket,
+            "session/set_config_option",
+            {**selection, "value": "codex:lab:pro:v2"},
+        )
+        assert "codex:work:pro:v2" not in str(updated)
+        assert "codex:lab:pro:v2" in str(updated)
+        assert prompt(socket, session_id)[-1]["result"] == {"stopReason": "end_turn"}
+        assert agent.turns[-1].invocation.provider is app.providers.providers["lab"]
+
+    await app.users.update_preferences(
+        owner.id, {"agents": {"codex": {"provider": "work"}}}
+    )
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        resumed = rpc(
+            socket,
+            "session/resume",
+            {"sessionId": session_id, "cwd": workspace_cwd(socket), "mcpServers": []},
+        )
+        assert "selected model is unavailable" in str(resumed)
+
+
+async def test_stale_acp_preference_only_blocks_the_affected_agent(
+    client: TestClient,
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    async with async_session() as session:
+        owner = await session.one(User, expressions=[User["username"] == "alice"])
+    await app.users.update_preferences(
+        owner.id, {"agents": {"first": {"provider": "gone"}}}
+    )
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        params: dict[str, JsonValue] = {"cwd": workspace_cwd(socket), "mcpServers": []}
+        assert "Unknown provider 'gone'" in str(rpc(socket, "session/new", params))
+        await app.users.update_preferences(
+            owner.id, {"agent": "second", "agents": {"first": {"provider": "gone"}}}
+        )
+        created = rpc(socket, "session/new", params)
+        assert "first:test" not in str(created)
+        assert "second:test" in str(created)
+
+
+async def test_closing_agent_is_skipped_only_for_implicit_selection(
+    client: TestClient,
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    app.agents["first"].closing = True
+    async with async_session() as session:
+        owner = await session.one(User, expressions=[User["username"] == "alice"])
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        params: dict[str, JsonValue] = {"cwd": workspace_cwd(socket), "mcpServers": []}
+        created = rpc(socket, "session/new", params)
+        assert "first:test" not in str(created)
+        assert "second:test" in str(created)
+        await app.users.update_preferences(owner.id, {"agent": "first"})
+        assert "preferred agent is unavailable" in str(
+            rpc(socket, "session/new", params)
+        )
 
 
 async def test_resetting_model_clears_the_conversation_choice(

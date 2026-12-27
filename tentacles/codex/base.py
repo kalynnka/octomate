@@ -148,9 +148,8 @@ from octomate.schemas.mcp import McpAppInvocation, McpAppResultMeta, NativeAppCa
 from octomate.schemas.messages import ModelResponse
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
-from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import TeleportDecision
-from octomate.schemas.user import AgentPreferences, UserProfile
+from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.streaming.files import FileTransferError, FileTransferSlot
 from octomate.telemetry import (
@@ -158,7 +157,6 @@ from octomate.telemetry import (
     codex_logfire,
 )
 from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
-from octomate.tentacles.channel import ChannelTentacle
 from octomate.tentacles.deferred import DeferredSuspender, Interjections
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
@@ -714,26 +712,25 @@ class CodexTentacle(AgentTentacle[str, None]):
         self.ink.import_metadata(data, external_id=source.external_id)
         return data, completed_run
 
-    async def fork_session(self, session_id: str | None, invocation: Invocation) -> str:
-        return await self.ink.fork_session(
-            session_id,
-            cwd=invocation.cwd,
-            habitat=invocation.habitat,
-            home=invocation.home,
-            env=invocation.environment,
-            provider=invocation.provider,
-        )
+    async def fork_session(self, source: Conversation, invocation: Invocation) -> str:
+        async with self.conversation_locks.hold(str(source.id)):
+            return await self.ink.fork_session(
+                source.external_id,
+                cwd=invocation.cwd,
+                habitat=invocation.habitat,
+                home=invocation.home,
+                env=invocation.environment,
+                provider=invocation.provider,
+            )
 
     async def fork_transcript(
-        self,
-        source: Conversation,
-        target: Conversation,
-        *,
-        owner_id: UUID7,
-        cwd: Path,
-        preferences: AgentPreferences,
+        self, source: Conversation, invocation: Invocation
     ) -> Conversation:
         """Import an owner's completed native history and fork it into an empty target."""
+        target = invocation.conversation
+        owner_id = invocation.owner_id
+        if owner_id is None:
+            raise ValueError("A native fork requires a registered owner")
         conversations = self.conversations
         async with conversations.lock(target.key):
             source = await conversations.get(source.id)
@@ -755,17 +752,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             )
             if completed_run.end_offset is None:
                 raise ValueError("Completed Codex turn has no transcript offset")
-            thread = await self.threads.get(target.thread_id, with_messages=False)
-            if thread is None:
-                raise FileNotFoundError("No destination thread")
             async with (
-                self.invocations.invoke(
-                    self,
-                    thread=thread,
-                    conversation=target,
-                    owner_id=owner_id,
-                    preferences=preferences,
-                ) as invocation,
                 self.files.partial_copy(
                     source.transcript_file_id,
                     end=completed_run.end_offset,
@@ -883,7 +870,6 @@ class CodexTentacle(AgentTentacle[str, None]):
             "builtin:plan",
             "builtin:reasoning",
             "builtin:compact",
-            "builtin:fork",
         }:
             yield await self.command_control(context, intent, invocation=invocation)
             return
@@ -983,22 +969,10 @@ class CodexTentacle(AgentTentacle[str, None]):
                 return CommandError(
                     status="unsupported", message="/status takes no arguments."
                 )
-            model = context.model
-            if model is None and conversation is not None:
-                model = await self.conversations.latest_model(conversation.id)
-            catalog = context.model_catalog or self.catalog
-            model = model or catalog.default_model
-            effort = await self.invocations.resolve_effort(
-                self,
-                conversation,
-                model=model,
-                preferences=context.preferences,
-                catalog=catalog,
-            )
             text = (
-                f"Agent: {self.id}\nModel: {model or 'runtime default'}\n"
+                f"Agent: {self.id}\nModel: {context.model or 'runtime default'}\n"
                 f"Permissions: {context.permission_mode or self.default_permission_mode}\n"
-                f"Effort: {effort or 'runtime default'}\n"
+                f"Effort: {context.effort or 'runtime default'}\n"
                 f"Conversation: {conversation.id if conversation else 'not created'}\n"
                 f"Workspace: {context.cwd or 'not created'}\n"
                 f"{await self.token_usage_status(conversation)}\n"
@@ -1007,67 +981,8 @@ class CodexTentacle(AgentTentacle[str, None]):
             return CommandResult(segments=[TextSegment(data={"text": text})])
         if conversation is None:
             raise ValueError("this command requires a conversation")
-        if intent.command_id == "builtin:fork":
-            if context.preferences is None:
-                raise ValueError("Fork requires prepared agent preferences")
-            if argument:
-                return CommandError(
-                    status="unsupported", message="/fork takes no arguments."
-                )
-            if conversation.external_id is None:
-                return CommandError(
-                    status="unavailable",
-                    message="Run this conversation before forking it.",
-                )
-            async with self.conversation_locks.hold(str(conversation.id)):
-                profile = await self.users.profile(
-                    context.address.channel_tentacle_id, context.address.user_id
-                )
-                channel = self.octomate.tentacles[context.address.channel_tentacle_id]
-                if profile is None or profile.user_id != context.user_id:
-                    raise ValueError("The source conversation is no longer available.")
-                if not isinstance(channel, ChannelTentacle):
-                    raise ValueError(
-                        "Forking requires a channel that can open a thread."
-                    )
-                source_thread = await self.threads.get(
-                    conversation.thread_id, with_messages=False
-                )
-                if source_thread is None:
-                    raise FileNotFoundError("No conversation")
-                destination = await channel.start_thread(
-                    channel.parent_address(context.address),
-                    self.threads.fork_title(conversation, source_thread) or "Fork",
-                )
-                target = await self.fork(
-                    conversation,
-                    ThreadKey.model_validate(destination),
-                    sender=profile,
-                    preferences=context.preferences,
-                )
-            return CommandResult(
-                segments=[
-                    TextSegment(
-                        data={
-                            "text": f"Forked into a new thread ({target.id}). Select it to continue; this conversation is unchanged."
-                        }
-                    )
-                ]
-            )
         if intent.command_id == "builtin:reasoning":
-            effort = argument or None
-            if effort is not None:
-                try:
-                    await self.invocations.resolve_effort(
-                        self,
-                        conversation,
-                        model=context.model,
-                        effort=effort,
-                        preferences=context.preferences,
-                        catalog=context.model_catalog,
-                    )
-                except ValueError as error:
-                    return CommandError(status="unsupported", message=str(error))
+            effort = context.effort
             await self.conversations.set_effort(conversation, effort)
             text = f"Reasoning effort: {effort or 'default'}."
             return CommandResult(segments=[TextSegment(data={"text": text})])

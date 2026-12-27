@@ -61,11 +61,15 @@ async def test_fork_refuses_another_owners_destination(
         owner_id=other.id,
     )
     with pytest.raises(PermissionError, match="Only the thread owner"):
-        await agent.fork(
+        await app.threads.fork(
+            agent,
             source,
             destination.key,
             sender=sender,
-            preferences=await app.invocations.resolve(agent, owner.id),
+            conversations=app.conversations,
+            workspaces=app.workspaces,
+            invocations=app.invocations,
+            prepared=await app.invocations.prepare(owner.id, {agent.id: agent}, {}),
         )
     assert await app.conversations.for_thread(destination.id) == []
     stored = await app.threads.get(source_thread.id)
@@ -149,7 +153,8 @@ async def test_shared_fork_can_share_history_without_an_external_session(
     if external_id is not None:
         await app.conversations.set_external_id(source, external_id)
         with pytest.raises(ValueError, match="cannot have an external session id"):
-            await agent.fork(
+            await app.threads.fork(
+                agent,
                 source,
                 ThreadKey(
                     channel_tentacle_id="trunkline",
@@ -158,11 +163,15 @@ async def test_shared_fork_can_share_history_without_an_external_session(
                     channel_thread_id="destination",
                 ),
                 sender=sender,
-                preferences=await app.invocations.resolve(agent, owner.id),
+                conversations=app.conversations,
+                workspaces=app.workspaces,
+                invocations=app.invocations,
+                prepared=await app.invocations.prepare(owner.id, {agent.id: agent}, {}),
             )
         return
 
-    target_thread = await agent.fork(
+    target_thread = await app.threads.fork(
+        agent,
         source,
         ThreadKey(
             channel_tentacle_id="trunkline",
@@ -171,7 +180,10 @@ async def test_shared_fork_can_share_history_without_an_external_session(
             channel_thread_id="destination",
         ),
         sender=sender,
-        preferences=await app.invocations.resolve(agent, owner.id),
+        conversations=app.conversations,
+        workspaces=app.workspaces,
+        invocations=app.invocations,
+        prepared=await app.invocations.prepare(owner.id, {agent.id: agent}, {}),
     )
 
     source = await app.conversations.get(source.id)

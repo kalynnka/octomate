@@ -206,7 +206,8 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
         owner_id=sender.user_id,
     )
     try:
-        landed = await agent.fork(
+        landed = await core.threads.fork(
+            agent,
             source,
             ThreadKey(
                 channel_tentacle_id="trunkline",
@@ -215,7 +216,12 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
                 channel_thread_id="landing",
             ),
             sender=sender,
-            preferences=await core.invocations.resolve(agent, sender.user_id),
+            conversations=core.conversations,
+            workspaces=core.workspaces,
+            invocations=core.invocations,
+            prepared=await core.invocations.prepare(
+                sender.user_id, {agent.id: agent}, {}
+            ),
         )
     finally:
         await core.habitats["native"].close()

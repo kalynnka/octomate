@@ -134,7 +134,6 @@ async def discover(
     return await discover_commands(
         context=context,
         agents=app.agents,
-        invocations=app.invocations,
         refresh=refresh,
         prefix=prefix,
     )

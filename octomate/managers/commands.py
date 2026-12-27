@@ -59,6 +59,7 @@ class ValidatedCommand(NamedTuple):
     profile: UserProfile
     descriptor: CommandDescriptor
     context: CommandContext
+    prepared: ResolvedPreferences | None = None
 
 
 class CommandManager(Manager):
@@ -241,8 +242,11 @@ class CommandManager(Manager):
             preferences = prepared.agents[agent.id]
             models = prepared.catalogs[agent.id]
             if not isinstance(preferences, str):
+                selection = preferences["habitat"]
                 context = replace(
-                    context, preferences=preferences, model_catalog=models
+                    context,
+                    profile=(selection.name, selection.mode),
+                    provider=preferences.get("provider"),
                 )
             catalog = await self.discover(agent, context, refresh=True)
             channel = self.tentacles.get(context.address.channel_tentacle_id)
@@ -405,20 +409,43 @@ class CommandManager(Manager):
                     )
                 case _ if self.threads.files.too_many_attachments(intent.attachments):
                     yield CommandError(status="failed", message="Too many attachments")
-                case descriptor if not (
-                    descriptor.requires_preferences
-                    or agent.needs_invocation(descriptor)
+                case descriptor if (
+                    descriptor.control is None
+                    and not agent.needs_invocation(descriptor)
                 ):
+                    yield ValidatedCommand(surface, profile, descriptor, context)
+                case _ if isinstance(preferences, str):
+                    yield CommandError(status="failed", message=preferences)
+                case CommandDescriptor(control="status" | "reasoning") as descriptor:
+                    model = context.model
+                    if model is None and conversation_id is not None:
+                        model = await self.conversations.latest_model(conversation_id)
+                    model = model or models.default_model
+                    status = descriptor.control == "status"
+                    effort = None if status else intent.arguments.strip() or None
+                    try:
+                        if status or effort is not None:
+                            effort = await self.invocations.resolve_effort(
+                                agent,
+                                context.conversation,
+                                model=model,
+                                effort=effort,
+                                preferences=preferences,
+                                catalog=models,
+                            )
+                    except ValueError as error:
+                        yield CommandError(status="unsupported", message=str(error))
+                        return
                     yield ValidatedCommand(
                         surface,
                         profile,
                         descriptor,
-                        replace(context, preferences=None, model_catalog=None),
+                        replace(context, model=model, effort=effort),
                     )
-                case _ if isinstance(preferences, str):
-                    yield CommandError(status="failed", message=preferences)
                 case descriptor:
-                    yield ValidatedCommand(surface, profile, descriptor, context)
+                    yield ValidatedCommand(
+                        surface, profile, descriptor, context, prepared
+                    )
 
     @asynccontextmanager
     async def execute[OutputT, DepsT](
@@ -493,6 +520,55 @@ class CommandManager(Manager):
             else:
                 self.invalidate(agent_id=agent.id)
 
+    async def fork(
+        self,
+        agent: AgentTentacle[Any, Any],
+        intent: CommandIntent,
+        validated: ValidatedCommand,
+    ) -> CommandOutcome:
+        context = validated.context
+        conversation = context.conversation
+        if conversation is None or validated.prepared is None:
+            raise ValueError("A fork requires a validated conversation")
+        if intent.arguments.strip():
+            return CommandError(
+                status="unsupported", message="/fork takes no arguments."
+            )
+        if conversation.external_id is None:
+            return CommandError(
+                status="unavailable",
+                message="Run this conversation before forking it.",
+            )
+        channel = self.tentacles[context.address.channel_tentacle_id]
+        if not isinstance(channel, ChannelTentacle):
+            raise ValueError("Forking requires a channel that can open a thread.")
+        source = await self.threads.get(conversation.thread_id, with_messages=False)
+        if source is None:
+            raise FileNotFoundError("No conversation")
+        destination = await channel.start_thread(
+            channel.parent_address(context.address),
+            self.threads.fork_title(conversation, source) or "Fork",
+        )
+        target = await self.threads.fork(
+            agent,
+            conversation,
+            ThreadKey.model_validate(destination),
+            sender=validated.profile,
+            conversations=self.conversations,
+            workspaces=self.workspaces,
+            invocations=self.invocations,
+            prepared=validated.prepared,
+        )
+        return CommandResult(
+            segments=[
+                TextSegment(
+                    data={
+                        "text": f"Forked into a new thread ({target.id}). Select it to continue; this conversation is unchanged."
+                    }
+                )
+            ]
+        )
+
     @asynccontextmanager
     async def dispatch[OutputT, DepsT](
         self,
@@ -533,19 +609,22 @@ class CommandManager(Manager):
         try:
             async with AsyncExitStack() as resources:
                 invocation = None
-                if context.preferences is not None and agent.needs_invocation(
+                if validated.prepared is not None and agent.needs_invocation(
                     validated.descriptor
                 ):
                     if validated.surface is None or context.conversation is None:
                         raise ValueError("A runtime command requires a conversation")
+                    preferences = validated.prepared.agents[agent.id]
+                    if isinstance(preferences, str):
+                        raise ValueError(preferences)
                     invocation = await resources.enter_async_context(
                         self.invocations.invoke(
                             agent,
                             thread=validated.surface,
                             conversation=context.conversation,
                             owner_id=context.user_id,
-                            preferences=context.preferences,
-                            catalog=context.model_catalog,
+                            preferences=preferences,
+                            catalog=validated.prepared.catalogs[agent.id],
                             model=context.model,
                             interruption=interruption,
                         )
@@ -553,28 +632,31 @@ class CommandManager(Manager):
                     await resources.enter_async_context(
                         self.gateway.bind_invocation(invocation)
                     )
-                stream = agent.execute_command(
-                    context,
-                    intent,
-                    invocation=invocation,
-                    deferred_suspender=deferred_suspender,
-                    capabilities=capabilities,
-                )
-                resources.push_async_callback(stream.aclose)
-                result = await anext(stream)
-                if isinstance(result, CommandResult | CommandError):
-                    outcome = result
-                elif receipt_id is None:
-                    outcome = CommandError(
-                        status="failed",
-                        message="The command adapter emitted a run without a conversation.",
-                    )
+                if validated.descriptor.control == "fork":
+                    outcome = await self.fork(agent, intent, validated)
                 else:
-                    streaming = True
-                    forwarded = await resources.enter_async_context(
-                        aclosing(forward(stream, result))
+                    stream = agent.execute_command(
+                        context,
+                        intent,
+                        invocation=invocation,
+                        deferred_suspender=deferred_suspender,
+                        capabilities=capabilities,
                     )
-                    yield forwarded
+                    resources.push_async_callback(stream.aclose)
+                    result = await anext(stream)
+                    if isinstance(result, CommandResult | CommandError):
+                        outcome = result
+                    elif receipt_id is None:
+                        outcome = CommandError(
+                            status="failed",
+                            message="The command adapter emitted a run without a conversation.",
+                        )
+                    else:
+                        streaming = True
+                        forwarded = await resources.enter_async_context(
+                            aclosing(forward(stream, result))
+                        )
+                        yield forwarded
             if completed.is_set():
                 outcome = CommandResult()
         except asyncio.CancelledError:

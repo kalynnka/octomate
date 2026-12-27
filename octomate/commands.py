@@ -133,6 +133,13 @@ async def command_context(
         agent.check_permission_mode(permission_mode)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    discovery_error = None
+    if conversation is not None and conversation.external_id:
+        try:
+            invocations.validate(agent, preferences)
+        except ValueError as error:
+            discovery_error = str(error)
+    selection = preferences["habitat"]
     return CommandContext(
         agent_id=agent_id,
         user_id=user.id,
@@ -141,7 +148,9 @@ async def command_context(
         conversation=conversation,
         model=model,
         permission_mode=permission_mode,
-        preferences=preferences,
+        profile=(selection.name, selection.mode),
+        provider=preferences.get("provider"),
+        discovery_error=discovery_error,
     )
 
 
@@ -161,7 +170,6 @@ async def command_context(
 async def discover_commands(
     context: Annotated[CommandContext, Depends(command_context)],
     agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
-    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
     refresh: Annotated[
         bool, Body(description="Rediscover rather than reuse a completed catalog.")
     ] = False,
@@ -174,17 +182,10 @@ async def discover_commands(
 ) -> CommandCatalog:
     """Discover or complete commands without creating a conversation or model turn."""
     agent = agents[context.agent_id]
-    if (
-        context.conversation is not None
-        and context.conversation.external_id
-        and context.preferences is not None
-    ):
-        try:
-            invocations.validate(agent, context.preferences)
-        except ValueError as error:
-            return CommandCatalog(
-                context=context, status="unavailable", message=str(error)
-            )
+    if context.discovery_error:
+        return CommandCatalog(
+            context=context, status="unavailable", message=context.discovery_error
+        )
     return await agent.discover_commands(context, refresh=refresh, prefix=prefix)
 
 

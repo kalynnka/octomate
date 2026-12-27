@@ -1061,7 +1061,7 @@ async def test_core_keeps_command_workspace_until_adapter_cleanup(
         agent, context, command, delivery_id="runtime-command", prepared=preferences
     ) as validated:
         assert isinstance(validated, ValidatedCommand)
-        assert validated.context.model_catalog is preferences.catalogs[agent.id]
+        assert validated.prepared is preferences
         async with app.commands.execute(
             agent, command, validated, delivery_id="runtime-command"
         ) as result:

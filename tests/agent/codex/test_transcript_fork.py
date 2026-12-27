@@ -48,6 +48,20 @@ class ForkCase:
     fork: AsyncMock
     preferences: AgentPreferences
 
+    async def import_transcript(
+        self, target: Conversation, *, owner_id: UUID
+    ) -> Conversation:
+        thread = await self.tentacle.threads.get(target.thread_id, with_messages=False)
+        assert thread is not None
+        async with self.tentacle.invocations.invoke(
+            self.tentacle,
+            thread=thread,
+            conversation=target,
+            owner_id=owner_id,
+            preferences=self.preferences,
+        ) as invocation:
+            return await self.tentacle.fork_transcript(self.source, invocation)
+
 
 @pytest.fixture
 async def case(
@@ -200,13 +214,7 @@ async def test_fork_copies_only_completed_uploaded_history(
         offset=len(case.prefix + case.pending),
         owner_id=case.owner_id,
     )
-    result = await tentacle.fork_transcript(
-        case.source,
-        case.target,
-        preferences=case.preferences,
-        owner_id=case.owner_id,
-        cwd=tmp_path,
-    )
+    result = await case.import_transcript(case.target, owner_id=case.owner_id)
     assert result.external_id == case.fork.return_value
     assert result.permission_mode == "auto_review"
     assert result.runs[-1].model_name == "gpt-6-luna"
@@ -263,24 +271,12 @@ async def test_fork_copies_only_completed_uploaded_history(
 async def test_two_destinations_have_distinct_imports(
     case: ForkCase, tmp_path: Path
 ) -> None:
-    first = await case.tentacle.fork_transcript(
-        case.source,
-        case.target,
-        preferences=case.preferences,
-        owner_id=case.owner_id,
-        cwd=tmp_path,
-    )
+    first = await case.import_transcript(case.target, owner_id=case.owner_id)
     target = await case.tentacle.octomate.conversations.ensure(
         await a_thread("another"), agent_tentacle_id="codex"
     )
     case.fork.return_value = str(uuid7())
-    second = await case.tentacle.fork_transcript(
-        case.source,
-        target,
-        preferences=case.preferences,
-        owner_id=case.owner_id,
-        cwd=tmp_path,
-    )
+    second = await case.import_transcript(target, owner_id=case.owner_id)
     assert first.external_id != second.external_id
     assert first.transcript_file_id != second.transcript_file_id
     assert len(list(case.home.glob("sessions/users/*/*.jsonl"))) == 2
@@ -292,13 +288,7 @@ async def test_another_owner_cannot_import_the_transcript(
 ) -> None:
     other = await a_user("other")
     with pytest.raises(FileNotFoundError):
-        await case.tentacle.fork_transcript(
-            case.source,
-            case.target,
-            preferences=case.preferences,
-            owner_id=other.id,
-            cwd=tmp_path,
-        )
+        await case.import_transcript(case.target, owner_id=other.id)
     case.fork.assert_not_awaited()
     assert not case.home.exists()
 
@@ -319,13 +309,7 @@ async def test_fork_failure_publishes_no_target_or_file(
 
         monkeypatch.setattr(AsyncSession, "commit", fail_fork_commit)
     with pytest.raises(RuntimeError, match=r"fork failed|commit failed"):
-        await case.tentacle.fork_transcript(
-            case.source,
-            case.target,
-            preferences=case.preferences,
-            owner_id=case.owner_id,
-            cwd=tmp_path,
-        )
+        await case.import_transcript(case.target, owner_id=case.owner_id)
     target = await case.tentacle.octomate.conversations.get(case.target.id)
     assert target.external_id is None
     assert target.transcript_file_id is None
@@ -351,13 +335,7 @@ async def test_no_completed_uploaded_turn_cannot_fork(
             run.end_offset = None
         await session.commit()
     with pytest.raises(ValueError, match="No completed Codex turn"):
-        await case.tentacle.fork_transcript(
-            case.source,
-            case.target,
-            preferences=case.preferences,
-            owner_id=case.owner_id,
-            cwd=tmp_path,
-        )
+        await case.import_transcript(case.target, owner_id=case.owner_id)
     case.fork.assert_not_awaited()
     assert not case.home.exists()
 
@@ -449,13 +427,7 @@ async def test_missing_native_permissions_does_not_use_server_defaults(
         run.permission_mode = None
         await session.commit()
     with pytest.raises(ValueError, match="no supported permission preset"):
-        await case.tentacle.fork_transcript(
-            case.source,
-            case.target,
-            preferences=case.preferences,
-            owner_id=case.owner_id,
-            cwd=tmp_path,
-        )
+        await case.import_transcript(case.target, owner_id=case.owner_id)
     case.fork.assert_not_awaited()
     assert not case.home.exists()
 
@@ -516,23 +488,11 @@ async def test_fork_requires_a_matching_terminal_event(
     terminal = event in {"task_complete", "turn_aborted"}
     if not terminal and not previous_completed:
         with pytest.raises(ValueError, match="No completed Codex turn"):
-            await case.tentacle.fork_transcript(
-                case.source,
-                case.target,
-                preferences=case.preferences,
-                owner_id=case.owner_id,
-                cwd=tmp_path,
-            )
+            await case.import_transcript(case.target, owner_id=case.owner_id)
         case.fork.assert_not_awaited()
         assert not case.home.exists()
         return
-    result = await case.tentacle.fork_transcript(
-        case.source,
-        case.target,
-        preferences=case.preferences,
-        owner_id=case.owner_id,
-        cwd=tmp_path,
-    )
+    result = await case.import_transcript(case.target, owner_id=case.owner_id)
     assert result.transcript_file_id is not None
     assert await files.read(result.transcript_file_id, owner_id=case.owner_id) == (
         content if terminal else case.prefix
@@ -591,13 +551,7 @@ async def test_fork_rejects_an_offset_inside_a_line(
         run.end_offset = len(case.prefix) - 1
         await session.commit()
     with pytest.raises(ValueError, match="line boundary"):
-        await case.tentacle.fork_transcript(
-            case.source,
-            case.target,
-            preferences=case.preferences,
-            owner_id=case.owner_id,
-            cwd=tmp_path,
-        )
+        await case.import_transcript(case.target, owner_id=case.owner_id)
     case.fork.assert_not_awaited()
     assert not case.home.exists()
 

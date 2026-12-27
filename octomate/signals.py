@@ -161,9 +161,6 @@ class ContinueSignal(AwakeSignal):
     thread_id: UUID7  # Existing execution thread on the continuing reflex.
     origin: ChannelAddress  # Surface that owns the continuing reflex.
     source_address: ChannelAddress  # Original source of the continuing reflex.
-    agent_preferences: AgentPreferenceMap = field(
-        default_factory=dict, repr=False, kw_only=True
-    )
 
     target_mode: ResponseTargetMode = "sub"
     # Absent when the destination wakes independently.

@@ -254,9 +254,12 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
             default_model="anthropic:claude-opus-4-8",
         ),
     )
-    await tentacle.validate_fork(source, sender=sender)
+    await octomate.threads.validate_fork(
+        tentacle, source, sender=sender, catalog=tentacle.catalog
+    )
 
-    landed = await tentacle.fork(
+    landed = await octomate.threads.fork(
+        tentacle,
         source,
         ThreadKey(
             channel_tentacle_id="trunkline",
@@ -265,7 +268,12 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
             channel_thread_id="landing",
         ),
         sender=sender,
-        preferences=await octomate.invocations.resolve(tentacle, sender.user_id),
+        conversations=octomate.conversations,
+        workspaces=octomate.workspaces,
+        invocations=octomate.invocations,
+        prepared=await octomate.invocations.prepare(
+            sender.user_id, {tentacle.id: tentacle}, {}
+        ),
     )
 
     volume = await octomate.volumes.find_workspace(sender.user_id, landed.id)
@@ -327,8 +335,14 @@ async def test_a_session_on_a_model_this_server_does_not_offer_cannot_fork(
         ),
     )
 
+    selected = ModelCatalog({"work:claude-opus-4-8": ModelMeta()}, namespace="work")
+    await octomate.threads.validate_fork(
+        tentacle, source, sender=sender, catalog=selected
+    )
     with pytest.raises(ValueError, match="'claude-opus-4-8', which 'claude' does not"):
-        await tentacle.validate_fork(source, sender=sender)
+        await octomate.threads.validate_fork(
+            tentacle, source, sender=sender, catalog=tentacle.catalog
+        )
 
 
 async def test_a_native_session_with_nothing_kept_cannot_fork() -> None:
@@ -339,7 +353,9 @@ async def test_a_native_session_with_nothing_kept_cannot_fork() -> None:
     )
 
     with pytest.raises(ValueError, match="has not been uploaded"):
-        await tentacle.validate_fork(source, sender=sender)
+        await octomate.threads.validate_fork(
+            tentacle, source, sender=sender, catalog=tentacle.catalog
+        )
 
 
 async def test_native_compaction_reads_the_mounted_owner_home(

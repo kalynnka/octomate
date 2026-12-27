@@ -119,7 +119,7 @@ async def test_codex_uses_the_provider_saved_through_settings(
                 )
                 source = await app.conversations.get(invocation.conversation.id)
                 assert source.external_id is not None
-                fork = await agent.fork_session(source.external_id, invocation)
+                fork = await agent.fork_session(source, invocation)
                 assert fork != source.external_id
                 [runtime] = agent.ink.pool.habitat_clients.values()
                 assert runtime.provider is app.providers.get("selected")

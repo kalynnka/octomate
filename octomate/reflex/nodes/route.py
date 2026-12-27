@@ -128,11 +128,15 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 previous.id, agent_tentacle_id=agent.id, with_runs=False
             )
             async with ctx.deps.gateway.driving(None, conversation_id=source.id):
-                state.thread = await agent.fork(
+                state.thread = await ctx.deps.thread_manager.fork(
+                    agent,
                     source,
                     opened.key,
                     sender=state.user_profile,
-                    preferences=preferences,
+                    conversations=ctx.deps.conversation_manager,
+                    workspaces=ctx.deps.workspaces,
+                    invocations=ctx.deps.invocations,
+                    prepared=state.preferences,
                 )
         state.target = replace(source_target, address=opened, mode="sub")
         state.handoff = PendingHandoff()

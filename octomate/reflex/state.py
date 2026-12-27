@@ -54,7 +54,7 @@ from octomate.schemas.triage import (
     SchemeDecision,
     SummonDecision,
 )
-from octomate.schemas.user import AgentPreferenceMap, UserProfile
+from octomate.schemas.user import UserProfile
 from octomate.signals import ContinueSignal, NativeGatewaySignal
 from octomate.telemetry import reflex_logfire
 from octomate.tentacles.acp.channel import AcpChannelTentacle
@@ -88,6 +88,8 @@ class ActiveReflex:
     asleep: asyncio.Future[KickOutcome] = field(default_factory=asyncio.Future)
     # A flat group shares its address across owners' tasks.
     owner_id: UUID7 | None = None
+    # One selection for the whole turn, including handoffs between executors.
+    preferences: ResolvedPreferences | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -226,9 +228,6 @@ class ReflexState:
     run_name: RunName = "react"
     decision: SummonDecision | None = None
     selection: AgentRouteKey | None = None  # Selected agent and model.
-    agent_preferences: AgentPreferenceMap = field(
-        default_factory=dict, repr=False, kw_only=True
-    )
     preferences: ResolvedPreferences = field(init=False, repr=False)
     conversation_id: uuid.UUID | None = None  # Current invocation's conversation.
     targets: dict[str, ResponseTarget] = field(default_factory=dict)
@@ -389,7 +388,7 @@ class ReflexDeps:
         entry = Awake(signal)
         state.thread = await entry.admit(self, state)
         state.preferences = await self.invocations.prepare(
-            signal.user_profile.user_id, self.agents, state.agent_preferences
+            signal.user_profile.user_id, self.agents, {}
         )
         await driven_reflex_graph.run(inputs=entry, state=state, deps=self)
 
@@ -432,7 +431,6 @@ class ReflexDeps:
             destination=destination,
             agent_id=claim.source_agent_tentacle_id or self.executor,
             user_profile=state.user_profile,
-            agent_preferences=state.agent_preferences,
             source_conversation_id=claim.source_conversation_id,
             source_run_id=claim.source_run_id,
             source_model_message_id=claim.source_model_message_id,

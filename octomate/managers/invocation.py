@@ -345,15 +345,11 @@ class InvocationManager(Manager):
                 resolved.catalogs[agent.id] = catalog
         return resolved
 
-    async def resolve_habitats(
-        self, owner_id: UUID7 | None, *agents: AgentTentacle[Any, Any]
-    ) -> dict[str, HabitatManager]:
-        saved = await self.users.saved_preferences(owner_id)
-        preferences = self.preferences(saved.get("agents", {}))
-        habitats: dict[str, HabitatManager] = {}
-        for agent in agents:
-            habitats[agent.id], _ = self.validate(agent, preferences[agent.id])
-        return habitats
+    def habitat(self, prepared: ResolvedPreferences, agent_id: str) -> HabitatManager:
+        preferences = prepared.agents[agent_id]
+        if isinstance(preferences, str):
+            raise ValueError(preferences)
+        return self.habitats[preferences["habitat"].name]
 
     async def resolve_effort(
         self,

@@ -171,6 +171,36 @@ async def execution(
                 await app.commands.close()
 
 
+async def deliver(
+    agent: CodexTentacle,
+    context: CommandContext,
+    command: str,
+    *,
+    arguments: str = "",
+    delivery_id: str = "delivery-1",
+) -> CommandResult | CommandError:
+    intent = CommandIntent(command_id=f"builtin:{command}", arguments=arguments)
+    async with agent.commands.validate(
+        agent, context, intent, delivery_id=delivery_id
+    ) as validated:
+        if isinstance(validated, CommandResult | CommandError):
+            return validated
+        async with agent.commands.execute(
+            agent, intent, validated, delivery_id=delivery_id
+        ) as result:
+            if isinstance(result, CommandResult | CommandError):
+                return result
+            events = [event async for event in result]
+            assert isinstance(events[-1], AgentRunResultEvent)
+    assert context.conversation is not None
+    receipt = await agent.threads.find_message(
+        context.conversation.thread_id, delivery_id, "inbound"
+    )
+    assert isinstance(receipt, ThreadCommand)
+    assert receipt.outcome is not None
+    return receipt.outcome
+
+
 async def request_for(agent: CodexTentacle, context: CommandContext) -> AsyncMock:
     """Select the same owner-scoped runtime used by native command execution."""
     assert context.conversation is not None
@@ -300,18 +330,16 @@ async def test_status_and_reasoning_use_the_selected_provider_catalog(
         requires_model=True,
         namespace="lab",
     )
-    context = replace(context, model_catalog=catalog, preferences={**catalog.defaults})
-    status = await agent.command_control(
-        context, CommandIntent(command_id="builtin:status"), invocation=None
-    )
+    agent.providers.register_models(agent.id, catalog)
+    agent.invocations.register(agent)
+    context = replace(context, model="lab:pro")
+    status = await deliver(agent, context, "status")
     assert isinstance(status, CommandResult)
     assert "Model: lab:pro" in status.model_dump_json()
     assert "Effort: high" in status.model_dump_json()
 
-    result = await agent.command_control(
-        replace(context, model="lab:pro"),
-        CommandIntent(command_id="builtin:reasoning", arguments="high"),
-        invocation=None,
+    result = await deliver(
+        agent, context, "reasoning", arguments="high", delivery_id="effort"
     )
     assert isinstance(result, CommandResult)
 
@@ -343,17 +371,7 @@ async def test_status_and_turn_use_only_supported_effort_defaults(
         owner_id=context.user_id,
         model=model,
     ) as invocation:
-        status = await agent.command_control(
-            replace(
-                context,
-                model=model,
-                preferences=await agent.octomate.invocations.resolve(
-                    agent, context.user_id
-                ),
-            ),
-            CommandIntent(command_id="builtin:status"),
-            invocation=None,
-        )
+        status = await deliver(agent, context, "status")
         await agent.run(
             "review",
             conversation_address=context.address,
@@ -391,11 +409,7 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
     await agent.conversations.record_agent_run(
         conversation, str(uuid7()), [ModelRequest(parts=[UserPromptPart("unknown")])]
     )
-    result = await agent.command_control(
-        context,
-        CommandIntent(command_id="builtin:reasoning", arguments="high"),
-        invocation=None,
-    )
+    result = await deliver(agent, context, "reasoning", arguments="high")
     assert isinstance(result, CommandResult)
     conversation = await agent.conversations.get(conversation.id)
     assert conversation.effort == "high"
@@ -988,19 +1002,10 @@ async def test_reasoning_saves_host_effort_without_a_run(
     model = next(iter(agent.catalog.models))
     override_model(agent, model, meta=ModelMeta(description="Test", efforts=("high",)))
     await agent.conversations.set_effort(conversation, "high")
-    events = [
-        event
-        async for event in agent.execute_command(
-            replace(context, model=model),
-            CommandIntent(command_id="builtin:reasoning", arguments=argument),
-            invocation=None,
-        )
-    ]
+    result = await deliver(agent, context, "reasoning", arguments=argument)
     stored = await agent.conversations.get(conversation.id)
     assert stored.effort == (argument or None if argument != "invalid" else "high")
-    assert isinstance(
-        events[0], CommandError if argument == "invalid" else CommandResult
-    )
+    assert isinstance(result, CommandError if argument == "invalid" else CommandResult)
     assert not FakeCodex.turn_calls
     assert not FakeCodex.thread_calls
     assert not await stored.runs

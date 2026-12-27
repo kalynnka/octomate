@@ -502,7 +502,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 message="DSH command discovery requires an existing native session.",
             )
         async with contextlib.AsyncExitStack() as resources:
-            if context.preferences is None:
+            if context.profile is None:
                 try:
                     connection = await self.ink.acquire(
                         session_id=conversation.external_id
@@ -514,13 +514,13 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         message="The DSH Remote connection is not running.",
                     )
             else:
-                selection = context.preferences["habitat"]
-                manager = self.habitats[selection.name]
+                name, mode = context.profile
+                manager = self.habitats[name]
                 scope = HabitatScope(
                     user_id=context.user_id, thread_id=conversation.thread_id
                 )
                 habitat = await resources.enter_async_context(
-                    manager.connect_profile(scope, selection.mode)
+                    manager.connect_profile(scope, mode)
                 )
                 if habitat is None or habitat.mounts["home"] is None:
                     return CommandCatalog(
@@ -530,7 +530,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     )
                 connection = await self.ink.acquire(
                     habitat,
-                    provider=self.providers.get(context.preferences.get("provider")),
+                    provider=self.providers.get(context.provider),
                     home=habitat.mounts["home"],
                     env=habitat.environment,
                     conversation_id=conversation.id,

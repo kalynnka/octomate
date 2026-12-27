@@ -102,11 +102,15 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     state.thread.id,
                     agent_tentacle_id=source_agent_id,
                 )
-                landed = await agent.fork(
+                landed = await ctx.deps.thread_manager.fork(
+                    agent,
                     source,
                     ThreadKey.model_validate(new_address),
                     sender=state.user_profile,
-                    preferences=preferences,
+                    conversations=ctx.deps.conversation_manager,
+                    workspaces=ctx.deps.workspaces,
+                    invocations=ctx.deps.invocations,
+                    prepared=state.preferences,
                 )
                 copied = await ctx.deps.conversation_manager.ensure(
                     landed.id, agent_tentacle_id=agent.id
@@ -176,7 +180,6 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             raise NotImplementedError(
                 f"Agent {agent.id!r} does not support session forking"
             )
-        source_session_id = (source_conversation or conversation).external_id
         async with ctx.deps.invocations.invoke(
             agent,
             thread=state.thread,
@@ -186,7 +189,9 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             owner_id=state.owner_id,
             interruption=state.interruption,
         ) as invocation:
-            external_id = await agent.fork_session(source_session_id, invocation)
+            external_id = await agent.fork_session(
+                source_conversation or conversation, invocation
+            )
             if source_conversation is not None:
                 carry = (
                     external_id is not None

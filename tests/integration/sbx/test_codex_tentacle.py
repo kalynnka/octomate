@@ -454,13 +454,14 @@ async def exercise_uploaded_history(
     target = await tentacle.conversations.ensure(
         target_thread.id, agent_tentacle_id=tentacle.id
     )
-    imported = await tentacle.fork_transcript(
-        native,
-        target,
-        cwd=invocation.workspace.path,
+    async with tentacle.invocations.invoke(
+        tentacle,
+        thread=target_thread,
+        conversation=target,
         owner_id=owner_id,
-        preferences=await tentacle.octomate.invocations.resolve(tentacle, owner_id),
-    )
+        preferences=await tentacle.invocations.resolve(tentacle, owner_id),
+    ) as destination:
+        imported = await tentacle.fork_transcript(native, destination)
     assert imported.external_id not in {None, native_id, source.id}
     assert imported.external_id is not None
     history = await AsyncThread(client, imported.external_id).read(include_turns=True)

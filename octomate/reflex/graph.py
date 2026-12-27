@@ -115,9 +115,14 @@ async def run_reflex(
     if deps.executor is None:
         raise ValueError("Running a reflex requires an executor")
     reflexes = deps.agent(deps.executor).octomate.active_reflexes
-    if origin.key not in reflexes:
+    active = reflexes.get(origin.key)
+    if active is None:
         raise RuntimeError(f"No active reflex registered for {origin.key}")
     started = signal.woke_at if isinstance(signal, ContinueSignal) else None
+    if started is not None and (
+        active.started_at != started or active.owner_id != state.user_profile.user_id
+    ):
+        raise RuntimeError("The continuation does not belong to this active reflex")
     woke_at = started or now_utc()
     if isinstance(signal, CommandSignal):
         state.command_request_id = signal.request_id
@@ -153,11 +158,15 @@ async def run_reflex(
                 entry = Awake(signal)
                 if state.thread is None:
                     state.thread = await entry.admit(deps, state)
-                if isinstance(signal, DrivenAwakeSignal | ContinueSignal):
-                    state.agent_preferences = signal.agent_preferences
-                state.preferences = await deps.invocations.prepare(
-                    state.user_profile.user_id, deps.agents, state.agent_preferences
-                )
+                if active.preferences is None:
+                    active.preferences = await deps.invocations.prepare(
+                        state.user_profile.user_id,
+                        deps.agents,
+                        signal.agent_preferences
+                        if isinstance(signal, DrivenAwakeSignal)
+                        else {},
+                    )
+                state.preferences = active.preferences
                 result = await driven_reflex_graph.run(
                     inputs=entry, state=state, deps=deps
                 )

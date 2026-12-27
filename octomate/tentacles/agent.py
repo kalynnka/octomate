@@ -76,9 +76,9 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.mcp import NativeAppCall
 from octomate.schemas.project import Project
 from octomate.schemas.runs import ExternalAgentRun
-from octomate.schemas.thread import Thread, ThreadKey
+from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import AgentRoute
-from octomate.schemas.user import AgentPreferences, UserProfile
+from octomate.schemas.user import UserProfile
 from octomate.signals import (
     AsleepSignal,
     AwakeSignal,
@@ -997,119 +997,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 spoken.append("Approved." if verdict else "Denied.")
         return "\n\n".join(spoken)
 
-    async def fork(
-        self,
-        source: Conversation,
-        destination: ThreadKey,
-        *,
-        sender: UserProfile,
-        preferences: AgentPreferences,
-    ) -> Thread:
-        """Fork owned native or driven history onto an independent surface.
-
-        Native imports use `fork_transcript`. Driven forks use Ink and
-        copy the history, settings and project workspace, retaining the source
-        session. The caller opens the destination and holds the runtime's turn
-        guard while forking a driven conversation.
-        """
-        owner_id = sender.user_id
-        if owner_id is None:
-            raise ValueError("A fork requires a registered owner")
-        source = await self.conversations.get(source.id)
-        if source.agent_tentacle_id != self.id or source.subagent_id:
-            raise ValueError("Only a root conversation of this runtime can be forked")
-        threads = self.threads
-        source_thread = await threads.get(source.thread_id, with_messages=False)
-        if source_thread is None:
-            raise FileNotFoundError("No conversation")
-        driven = source_thread.kind != "native_thread"
-        if driven and not self.supports_session_fork:
-            raise NotImplementedError(
-                f"Agent {self.id!r} does not support session forking"
-            )
-        surface = await threads.get(
-            source_thread.parent_thread_id or source_thread.id,
-            with_messages=False,
-            user_id=owner_id,
-        )
-        if surface is None:
-            raise FileNotFoundError("No conversation")
-        if not driven:
-            if source.transcript_file_id is None:
-                raise ValueError("The session transcript has not been uploaded yet")
-            await self.files.get(source.transcript_file_id, owner_id=owner_id)
-        selected = await self.workspaces.projects_for(source_thread, owner_id)
-        project = selected[0] if selected else None
-        if (
-            not driven
-            and project is not None
-            and not await anyio.Path(project.root).is_dir()
-        ):
-            project = None
-            selected = []
-        thread = await threads.ensure(
-            destination,
-            project=project,
-            owner_id=owner_id,
-            additional_projects=selected[1:],
-        )
-        if thread.owner_id is None or thread.owner_id != owner_id:
-            raise PermissionError("Only the thread owner may control this task")
-        if thread.id == source_thread.id:
-            raise ValueError("A fork requires an independent destination thread")
-        target = await self.conversations.ensure(thread.id, agent_tentacle_id=self.id)
-        if driven:
-            async with self.invocations.invoke(
-                self,
-                thread=thread,
-                conversation=target,
-                owner_id=owner_id,
-                preferences=preferences,
-            ) as invocation:
-                external_id = await self.fork_session(source.external_id, invocation)
-            if source.external_id is not None and (
-                external_id is None or external_id == source.external_id
-            ):
-                raise ValueError("The runtime did not create an independent session.")
-            await self.conversations.fork(source, target, external_id=external_id)
-            await threads.record_handoff(
-                thread,
-                to_agent_tentacle_id=self.id,
-                to_model=source.model,
-                source_conversation_id=source.id,
-                target_conversation_id=target.id,
-            )
-        else:
-            workspace = await self.workspaces.resolve(
-                thread.id, project, owner_id, additional_projects=selected[1:]
-            )
-            await self.fork_transcript(
-                source,
-                target,
-                owner_id=owner_id,
-                cwd=workspace.path,
-                preferences=preferences,
-            )
-        return await threads.record_fork(
-            source,
-            thread,
-            sender=sender,
-            title=threads.fork_title(source, source_thread),
-        )
-
-    async def validate_fork(self, source: Conversation, *, sender: UserProfile) -> None:
-        """Refuse unusable native history before a destination is created,
-        including a session last run on a model this agent does not serve."""
-        if sender.user_id is None:
-            raise ValueError("A native fork requires a registered owner")
-        _, completed = await self.read_fork_transcript(source, owner_id=sender.user_id)
-        model = completed.model_name
-        if model is not None and self.catalog.resolve(model) is None:
-            raise ValueError(
-                f"This session last ran {model!r}, which {self.id!r} does not offer "
-                "here; the server's runtime needs updating to continue it."
-            )
-
     async def read_fork_transcript(
         self, source: Conversation, *, owner_id: UUID7
     ) -> tuple[bytes, ExternalAgentRun]:
@@ -1120,11 +1007,11 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         )
 
     async def fork_session(
-        self, session_id: str | None, invocation: Invocation
+        self, source: Conversation, invocation: Invocation
     ) -> str | None:
         """Fork the runtime session using the destination invocation's resources."""
         return await self.ink.fork_session(
-            session_id,
+            source.external_id,
             cwd=invocation.cwd,
             habitat=invocation.habitat,
             home=invocation.home,
@@ -1132,16 +1019,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         )
 
     async def fork_transcript(
-        self,
-        source: Conversation,
-        target: Conversation,
-        *,
-        owner_id: UUID7,
-        cwd: Path,
-        preferences: AgentPreferences,
+        self, source: Conversation, invocation: Invocation
     ) -> Conversation:
-        """Import an owner's native history into the empty `target`, as a session
-        this runtime resumes in `cwd`."""
+        """Import native history into the destination invocation's empty session."""
         raise NotImplementedError(
             f"Agent {self.id!r} does not support conversation forking"
         )
