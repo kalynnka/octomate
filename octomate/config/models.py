@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from functools import cached_property
-from typing import Literal, Self, TypedDict
+from typing import Literal, TypedDict
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict
 from pydantic_ai.models import KnownModelName, parse_model_id
 from pydantic_ai.settings import ModelSettings
 
@@ -86,9 +86,3 @@ class ModelConfig(BaseModel):
     def provider(self) -> str | None:
         provider, _ = parse_model_id(self.name)
         return provider
-
-    @model_validator(mode="after")
-    def validate_supported_provider(self) -> Self:
-        if self.provider is not None and self.provider not in supported_providers:
-            raise ValueError(f"unsupported model provider prefix in {self.name!r}")
-        return self

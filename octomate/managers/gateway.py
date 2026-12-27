@@ -18,13 +18,12 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 
 from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
-from pydantic_ai.models import Model
 from pydantic_ai.tools import DeferredToolRequests
 
 from octomate.config.channels import FastapiChannelConfig
 from octomate.events import WireEvent
 from octomate.managers.base import Manager
-from octomate.managers.habitat import RunInterrupted
+from octomate.managers.invocation import RunInterrupted
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.operations import (
@@ -57,12 +56,17 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import DrivenGatewaySignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.agent import AgentTentacle
+from octomate.types.model import AgentRouteModelName
 from octomate.types.threads import NATIVE_CHANNEL_USER_ID
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
-    from octomate.managers.habitat import Invocation
+    from octomate.managers.invocation import (
+        Invocation,
+        InvocationManager,
+        ResolvedPreferences,
+    )
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
     from octomate.managers.workspaces import WorkspaceManager
@@ -149,6 +153,8 @@ class OctomateSession:
     # Which agents are live, narrowing destinations to channels somebody
     # actually serves; also what the accomplice spells run with.
     agents: dict[str, AgentTentacle[Any, Any]] | None = None
+    invocations: InvocationManager | None = field(default=None, kw_only=True)
+    preferences: ResolvedPreferences | None = field(default=None, kw_only=True)
     thread_id: UUID7 | None = None
     # Where this run lives; also what `allow_here` and `private_blocked_by` read.
     conversation_address: ChannelAddress | None = None
@@ -182,7 +188,7 @@ class OctomateSession:
         if self.agents is None:
             raise RuntimeError("Gateway route discovery requires connected agents")
         self.channel_routes = GatewayManager.available_routes(
-            self.channels, self.agents
+            self.channels, self.agents, self.preferences
         )
         return self.channel_routes
 
@@ -196,24 +202,6 @@ class OctomateSession:
             for route in self.routes.get(address.channel_tentacle_id, [])
             if route.agent_id != self.current_agent_id
         ]
-
-    def commission_deps(
-        self,
-    ) -> tuple[dict[str, AgentTentacle[Any, Any]], UUID7, ChannelAddress]:
-        """Require the core dependencies for running an accomplice."""
-        if (
-            self.agents is None
-            or self.thread_id is None
-            or self.conversation_address is None
-        ):
-            raise RuntimeError(
-                "the accomplice spells need agents, conversations, a thread and an address"
-            )
-        return (
-            self.agents,
-            self.thread_id,
-            self.conversation_address,
-        )
 
     async def owner(self) -> User:
         """Load the authenticated account when an operation needs its details."""
@@ -232,40 +220,54 @@ class OctomateSession:
         child: Conversation,
         run_name: str,
         prompt: str,
-        model: Model | str | None,
+        model: AgentRouteModelName | None,
         effort: str | None,
     ) -> str:
-        agents, thread_id, conversation_address = self.commission_deps()
-        agent = agents[child.agent_tentacle_id]
-        thread = await self.threads.get(thread_id, with_messages=False)
+        if self.agents is None or self.invocations is None:
+            raise RuntimeError("Accomplice runs need agents and an invocation manager")
+        if self.thread_id is None or self.conversation_address is None:
+            raise RuntimeError("Accomplice runs need a thread and an address")
+        agent = self.agents[child.agent_tentacle_id]
+        thread = await self.threads.get(self.thread_id, with_messages=False)
         if thread is None:
-            raise ValueError(f"unknown thread {thread_id}")
+            raise ValueError(f"unknown thread {self.thread_id}")
+        prepared = self.preferences or await self.invocations.prepare(
+            self.owner_id, {agent.id: agent}, {}
+        )
+        preferences = prepared.agents[agent.id]
+        if isinstance(preferences, str):
+            if self.preferences is None:
+                raise ValueError(preferences)
+            raise GatewayRefusal(preferences)
         conversation = await agent.resolve_conversation(
-            thread_id,
-            conversation_address=conversation_address,
+            self.thread_id,
+            conversation_address=self.conversation_address,
             conversation_id=child.id,
         )
         deadline = asyncio.timeout(commission_timeout)
         try:
             async with (
                 deadline,
-                agent.inhabit(
+                self.invocations.invoke(
+                    agent,
+                    preferences=preferences,
+                    catalog=prepared.catalogs[agent.id],
+                    owner_id=self.owner_id,
+                    model=model,
+                    effort=effort,
                     thread=thread,
                     conversation=conversation,
-                    owner_id=self.owner_id,
                 ) as invocation,
             ):
                 result = await agent.subagent_run(
                     prompt,
-                    conversation_address=conversation_address,
+                    conversation_address=self.conversation_address,
                     invocation=replace(
                         invocation,
                         parent_run_id=parent_run_id,
                         parent_tool_call_id=parent_tool_call_id,
                     ),
                     run_name=run_name,
-                    model=model,
-                    effort=effort,
                     instructions=ACCOMPLICE_INSTRUCTION,
                 )
         except TimeoutError:
@@ -905,6 +907,10 @@ class OctomateSession:
         address without waiting for the agent; the source decision stays put.
         Native sessions need a destination, but no uploaded history.
         """
+        if self.preferences is not None:
+            choice = self.preferences.agents.get(agent_id)
+            if isinstance(choice, str):
+                raise GatewayRefusal(choice)
         if destination is None:
             if agent_id == self.current_agent_id:
                 raise GatewayRefusal(
@@ -1118,7 +1124,10 @@ class OctomateSession:
         brief: str,
         effort: str | None = None,
     ) -> str:
-        agents, thread_id, _ = self.commission_deps()
+        if self.agents is None or self.invocations is None:
+            raise RuntimeError("Accomplice runs need agents and an invocation manager")
+        if self.thread_id is None or self.conversation_address is None:
+            raise RuntimeError("Accomplice runs need a thread and an address")
         if not name.strip():
             raise GatewayRefusal("Give the accomplice a short, mnemonic name.")
         if agent_id == self.current_agent_id:
@@ -1127,16 +1136,11 @@ class OctomateSession:
                 f'Call `{GatewayTool.INSPECT.mcp_name}` with `reveal="routes"` to choose another agent.'
             )
         route = self.resolve_route(agent_id, model, effort, spell="commission")
-        run_model = agents[agent_id].models.get(route.model)
-        if run_model is None:
-            raise GatewayRefusal(
-                f"Agent {agent_id!r} does not serve model {model!r}. "
-                f'Call `{GatewayTool.INSPECT.mcp_name}` with `reveal="routes"` and copy a route exactly.'
-            )
         child = await conversations.ensure(
-            thread_id,
+            self.thread_id,
             agent_tentacle_id=agent_id,
             subagent_id=name,
+            model=route.model,
             name=name,
             parent_conversation_id=parent_id,
         )
@@ -1155,7 +1159,7 @@ class OctomateSession:
             child=child,
             run_name="commission",
             prompt=brief,
-            model=run_model,
+            model=route.model,
             effort=effort,
         )
 
@@ -1170,7 +1174,10 @@ class OctomateSession:
         name: str,
         message: str,
     ) -> str:
-        _, thread_id, _ = self.commission_deps()
+        if self.agents is None or self.invocations is None:
+            raise RuntimeError("Accomplice runs need agents and an invocation manager")
+        if self.thread_id is None or self.conversation_address is None:
+            raise RuntimeError("Accomplice runs need a thread and an address")
         hands = await conversations.subagents(parent_id)
         stored = next((hand for hand in hands if hand.subagent_id == name), None)
         if stored is None:
@@ -1181,7 +1188,7 @@ class OctomateSession:
                 + f"Use `{GatewayTool.COMMISSION.mcp_name}` to start a new task."
             )
         child = await conversations.ensure(
-            thread_id,
+            self.thread_id,
             agent_tentacle_id=stored.agent_tentacle_id,
             subagent_id=name,
             parent_conversation_id=parent_id,
@@ -1288,22 +1295,20 @@ class GatewayManager(Manager):
     def available_routes(
         channels: dict[str, ChannelTentacle[Any, Any]],
         agents: dict[str, AgentTentacle[Any, Any]],
+        preferences: ResolvedPreferences | None = None,
     ) -> dict[str, list[AgentRoute]]:
-        """What each channel can route to: every connected agent it exposes, each
-        answering with its own discovered or configured model routes.
-
-        The one computation behind both `ReflexDeps.available_routes` and the
-        served gateway's ephemeral native session, so a driven turn and a native
-        call cannot disagree about what a channel offers."""
+        """Offer the selected providers' models in each channel's binding order."""
+        routes = {
+            name: agent.routes(
+                preferences.catalogs[agent.id] if preferences else agent.catalog
+            )
+            for name, agent in agents.items()
+        }
         return {
             channel_id: [
                 route
-                for agent_id in dict.fromkeys(
-                    connection
-                    for connection in channel.agent_ids
-                    if connection in agents
-                )
-                for route in agents[agent_id].routes
+                for agent_id in dict.fromkeys(channel.agent_ids)
+                for route in routes.get(agent_id, [])
             ]
             for channel_id, channel in channels.items()
         }

@@ -31,7 +31,7 @@ for (const streaming of [false, true]) {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()) })
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+    await page.routeWebSocket(/\/api\/live/, socket => {
       if (new URL(socket.url()).pathname.endsWith('/user')) notifications = socket
       else if (new URL(socket.url()).searchParams.has('thread_key')) stream = socket
     })
@@ -49,9 +49,11 @@ for (const streaming of [false, true]) {
       }
       if (path === '/api/projects') return route.fulfill({ json: { items: [project], total: 1, has_more: false } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
+      if (path === '/api/system/profile/preferences') return route.fulfill({ json: {} })
+      if (path === '/api/files/limits') return route.fulfill({ json: { max_files_per_message: 16, max_file_size: 100_000_000 } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
-      if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
+      if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+      if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [conversation] })
       if (path.endsWith('/thread-a/operations')) return route.fulfill({ json: operations })
       if (path.endsWith('/thread-a/messages') || path.endsWith('/thread-a/conversations/messages')) {
@@ -61,8 +63,8 @@ for (const streaming of [false, true]) {
       if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: assigned ? [project, { ...project, id: "additional", name: "additional", root: "/work/additional" }] : [] })
       if (path.endsWith('/thread-a/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
-      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents',
-        '/api/trunkline/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
+      if (['/api/system/channels', '/api/agents/routes', '/api/agents',
+        '/api/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
       return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
     })
     await page.goto('/threads/thread-a')

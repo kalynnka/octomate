@@ -251,6 +251,23 @@ async def invite(self) -> SecretStr
 
 Issue an anonymous code that admits one new account.
 
+#### `validate_username`
+
+```python
+@staticmethod
+def validate_username(username: str) -> None
+```
+
+#### `local_owner`
+
+```python
+async def local_owner(self, create_as: str | None = None) -> User | None
+```
+
+Look up the local owner by ID, optionally provisioning an empty installation.
+
+Only trusted setup may supply a username. This operation issues no session.
+
 #### `register`
 
 ```python
@@ -266,8 +283,18 @@ async def register(
 #### `login`
 
 ```python
-async def login(self, username: str, password: SecretStr) -> SessionTokens
+async def login(
+    self,
+    username: str | None = None,
+    password: SecretStr | None = None,
+    local: bool = False,
+) -> SessionTokens
 ```
+
+Authenticate with a password or issue a session for the local owner.
+
+Only trusted callers may select local mode. Never forward this flag
+from an HTTP request, even on loopback.
 
 #### `authenticate_session`
 

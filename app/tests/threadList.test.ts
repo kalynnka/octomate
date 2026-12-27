@@ -86,7 +86,10 @@ test('filtered threads continue with the opaque cursor alone', async () => {
     requests.push(new URL(url, 'http://console.test').searchParams)
     return Response.json({ ...snapshotPage([thread]), has_more: true, next_cursor: cursor })
   })
-  const filters = { query: 'recent', archived: true, agents: ['codex'], channels: ['slack'], projectIds: ['p1', 'p2'] }
+  const filters = {
+    query: 'recent', archived: true, agents: ['codex'], channels: ['slack'],
+    projectIds: ['p1'], searchProjectIds: ['p1', 'p2'],
+  }
   const first = await fetchThreadPage(filters)
   await fetchThreadPage(filters, first.next_cursor)
   const [start, next] = requests
@@ -94,6 +97,7 @@ test('filtered threads continue with the opaque cursor alone', async () => {
   assert.deepEqual(JSON.parse(start.get('status')!), { eq: 'archived' })
   assert.deepEqual(JSON.parse(start.get('active_agent_tentacle_id')!), { in: ['codex'] })
   assert.deepEqual(JSON.parse(start.get('channel_tentacle_id')!), { in: ['slack'] })
+  assert.deepEqual(JSON.parse(start.get('project_id')!), { in: ['p1'] })
   const terms = JSON.parse(start.get('or')!)
   assert.partialDeepStrictEqual(terms, [
     { title: { contains: 'recent' } },
@@ -109,7 +113,7 @@ test('the subscription opens before the snapshot; queued changes survive the rea
   const snapshot = mock.method(api, 'listThreads', () => new Promise<ApiThread[]>(done => { resolve = done }).then(snapshotPage))
   stop = watchThreads(error => errors.push(error), () => { ready++ })
   assert.equal(snapshot.mock.callCount(), 0)
-  assert.equal(LiveSocket.last().url, 'ws://console.test/api/trunkline/live/user')
+  assert.equal(LiveSocket.last().url, 'ws://console.test/api/live/user')
   await tick()
   assert.equal(ready, 0)
   LiveSocket.last().deliver({ event_kind: 'thread_title_changed', thread_id: thread.id, title: 'Renamed', updated_at: '2026-10-16T02:00:00Z' })
@@ -153,7 +157,7 @@ test('specific events update known rows and ordering without further reads', asy
   await tick()
   assert.deepEqual(rows()[0], {
     ...thread, title: null, project_id: 'project', handoffs: [handoff],
-    active_agent_tentacle_id: 'codex', updated_at: '2026-10-16T04:00:00Z',
+    active_agent_tentacle_id: 'codex', active_model: 'model', updated_at: '2026-10-16T04:00:00Z',
   })
   assert.equal(rows()[1].id, newer.id)
   assert.equal(snapshot.mock.callCount(), 1)
@@ -167,7 +171,7 @@ test('archive and restore patch the same thread status', async () => {
   for (const status of ['archived', 'active']) {
     await updateThreadStatus({ threadId: thread.id, status })
     const [path, request] = fetch.mock.calls.at(-1)!.arguments
-    assert.equal(path, `/api/trunkline/threads/${thread.id}/status`)
+    assert.equal(path, `/api/threads/${thread.id}/status`)
     assert.equal(request?.method, 'PATCH')
     assert.deepEqual(JSON.parse(String(request?.body)), { status })
   }
@@ -223,7 +227,7 @@ test('an unseen thread is fetched once while subsequent events wait for that row
   )
   await tick()
   assert.equal(fetch.mock.callCount(), 1)
-  assert.equal(fetch.mock.calls[0].arguments[0], `/api/trunkline/threads/${thread.id}`)
+  assert.equal(fetch.mock.calls[0].arguments[0], `/api/threads/${thread.id}`)
   resolve(Response.json(thread))
   await tick()
   assert.equal(rows().length, 1)
@@ -277,7 +281,7 @@ for (const viewing of ['open', 'cached', 'switched away', 'uncached']) {
     LiveSocket.last().deliver({ event_kind: 'thread_project_bound', thread_id: thread.id, project_id: 'project', updated_at: thread.updated_at })
     await tick()
     assert.equal(fetch.mock.callCount(), 1)
-    assert.equal(fetch.mock.calls[0].arguments[0], `/api/trunkline/threads/${thread.id}/projects`)
+    assert.equal(fetch.mock.calls[0].arguments[0], `/api/threads/${thread.id}/projects`)
     if (viewing === 'switched away') useConsole.setState({ selThreadId: 'other', detail: other })
     resolve(Response.json([project]))
     await tick()

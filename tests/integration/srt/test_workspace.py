@@ -3,23 +3,20 @@
 import asyncio
 import os
 import signal
-from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
 import anyio
 import pytest
-from pydantic_ai.workspaces import WorkspaceBackend, WorkspaceRef
-from pydantic_ai.workspaces.conformance import WorkspaceBackendSuite
 from uuid_utils.compat import uuid7
 
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
-from tentacles.inkling.workspace import HabitatWorkspaceBackend
+from tests.habitat.agents.test_inkling_workspace import TestWorkspace as TestWorkspace
 from tests.habitat.test_commands import (
     test_cancellation_reaps_the_command as test_cancellation_reaps_the_command,
 )
@@ -41,33 +38,27 @@ from tests.habitat.test_commands import (
 
 
 @pytest.fixture
+def tmp_path(storage_root: Path) -> Path:
+    # Keep SRT's mux socket path short and sibling volumes inside the fixture.
+    owner = storage_root / "owner"
+    owner.mkdir()
+    return owner
+
+
+@pytest.fixture
 def invocation(habitat: SrtHabitat, tmp_path: Path) -> Invocation:
+    root = tmp_path / "workspace"
+    root.mkdir()
     thread = uuid7()
     return Invocation(
         id=uuid7(),
         habitat=habitat,
         workspace=Workspace(
             thread_id=thread,
-            volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(tmp_path)),
+            volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(root)),
         ),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
     )
-
-
-class TestWorkspace(WorkspaceBackendSuite):
-    @pytest.fixture
-    def backend(self, invocation: Invocation) -> HabitatWorkspaceBackend:
-        return HabitatWorkspaceBackend(invocation)
-
-    @pytest.fixture
-    def attach_backend(
-        self, invocation: Invocation
-    ) -> Callable[[WorkspaceRef], WorkspaceBackend]:
-        return lambda ref: HabitatWorkspaceBackend(invocation, ref=ref)
-
-    @pytest.fixture
-    def anyio_backend(self) -> str:
-        return "asyncio"
 
 
 async def test_peer_files_and_symlink_escapes_are_denied(

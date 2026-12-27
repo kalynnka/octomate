@@ -1,7 +1,6 @@
 """Worktrees use ordinary volumes and execute Git inside the selected habitat."""
 
 import asyncio
-import re
 import shutil
 from collections.abc import AsyncGenerator
 from pathlib import Path, PurePosixPath
@@ -39,7 +38,7 @@ async def mounted(
     home = Volume(
         owner_id=owner, usage="native", storage=HostDirectory(tmp_path / "home")
     )
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     async with source(), home():
         await habitat.prepare(source, home)
         yield a_workspace_manager(root=tmp_path), habitat, source, uuid7()
@@ -238,15 +237,17 @@ async def test_worktree_starts_at_the_requested_revision(
 
 async def test_older_git_is_rejected_before_touching_repository_contents(
     mounted: tuple[WorkspaceManager, NativeHabitat, Volume, UUID7],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, habitat, source, thread_id = mounted
     destination = source.path / ".worktrees" / str(thread_id)
-    version = re.search(
-        r"git version (\d+)\.(\d+)", await git(habitat, habitat.path(source), "version")
+    old_git = tmp_path / "git"
+    old_git.write_text(
+        '#!/bin/sh\n[ "$1" = version ] || exit 1\necho "git version 2.47.0"\n'
     )
-    assert version is not None
-    if tuple(map(int, version.groups())) >= (2, 48):
-        pytest.skip("This check needs an installed Git older than 2.48")
+    old_git.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
     (source.path / "precious").write_text("keep")
     with pytest.raises(HabitatError, match=r"requires Git 2\.48"):
         await manager.worktree(habitat, source, thread_id)

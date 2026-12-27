@@ -9,7 +9,7 @@ from pydantic_ai.workspaces import WorkspaceRef
 from uuid_utils.compat import uuid7
 
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
@@ -19,6 +19,7 @@ from tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.habitat.agents.test_inkling import (
     test_approved_project_tools_run_in_the_habitat as test_approved_project_tools_run_in_the_habitat,
 )
+from tests.integration.srt.test_workspace import tmp_path as tmp_path
 
 
 @pytest.fixture
@@ -32,6 +33,7 @@ async def inkling_habitat(
         await prepare(self, *volumes)
         scopes.append(self)
 
+    monkeypatch.setattr(SrtHabitat, "path", lambda self, volume: tmp_path / "guest")
     monkeypatch.setattr(SrtHabitat, "prepare", prepare_scope)
     yield habitat
     assert len(scopes) == 2

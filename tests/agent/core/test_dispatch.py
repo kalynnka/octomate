@@ -52,7 +52,6 @@ from octomate.prompts import untagged
 from octomate.reflex.state import ReflexDeps, ReflexResult
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import ReplyData, ReplySegment, TextSegment
 from octomate.schemas.thread import (
     ChannelActorKind,
@@ -68,13 +67,14 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import DeferredActionBatchResponse, DrivenAwakeSignal
 from octomate.tentacles.base import Tentacle
+from octomate.types.model import ModelMeta
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.capabilities.ask import AskCapability
 from tentacles.slack import SlackTentacle
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel
-from tests.support.agents import FakeAgent
+from tests.support.agents import FakeAgent, inkling_config
 from tests.support.channels import (
     FakeChannelTentacle,
     MainOnlyChannelTentacle,
@@ -626,8 +626,8 @@ async def test_reception_model_is_resolved_from_agent() -> None:
     )
     claude = FakeAgent(
         id="claude",
-        models={"openai:gpt-4o-mini": "pro-m"},
-        model_meta={"openai:gpt-4o-mini": ModelMeta(description="fake agent")},
+        injected_models={"openai:gpt-4o-mini": "pro-m"},
+        metadata={"openai:gpt-4o-mini": ModelMeta(description="fake agent")},
     )
     channel = FakeChannelTentacle(
         config=ChannelConfig(
@@ -1255,8 +1255,7 @@ def _inkling(octomate: Octomate, stream_text: str) -> InklingTentacle:
     return InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("test", gateway=False),
         agent=cast(
             Agent[None, InklingOutput],
             Agent(
@@ -1267,8 +1266,7 @@ def _inkling(octomate: Octomate, stream_text: str) -> InklingTentacle:
             ),
         ),
         models={"test": model},
-        conversation_manager=octomate.conversations,
-        gateway=False,
+        **octomate.managers,
     )
 
 

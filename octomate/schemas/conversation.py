@@ -38,6 +38,7 @@ from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.types.conversations import ChatType
+from octomate.types.model import AgentRouteModelName
 from octomate.types.permissions import AgentPermissionMode
 
 if TYPE_CHECKING:
@@ -241,6 +242,10 @@ class Conversation(Transmuter, PydanticConversation):
 
     name: str | None = None
     status: str = "active"
+    model: AgentRouteModelName | None = Field(
+        default=None,
+        description="Explicit model route. Omit to inherit the user's default.",
+    )
     permission_mode: AgentPermissionMode | None = Field(
         default=None,
         description=(

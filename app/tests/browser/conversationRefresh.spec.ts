@@ -33,7 +33,7 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
   let activity: WebSocketRoute | undefined
   let user: WebSocketRoute | undefined
   let watching = false
-  await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+  await page.routeWebSocket(/\/api\/live/, socket => {
     const url = new URL(socket.url())
     if (url.searchParams.get('thread_id') === thread.id) live = socket
     if (url.pathname.endsWith('/activity')) {

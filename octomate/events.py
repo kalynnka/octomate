@@ -652,12 +652,13 @@ def omit_native_discriminator(schema: dict[str, JsonValue]) -> None:
 # `RunResultEvent`, the subagent timeline callbacks as events), every member
 # discriminated by `event_kind`.
 type WireEvent = (
-    Annotated[
+    # Match our dataclasses before the native unknown-event serializer tries them.
+    ResultSegmentEvent
+    | ResultTextDeltaEvent
+    | Annotated[
         AgentStreamEvent,
         Field(json_schema_extra=omit_native_discriminator),
     ]
-    | ResultSegmentEvent
-    | ResultTextDeltaEvent
     | TodoSnapshotEvent
     | MessageSentEvent
     | ArtifactAvailableEvent
@@ -694,13 +695,14 @@ type WireEvent = (
 # union's Any-typed provider fields (tool return content, provider_details, a
 # callable thinking-signature slot) trip the serializer warning on ordinary
 # events, which would log once per streamed delta.
+# Optional tentacles register their capability events after this module loads.
 wire_event_adapter: TypeAdapter[WireEvent] = TypeAdapter(
     WireEvent,
-    config=ConfigDict(ser_json_bytes="base64"),
+    config=ConfigDict(ser_json_bytes="base64", defer_build=True),
 )
 wire_event_batch_adapter: TypeAdapter[list[WireEvent]] = TypeAdapter(
     list[WireEvent],
-    config=ConfigDict(ser_json_bytes="base64"),
+    config=ConfigDict(ser_json_bytes="base64", defer_build=True),
 )
 
 

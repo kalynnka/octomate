@@ -12,7 +12,9 @@ import pytest
 from fastapi.routing import APIWebSocketRoute, iter_route_contexts
 from mcp.server.streamable_http import StreamableHTTPServerTransport
 from pydantic import ValidationError
+from yarl import URL
 
+from octomate import Octomate
 from octomate.config import (
     AcpChannelConfig,
     AgentModelConfig,
@@ -33,19 +35,22 @@ from octomate.config import (
     OctomateConfig,
     SlackChannelConfig,
 )
-from octomate.config.agents import CodexReasoningEffort, CodexRuntimeConfig
+from octomate.config.agents import AgentConfig, CodexReasoningEffort, CodexRuntimeConfig
 from octomate.config.base import CONFIG_FILES, DEFAULTS_DIR, config_home
 from octomate.config.channels import SLACK_MCP_SCOPES, FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.observability import LogfireConfig
 from octomate.config.trunkline import TrunklineConfig
-from octomate.schemas.model import ModelMeta
+from octomate.schemas.agent import AgentChoice
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.github import GithubTentacle
+from octomate.types.model import ModelMeta
 from tentacles.claude.base import ClaudeTentacle
 from tentacles.codex.base import CodexTentacle
+from tentacles.codex.client import SharedCodex
 from tentacles.deepseek.base import DeepseekTentacle
+from tests.support.agents import FakeAgent
 from tests.support.config import ISOLATED_HOME
 from tests.support.mcp import configured_mcp
 from tests.support.users import auth_config
@@ -140,7 +145,7 @@ def test_the_packaged_defaults_are_a_valid_deployment() -> None:
     # Nothing is turned on: no agent, no channel, no provider. Which LLM an
     # operator holds keys for is not guessable, so the defaults decline to guess.
     assert config.tentacles == {}
-    assert config.providers.deepseek is None
+    assert config.providers.root == []
     assert config.auth is None
 
 
@@ -327,6 +332,215 @@ def test_channel_config_binds_agents_without_models() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        (None, "https://api.openai.com/v1"),
+        ("https://work.example/v1/", "https://work.example/v1"),
+    ],
+)
+def test_codex_uses_named_provider_for_native_app_server(
+    monkeypatch: pytest.MonkeyPatch,
+    base_url: str | None,
+    expected: str,
+) -> None:
+    application = importlib.import_module("octomate.app")
+    monkeypatch.setenv("OCTOMATE__PROVIDERS__WORK__API_KEY", "private-test-key")
+    config = OctomateConfig.model_validate(
+        {
+            "providers": {
+                "other": {"type": "openai", "api_key": "wrong-key"},
+                "work": {"type": "openai", "base_url": base_url},
+            },
+            "tentacles": {"codex": {"type": "codex"}},
+        }
+    )
+    monkeypatch.setattr(application, "config", config)
+    with patch("logfire.configure"), patch("logging.basicConfig"):
+        host = application.create_app()
+    agent = host.agents["codex"]
+    assert isinstance(agent, CodexTentacle)
+    assert "provider" not in host.users.defaults["agents"]["codex"]
+    assert agent.ink.pool.core_client.provider is None
+    pool = agent.ink.pool
+    client = SharedCodex(
+        pool.config,
+        handler=pool.handle_request,
+        instrument=False,
+        provider=host.providers.get("work"),
+    )
+    runtime = client.transport.config
+    assert "private-test-key" not in repr(runtime.env)
+    assert "private-test-key" not in repr(config)
+    assert "private-test-key" not in repr(runtime.config_overrides)
+    assert 'model_provider="octomate-work"' in runtime.config_overrides
+    assert 'model_providers.octomate-work.name="work"' in runtime.config_overrides
+    assert (
+        f'model_providers.octomate-work.base_url="{expected}"'
+        in runtime.config_overrides
+    )
+    assert 'cli_auth_credentials_store="ephemeral"' in runtime.config_overrides
+    assert (
+        "model_providers.octomate-work.requires_openai_auth=true"
+        in runtime.config_overrides
+    )
+    assert (
+        'model_providers.octomate-work.wire_api="responses"' in runtime.config_overrides
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry", "reason"),
+    [
+        ({"type": "openai", "name": "other"}, "Unknown provider"),
+        ({"type": "openai-chat"}, "Responses"),
+        ({"type": "anthropic"}, "Responses"),
+        ({"type": "bedrock"}, "Responses"),
+        ({"type": "openai"}, "requires an API key"),
+        (
+            {
+                "type": "openai",
+                "api_key": "private-key",
+                "base_url": "https://example.org?key=private-token",
+            },
+            "query parameters",
+        ),
+    ],
+)
+def test_codex_rejects_invalid_assignments(entry: dict[str, str], reason: str) -> None:
+    config = OctomateConfig.model_validate({"providers": [{"name": "work", **entry}]})
+    host = Octomate(config=config)
+    agent = FakeAgent(id="codex", config=CodexConfig(), octomate=host)
+    agent.permission_modes = CodexTentacle.permission_modes
+    host.connect(agent)
+    preferences = host.users.defaults["agents"]["codex"].copy()
+    preferences["provider"] = "work"
+    with pytest.raises(ValueError, match=reason) as error:
+        host.invocations.validate(agent, preferences, saved=False)
+    assert "private-" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("modes", "mode"),
+    [
+        (["workspace", "hosted"], None),
+        (["hosted", "workspace"], "workspace"),
+        (["hosted", "workspace"], None),
+    ],
+)
+def test_codex_accepts_a_named_provider_for_srt_execution(
+    modes: list[str], mode: str | None
+) -> None:
+    config = OctomateConfig.model_validate(
+        {
+            "providers": [{"type": "openai", "api_key": "private-key"}],
+            "habitats": {
+                "tools": {"type": "srt", "reh_dir": "/runtime", "modes": modes}
+            },
+            "tentacles": {
+                "codex": {
+                    "type": "codex",
+                    "habitat": {"name": "tools", "mode": mode},
+                }
+            },
+        }
+    )
+    application = importlib.import_module("octomate.app")
+    host = Octomate(config=config)
+    tentacle = host.connect(
+        application.build_tentacle("codex", config.tentacles["codex"], host)
+    )
+    assert isinstance(tentacle, CodexTentacle)
+    options = host.invocations.options(tentacle)
+    (catalog,) = options["catalogs"]
+    assert options["default"]["habitat"].mode == "workspace"
+    assert (
+        AgentChoice(habitat=options["default"]["habitat"], provider="openai")
+        in catalog["choices"]
+    )
+
+
+@pytest.mark.parametrize(
+    "habitat",
+    [
+        {"type": "sbx", "image": "example.org/octomate@sha256:" + "a" * 64},
+        {"type": "srt", "reh_dir": "/runtime"},
+    ],
+)
+@pytest.mark.parametrize(
+    ("implementation", "provider"),
+    [(CodexTentacle, "openai"), (ClaudeTentacle, "anthropic")],
+)
+def test_rejects_insecure_hosted_providers(
+    habitat: dict[str, str],
+    implementation: type[CodexTentacle | ClaudeTentacle],
+    provider: str,
+) -> None:
+    agent = implementation.type
+    config = OctomateConfig.model_validate(
+        {
+            "providers": [
+                {
+                    "type": provider,
+                    "api_key": "private-key",
+                    "base_url": "http://example.org/v1",
+                }
+            ],
+            "habitats": {"guest": habitat},
+            "tentacles": {
+                agent: {
+                    "type": agent,
+                    "habitat": {"name": "guest", "mode": "hosted"},
+                }
+            },
+        }
+    )
+    settings = config.tentacles[agent]
+    assert isinstance(settings, AgentConfig)
+    host = Octomate(config=config)
+    tentacle = FakeAgent(id=agent, config=settings, octomate=host)
+    tentacle.permission_modes = implementation.permission_modes
+    host.connect(tentacle)
+    preferences = host.users.defaults["agents"][agent].copy()
+    preferences["provider"] = provider
+    with pytest.raises(ValueError, match="HTTPS"):
+        host.invocations.validate(tentacle, preferences, saved=False)
+
+
+@pytest.mark.parametrize("provider", [None, "openai"])
+def test_hosted_codex_accepts_guest_login_or_a_named_provider(
+    provider: str | None,
+) -> None:
+    config = OctomateConfig.model_validate(
+        {
+            "habitats": {
+                "managed": {
+                    "type": "sbx",
+                    "image": "example.org/octomate@sha256:" + "a" * 64,
+                }
+            },
+            "providers": [{"type": "openai", "api_key": "synthetic"}],
+            "tentacles": {
+                "codex": {
+                    "type": "codex",
+                    "habitat": {"name": "managed"},
+                }
+            },
+        }
+    )
+    settings = config.tentacles["codex"]
+    assert isinstance(settings, CodexConfig)
+    host = Octomate(config=config)
+    agent = FakeAgent(id="codex", config=settings, octomate=host)
+    agent.permission_modes = CodexTentacle.permission_modes
+    host.connect(agent)
+    preferences = host.users.defaults["agents"]["codex"].copy()
+    if provider is not None:
+        preferences["provider"] = provider
+    manager, _ = host.invocations.validate(agent, preferences)
+    assert manager is host.habitats["managed"]
+
+
 def test_codex_config_parses_sdk_runtime_config() -> None:
     config = CodexConfig.model_validate(
         {
@@ -405,12 +619,18 @@ def test_codex_config_validates_sdk_setting_names() -> None:
 def test_deepseek_config_defaults_to_the_shipped_shape() -> None:
     config = DeepseekConfig()
 
-    assert config.permission_mode == "workspace-write"
+    assert config.permission_mode is None
     assert config.native.executable == "dsh"
     # Octomate's runtime uses a separate port from native dsh's 3080.
     assert (config.native.host, config.native.port) == ("127.0.0.1", 3081)
     # dsh's own default home, expanded like any configured value.
     assert config.native.dsh_home == Path("~/.dsh").expanduser()
+
+
+@pytest.mark.parametrize("settings", [CodexConfig, ClaudeCodeConfig, DeepseekConfig])
+def test_agent_config_does_not_pin_a_provider(settings: type[AgentConfig]) -> None:
+    config = settings.model_validate({"provider": "work"})
+    assert "provider" not in config.model_dump()
 
 
 def test_deepseek_config_keeps_native_settings_nested() -> None:
@@ -1298,14 +1518,20 @@ def test_agent_icons_keep_runtime_defaults_and_configured_overrides(
         "deepseek": "/agent-icons/deepseek.svg",
         "acp_agent": None,
     }
-    assert host.agents[tentacle_id].info.icon_url == (
-        defaults[agent_type] if icon_url is None else icon_url
-    )
-    agent_config = host.agents[tentacle_id].config
+    agent = host.agents[tentacle_id]
+    expected = defaults[agent_type] if icon_url is None else icon_url
+    assert agent.icon_url == (URL(expected) if expected is not None else None)
+    assert agent.info(agent.catalog).icon_url == expected
+    agent_config = agent.config
     assert agent_config is not None
-    for override in ["/updated-agent.svg", "", None]:
+    for override in [
+        "/updated-agent.svg",
+        "https://icons.example.com/icon.svg?v=1%2F2#light",
+        "",
+        None,
+    ]:
         agent_config.icon_url = override
-        assert host.agents[tentacle_id].info.icon_url == (
+        assert agent.info(agent.catalog).icon_url == (
             defaults[agent_type] if override is None else override
         )
 
@@ -1353,8 +1579,8 @@ def test_acp_harnesses_are_independent_of_the_public_api(
     assert second.id == "second"
     assert first.config.provider.command == "first-agent"
     assert first.config.provider.args == ["--acp"]
-    assert first.gateway
-    assert not second.gateway
+    assert first.info(first.catalog).gateway
+    assert not second.info(second.catalog).gateway
     routes = [
         context.path
         for context in iter_route_contexts(app.routes)

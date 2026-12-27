@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, cast
 from unittest.mock import AsyncMock, Mock
 
@@ -82,6 +82,7 @@ from tests.support.agents import (
     ScriptedTurn,
     build_scripted_agent,
     emit_scripted_turn,
+    inkling_config,
 )
 from tests.support.channels import FakeChannelTentacle, MainOnlyChannelTentacle
 from tests.support.invocations import invocation_for
@@ -177,15 +178,16 @@ STR_OUTPUT: list[type[str] | type[DeferredToolRequests]] = [str, DeferredToolReq
 def _tentacle(
     agent: Agent[None, ScriptedOutput],
     conversations: FakeConversationManager,
+    *,
+    permission_mode: InklingPermissionMode = "default",
 ) -> InklingTentacle:
     host = host_with_conversations(conversations=conversations)
     return InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test", permission_mode=permission_mode),
         agent=cast(Agent[None, InklingOutput], agent),
-        conversation_manager=conversations,
+        **host.managers,
     )
 
 
@@ -214,8 +216,7 @@ async def test_run_records_its_model_and_effective_permission(
         thread_id=_THREAD, agent_tentacle_id="inkling", permission_mode=override
     )
     conversations.store[(_THREAD, "inkling", "")] = conversation
-    tentacle = _tentacle(agent, conversations)
-    tentacle.permission_mode = configured
+    tentacle = _tentacle(agent, conversations, permission_mode=configured)
 
     async with invocation_for(
         tentacle, conversation_address=_test_conversation_address(), thread_id=_THREAD
@@ -245,9 +246,11 @@ async def test_run_records_the_resolved_models_context_capacity(
         await tentacle.run(
             "go",
             conversation_address=_test_conversation_address(),
-            invocation=invocation,
+            invocation=replace(
+                invocation,
+                model=TestModel(call_tools=[], profile={"context_window": window}),
+            ),
             output_type=STR_OUTPUT,
-            model=TestModel(call_tools=[], profile={"context_window": window}),
         )
     [conversation] = conversations.store.values()
     run = conversation.runs[-1]
@@ -271,9 +274,8 @@ async def test_inkling_keeps_pydantic_ai_effort_names(effort: str) -> None:
         result = await tentacle.run(
             "go",
             conversation_address=_test_conversation_address(),
-            invocation=invocation,
+            invocation=replace(invocation, effort=effort),
             output_type=STR_OUTPUT,
-            effort=effort,
         )
 
     assert result.output == "done"
@@ -293,9 +295,8 @@ async def test_inkling_rejects_other_harness_efforts(effort: str) -> None:
             await tentacle.run(
                 "go",
                 conversation_address=_test_conversation_address(),
-                invocation=invocation,
+                invocation=replace(invocation, effort=effort),
                 output_type=STR_OUTPUT,
-                effort=effort,
             )
 
     assert script.cursor == 0
@@ -533,9 +534,9 @@ async def test_a_teleport_follows_the_approval_posture(
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         agent=cast(Agent[None, InklingOutput], agent),
+        **host.managers,
     )
     suspender = StubSuspender()
     profile = await host.users.profile("im", "alice")
@@ -1048,11 +1049,10 @@ async def test_subagent_run_mounts_the_tentacle_capabilities_too() -> None:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         agent=cast(Agent[None, InklingOutput], agent),
-        conversation_manager=conversations,
         capabilities=[AskCapability()],
+        **host.managers,
     )
 
     async with invocation_for(
@@ -1165,10 +1165,9 @@ async def test_inkling_default_output_is_segments() -> None:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         agent=agent,
-        conversation_manager=conversations,
+        **host.managers,
     )
 
     async with invocation_for(
@@ -1177,12 +1176,14 @@ async def test_inkling_default_output_is_segments() -> None:
         result = await tentacle.run(
             "hi octomate",
             conversation_address=_test_conversation_address(),
-            invocation=invocation,
-            model=TestModel(
-                call_tools=[],
-                custom_output_args=[
-                    {"type": "markdown", "data": {"text": "hello from the reef"}}
-                ],
+            invocation=replace(
+                invocation,
+                model=TestModel(
+                    call_tools=[],
+                    custom_output_args=[
+                        {"type": "markdown", "data": {"text": "hello from the reef"}}
+                    ],
+                ),
             ),
         )
 
@@ -1200,12 +1201,11 @@ async def test_inkling_applies_its_configured_request_limit() -> None:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         agent=agent,
-        conversation_manager=conversations,
         capabilities=[probe],
         request_limit=17,
+        **host.managers,
     )
 
     async with invocation_for(
@@ -1214,9 +1214,8 @@ async def test_inkling_applies_its_configured_request_limit() -> None:
         await tentacle.run(
             "hi octomate",
             conversation_address=_test_conversation_address(),
-            invocation=invocation,
+            invocation=replace(invocation, model=TestModel(call_tools=[])),
             output_type=STR_OUTPUT,
-            model=TestModel(call_tools=[]),
         )
 
     assert probe.request_limit == 17
@@ -1315,10 +1314,9 @@ async def test_signal_interrupts_the_model_stream(
         InklingTentacle(
             "inkling",
             host,
-            auth=host.auth,
-            habitats=host.habitats["native"],
+            config=inkling_config("test", gateway=False),
             models={"test": FunctionModel(stream_function=stream)},
-            gateway=False,
+            **host.managers,
         )
     )
     agent.capabilities.append(Toolset(FunctionToolset([work])))
@@ -1349,12 +1347,12 @@ async def test_signal_interrupts_the_model_stream(
         conversation_address=address,
         thread_id=saved.thread_id,
         conversation_id=saved.id,
+        model="test",
     ) as invocation:
         result = await agent.run(
             "Continue",
             conversation_address=address,
             invocation=invocation,
-            model=agent.models["test"],
             output_type=str,
         )
     assert result.output == "Working"

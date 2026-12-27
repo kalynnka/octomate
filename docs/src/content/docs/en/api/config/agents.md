@@ -93,6 +93,7 @@ absent — and carries its own half of the gateway switch.
 | `protected_paths` | `ProtectedPaths` | `()` | — |
 | `icon_url` | `str \| None` | `None` | Browser-loadable icon URL or absolute URL path. Null uses the tentacle's default icon; an empty string uses its text name instead. |
 | `enabled` | `bool` | `True` | Whether to register the tentacle when its config block exists. |
+| `host_provider` | `bool` | `False` | Probe this agent's host CLI at startup and list detected credentials as `octomate-<tentacle-id>`. Agents without a host probe add no provider. |
 | `gateway` | `bool` | `True` | Whether this agent's driven turns offer the gateway spells — routing, and binding a thread to a project. Off, no channel connection can switch them on for it. |
 
 #### `reject_agent_sandbox`
@@ -100,6 +101,24 @@ absent — and carries its own half of the gateway switch.
 ```python
 @classmethod
 def reject_agent_sandbox(cls, value: T) -> T
+```
+
+#### `probe_host_provider`
+
+```python
+def probe_host_provider(self) -> AgentStatus
+```
+
+Check for local credentials without starting a model request.
+
+### `probe_cli`
+
+```python
+def probe_cli(
+    binary: Path,
+    *args: str = (),
+    login_status: bool = True,
+) -> AgentStatus
 ```
 
 ## `octomate.config.agents.claude`
@@ -137,6 +156,12 @@ model catalog. `claude` runs as a local subprocess.
 | `permission_mode` | `ClaudePermissionMode` | `'default'` | Approval posture for a Claude conversation whose thread is in no project, or whose project declares none. Handed to the SDK verbatim. |
 | `max_turns` | `int \| None` | `None` | — |
 | `approval_timeout` | `float \| None` | `3600.0` | Seconds to wait for a human approval/answer before the card expires and the pending tool is denied (so the live run unblocks). An hour by default, because not answering is the ordinary case rather than the exotic one, and an unbounded wait leaves the thread unusable for good. None waits indefinitely. |
+
+#### `probe_host_provider`
+
+```python
+def probe_host_provider(self) -> AgentStatus
+```
 
 ## `octomate.config.agents.codex`
 
@@ -221,6 +246,12 @@ per-run overrides before calling the SDK.
 | `summary` | `CodexReasoningSummary \| None` | `None` | Default reasoning summary setting for Codex turns. |
 | `approval_timeout` | `float \| None` | `3600.0` | Seconds to wait for a human Codex approval/answer before the card expires and the SDK request is denied. An hour by default, because not answering is the ordinary case rather than the exotic one, and an unbounded wait leaves the thread unusable for good. None waits indefinitely. |
 
+#### `probe_host_provider`
+
+```python
+def probe_host_provider(self) -> AgentStatus
+```
+
 ## `octomate.config.agents.deepseek`
 
 DeepSeek Harness configuration.
@@ -283,6 +314,18 @@ per-conversation: the dsh session id is stored as the conversation
 ```python
 @classmethod
 def browser_origin(cls, value: HttpUrl | None) -> HttpUrl | None
+```
+
+#### `probe_host_provider`
+
+```python
+def probe_host_provider(self) -> AgentStatus
+```
+
+### `dsh_configured`
+
+```python
+def dsh_configured(native: DeepseekNativeConfig) -> bool
 ```
 
 ## `octomate.config.agents.inkling`

@@ -122,6 +122,25 @@ test('an import notice keeps the address label and value in one system paragraph
   ])
 })
 
+test('clearing the model keeps the old selection only in the handoff history', () => {
+  const active: ApiThread = {
+    ...thread, kind: 'thread', active_model: null,
+    handoffs: [{
+      id: 'handoff', thread_id: thread.id, source_agent_tentacle_id: null,
+      to_agent_tentacle_id: 'codex', to_model: 'previous', reason: '', hint: '', brief: '',
+      target_conversation_id: conversation.id, source_conversation_id: null, created_at: thread.created_at,
+    }],
+  }
+  assert.equal(liveThreadSummary(active).agentLabel, 'codex')
+  assert.equal(liveThreadSummary({ ...active, active_model: 'current' }).agentLabel, 'codex · current')
+  const detail = liveThreadDetail({
+    thread: active, conversations: [{ ...conversation, model: null }], modelMessages: [], unbound: [],
+    cursors: { model: null, unbound: null }, totals: { model: 0, unbound: 0 }, projects: [], batches: [], usage: {},
+  })
+  assert.equal(detail.sessions[0].model, null)
+  assert.ok(detail.ledger.some(item => item.kind === 'session-open' && item.text === 'codex · previous'))
+})
+
 for (const kind of ['external', 'octomate'] as const) {
   test(`${kind} shows the recorded model and permission preset in the session and composer`, () => {
     const source: ApiConversation = {
@@ -140,5 +159,13 @@ for (const kind of ['external', 'octomate'] as const) {
     })
     assert.equal(detail.sessions.at(-1)?.route, 'codex · gpt-6-luna')
     assert.equal(detail.sessions.at(-1)?.mode, 'auto_review')
+    const driven = liveThreadDetail({
+      thread: { ...thread, kind: 'thread' }, conversations: [{ ...source, model: 'openai:selected' }],
+      modelMessages: [], unbound: [],
+      cursors: { model: null, unbound: null }, totals: { model: 0, unbound: 0 }, projects: [], batches: [], usage: {},
+    })
+    assert.equal(driven.sessions.at(-1)?.model, 'openai:selected')
+    assert.equal(driven.sessions.at(-1)?.route, 'codex · selected')
+    assert.equal(driven.sessions.at(-1)?.mode, null)
   })
 }

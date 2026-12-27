@@ -1,7 +1,7 @@
 /**
  * Console state — a faithful port of the design comp's logic class. One store
  * drives selection, panel layout, the live ledger, feelers, the review
- * dossier, and the turn flows. Trunkline threads run live over /api/trunkline
+ * dossier, and the turn flows. Trunkline threads run live over /api
  * (`runLive` + `lib/api/fold.ts`); threads on channels without an API yet
  * keep the comp's review-dossier demo turn (`sendReview`).
  */
@@ -21,7 +21,7 @@ import type {
   ThreadDetail,
 } from '@/lib/api/types'
 import { api, resolveBatch, sendDirective } from '@/lib/api'
-import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, invalidateThreadRunBriefs, fetchThreadProjects, fetchThreadPage, watchThread } from '@/lib/api/client'
+import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, invalidateThreadRunBriefs, fetchThreadProjects, fetchThreadPage, preferencesQuery, watchThread } from '@/lib/api/client'
 import type {
   ActionBatchAnsweredEvent,
   ActionBatchUpdatedEvent,
@@ -48,16 +48,18 @@ import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/le
 import { moveLedgerEdge } from '@/features/chat/trace'
 import { withArtifact } from '@/features/artifacts/ledger'
 
-export type SettingsSection = '' | 'projects' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance' | 'composer'
+export type SettingsSection = '' | 'projects' | 'agents' | 'channels' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance' | 'composer'
 export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'
+export type SidebarFilter = 'Agents' | 'Channels' | 'Projects'
 
 interface SidebarPrefs {
   collapsed: string[]
   pinnedProjects: string[]
   pinnedThreads: string[]
   groupOrder?: Record<string, string[]>
+  filterOrder?: Record<string, Partial<Record<SidebarFilter, string[]>>>
 }
 
 export function toggleSidebarIds(ids: string[], id: string, targets: Iterable<string> = [id]) {
@@ -417,8 +419,9 @@ export interface ConsoleActions {
   setTheme(theme: ThemeMode): void
   setInterfaceSize(size: InterfaceSize): void
   toggleSidebar(): void
-  toggleSidebarItem(list: Exclude<keyof SidebarPrefs, 'groupOrder'>, id: string, targets?: Iterable<string>): void
+  toggleSidebarItem(list: 'collapsed' | 'pinnedProjects' | 'pinnedThreads', id: string, targets?: Iterable<string>): void
   setSidebarOrder(userId: string, order: string[]): void
+  setFilterOrder(userId: string, group: SidebarFilter, order: string[]): void
   toggleSettings(): void
   setSettingsSection(sec: SettingsSection): void
   /** show a settings page, whatever was open: the address names it */
@@ -801,26 +804,34 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     return pending
   }
 
-  /**
-   * Snap the new-thread picker to the relay's default route (routes[0], the
-   * channel's entry agent). Without this the chip shows the mock default and
-   * ntRouteId stays null — a first directive would silently fall to the relay
-   * default while the chip claims something else.
-   */
+  // Seed only untouched drafts. An explicit pick wins even if discovery finishes later.
   const seedRoutePicker = () => {
-    void queryClient
-      .fetchQuery({ queryKey: ['routes'], queryFn: api.routes, staleTime: 60_000 })
-      .then(({ routes }) => {
-        const first = routes[0]
-        if (!first) return
-        const s = get()
-        if (!s.ntOn || s.ntRouteId !== null) return
-        set({
-          ntAgent: first.agent,
-          ntModel: first.model ?? 'Harness default',
-          ntRouteId: first.id,
-        })
+    const thread = get().selThreadId
+    void Promise.all([
+      queryClient.fetchQuery({ queryKey: ['routes'], queryFn: api.routes, staleTime: 60_000 }),
+      queryClient.prefetchQuery(preferencesQuery),
+    ]).then(async ([{ routes }]) => {
+      const preferences = queryClient.getQueryData(preferencesQuery.queryKey)
+      const agent = preferences?.agent ?? routes[0]?.agent
+      if (!agent) return
+      let model = preferences?.agents?.[agent]?.model
+      if (!model && agent !== routes[0]?.agent && routes.some(route => route.agent === agent)) {
+        const agents = await queryClient.fetchQuery({ queryKey: ['agents'], queryFn: api.agents, staleTime: 60_000 })
+        model = agents.find(item => item.id === agent)?.default_model ?? undefined
+      }
+      const first = routes.find(route => route.agent === agent && (!model || route.model === model))
+      const s = get()
+      if (!s.ntOn || s.selThreadId !== thread || s.ntStarted || s.ntRouteId !== null) return
+      if (!first) {
+        set({ ntAgent: agent, ntModel: model ?? 'Unavailable' })
+        return
+      }
+      set({
+        ntAgent: first.agent,
+        ntModel: first.model ?? 'Harness default',
+        ntRouteId: first.id,
       })
+    })
   }
 
   // Runs streaming into each thread right now. Answering a feeler opens a second
@@ -1734,6 +1745,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const prefs = get().sidebarPrefs
       saveSidebarPrefs({ ...prefs, groupOrder: { ...prefs.groupOrder, [userId]: order } })
     },
+    setFilterOrder(userId, group, order) {
+      const prefs = get().sidebarPrefs
+      const filterOrder = { ...prefs.filterOrder }
+      filterOrder[userId] = { ...filterOrder[userId], [group]: order }
+      saveSidebarPrefs({ ...prefs, filterOrder })
+    },
     toggleSettings() {
       set((s) => {
         const opening = !s.mgmtOpen
@@ -2339,7 +2356,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const vocabulary = vocabularies[agent]?.modes.map((mode) => mode.value) ?? []
       if (!vocabulary.length) return
       const declared = s.ntOn ? s.ntPermissionMode : (session?.mode ?? null)
-      const current = declared ?? vocabularies[agent]?.default
+      const preference = queryClient.getQueryData(preferencesQuery.queryKey)?.agents?.[agent]?.permission_mode
+      const current = declared ?? preference ?? vocabularies[agent]?.default
       const next = vocabulary[(vocabulary.indexOf(current ?? '') + 1) % vocabulary.length]
       await actions.setPermissionMode(next)
     },

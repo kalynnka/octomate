@@ -29,8 +29,9 @@ async def test_cancelled_command_preserves_concurrent_invocation(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
     )
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sibling = owner.model_copy(update={"conversation_id": uuid7()})
@@ -130,10 +131,12 @@ async def test_cancelled_command_preserves_concurrent_invocation(
 async def test_manual_release_replaces_stale_mounts_and_preserves_the_profile(
     sbx_cleanup: AsyncExitStack,
 ) -> None:
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
         SbxHabitatConfig(image=os.environ["SBX_TEST_IMAGE"]),
         Nerve(),
-        a_workspace_manager(),
+        workspaces,
+        volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     residence = manager.residence(scope)
@@ -168,8 +171,9 @@ async def test_command_attachment_reuse_and_stop_start_persistence(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
     )
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     other = InvocationScope(user_id=uuid7(), conversation_id=uuid7())

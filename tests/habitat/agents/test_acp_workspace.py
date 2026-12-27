@@ -38,6 +38,7 @@ async def client(
     node = shutil.which("node")
     assert node is not None
     habitat = SrtHabitat(
+        mode="workspace",
         config=SrtHabitatConfig(reh_dir=Path(node).parent),
         user_id=uuid7(),
         host_path=tmp_path,

@@ -26,6 +26,7 @@ from octomate.config.agents import ToolOutputConfig
 from octomate.managers.spills import SpillStore
 from octomate.schemas.conversation import ChannelAddress
 from tentacles.inkling import InklingTentacle
+from tests.support.agents import inkling_config
 from tests.support.invocations import invocation_for
 from tests.support.managers import FakeConversationManager, host_with_conversations
 
@@ -76,8 +77,7 @@ def _tentacle() -> tuple[InklingTentacle, FakeConversationManager]:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("test"),
         models={
             "test": FunctionModel(
                 stream_function=_call_then_answer, model_name="scripted"
@@ -85,7 +85,7 @@ def _tentacle() -> tuple[InklingTentacle, FakeConversationManager]:
         },
         toolsets=[FunctionToolset([dump_the_lot], id="dump")],
         capabilities=[limits],
-        conversation_manager=conversations,
+        **host.managers,
     )
     return tentacle, conversations
 

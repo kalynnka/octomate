@@ -5,9 +5,10 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
+from octomate_protocol.config import HabitatType
 from pydantic import AfterValidator
 
-HabitatUsage = Literal["native", "srt", "sbx"]
+HabitatUsage = HabitatType
 VolumeUsage = Literal["tree", "memory", "environments", "attachments"] | HabitatUsage
 
 PROFILE_DIRECTORY = "profiles"

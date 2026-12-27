@@ -1,6 +1,7 @@
 """Attachment reads across approval and re-entry through real SRT RPC."""
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 
@@ -13,8 +14,11 @@ from tests.agent.inkling.test_project_context import (
 
 
 @pytest.fixture
-async def attachment_app(habitat: SrtHabitat) -> AsyncIterator[Octomate]:
+async def attachment_app(
+    habitat: SrtHabitat, storage_root: Path
+) -> AsyncIterator[Octomate]:
     app = Octomate()
+    app.volumes.host_storage.root = storage_root
     manager = app.habitats["native"]
     manager.config = habitat.config
     try:

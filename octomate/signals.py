@@ -29,7 +29,7 @@ from octomate.schemas.triage import (
     SummonDecision,
     TeleportDecision,
 )
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import AgentPreferenceMap, UserProfile
 
 
 class BaseSignal:
@@ -59,6 +59,9 @@ class DrivenAwakeSignal(AwakeSignal):
     trigger_message: ThreadMessage | None = None  # Persisted incoming message.
     agent_id: str | None = None  # Caller-selected executor; otherwise Route selects it.
     destination: ChannelAddress | None = None  # Platform thread opened for this task.
+    agent_preferences: AgentPreferenceMap = field(
+        default_factory=dict, repr=False, kw_only=True
+    )
     event_kind: Literal["driven_awake_signal"] = "driven_awake_signal"
 
     def __bool__(self) -> bool:

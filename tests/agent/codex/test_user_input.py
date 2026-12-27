@@ -37,19 +37,8 @@ async def test_mcp_consent_rides_the_turn_and_returns_the_selected_answer(
     octomate = Octomate()
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(approval_timeout=0.01 if answer is None else 5),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     octomate.connect(tentacle)
     octomate.connect(

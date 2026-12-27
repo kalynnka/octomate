@@ -30,12 +30,14 @@ from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.config.agents import AgentRouteModelName
 from octomate.config.habitat import NativeHabitatConfig
+from octomate.config.providers import ProvidersConfig
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.habitat import HabitatManager
+from octomate.managers.invocation import InvocationManager
 from octomate.managers.project import ProjectManager
 from octomate.managers.storages import HostStorageManager
 from octomate.managers.thread import ThreadManager, message_text_from_segments
@@ -43,6 +45,7 @@ from octomate.managers.user import UserManager
 from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerve
+from octomate.providers import ProviderRegistry
 from octomate.schemas.conversation import (
     ChannelAddress,
     Conversation,
@@ -68,7 +71,7 @@ from octomate.schemas.thread import (
     ThreadMessage,
 )
 from octomate.schemas.triage import ResponseTargetMode, SummonDecision
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import User, UserPreferences, UserProfile
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.signals import DeferredActionBatchResponse
@@ -79,9 +82,30 @@ from octomate.types.volumes import VolumeUsage
 history_adapter = TypeAdapter(list[ModelRequest | ModelResponse])
 
 
+def an_invocation_manager(
+    users: UserManager, workspaces: WorkspaceManager
+) -> InvocationManager:
+    return InvocationManager(
+        users=users,
+        conversations=FakeConversationManager(),
+        habitats={
+            "native": HabitatManager(
+                NativeHabitatConfig(),
+                Nerve(),
+                workspaces,
+                volumes=workspaces.volumes,
+                name="native",
+            )
+        },
+        providers=ProviderRegistry(ProvidersConfig()),
+    )
+
+
 def a_habitat_manager(workspaces: WorkspaceManager) -> HabitatManager:
     """A native habitat manager preparing runs in `workspaces`."""
-    return HabitatManager(NativeHabitatConfig(), Nerve(), workspaces)
+    return HabitatManager(
+        NativeHabitatConfig(), Nerve(), workspaces, volumes=workspaces.volumes
+    )
 
 
 def a_workspace_manager(
@@ -251,6 +275,7 @@ class FakeConversation(PydanticConversation):
     parent_conversation_id: UUID7 | None = None
     agent_tentacle_id: str = ""
     runs: list[AgentRun] = field(default_factory=list)
+    model: AgentRouteModelName | None = None
     permission_mode: AgentPermissionMode | None = None
     effort: str | None = None
     allowed_tools: list[str] = field(default_factory=list)
@@ -302,6 +327,7 @@ class FakeConversationManager(ConversationManager):
         *,
         agent_tentacle_id: str | None = None,
         subagent_id: str = "",
+        model: AgentRouteModelName | None = None,
         name: str | None = None,
         parent_conversation_id: UUID7 | None = None,
         with_runs: bool = True,
@@ -314,6 +340,7 @@ class FakeConversationManager(ConversationManager):
             conversation = FakeConversation(
                 thread_id=thread_id,
                 subagent_id=subagent_id,
+                model=model,
                 parent_conversation_id=parent_conversation_id,
                 agent_tentacle_id=agent_tentacle_id or "",
             )
@@ -506,6 +533,9 @@ class FakeUserManager(UserManager):
     def __init__(self) -> None:
         super().__init__()
         self.profiles: dict[tuple[str, str], UserProfile] = {}
+
+    async def saved_preferences(self, user_id: UUID7 | None) -> UserPreferences:
+        return {}
 
     async def profile(
         self, channel_tentacle_id: str, channel_user_id: str

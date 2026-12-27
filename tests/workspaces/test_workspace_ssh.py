@@ -27,7 +27,7 @@ PUBLIC_KEY = asyncssh.generate_private_key("ssh-ed25519").export_public_key().st
 async def test_editor_requires_a_same_origin_browser_request(
     connected: NativeConnection,
 ) -> None:
-    path = f"/api/threads/{uuid7()}/workspace/editor"
+    path = f"/api/workspace/editor?thread_id={uuid7()}"
     assert (await connected.browser.post(path)).status_code == 403
     response = await connected.browser.post(path, headers=BROWSER_HEADERS)
     assert response.status_code == 404
@@ -42,7 +42,7 @@ async def test_editor_requires_a_same_origin_browser_request(
 async def test_ssh_requires_dedicated_api_grant(
     connected: NativeConnection, status: int
 ) -> None:
-    path = f"/api/threads/{uuid7()}/workspace/ssh"
+    query = f"thread_id={uuid7()}"
     cookie = connected.browser.cookies.get("octomate_access", path="/api")
     for header, expected in [
         ((b"cookie", f"octomate_access={cookie}".encode()), 403),
@@ -54,7 +54,8 @@ async def test_ssh_requires_dedicated_api_grant(
     ]:
         ws = ConsoleSocket(
             connected.server,
-            path=path,
+            path="/api/workspace/ssh",
+            query=query,
             headers=[header, (b"x-octomate-ssh-key", PUBLIC_KEY)],
         )
         await ws.task
@@ -68,7 +69,7 @@ async def test_ssh_refuses_invalid_handshakes_before_starting_helper(
     c.principal.scopes = ["habitat:ssh"]
     connect = Mock()
     monkeypatch.setattr(c.manager, "connect_ssh", connect)
-    path = f"/api/threads/{c.thread.id}/workspace/ssh"
+    path = f"/api/workspace/ssh?thread_id={c.thread.id}"
     valid = {"X-Octomate-SSH-Key": PUBLIC_KEY.decode()}
     if c.remote:
         c.principal.user_id = (await a_user("other")).id
@@ -106,11 +107,11 @@ async def test_ssh_requires_an_assigned_project(
             )
 
     assert (
-        c.http.post(f"/api/threads/{c.thread.id}/workspace/editor").status_code == 409
+        c.http.post(f"/api/workspace/editor?thread_id={c.thread.id}").status_code == 409
     )
     connect = Mock()
     monkeypatch.setattr(c.manager, "connect_ssh", connect)
-    path = f"/api/threads/{c.thread.id}/workspace/ssh"
+    path = f"/api/workspace/ssh?thread_id={c.thread.id}"
     headers = {"X-Octomate-SSH-Key": PUBLIC_KEY.decode()}
     with (
         pytest.raises(WebSocketDenialResponse) as error,
@@ -134,12 +135,12 @@ async def test_thread_participation_does_not_grant_shell_access(
         thread.owner_id = owner.id
         await session.commit()
     assert (
-        c.http.post(f"/api/threads/{c.thread.id}/workspace/editor").status_code == 403
+        c.http.post(f"/api/workspace/editor?thread_id={c.thread.id}").status_code == 403
     )
     with (
         pytest.raises(WebSocketDenialResponse) as error,
         c.http.websocket_connect(
-            f"/api/threads/{c.thread.id}/workspace/ssh",
+            f"/api/workspace/ssh?thread_id={c.thread.id}",
             headers={"X-Octomate-SSH-Key": PUBLIC_KEY.decode()},
         ),
     ):
@@ -168,7 +169,8 @@ async def test_ssh_relay(
         monkeypatch.setattr(habitat, "bootstrap", bootstrap)
         ws = ConsoleSocket(
             c.app,
-            path=f"/api/threads/{c.thread.id}/workspace/ssh",
+            path="/api/workspace/ssh",
+            query=f"thread_id={c.thread.id}",
             headers=[(b"x-octomate-ssh-key", PUBLIC_KEY + b" client")],
         )
         assert (await ws.outbound.get())["type"] == "websocket.accept"

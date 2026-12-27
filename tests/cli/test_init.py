@@ -33,11 +33,8 @@ runner = CliRunner()
 
 @pytest.mark.parametrize("yes", [False, True])
 @pytest.mark.parametrize(
-    ("agents", "services"),
-    [
-        (["codex"], ["openai"]),
-        (["claude", "codex", "deepseek"], ["anthropic", "openai", "deepseek"]),
-    ],
+    "agents",
+    [["codex"], ["claude", "codex", "deepseek"]],
 )
 def test_sbx_selection_runs_shared_setup_and_passes_image_to_preparation(
     tmp_path: Path,
@@ -45,14 +42,10 @@ def test_sbx_selection_runs_shared_setup_and_passes_image_to_preparation(
     monkeypatch: pytest.MonkeyPatch,
     yes: bool,
     agents: list[str],
-    services: list[str],
 ) -> None:
     monkeypatch.setattr(wizard, "select_tentacles", Mock(return_value=agents))
-    sequence = Mock()
-    setup = sequence.host
-    credentials = sequence.credentials
+    setup = Mock()
     monkeypatch.setattr(init_cli, "setup_habitat", setup)
-    monkeypatch.setattr(init_cli, "setup_credentials", credentials)
     image = "example.test/agents@sha256:" + "a" * 64
     result = runner.invoke(
         service_typer,
@@ -71,13 +64,7 @@ def test_sbx_selection_runs_shared_setup_and_passes_image_to_preparation(
         input="" if yes else "sbx\n" * len(agents) + f"{image}\ny\n",
     )
     assert result.exit_code == 0, result.output
-    assert sequence.mock_calls == [
-        mock_call.host("sbx", check=yes),
-        *(
-            mock_call.credentials("sbx", service=service, check=yes)
-            for service in services
-        ),
-    ]
+    setup.assert_called_once_with("sbx", check=yes)
     arguments = commands.call_args_list[2].args[0]
     assert arguments[arguments.index("--sandbox-image") + 1] == image
 
@@ -88,8 +75,6 @@ def test_declining_sbx_review_does_not_set_up_host(
     monkeypatch.setattr(wizard, "select_tentacles", Mock(return_value=["codex"]))
     setup = Mock()
     monkeypatch.setattr(init_cli, "setup_habitat", setup)
-    credentials = Mock()
-    monkeypatch.setattr(init_cli, "setup_credentials", credentials)
     result = runner.invoke(
         service_typer,
         ["init", "--prepare", "--root", str(tmp_path / "service"), "--port", "8123"],
@@ -97,7 +82,6 @@ def test_declining_sbx_review_does_not_set_up_host(
     )
     assert result.exit_code == 1
     setup.assert_not_called()
-    credentials.assert_not_called()
     commands.assert_not_called()
 
 
@@ -108,8 +92,6 @@ def test_acp_wizard_passes_provider_arguments_and_uses_shared_sbx_setup(
     monkeypatch.setattr(wizard, "select_tentacles", Mock(return_value=["acp"]))
     setup = Mock()
     monkeypatch.setattr(init_cli, "setup_habitat", setup)
-    credentials = Mock()
-    monkeypatch.setattr(init_cli, "setup_credentials", credentials)
     image = "example.test/agents@sha256:" + "a" * 64
     command = "/opt/acp provider"
     result = runner.invoke(
@@ -147,7 +129,6 @@ def test_acp_wizard_passes_provider_arguments_and_uses_shared_sbx_setup(
     assert "ACP provider" in result.output
     assert "two words" in result.output
     setup.assert_called_once_with("sbx", check=yes)
-    credentials.assert_not_called()
     arguments = commands.call_args_list[2].args[0]
     assert arguments[arguments.index("--acp-command") + 1] == command
     assert "--acp-arg=--stdio" in arguments
@@ -162,8 +143,6 @@ def test_inkling_wizard_selects_model_and_uses_shared_sbx_setup(
     monkeypatch.setattr(wizard, "select_tentacles", Mock(return_value=["inkling"]))
     setup = Mock()
     monkeypatch.setattr(init_cli, "setup_habitat", setup)
-    credentials = Mock()
-    monkeypatch.setattr(init_cli, "setup_credentials", credentials)
     image = "example.test/agents@sha256:" + "a" * 64
     model = "openai:gpt-5-mini"
     result = runner.invoke(
@@ -199,7 +178,6 @@ def test_inkling_wizard_selects_model_and_uses_shared_sbx_setup(
     assert "Inkling model" in result.output
     assert model in result.output
     setup.assert_called_once_with("sbx", check=yes)
-    credentials.assert_not_called()
     arguments = commands.call_args_list[2].args[0]
     assert arguments[arguments.index("--inkling-model") + 1] == model
     assert not (tmp_path / "service/octomate.db").exists()
@@ -1147,7 +1125,7 @@ def test_selection_without_agent_does_not_start_details(
 
 
 @pytest.mark.parametrize("interactive", [False, True])
-def test_mixed_habitats_compose_setup_and_only_selected_credentials(
+def test_mixed_habitats_compose_setup(
     tmp_path: Path,
     commands: Mock,
     monkeypatch: pytest.MonkeyPatch,
@@ -1156,9 +1134,7 @@ def test_mixed_habitats_compose_setup_and_only_selected_credentials(
     agents = ["claude", "codex", "deepseek"]
     monkeypatch.setattr(wizard, "select_tentacles", Mock(return_value=agents))
     setup = Mock()
-    credentials = Mock()
     monkeypatch.setattr(init_cli, "setup_habitat", setup)
-    monkeypatch.setattr(init_cli, "setup_credentials", credentials)
     image = "image@sha256:" + "a" * 64
     result = runner.invoke(
         service_typer,
@@ -1181,23 +1157,22 @@ def test_mixed_habitats_compose_setup_and_only_selected_credentials(
                     "sbx",
                     "--agent-habitat",
                     "claude=srt",
+                    "--reh-dir",
+                    "/runtime",
                     "--sandbox-image",
                     image,
                 ]
             ),
         ],
-        input=f"srt\nsbx\nsbx\n{image}\ny\n" if interactive else "",
+        input=f"srt\nsbx\nsbx\n{image}\n/runtime\ny\n" if interactive else "",
     )
     assert result.exit_code == 0, result.output
     assert setup.call_args_list == [
-        mock_call("srt", check=not interactive),
+        mock_call("srt", check=not interactive, reh_dir=Path("/runtime")),
         mock_call("sbx", check=not interactive),
     ]
-    assert credentials.call_args_list == [
-        mock_call("sbx", service="openai", check=not interactive),
-        mock_call("sbx", service="deepseek", check=not interactive),
-    ]
     arguments = commands.call_args_list[2].args[0]
+    assert arguments[arguments.index("--reh-dir") + 1] == "/runtime"
     assert [
         arguments[i + 1]
         for i, value in enumerate(arguments)

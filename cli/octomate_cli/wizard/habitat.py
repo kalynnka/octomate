@@ -5,17 +5,10 @@ import re
 import typer
 from rich.prompt import Prompt
 
-from octomate_cli.credentials import Service
 from octomate_cli.habitat import HabitatProvider, parse_agent_habitats
 from octomate_cli.installation import DeploymentTarget
 from octomate_cli.wizard.agents import AGENTS
 from octomate_cli.wizard.base import console
-
-AGENT_SERVICES: dict[str, Service] = {
-    "claude": "anthropic",
-    "codex": "openai",
-    "deepseek": "deepseek",
-}
 
 
 def habitat_step(
@@ -33,26 +26,17 @@ def habitat_step(
         if agent not in AGENTS:
             raise typer.BadParameter(f"Agent {agent!r} has no supported habitat setup.")
         if agent not in selections:
-            choices = [
-                choice
-                for choice in HabitatProvider
-                if choice.type in AGENTS[agent].habitat_types
-            ]
             selections[agent] = provider or (
                 HabitatProvider(
                     Prompt.ask(
                         f"Habitat for {agent}",
-                        choices=[choice.value for choice in choices],
+                        choices=[choice.value for choice in HabitatProvider],
                         default="native",
                         console=console,
                     )
                 )
                 if interactive
                 else HabitatProvider.native
-            )
-        if selections[agent].type not in AGENTS[agent].habitat_types:
-            raise typer.BadParameter(
-                f"Agent {agent!r} does not support {selections[agent].type} habitats."
             )
     managed = set(selections.values()) - {HabitatProvider.native}
     if managed and target == DeploymentTarget.docker:

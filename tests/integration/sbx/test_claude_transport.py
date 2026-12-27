@@ -26,8 +26,9 @@ async def test_guest_cli_controls_and_process_cleanup(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     state = manager.residence(scope)
@@ -69,7 +70,7 @@ async def test_guest_cli_controls_and_process_cleanup(
     )
     stderr: list[str] = []
     # The error is raised on context exit after guest stdio has drained.
-    with pytest.raises(HabitatError, match="exit 7"):  # noqa: PT012
+    with pytest.raises(HabitatError, match="Habitat process RPC failed") as caught:  # noqa: PT012
         async with sandbox.resident(
             "sh",
             "-c",
@@ -80,5 +81,6 @@ async def test_guest_cli_controls_and_process_cleanup(
             await stream.send_eof()
             with suppress(anyio.EndOfStream):
                 await stream.receive()
+    assert "exit 7" in str(caught.value.__cause__)
     assert "acceptance-diagnostic" in stderr
     assert "acceptance-diagnostic" in caplog.text

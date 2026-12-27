@@ -53,6 +53,7 @@ from sqlalchemy import (
 from sqlalchemy.orm.exc import StaleDataError
 from uuid_utils.compat import uuid7
 
+from octomate.config.agents import AgentRouteModelName
 from octomate.database import async_session
 from octomate.managers.base import Locks, Manager
 from octomate.managers.files import FileManager, FileOffsetConflict
@@ -1045,6 +1046,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         *,
         agent_tentacle_id: str,
         subagent_id: str = "",
+        model: AgentRouteModelName | None = None,
         name: str | None = None,
         parent_conversation_id: UUID7 | None = None,
         with_runs: bool = True,
@@ -1109,6 +1111,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                         thread_id=thread_id,
                         agent_tentacle_id=agent_tentacle_id,
                         subagent_id=subagent_id,
+                        model=model,
                         parent_conversation_id=parent_conversation_id,
                     )
                     session.add(conversation)
@@ -1970,6 +1973,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                     )
                 )
             stored_target.name = origin.name
+            stored_target.model = origin.model
             stored_target.permission_mode = permission_mode or origin.permission_mode
             stored_target.effort = origin.effort
             stored_target.allowed_tools = list(origin.allowed_tools)

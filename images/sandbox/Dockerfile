@@ -13,6 +13,7 @@ RUN --mount=type=cache,target=/root/.npm \
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && npm ci --prefix /opt/dsh --no-audit --no-fund \
+    && install -Dm444 /opt/dsh/node_modules/@deepseek-ai/dsh-exec-host/lib/daemon.js /usr/local/lib/octomate/dsh-exec-host.mjs \
     && ln -s /opt/dsh/node_modules/.bin/codex-acp /usr/local/bin/codex-acp
 
 WORKDIR /opt/octomate/images/sandbox
@@ -42,7 +43,7 @@ RUN groupadd --gid 1000 agent \
     && chown -R agent:agent /home/agent \
     && printf 'agent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/agent \
     && chmod 0440 /etc/sudoers.d/agent
-ENV PATH="/usr/local/share/octomate/bin:/opt/dsh/node_modules/.bin:$PATH" \
+ENV PATH="/usr/local/share/octomate/bin:$PATH:/opt/dsh/node_modules/.bin" \
     HOME=/home/agent
 USER agent
 WORKDIR /home/agent/workspace

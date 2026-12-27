@@ -55,7 +55,7 @@ async def test_frontend_uses_the_enabled_trunkline_static_directory(
     ) as client:
         index = await client.get("/")
         asset = await client.get("/app.js")
-        health = await client.get("/api/trunkline/health")
+        health = await client.get("/api/system/health")
         mcp = await client.post("/mcp", follow_redirects=True)
         assert mcp.history == []
         assert str(mcp.url) == "http://test/mcp"
@@ -111,7 +111,7 @@ async def test_a_console_page_reloads_into_the_console(tmp_path: Path) -> None:
         asset = await client.get("/app.js", headers=page)
         missing_asset = await client.get("/missing.js")
         missing_api = await client.get(
-            "/api/trunkline/missing", headers={"Accept": "application/json"}
+            "/api/missing", headers={"Accept": "application/json"}
         )
     assert (thread.status_code, thread.text) == (200, "<html>Trunkline</html>")
     assert (control.status_code, control.text) == (200, "<html>Trunkline</html>")

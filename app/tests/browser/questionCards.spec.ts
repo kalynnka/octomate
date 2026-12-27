@@ -14,7 +14,7 @@ for (const width of [1280, 390]) {
       channel_tentacle_id: 'trunkline', channel_thread_id: 'key', title: 'Question context', project_id: null,
       status: 'active', created_at: timestamp, updated_at: timestamp, handoffs: [],
     }
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname

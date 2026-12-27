@@ -27,7 +27,7 @@ for (const width of [1280, 390]) {
     const watched = new Set<string>()
     let activitySocket: WebSocketRoute
     const statuses = new Map<string, WireEvent>()
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+    await page.routeWebSocket(/\/api\/live/, socket => {
       if (new URL(socket.url()).pathname.endsWith('/activity')) {
         activitySocket = socket
         socket.onMessage(message => {
@@ -64,9 +64,9 @@ for (const width of [1280, 390]) {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
-      if (path === `/api/trunkline/threads/${first.id}`) return route.fulfill({ json: first })
-      if (path === `/api/trunkline/threads/${second.id}`) return route.fulfill({ json: second })
+      if (path === '/api/threads') return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
+      if (path === `/api/threads/${first.id}`) return route.fulfill({ json: first })
+      if (path === `/api/threads/${second.id}`) return route.fulfill({ json: second })
       if (path.endsWith('/conversations/messages') || path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path.endsWith('/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })

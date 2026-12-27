@@ -27,7 +27,7 @@ from octomate import Octomate
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat import NativeHabitat
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.managers.storages import HostStorageManager
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
@@ -40,6 +40,7 @@ from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.memory import HabitatMemoryStore
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
+from tests.support.agents import inkling_config
 from tests.support.managers import a_project
 from tests.support.users import a_user
 
@@ -89,7 +90,11 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
         output_type=[str, DeferredToolRequests],
     )
     tentacle = InklingTentacle(
-        "inkling", app, auth=app.auth, habitats=app.habitats["native"], agent=agent
+        "inkling",
+        app,
+        config=inkling_config("scripted"),
+        agent=agent,
+        **app.managers,
     )
     for index, owner in enumerate([alice, alice, bob]):
         root = tmp_path / str(owner)
@@ -98,9 +103,10 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
         work.mkdir(parents=True)
         home.mkdir(exist_ok=True)
         habitat = (
-            NativeHabitat()
+            NativeHabitat(mode="native")
             if native
             else SbxHabitat(
+                mode="workspace",
                 config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
                 user_id=owner,
                 host_path=root,
@@ -126,6 +132,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
         )
         invocation = Invocation(
             id=uuid7(),
+            permission_mode="default",
             conversation=conversation,
             habitat=habitat,
             workspace=Workspace(

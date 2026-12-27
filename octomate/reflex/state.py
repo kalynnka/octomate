@@ -8,7 +8,6 @@ import uuid
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 
 from anyio.abc import ObjectSendStream
@@ -32,8 +31,14 @@ from octomate.events import (
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
-from octomate.managers.habitat import Interruption, RunInterrupted
+from octomate.managers.invocation import (
+    Interruption,
+    InvocationManager,
+    ResolvedPreferences,
+    RunInterrupted,
+)
 from octomate.managers.thread import ThreadManager
+from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import AgentTopic, Impulse, InvocationTopic
 from octomate.reflex.suspender import ReflexSuspender
@@ -83,6 +88,8 @@ class ActiveReflex:
     asleep: asyncio.Future[KickOutcome] = field(default_factory=asyncio.Future)
     # A flat group shares its address across owners' tasks.
     owner_id: UUID7 | None = None
+    # One selection for the whole turn, including handoffs between executors.
+    preferences: ResolvedPreferences | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -146,18 +153,20 @@ class PendingHandoff:
             if thread.kind == "group"
             else await deps.thread_manager.surface(thread)
         )
+        model = decision.model or target_conversation.model
         latest = chat.latest_handoff
         if (
             latest is not None
+            and latest.target_conversation_id == target_conversation.id
             and latest.to_agent_tentacle_id == decision.agent_id
-            and latest.to_model == decision.model
+            and latest.to_model == model
         ):
             return
         await deps.thread_manager.record_handoff(
             chat,
             source_agent_tentacle_id=self.source_agent_tentacle_id,
             to_agent_tentacle_id=decision.agent_id,
-            to_model=decision.model,
+            to_model=model,
             reason=decision.reason,
             hint=decision.hint,
             brief=decision.brief,
@@ -219,6 +228,7 @@ class ReflexState:
     run_name: RunName = "react"
     decision: SummonDecision | None = None
     selection: AgentRouteKey | None = None  # Selected agent and model.
+    preferences: ResolvedPreferences = field(init=False, repr=False)
     conversation_id: uuid.UUID | None = None  # Current invocation's conversation.
     targets: dict[str, ResponseTarget] = field(default_factory=dict)
     summon_routes: list[AgentRoute] = field(default_factory=list)
@@ -276,6 +286,8 @@ class ReflexDeps:
     workspaces: WorkspaceManager
     conversation_manager: ConversationManager
     action_manager: DeferredActionManager
+    users: UserManager
+    invocations: InvocationManager
     gateway: GatewayManager
     # The graph's end of the nerve: what the kick does, sent as impulses.
     impulses: ObjectSendStream[Impulse]
@@ -372,9 +384,12 @@ class ReflexDeps:
         # Graph construction imports these dependencies.
         from octomate.reflex.graph import Awake, driven_reflex_graph
 
-        entry = Awake(signal)
         state = ReflexState(user_profile=signal.user_profile)
+        entry = Awake(signal)
         state.thread = await entry.admit(self, state)
+        state.preferences = await self.invocations.prepare(
+            signal.user_profile.user_id, self.agents, {}
+        )
         await driven_reflex_graph.run(inputs=entry, state=state, deps=self)
 
     def needs_handoff(self, decision: SummonDecision | None) -> bool:
@@ -440,20 +455,12 @@ class ReflexDeps:
         state.dispatched = True
         return ReflexResult(decision=decision, target=target, outcome="handed_off")
 
-    @cached_property
-    def gateway_agents(self) -> frozenset[str]:
-        """The agents whose driven turns offer the gateway spells: each agent's own
-        flag, settled at startup and read once."""
-        return frozenset(id for id, agent in self.agents.items() if agent.gateway)
-
     async def octomate_session(
         self,
         agent: AgentTentacle[Any, Any],
-        *,
-        user_profile: UserProfile,
-        thread_id: UUID7 | None,
+        state: ReflexState,
+        channel_routes: dict[str, list[AgentRoute]],
         conversation_address: ChannelAddress,
-        conversation_id: uuid.UUID | None = None,
     ) -> OctomateSession | None:
         """One turn's gateway, or None for a driven turn with its gateway off.
 
@@ -465,14 +472,17 @@ class ReflexDeps:
         a child conversation to live, and the gateway then does not offer them.
         """
         native = self.source is not None
-        if not native and agent.id not in self.gateway_agents:
+        if not native and not agent.config.gateway:
             return None
+        thread_id = state.thread.id if state.thread else None
         session = OctomateSession(
-            channel_routes=self.available_routes,
+            channel_routes=channel_routes,
+            preferences=state.preferences,
             current_agent_id=agent.id,
             channels=self.channels,
-            users=self.thread_manager.users,
-            user_profile=user_profile,
+            users=self.users,
+            invocations=self.invocations,
+            user_profile=state.user_profile,
             agents=self.agents,
             thread_id=thread_id,
             conversation_address=conversation_address,
@@ -482,8 +492,8 @@ class ReflexDeps:
             nerves=agent.nerves,
             native=native,
         )
-        if conversation_id is not None:
-            session.conversation_id = conversation_id
+        if state.conversation_id is not None:
+            session.conversation_id = state.conversation_id
         elif thread_id is not None:
             # The same (thread, agent) key the run resolves internally, so an
             # external runtime's tool call finds this turn's session by the
@@ -494,15 +504,13 @@ class ReflexDeps:
             session.conversation_id = conversation.id
         return session
 
-    @property
-    def available_routes(self) -> dict[str, list[AgentRoute]]:
-        return self.gateway.available_routes(self.channels, self.agents)
-
     def resolve_agent(
         self,
         channel_id: str,
         agent_id: str | None,
-        model: AgentRouteModelName | None,
+        model: AgentRouteModelName | None = None,
+        *,
+        preferences: ResolvedPreferences | None = None,
     ) -> AgentModelConfig:
         """Resolve a channel route, or an explicitly selected executor without a channel."""
         channel = self.channels.get(channel_id)
@@ -521,11 +529,12 @@ class ReflexDeps:
 
         agent = self.agent(agent_id)
         if model is None:
-            return AgentModelConfig(agent=agent_id, model=agent.resolve_model())
-        served = agent.served_model(model)
-        if served is None:
-            raise ValueError(f"agent {agent_id!r} does not serve model {model!r}")
-        return AgentModelConfig(agent=agent_id, model=served)
+            return AgentModelConfig(agent=agent_id, model=None)
+        choice = preferences.agents[agent_id] if preferences else None
+        if isinstance(choice, str):
+            raise ValueError(choice)
+        catalog = preferences.catalogs[agent_id] if preferences else agent.catalog
+        return AgentModelConfig(agent=agent_id, model=catalog.select(agent_id, model))
 
     async def report(self, state: ReflexState, error: Exception) -> None:
         """Publish that the turn failed, on the thread it came from. A turn that
@@ -648,19 +657,15 @@ class ReflexDeps:
             raise ValueError("The reflex requires a selected agent")
         target, destination, source = state.resolved_targets()
         agent = self.agent(selection.agent_id)
-        thread_id = state.thread.id if state.thread else None
+        routes = self.gateway.available_routes(
+            self.channels, self.agents, state.preferences
+        )
         state.summon_routes = [
             route
-            for route in self.available_routes.get(target.channel_id, [])
+            for route in routes.get(target.channel_id, [])
             if route.agent_id != agent.id
         ]
-        session = await self.octomate_session(
-            agent,
-            user_profile=state.user_profile,
-            thread_id=thread_id,
-            conversation_address=destination,
-            conversation_id=state.conversation_id,
-        )
+        session = await self.octomate_session(agent, state, routes, destination)
         if session is not None:
             state.owner_id = session.owner_id
         capabilities: list[AgentCapability[None]] = []
@@ -674,7 +679,7 @@ class ReflexDeps:
             target_mode=target.mode,
             decision=state.decision,
             model=selection.model,
-            thread_id=thread_id,
+            thread_id=state.thread.id if state.thread else None,
         )
         return session, suspender, capabilities
 

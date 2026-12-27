@@ -55,4 +55,4 @@ This reference collects every Octomate domain and architecture term. On guide pa
 | `Spill` | Oversized tool output stored in SQLite (`tool_output_spills`) with a preview and lossless read-back handle (`read_tool_result`) |
 | `Segment` | Typed piece of rich message content (text, markdown, mention, image, file, card, quote) |
 | `Surface` | Where a thread sits: itself (continuous DM / flat thread) or the parent group chat room it opened from |
-| `Client API` | HTTP + WebSocket interface (currently `/api/trunkline/...`, evolving into a shared multi-client API) |
+| `Client API` | HTTP + WebSocket interface (currently `/api/...`, evolving into a shared multi-client API) |

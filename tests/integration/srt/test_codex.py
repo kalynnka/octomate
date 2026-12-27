@@ -5,7 +5,7 @@ import json
 import os
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
@@ -22,9 +22,11 @@ from openai_codex.generated.v2_all import (
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
+from octomate.config.providers import ProvidersConfig
 from octomate.habitat import NativeHabitat
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
+from octomate.providers import ProviderRegistry
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
@@ -59,11 +61,22 @@ async def scenario(
     habitat: SrtHabitat,
     sandbox_tree: SandboxTree,
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> AsyncIterator[tuple[CodexInk, Invocation, ScriptedProvider]]:
     await habitat.stop()
     habitat.host_path = sandbox_tree.workspace.parent
-    await habitat.prepare()
+    projects = habitat.host_path / "projects"
+    projects.mkdir()
+    sandbox_tree.workspace = sandbox_tree.workspace.rename(projects / "work")
     workspace = sandbox_tree.workspace
+    key = getattr(request, "param", None)
+    if key:
+        habitat.protected_paths = frozenset(
+            PurePosixPath(path) for path in CodexConfig().protected_paths
+        )
+        auth = habitat.host_home / ".codex/auth.json"
+        auth.parent.mkdir(parents=True)
+        auth.write_text('{"OPENAI_API_KEY":"synthetic-existing-login"}')
     home = habitat.host_path / "core-home"
     home.mkdir()
     thread_id = uuid7()
@@ -75,7 +88,8 @@ async def scenario(
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(workspace)),
             home=Volume(
                 owner_id=habitat.user_id,
-                storage=HostDirectory(habitat.host_path / "home"),
+                usage="srt",
+                storage=HostDirectory(habitat.host_home),
             ),
         ),
         conversation=Conversation(thread_id=thread_id, agent_tentacle_id="codex"),
@@ -91,7 +105,7 @@ async def scenario(
         return respond(provider, request)
 
     monkeypatch.setattr(ScriptedProvider, "events", respond_to_probe)
-    with local_provider(state) as url:
+    with local_provider(state, expected_api_key=key) as url:
         runtime = RuntimeConfig(
             cwd=str(home),
             env={"CODEX_HOME": str(home), "OPENAI_API_KEY": ""},
@@ -108,8 +122,22 @@ async def scenario(
                 ).replace(": ", " = "),
             ),
         )
+        if key:
+            providers = ProviderRegistry(
+                ProvidersConfig.model_validate(
+                    {
+                        "work": {
+                            "type": "openai",
+                            "base_url": url + "/v1",
+                            "api_key": key,
+                        }
+                    }
+                )
+            )
+            invocation = replace(invocation, provider=providers.get("work"))
         ink = CodexInk(
             CodexConfig(runtime=runtime),
+            provider=invocation.provider,
             agent_id="codex",
             mcp_url=URL("http://127.0.0.1/mcp"),
             handler=AsyncMock(
@@ -160,7 +188,7 @@ async def run_probe(
     return state.outcome
 
 
-async def test_native_and_srt_resume_the_same_user_session(
+async def test_native_and_srt_resume_separate_sessions_in_the_same_project(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider],
 ) -> None:
     ink, invocation, state = scenario
@@ -173,13 +201,26 @@ async def test_native_and_srt_resume_the_same_user_session(
     memory = home / "memories/MEMORY.md"
     memory.parent.mkdir()
     memory.write_text("persistent-user-memory")
-    session_id = None
-    for habitat in (NativeHabitat(), invocation.habitat, NativeHabitat()):
-        if isinstance(habitat, NativeHabitat):
-            await habitat.prepare(*invocation.workspace.volumes)
-        current = replace(invocation, habitat=habitat)
-        assert current.home is not None
-        assert Path(current.home) / ".codex" == home
+    native_home = Path(invocation.home).with_name("native")
+    native_home.mkdir()
+    native = replace(
+        invocation,
+        habitat=NativeHabitat(mode="native"),
+        workspace=replace(
+            invocation.workspace,
+            home=Volume(
+                owner_id=invocation.owner_id,
+                usage="native",
+                storage=HostDirectory(native_home),
+            ),
+        ),
+    )
+    await native.habitat.prepare(*native.workspace.volumes)
+    assert native.home is not None
+    assert native.home != invocation.home
+    sessions: dict[str, str] = {}
+    for current in (invocation, native, invocation, native):
+        session_id = sessions.get(current.habitat.type)
         async with ink.workspace(current, Sandbox.workspace_write) as environment:
             thread, _ = await ink.open_thread(
                 habitat=current.habitat,
@@ -195,7 +236,6 @@ async def test_native_and_srt_resume_the_same_user_session(
                 developer_instructions=None,
                 ephemeral=False,
                 model="gpt-6-luna",
-                model_provider="audit",
                 personality=None,
                 sandbox=Sandbox.workspace_write,
                 environment=environment,
@@ -209,28 +249,37 @@ async def test_native_and_srt_resume_the_same_user_session(
                 thread,
                 environment,
                 "printf retained > continuity; cat continuity"
-                if session_id is None
+                if not sessions
                 else "cat continuity",
             )
             assert "retained" in outcome.text, outcome.text
-            session_id = thread.id
-        client = await ink.pool.acquire(thread_id=session_id)
+            sessions[current.habitat.type] = thread.id
+        client = await ink.pool.acquire(thread_id=thread.id)
         await client.close()
         await ink.pool.notification_readers[client]
         assert config.read_text() == 'model="gpt-6-luna"\n'
         assert memory.read_text() == "persistent-user-memory"
         assert not (home / "environments.toml").exists()
+    assert sessions["native"] != sessions["srt"]
 
 
+@pytest.mark.parametrize(
+    "scenario", [None, "synthetic-srt-key"], indirect=True, ids=["profile", "assigned"]
+)
 async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider],
 ) -> None:
     ink, invocation, state = scenario
+    provider = invocation.provider
     thread_id = None
     executor_pids = []
     client = await ink.pool.acquire(
-        invocation.habitat, home=invocation.home, env=invocation.habitat.environment
+        invocation.habitat,
+        home=invocation.home,
+        env=invocation.habitat.environment,
+        provider=provider,
     )
+    model_provider = client.provider_id or "audit"
     assert client.transport.stream is None
     process = client.transport._proc
     assert process is not None
@@ -241,6 +290,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             fork_id = await ink.fork_session(
                 thread_id,
                 cwd=invocation.cwd,
+                provider=provider,
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.habitat.environment,
@@ -259,12 +309,13 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                     cwd=str(invocation.cwd),
                     developer_instructions=None,
                     model="gpt-6-luna",
-                    model_provider="audit",
+                    model_provider=model_provider,
                     personality=None,
                     sandbox=Sandbox.workspace_write,
                     environment=environment,
                 )
             thread, _ = await ink.open_thread(
+                provider=provider,
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.habitat.environment,
@@ -278,7 +329,6 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                 developer_instructions=None,
                 ephemeral=False,
                 model="gpt-6-luna",
-                model_provider="audit",
                 personality=None,
                 sandbox=Sandbox.workspace_write,
                 environment=environment,
@@ -286,13 +336,16 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             if thread_id is not None:
                 assert thread.id == thread_id
             thread_id = thread.id
+            assert await ink.pool.acquire(thread_id=thread_id) is client
             outcome = await run_probe(
                 ink,
                 invocation,
                 state,
                 thread,
                 environment,
-                "printf inside > proof; cat proof" if turn_number == 0 else "cat proof",
+                'printf inside > proof; test -z "$OPENAI_API_KEY$CODEX_API_KEY" && cat proof'
+                if turn_number == 0
+                else "cat proof",
             )
             assert "inside" in outcome.text
             outcome = await run_probe(
@@ -316,6 +369,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                     invocation.habitat,
                     home=invocation.home,
                     env=invocation.habitat.environment,
+                    provider=provider,
                 )
                 is client
             )
@@ -329,6 +383,11 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                 response_model=ThreadUnsubscribeResponse,
             )
     assert len(set(executor_pids)) == 4
+    if provider is not None:
+        assert invocation.home is not None
+        assert (
+            Path(invocation.home) / ".codex/auth.json"
+        ).read_text() == '{"OPENAI_API_KEY":"synthetic-existing-login"}'
     assert isinstance(invocation.habitat, SrtHabitat)
     assert invocation.habitat.reh.client is not None
     assert invocation.habitat.reh.client.connected
@@ -420,7 +479,9 @@ async def test_no_executor_does_not_fall_back_to_host(
 ) -> None:
     ink, invocation, state = scenario
     client = await ink.pool.acquire(
-        invocation.habitat, home=invocation.home, env=invocation.habitat.environment
+        invocation.habitat,
+        home=invocation.home,
+        env=invocation.habitat.environment,
     )
     thread, _ = await ink.start_thread(
         client=client,
@@ -512,12 +573,13 @@ async def test_two_workspaces_share_host_without_sharing_execution(
 @pytest.mark.parametrize("target", ["workspace", "outside", "symlink", "read-only"])
 async def test_native_patch_uses_workspace_executor(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider],
+    sandbox_tree: SandboxTree,
     target: str,
 ) -> None:
     ink, invocation, state = scenario
     root = Path(invocation.cwd)
     path = (
-        root.parent / "outside/patched.txt"
+        sandbox_tree.outside / "patched.txt"
         if target == "outside"
         else root / "outside-link/patched.txt"
         if target == "symlink"

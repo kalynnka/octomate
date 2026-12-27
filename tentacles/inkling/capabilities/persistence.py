@@ -54,7 +54,14 @@ class RunStore(ConversationStore):
             and conversation.revision != self.checkpoint.revision
         ):
             conversation.revision = self.checkpoint.revision
-            mark_stored(conversation, self.checkpoint.messages)
+            # The harness copies the last request to attach its compacted size.
+            stored = self.checkpoint.messages
+            prefix = conversation.messages[: len(stored)]
+            if len(prefix) == len(stored) and all(
+                current.run_id == previous.run_id and current.parts == previous.parts
+                for current, previous in zip(prefix, stored, strict=True)
+            ):
+                mark_stored(conversation, prefix)
         async with self.manager.lock(self.conversation.key):
             messages = await self.record_conversation(conversation)
         if self.checkpoint is not None:

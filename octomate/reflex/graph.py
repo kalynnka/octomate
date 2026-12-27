@@ -18,7 +18,7 @@ from octomate.events import (
     ReflexAwakeEvent,
     ReflexPhaseChangedEvent,
 )
-from octomate.managers.habitat import RunInterrupted
+from octomate.managers.invocation import RunInterrupted
 from octomate.nerve import Impulse
 from octomate.reflex.nodes import (
     Awake,
@@ -51,6 +51,7 @@ from octomate.signals import (
     AwakeSignal,
     CommandSignal,
     ContinueSignal,
+    DrivenAwakeSignal,
     NativeAwakeSignal,
 )
 from octomate.types.threads import KickOutcome
@@ -114,9 +115,14 @@ async def run_reflex(
     if deps.executor is None:
         raise ValueError("Running a reflex requires an executor")
     reflexes = deps.agent(deps.executor).octomate.active_reflexes
-    if origin.key not in reflexes:
+    active = reflexes.get(origin.key)
+    if active is None:
         raise RuntimeError(f"No active reflex registered for {origin.key}")
     started = signal.woke_at if isinstance(signal, ContinueSignal) else None
+    if started is not None and (
+        active.started_at != started or active.owner_id != state.user_profile.user_id
+    ):
+        raise RuntimeError("The continuation does not belong to this active reflex")
     woke_at = started or now_utc()
     if isinstance(signal, CommandSignal):
         state.command_request_id = signal.request_id
@@ -139,6 +145,9 @@ async def run_reflex(
                     signal.address.key,
                     owner_id=state.user_profile.user_id,
                 )
+                state.preferences = await deps.invocations.prepare(
+                    state.user_profile.user_id, deps.agents, {}
+                )
                 state.conversation_id = signal.conversation_id
                 state.selection = AgentRouteKey(signal.agent_id, None)
                 state.source_target = state.target = deps.resolve_target(signal.address)
@@ -149,6 +158,15 @@ async def run_reflex(
                 entry = Awake(signal)
                 if state.thread is None:
                     state.thread = await entry.admit(deps, state)
+                if active.preferences is None:
+                    active.preferences = await deps.invocations.prepare(
+                        state.user_profile.user_id,
+                        deps.agents,
+                        signal.agent_preferences
+                        if isinstance(signal, DrivenAwakeSignal)
+                        else {},
+                    )
+                state.preferences = active.preferences
                 result = await driven_reflex_graph.run(
                     inputs=entry, state=state, deps=deps
                 )

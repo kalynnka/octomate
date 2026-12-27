@@ -102,6 +102,7 @@ APP_COMMANDS: frozenset[CommandDescriptor] = frozenset(
         ),
         CommandDescriptor(
             id="builtin:fork",
+            control="fork",
             name="fork",
             description="Copy this conversation into an independent thread.",
         ),
@@ -137,12 +138,14 @@ APP_COMMANDS: frozenset[CommandDescriptor] = frozenset(
             name="reasoning",
             description="Choose the reasoning effort.",
             argument_hint="[level]",
+            control="reasoning",
         ),
         CommandDescriptor(
             id="builtin:status",
             name="status",
             description="Inspect the conversation and its current settings.",
             requires_conversation=False,
+            control="status",
         ),
     }
 )

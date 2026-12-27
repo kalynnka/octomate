@@ -33,7 +33,7 @@ beforeEach(() => {
     assert.equal(new Headers(init.headers).get('X-Octomate-Request'), '1')
     assert(typeof init.body === 'string')
     const { run_ids: ids }: { run_ids: string[] } = JSON.parse(init.body)
-    requests.push({ thread: url.pathname.split('/')[4], ids })
+    requests.push({ thread: url.pathname.split('/')[3], ids })
     const briefs: ApiAgentRunBrief[] = ids.filter(id => id !== 'missing').reverse().map(id => ({
       run_id: id, conversation_id: 'conversation', uid: `message-${id}`,
       prompt: id, reply, timestamp: null,

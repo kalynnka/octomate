@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from 'react'
 import type { CSSProperties } from 'react'
 import type { ApiAgentRoute } from '@/lib/api/events'
-import { ellipsis, fieldLabel, label, mono } from '@/components/text'
+import { effortLabel, ellipsis, fieldLabel, label, mono } from '@/components/text'
 import { TextSwap } from '@/components/TextSwap'
 import { navigateGatewayMenu, type EffortLevel } from './gateway'
 
@@ -27,8 +27,7 @@ export function EffortSlider({ supported, preset, effort, onEffort, bare = false
   const real = supported.filter((one) => one !== 'auto').map((one) => scale.indexOf(one))
   const low = Math.min(...real)
   const high = Math.max(...real)
-  const read = effort === 'auto' ? 'Auto · agent default'
-    : effort === preset ? `${effort} · agent default` : effort
+  const read = effort === 'auto' || effort === preset ? `${effortLabel(effort)} · agent default` : effortLabel(effort)
   const labelWidth = Math.ceil(Math.max(...scale.map((level) => level.length), 4) * 1.2) + 3
   const drawn = (
     <span style={{ display: 'block', ...mono(7.5), width: `min(100%, ${Math.max(42, scale.length * labelWidth)}ch)`, overflowX: 'auto', paddingBottom: 2 }}>
@@ -67,13 +66,13 @@ export function EffortSlider({ supported, preset, effort, onEffort, bare = false
               key={level}
               onClick={() => onEffort(level)}
               style={{
-                ...label(7.5, '.1em'), position: 'absolute', whiteSpace: 'nowrap',
+                ...mono(7.5, 700), letterSpacing: '.1em', position: 'absolute', whiteSpace: 'nowrap',
                 left: `${index * step}%`, transform: `translateX(-${index * step}%)`,
                 color: level === effort ? 'var(--color-accent)' : 'var(--fg-2)',
                 cursor: 'pointer',
               }}
             >
-              {level === 'auto' ? 'Auto' : level}
+              {effortLabel(level)}
             </span>
           )
         })}
@@ -86,11 +85,11 @@ export function EffortSlider({ supported, preset, effort, onEffort, bare = false
     <span style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px 8px' }}>
       <span style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
         <span style={{ ...fieldLabel, color: 'var(--fg-2)' }}>Effort</span>
-        <TextSwap style={{ ...label(8, '.1em'), color: 'var(--color-accent)' }}>{read}</TextSwap>
+        <TextSwap style={{ ...mono(8, 700), letterSpacing: '.1em', color: 'var(--color-accent)' }}>{read}</TextSwap>
         <span style={{ flex: 1 }} />
         <span style={{ ...mono(7.5), color: 'var(--fg-3)' }}>
           {real.length
-            ? `model runs ${scale[low]}–${scale[high]}`
+            ? `model runs ${effortLabel(scale[low])}–${effortLabel(scale[high])}`
             : 'agent default only'}
         </span>
       </span>
@@ -156,7 +155,7 @@ export function SummonRoute({ routes, route, efforts, effort, open, reason, onOp
         <TextSwap style={{ color: 'var(--color-accent)' }}>{route?.agent_id ?? 'agent'}</TextSwap>
         <span style={{ color: 'var(--fg-3)' }}>·</span>
         <TextSwap style={{ color: 'var(--fg-1)', minWidth: 0, ...ellipsis }}>{route?.model ?? '—'}</TextSwap>
-        <TextSwap style={{ color: 'var(--fg-3)' }}>{`[${effort}]`}</TextSwap>
+        <TextSwap style={{ color: 'var(--fg-3)', textTransform: 'none' }}>{`[${effortLabel(effort)}]`}</TextSwap>
         <span style={{ fontSize: 7, color: 'var(--fg-3)', lineHeight: 1, marginTop: 1 }}>▾</span>
       </button>
       {shown && (

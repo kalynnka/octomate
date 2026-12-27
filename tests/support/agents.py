@@ -16,8 +16,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import AsyncExitStack
-from dataclasses import asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field, replace
 from typing import ClassVar, Never, NotRequired, Unpack, cast, overload
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
@@ -60,16 +59,19 @@ from typing_extensions import TypedDict
 
 from octomate import Octomate
 from octomate.config.agents import (
+    AgentConfig,
     AgentRouteModelName,
+    InklingConfig,
 )
+from octomate.config.habitat import HabitatMode
+from octomate.config.models import ModelConfig
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.habitat import HabitatManager, Invocation
+from octomate.managers.invocation import Invocation
 from octomate.managers.project import ProjectManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.triage import (
     DIRECT_TARGET,
     TELEPORT_DEFER_KIND,
@@ -83,19 +85,47 @@ from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelCatalog, ModelMeta
+from octomate.types.permissions import InklingPermissionMode
 from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingTentacle
 from tentacles.inkling.capabilities.ask import AskCapability
 from tentacles.inkling.prompts import SYSTEM_PROMPT
-from tests.support.managers import (
-    FakeVolumeManager,
-    a_conversation_manager,
-    a_habitat_manager,
-    a_workspace_manager,
-)
+from tests.support.managers import FakeVolumeManager, a_conversation_manager
 
 FakeRunOutput = ChannelOutput
 FAKE_CONTEXT = cast(RunContext[None], None)
 ScriptedOutput = str | DeferredToolRequests
+
+
+def inkling_config(
+    *models: str,
+    permission_mode: InklingPermissionMode = "default",
+    gateway: bool = True,
+) -> InklingConfig:
+    return InklingConfig(
+        models=[ModelConfig(name=name) for name in models],
+        permission_mode=permission_mode,
+        gateway=gateway,
+    )
+
+
+def override_model[Output, Deps](
+    agent: AgentTentacle[Output, Deps],
+    name: str,
+    *,
+    runtime: Model | str | None = None,
+    meta: ModelMeta | None = None,
+) -> None:
+    """Replace one test route while preserving other routes and the SDK default."""
+    models = dict(agent.catalog.models)
+    if runtime is not None:
+        assert isinstance(agent, (FakeAgent, InklingTentacle))
+        agent.injected_models[name] = runtime
+        models.setdefault(name, ModelMeta())
+    if meta is not None:
+        models[name] = meta
+    agent.providers.register_models(agent.id, replace(agent.catalog, models=models))
 
 
 def _teleport_requests(
@@ -182,8 +212,6 @@ class FakeRunOptions(TypedDict):
     invocation: Invocation
     source_thread_message_ids: NotRequired[Sequence[UUID7] | None]
     run_name: NotRequired[str | None]
-    model: NotRequired[Model | str | None]
-    effort: NotRequired[str | None]
     interactive: NotRequired[bool]
     deferred_tool_results: NotRequired[DeferredToolResults | None]
     deferred_suspender: NotRequired[DeferredSuspender | None]
@@ -210,8 +238,11 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     `turns`.
     """
 
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
+
     ink: AgentInk = field(default_factory=AgentInk)
     id: str = "inkling"
+    config: AgentConfig = field(default_factory=lambda: AgentConfig(type="fake"))
     description: str = "fake agent"
     octomate: Octomate = field(default_factory=Octomate)
     nerves: Nerves = field(default_factory=Nerves)
@@ -219,8 +250,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     projects: ProjectManager = field(
         default_factory=lambda: ProjectManager(volumes=FakeVolumeManager())
     )
-    workspaces: WorkspaceManager = field(default_factory=a_workspace_manager)
-    habitats: HabitatManager = field(init=False)
+    workspaces: WorkspaceManager = field(init=False)
     reception_output: ChannelOutput = "handled"
     reception_summon: SummonDecision | None = None
     reception_scheme: SchemeDecision | None = None
@@ -239,7 +269,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     reception_recorded_teleport: str | None = None
     # What a streamed run yields in place of its bare result.
     reception_script: list[ReactStreamEvent[ChannelOutput]] | None = None
-    models: dict[AgentRouteModelName, Model | str] = field(
+    injected_models: dict[AgentRouteModelName, Model | str] = field(
         default_factory=lambda: {
             "test": "fake-model",
             "deepseek:deepseek-v4-flash": "fake-model",
@@ -248,47 +278,44 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
             "opusplan[1m]": "fake-model",
         }
     )
-    # The agent's side of the gateway switch, as a real tentacle reads it off its
-    # config block.
-    gateway: bool = True
-    # Model metadata supplies effort controls; empty metadata keeps models routable.
-    model_meta: Mapping[AgentRouteModelName, ModelMeta] = field(
-        default_factory=lambda: {
-            model: ModelMeta(
-                description="fake agent",
-                efforts=("minimal", "low", "medium", "high", "xhigh"),
-            )
-            for model in (
-                "test",
-                "deepseek:deepseek-v4-flash",
-                "deepseek:deepseek-v4-pro",
-                "opus",
-                "opusplan[1m]",
-            )
-        }
-    )
+    metadata: InitVar[Mapping[AgentRouteModelName, ModelMeta] | None] = None
     turns: list[RecordedRun] = field(default_factory=list)
 
-    def __post_init__(self) -> None:
-        self.resources = AsyncExitStack()
-        self.reflexes = {}
-        self.invocations = {}
-        self.nerves = self.octomate.nerves
-        self.habitats = a_habitat_manager(self.workspaces)
+    def __post_init__(
+        self,
+        metadata: Mapping[AgentRouteModelName, ModelMeta] | None,
+    ) -> None:
+        managers = self.octomate.managers.copy()
+        managers["projects"] = self.projects
+        managers["conversations"] = self.conversations
+        super().__init__(self.id, self.octomate, config=self.config, **managers)
+
+        default_meta = ModelMeta(
+            self.description, efforts=("minimal", "low", "medium", "high", "xhigh")
+        )
+        self.providers.register_models(
+            self.id,
+            ModelCatalog(
+                {
+                    name: default_meta
+                    if metadata is None
+                    else metadata.get(name, ModelMeta())
+                    for name in self.injected_models
+                },
+                default_model=next(iter(self.injected_models), None),
+                requires_model=True,
+            ),
+        )
+
+    def runtime_model(self, name: str) -> Model | str:
+        return self.injected_models[name]
 
     def adopt(self, workspaces: WorkspaceManager) -> None:
-        """Take the host's workspace manager, as an agent the app builds is given
-        its own, so a run this agent prepares lands where the graph looks."""
+        """Use the graph's workspace manager when preparing test invocations."""
         self.workspaces = workspaces
-        self.habitats = a_habitat_manager(workspaces)
-
-    def resolve_model(
-        self, model: AgentRouteModelName | None = None
-    ) -> AgentRouteModelName | None:
-        """Use the configured default, as Inkling does."""
-        if not self.models:
-            raise ValueError(f"agent {self.id!r} has no available model catalog")
-        return self.default_model if model is None else super().resolve_model(model)
+        self.habitats = self.octomate.habitats
+        self.invocations = self.octomate.invocations
+        self.habitats["native"].workspaces = workspaces
 
     @overload
     async def run(
@@ -336,8 +363,8 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 ),
                 run_name=options.get("run_name"),
                 deferred_results=deferred_tool_results,
-                model=options.get("model"),
-                effort=options.get("effort"),
+                model=invocation.model,
+                effort=invocation.effort,
                 interactive=options.get("interactive", True),
                 instructions=options.get("instructions"),
                 capabilities=list(options.get("capabilities") or []),
@@ -403,8 +430,8 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 ),
                 run_name=options.get("run_name"),
                 deferred_results=deferred_tool_results,
-                model=options.get("model"),
-                effort=options.get("effort"),
+                model=invocation.model,
+                effort=invocation.effort,
                 capabilities=list(options.get("capabilities") or []),
                 session=session,
             )

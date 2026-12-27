@@ -88,7 +88,7 @@ async def test_ssh_proxy_pins_host_key(
 
     async def relay(ws: ServerConnection) -> None:
         assert ws.request is not None
-        assert ws.request.path == f"/api/threads/{thread}/workspace/ssh"
+        assert ws.request.path == f"/api/workspace/ssh?thread_id={thread}"
         assert ws.request.headers["Authorization"] == "Bearer old-access"
         public_key = ws.request.headers["X-Octomate-SSH-Key"]
         async with (

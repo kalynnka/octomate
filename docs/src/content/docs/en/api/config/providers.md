@@ -9,12 +9,99 @@ description: "Model provider and model profile configuration models."
 
 Credentials and default settings for each model provider.
 
+**Module Constants & Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `SECRET_ALIASES` | — | `{'key': 'api_key', 'access_token': 'oauth_access_token', 'refresh_token': 'oauth_refresh_toke...` | — |
+| `AUTH_CONFIG` | — | `ConfigDict(extra='ignore', hide_input_in_errors=True, alias_generator=(AliasGenerator(validat...` | — |
+
+### `ApiKeyAuth`
+
+`pydantic-model`
+
+```python
+class ApiKeyAuth(BaseModel)
+```
+
+An API key for the configured endpoint.
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `type` | `Literal['api_key']` | `'api_key'` | — |
+| `key` | `SecretStr` | — | — |
+
+### `OpenAIChatGPTOAuthConfig`
+
+`pydantic-model`
+
+```python
+class OpenAIChatGPTOAuthConfig(BaseModel)
+```
+
+ChatGPT plan credentials tied to a registered OAuth client.
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `type` | `Literal['chatgpt']` | `'chatgpt'` | — |
+| `client_id` | `str` | — | — |
+| `access_token` | `SecretStr` | — | — |
+| `refresh_token` | `SecretStr` | — | — |
+| `id_token` | `SecretStr \| None` | `None` | — |
+| `scope` | `str` | `''` | — |
+
+### `OpenAICodexOAuthConfig`
+
+`pydantic-model`
+
+```python
+class OpenAICodexOAuthConfig(BaseModel)
+```
+
+Codex subscription credentials tied to a ChatGPT account.
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `type` | `Literal['codex']` | `'codex'` | — |
+| `account_id` | `str` | — | — |
+| `access_token` | `SecretStr` | — | — |
+| `refresh_token` | `SecretStr` | — | — |
+
+### `ProviderSettings`
+
+`pydantic-model`
+
+```python
+class ProviderSettings(BaseModel)
+```
+
+Group provider-level secret aliases with the selected authentication method.
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `description` | `str \| None` | `None` | Public description shown in the provider list. |
+
+#### `collect_auth_secrets`
+
+```python
+@classmethod
+def collect_auth_secrets(cls, value: T) -> T | dict[str, JsonValue]
+```
+
 ### `OpenAIProviderConfig`
 
 `pydantic-model`
 
 ```python
-class OpenAIProviderConfig(BaseModel)
+class OpenAIProviderConfig(ProviderSettings)
 ```
 
 OpenAI credentials, endpoint and default model settings.
@@ -23,16 +110,24 @@ OpenAI credentials, endpoint and default model settings.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `api_key` | `SecretStr \| None` | `None` | — |
+| `name` | `ProviderName` | `'openai'` | — |
+| `type` | `Literal['openai', 'openai-chat']` | `'openai'` | — |
+| `auth` | `ProviderAuth \| None` | `None` | — |
 | `base_url` | `str \| None` | `None` | — |
 | `settings` | `OpenAIModelSettings` | — | — |
+
+#### `validate_auth`
+
+```python
+def validate_auth(self) -> Self
+```
 
 ### `DeepSeekProviderConfig`
 
 `pydantic-model`
 
 ```python
-class DeepSeekProviderConfig(BaseModel)
+class DeepSeekProviderConfig(ProviderSettings)
 ```
 
 DeepSeek credentials.
@@ -41,14 +136,16 @@ DeepSeek credentials.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `api_key` | `SecretStr \| None` | `None` | — |
+| `name` | `ProviderName` | `'deepseek'` | — |
+| `type` | `Literal['deepseek']` | `'deepseek'` | — |
+| `auth` | `ApiKeyAuth \| None` | `None` | — |
 
 ### `GeminiProviderConfig`
 
 `pydantic-model`
 
 ```python
-class GeminiProviderConfig(BaseModel)
+class GeminiProviderConfig(ProviderSettings)
 ```
 
 Gemini via the Google Developer API (AI Studio).
@@ -57,14 +154,16 @@ Gemini via the Google Developer API (AI Studio).
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `api_key` | `SecretStr \| None` | `None` | — |
+| `name` | `ProviderName` | `'gemini'` | — |
+| `type` | `Literal['gemini']` | `'gemini'` | — |
+| `auth` | `ApiKeyAuth \| None` | `None` | — |
 
 ### `VertexProviderConfig`
 
 `pydantic-model`
 
 ```python
-class VertexProviderConfig(BaseModel)
+class VertexProviderConfig(ProviderSettings)
 ```
 
 Gemini via Vertex AI. `location` defaults to "global" (matching the prior
@@ -75,6 +174,9 @@ JSON path, and when omitted Application Default Credentials are used.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `name` | `ProviderName` | `'vertex'` | — |
+| `type` | `Literal['vertex']` | `'vertex'` | — |
+| `auth` | `None` | `None` | Vertex uses credentials_file or Application Default Credentials. |
 | `project` | `str \| None` | `None` | — |
 | `location` | `str \| None` | `'global'` | — |
 | `credentials_file` | `str \| None` | `None` | — |
@@ -84,7 +186,7 @@ JSON path, and when omitted Application Default Credentials are used.
 `pydantic-model`
 
 ```python
-class AnthropicProviderConfig(BaseModel)
+class AnthropicProviderConfig(ProviderSettings)
 ```
 
 Anthropic credentials, endpoint and default model settings.
@@ -93,7 +195,9 @@ Anthropic credentials, endpoint and default model settings.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `api_key` | `SecretStr \| None` | `None` | — |
+| `name` | `ProviderName` | `'anthropic'` | — |
+| `type` | `Literal['anthropic']` | `'anthropic'` | — |
+| `auth` | `ApiKeyAuth \| None` | `None` | — |
 | `base_url` | `str \| None` | `None` | — |
 | `settings` | `AnthropicModelSettings` | — | — |
 
@@ -102,7 +206,7 @@ Anthropic credentials, endpoint and default model settings.
 `pydantic-model`
 
 ```python
-class BedrockProviderConfig(BaseModel)
+class BedrockProviderConfig(ProviderSettings)
 ```
 
 AWS Bedrock credentials, region and default model settings.
@@ -111,34 +215,42 @@ AWS Bedrock credentials, region and default model settings.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `name` | `ProviderName` | `'bedrock'` | — |
+| `type` | `Literal['bedrock']` | `'bedrock'` | — |
+| `auth` | `ApiKeyAuth \| None` | `None` | — |
 | `region_name` | `str \| None` | `None` | — |
 | `aws_access_key_id` | `SecretStr \| None` | `None` | — |
 | `aws_secret_access_key` | `SecretStr \| None` | `None` | — |
 | `aws_session_token` | `SecretStr \| None` | `None` | — |
 | `profile_name` | `str \| None` | `None` | — |
-| `api_key` | `SecretStr \| None` | `None` | — |
 | `settings` | `BedrockModelSettings` | — | — |
 
 ### `ProvidersConfig`
 
-`pydantic-model`
-
 ```python
-class ProvidersConfig(BaseModel)
+class ProvidersConfig(RootModel[list[ProviderConfig]])
 ```
 
-Every provider's credentials, each absent unless configured.
+Named provider overrides shared by all users of this deployment.
 
-**Fields**
+**Attributes**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `openai` | `OpenAIProviderConfig \| None` | `None` | — |
-| `deepseek` | `DeepSeekProviderConfig \| None` | `None` | — |
-| `gemini` | `GeminiProviderConfig \| None` | `None` | — |
-| `vertex` | `VertexProviderConfig \| None` | `None` | — |
-| `anthropic` | `AnthropicProviderConfig \| None` | `None` | — |
-| `bedrock` | `BedrockProviderConfig \| None` | `None` | — |
+| `root` | `list[ProviderConfig]` | `Field(default_factory=list)` | — |
+
+#### `from_mapping`
+
+```python
+@classmethod
+def from_mapping(cls, value: T) -> T | list[dict[str, JsonValue]]
+```
+
+#### `unique_names`
+
+```python
+def unique_names(self) -> Self
+```
 
 ## `octomate.config.models`
 
@@ -266,9 +378,3 @@ needed because ModelSettings embeds non-pydantic types (e.g. httpx.Timeout).
 | `name` | `KnownModelName \| str` | — | — |
 | `settings` | `ModelSettings \| None` | `None` | — |
 | `provider` | `str \| None` | — | — |
-
-#### `validate_supported_provider`
-
-```python
-def validate_supported_provider(self) -> Self
-```

@@ -124,8 +124,8 @@ def projects_mcp(
         if volume_id is None:
             if scope.thread_id is None:
                 raise ToolError("Promotion requires a current thread or volume_id")
-            volume = await scope.workspaces.volumes.find(
-                scope.owner_id, scope.thread_id, None
+            volume = await scope.workspaces.volumes.find_workspace(
+                scope.owner_id, scope.thread_id
             )
             if volume is None:
                 raise ToolError("Volume not found")

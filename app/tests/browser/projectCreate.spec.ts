@@ -13,11 +13,13 @@ test('creating a project from the new-thread picker selects it, supports worktre
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()) })
   await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
-  await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+  await page.routeWebSocket(/\/api\/live/, () => {})
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const url = new URL(route.request().url())
     const path = url.pathname
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
+    if (path === '/api/system/profile/preferences') return route.fulfill({ json: {} })
+    if (path === '/api/files/limits') return route.fulfill({ json: { max_files_per_message: 16, max_file_size: 100_000_000 } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
     if (path === '/api/projects' && route.request().method() === 'GET') {
       const query = (url.searchParams.get('query') ?? '').toLowerCase()
@@ -44,17 +46,17 @@ test('creating a project from the new-thread picker selects it, supports worktre
       projects.push({ ...created, root: '/work/mora' })
       return route.fulfill({ status: 201, json: created })
     }
-    if (route.request().method() === 'POST' && /^\/api\/trunkline\/threads\/[^/]+\/messages$/.test(path)) {
+    if (route.request().method() === 'POST' && /^\/api\/threads\/[^/]+\/messages$/.test(path)) {
       directives.push(route.request().postDataJSON() as DirectiveBody)
       return route.fulfill({ status: 202 })
     }
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
-    if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
-    if (['/api/trunkline/channels', '/api/trunkline/agents'].includes(path)) {
+    if (path === '/api/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+    if (['/api/system/channels', '/api/agents'].includes(path)) {
       return route.fulfill({ json: [] })
     }
-    if (path === '/api/trunkline/routes') {
+    if (path === '/api/agents/routes') {
       return route.fulfill({ json: [{ id: 'codex:', agent: 'codex', model: null }] })
     }
     return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
@@ -89,7 +91,7 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await dialog.getByRole('button', { name: 'Create project', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('A project with this name already exists')
   await expect(nameInput).toHaveAttribute('aria-invalid', 'true')
-  if (browserName === 'webkit') expect(errors.shift()).toBe('Failed to load resource: the server responded with a status of 409 (Conflict)')
+  if (browserName === 'webkit' || browserName === 'chromium') expect(errors.shift()).toBe('Failed to load resource: the server responded with a status of 409 (Conflict)')
 
   // Valid submission creates and selects the project.
   await nameInput.fill('Mora')
@@ -173,7 +175,7 @@ test('settings projects panel creates, edits, archives, restores, and deletes pr
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()) })
   await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
-  await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+  await page.routeWebSocket(/\/api\/live/, () => {})
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const url = new URL(route.request().url())
     const path = url.pathname
@@ -223,11 +225,12 @@ test('settings projects panel creates, edits, archives, restores, and deletes pr
     }
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
-    if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
-    if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
+    if (path === '/api/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+    if (['/api/system/channels', '/api/agents/routes', '/api/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
       return route.fulfill({ json: [] })
     }
-    if (path === '/api/trunkline/profile') {
+    if (path === '/api/system/profile/preferences') return route.fulfill({ json: {} })
+    if (path === '/api/system/profile') {
       return route.fulfill({ json: { user: { id: 'owner', username: 'owner', name: 'Owner', nickname: null }, profiles: [], mcps: [] } })
     }
     return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
@@ -254,12 +257,15 @@ test('settings projects panel creates, edits, archives, restores, and deletes pr
 
   // Archive arcanus-core with 2-click confirmation (no Cancel button; auto-recovers on timeout).
   const renamedRow = panel.locator('tr', { hasText: 'arcanus-core' })
-  await renamedRow.getByRole('button', { name: 'Archive', exact: true }).click()
+  const archive = renamedRow.getByRole('button', { name: 'Archive', exact: true })
+  const archiveWidth = await archive.evaluate(button => button.clientWidth)
+  await archive.click()
   await expect(renamedRow.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
-  await expect(renamedRow.getByRole('button', { name: 'Confirm archive', exact: true })).toBeVisible()
+  const confirmArchive = renamedRow.getByRole('button', { name: 'Confirm', exact: true })
+  await expect(confirmArchive).toHaveJSProperty('clientWidth', archiveWidth)
   await expect(renamedRow.getByRole('button', { name: 'Archive', exact: true })).toBeVisible({ timeout: 5000 })
-  await renamedRow.getByRole('button', { name: 'Archive', exact: true }).click()
-  await renamedRow.getByRole('button', { name: 'Confirm archive', exact: true }).click()
+  await archive.click()
+  await confirmArchive.click()
   expect(patches.at(-1)).toEqual({ id: 'proj-1', body: { enabled: false } })
   await expect(panel.getByText('arcanus-core', { exact: true })).toHaveCount(0)
 
@@ -267,9 +273,13 @@ test('settings projects panel creates, edits, archives, restores, and deletes pr
   await panel.getByRole('button', { name: /Archived/ }).click()
   const legacyRow = panel.locator('tr', { hasText: 'legacy' })
   await expect(legacyRow).toBeVisible()
-  await legacyRow.getByRole('button', { name: 'Delete', exact: true }).click()
+  const deleteButton = legacyRow.getByRole('button', { name: 'Delete', exact: true })
+  const deleteWidth = await deleteButton.evaluate(button => button.clientWidth)
+  await deleteButton.click()
   await expect(legacyRow.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
-  await legacyRow.getByRole('button', { name: 'Confirm delete', exact: true }).click()
+  const confirmDelete = legacyRow.getByRole('button', { name: 'Confirm', exact: true })
+  await expect(confirmDelete).toHaveJSProperty('clientWidth', deleteWidth)
+  await confirmDelete.click()
   expect(deletedIds).toEqual(['proj-3'])
   await expect(panel.getByText('legacy', { exact: true })).toHaveCount(0)
   const archivedRow = panel.locator('tr', { hasText: 'arcanus-core' })

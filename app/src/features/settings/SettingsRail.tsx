@@ -79,7 +79,6 @@ export function SettingsRail() {
               aria-labelledby={headingId}
               style={{
                 marginTop: categoryIndex === 0 ? 0 : 8,
-                paddingTop: categoryIndex === 0 ? 0 : 8,
                 borderTop: categoryIndex === 0 ? undefined : '1px solid var(--line-divider)',
               }}
             >
@@ -89,13 +88,16 @@ export function SettingsRail() {
                 style={{
                   ...microSection,
                   color: 'var(--fg-3)',
-                  padding: '4px 16px 4px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  padding: '8px 16px',
                 }}
               >
                 {category.label}
               </div>
               {categoryIndex === 0 && <div className="trk-settings-stripe" />}
               {category.sections.map((section) => {
+                if (section.id === 'channels') return null
                 const on = mgmtSec === section.id
                 const index = settingsOrder.indexOf(section.id) + 1
                 return (

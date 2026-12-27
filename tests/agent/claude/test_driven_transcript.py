@@ -8,6 +8,7 @@ import socket
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -38,6 +39,7 @@ from tentacles.codex import CodexTentacle
 from tentacles.deepseek import DeepseekTentacle
 from tentacles.inkling import InklingTentacle
 from tests.habitat.test_contracts import IMAGE
+from tests.support.agents import inkling_config
 from tests.support.managers import a_thread
 from tests.support.users import a_api_key, a_user, auth_config
 
@@ -67,52 +69,21 @@ async def a_driven_turn(
     tentacle: ClaudeTentacle | CodexTentacle | DeepseekTentacle | InklingTentacle
     if agent_id == "claude":
         tentacle = ClaudeTentacle(
-            octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
-            config=ClaudeCodeConfig(),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            mcp=octomate.mcp,
+            octomate, config=ClaudeCodeConfig(), **octomate.managers
         )
     elif agent_id == "codex":
-        tentacle = CodexTentacle(
-            octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
-            config=CodexConfig(),
-            commands=octomate.commands,
-            projects=octomate.projects,
-            threads=octomate.threads,
-            files=octomate.files,
-            conversations=octomate.conversations,
-            deferred_actions=octomate.deferred_actions,
-            workspaces=octomate.workspaces,
-            users=octomate.users,
-            bearers=octomate.bearers,
-            gateway_manager=octomate.gateway,
-        )
+        tentacle = CodexTentacle(octomate, config=CodexConfig(), **octomate.managers)
     elif agent_id == "deepseek":
         tentacle = DeepseekTentacle(
-            octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
-            config=DeepseekConfig(),
+            octomate, config=DeepseekConfig(), **octomate.managers
         )
     else:
         tentacle = InklingTentacle(
             "inkling",
             octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
+            config=inkling_config("test"),
             models={"test": TestModel()},
+            **octomate.managers,
         )
     octomate.connect(tentacle)
     user = await a_user()
@@ -346,7 +317,16 @@ async def test_only_the_owner_uploads_and_only_while_the_turn_runs(
         )
         assert foreign.status_code == 404
 
-        octomate.habitats["native"].residences[user.id].conversations.clear()
+        default = octomate.habitats["native"]
+        default.residences[user.id].conversations.clear()
+        active = replace(default, name="other")
+        octomate.habitats[active.name] = active
+        scope = InvocationScope(user_id=user.id, conversation_id=conversation.id)
+        active.residence(scope).conversations[conversation.id] += 1
+        offsets = await client.post(f"{url}/offsets", json=[], headers=AUTH)
+        assert offsets.status_code == 200
+
+        active.residences[user.id].conversations.clear()
         late = await client.post(url, params=params, content=FIRST, headers=AUTH)
         assert late.status_code == 404
         offsets = await client.post(f"{url}/offsets", json=[], headers=AUTH)

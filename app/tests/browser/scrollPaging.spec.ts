@@ -28,7 +28,7 @@ for (const width of [1280, 390]) {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const url = new URL(route.request().url())
       const path = url.pathname
@@ -36,8 +36,8 @@ for (const width of [1280, 390]) {
       if (path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
-      if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
+      if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+      if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [conversation] })
       if (path.endsWith('/thread-a/conversations/messages')) {
         if (url.searchParams.has('id')) {
@@ -55,8 +55,8 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/thread-a/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
-      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents',
-        '/api/trunkline/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
+      if (['/api/system/channels', '/api/agents/routes', '/api/agents',
+        '/api/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
       return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
     })
     await page.goto('/threads/thread-a')
@@ -352,7 +352,7 @@ for (const width of [1280, 390]) {
     // tool result has no card until its call is loaded.
     const shortReads: string[] = []
     let latest = messages[119]
-    await page.route('**/api/trunkline/threads/thread-a/conversations/messages*', route => {
+    await page.route('**/api/threads/thread-a/conversations/messages*', route => {
       const params = new URL(route.request().url()).searchParams
       const cursor = params.get('cursor')
       if (cursor) shortReads.push(cursor)

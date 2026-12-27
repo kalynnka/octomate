@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useConsole } from '@/state/console'
-import { useAgents, useManagedProjects, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
+import { useAgents, useChannels, useManagedProjects, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
 import { refusalText } from '@/lib/api/auth'
-import { enableMcp, uninstallMcp } from '@/lib/api/client'
+import { enableMcp, fetchAgentOptions, fetchProviders, preferencesQuery, uninstallMcp } from '@/lib/api/client'
 import { fetchSkillPacks } from '@/lib/api/skills'
 import { queryClient } from '@/lib/queryClient'
 import type { SettingsSection } from '@/state/console'
@@ -24,12 +24,11 @@ import {
 import { AccountPanel, ApiKeysPanel } from '@/features/auth/AccountPanel'
 import { Refusal } from '@/features/auth/parts'
 import type {
-  ApiAgentInfo,
   ApiMcpServerSummary,
   ApiMcp,
   ApiMcpTentacle,
 } from '@/lib/api/events'
-import type { EffortStep } from '@/lib/api/types'
+import { AgentsPanel } from './AgentsPanel'
 import { AppearancePanel } from './AppearancePanel'
 import { SkillsPanel } from './SkillsPanel'
 import { McpInstallDialog } from './McpInstallDialog'
@@ -47,7 +46,11 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   },
   agents: {
     title: 'Agents',
-    desc: 'Routed agents, the models each answers on, and the effort each route takes.',
+    desc: 'Your default agent for new chats and the settings each agent uses across projects.',
+  },
+  channels: {
+    title: 'Channels',
+    desc: 'Messaging channels connected to this server and the profiles you’ve linked to each one.',
   },
   mcp: {
     title: 'MCP Servers',
@@ -65,25 +68,6 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   composer: { title: 'Composer', desc: 'How Octomate sends follow-up messages.' },
 }
 
-function Effort({ efforts }: { efforts: EffortStep[] }) {
-  const description = efforts.length
-    ? `Supported effort: ${efforts.join(', ')}`
-    : 'No configurable effort'
-  return (
-    <span
-      className="trk-effort"
-      role="img"
-      tabIndex={0}
-      title={description}
-      aria-label={description}
-    >
-      {efforts.map((step) => (
-        <span key={step} title={step} data-supported={true} />
-      ))}
-    </span>
-  )
-}
-
 function DotCell({ color, children }: { color: string; children: ReactNode }) {
   return (
     <span style={{
@@ -95,109 +79,6 @@ function DotCell({ color, children }: { color: string; children: ReactNode }) {
     </span>
   )
 }
-
-/** Stacked cell — one line per model, so the models and effort columns line up
- *  row for row against the agent beside them. */
-function Stacked({ children }: { children: ReactNode }) {
-  return <span style={{ display: 'flex', flexDirection: 'column', gap: 4, lineHeight: '20px' }}>{children}</span>
-}
-
-function agentState(agent: ApiAgentInfo): { text: string; color: string } {
-  if (agent.driven_sessions > 0) {
-    return { text: `driving ${agent.driven_sessions}`, color: 'var(--color-accent)' }
-  }
-  if (agent.native_sessions > 0) {
-    return { text: `reading ${agent.native_sessions}`, color: 'var(--color-teal)' }
-  }
-  return { text: 'idle', color: 'var(--fg-3)' }
-}
-
-const agentColumns: TableColumn<ApiAgentInfo>[] = [
-  {
-    key: 'id',
-    label: 'Agent',
-    mono: true,
-    width: '25%',
-    render: (a) => {
-      const name = a.id.charAt(0).toUpperCase() + a.id.slice(1)
-      const { text, color } = agentState(a)
-      const detail = `${a.description}\nGateway: ${a.gateway ? 'on' : 'off'}\nActivity: ${text}`
-      return (
-        <span title={detail} tabIndex={0} aria-label={`${name}. ${detail}`} className="trk-agent-name">
-          <i style={{ background: color }} />
-          <span style={{ ...ellipsis, color: 'var(--fg-1)', fontWeight: 700 }}>{name}</span>
-        </span>
-      )
-    },
-  },
-  {
-    key: 'models',
-    label: 'Models',
-    mono: true,
-    render: (a) => (
-      <Stacked>
-        {a.routes.map((m) => (
-          <span
-            key={m.model}
-            style={{
-              display: 'flex', alignItems: 'center', gap: 4, minWidth: 0,
-              color: m.model === a.default_model ? 'var(--fg-1)' : 'var(--fg-2)',
-              fontWeight: m.model === a.default_model ? 700 : 500,
-            }}
-          >
-            <span style={ellipsis}>{m.model}</span>
-            {m.model === a.default_model && (
-              <span
-                style={{ color: 'var(--color-accent)', flexShrink: 0 }}
-                role="img"
-                aria-label="Default model"
-              >
-                ★
-              </span>
-            )}
-          </span>
-        ))}
-      </Stacked>
-    ),
-  },
-  {
-    key: 'effort',
-    label: 'Effort',
-    width: 86,
-    render: (a) => (
-      <Stacked>
-        {a.routes.map((m) => (
-          <Effort key={m.model} efforts={m.meta.efforts} />
-        ))}
-      </Stacked>
-    ),
-  },
-  {
-    key: 'permissions',
-    label: 'Permissions',
-    width: '25%',
-    render: (a) => (
-      <Stacked>
-        {a.permission_modes.length === 0 ? '—' : a.permission_modes.map((mode) => (
-          <span
-            key={mode.value}
-            title={[mode.value, mode.description].filter(Boolean).join('\n')}
-            style={{
-              display: 'flex', alignItems: 'center', gap: 4, minWidth: 0,
-              color: mode.value === a.default_permission_mode ? 'var(--fg-1)' : 'var(--fg-2)',
-              fontWeight: mode.value === a.default_permission_mode ? 700 : 500,
-            }}
-          >
-            <span style={ellipsis}>{mode.name}</span>
-            {mode.value === a.default_permission_mode && (
-              <span style={{ color: 'var(--color-accent)', flexShrink: 0 }} role="img" aria-label="Default permission mode">★</span>
-            )}
-          </span>
-        ))}
-      </Stacked>
-    ),
-  },
-]
 
 const serverColumns: TableColumn<ApiMcp>[] = [
   {
@@ -356,22 +237,13 @@ function McpRemoval({ mcp, onRemoved }: { mcp: ApiMcp; onRemoved: () => void }) 
 
   return (
     <div>
-      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-        <Button
-          disabled={busy}
-          title={arming ? `Click again to remove ${mcp.name} (${mcp.namespace})` : `Remove ${mcp.name} (${mcp.namespace})`}
-          style={{
-            color: arming ? 'var(--trk-on-fill)' : 'color-mix(in srgb, var(--color-red) 60%, var(--fg-1))',
-            borderColor: 'var(--color-red)',
-            background: arming ? 'var(--color-red)' : 'color-mix(in srgb, var(--color-red) 10%, transparent)',
-          }}
-          onClick={() => void remove()}
-        >{busy ? 'Removing…' : arming ? 'Confirm remove' : (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" role="img" aria-label={`Remove ${mcp.name} (${mcp.namespace})`}>
-            <path d="M5 12h14" />
-          </svg>
-        )}</Button>
-      </div>
+      <Button
+        disabled={busy}
+        variant={arming ? 'confirm' : 'danger'}
+        ariaLabel={busy ? 'Removing…' : arming ? 'Confirm remove' : `Remove ${mcp.name} (${mcp.namespace})`}
+        title={arming ? `Click again to remove ${mcp.name} (${mcp.namespace})` : `Remove ${mcp.name} (${mcp.namespace})`}
+        onClick={() => void remove()}
+      >{busy ? 'Removing…' : arming ? 'Confirm' : 'Remove'}</Button>
       {error && <div role="alert"><Refusal>{error}</Refusal></div>}
     </div>
   )
@@ -410,7 +282,7 @@ function Masthead({
               >
                 {num}
               </span>
-              <span style={{ ...display(38), lineHeight: 0.86, color: 'var(--color-accent)' }}>
+              <span style={{ ...display(38), lineHeight: 0.86, color: 'var(--trk-settings-accent)' }}>
                 .
               </span>
             </div>
@@ -437,7 +309,7 @@ function Masthead({
               display: 'block',
               height: 2,
               width: 'calc(100% + 34px)',
-              background: 'color-mix(in srgb, var(--color-accent) 70%, white)',
+              background: 'var(--trk-settings-accent)',
             }}
           />
         </div>
@@ -489,7 +361,8 @@ type McpView = 'installed' | 'tentacles'
 /** Full-column Settings page shown in the main column when a section is picked. */
 export function SettingsPage() {
   const mgmtSec = useConsole((s) => s.mgmtSec)
-  const { goChat } = useConsole((s) => s.actions)
+  const { goChat, openSettings } = useConsole((s) => s.actions)
+  const [agentView, setAgentView] = useState<'agents' | 'providers'>('agents')
   const [mcpView, setMcpView] = useState<McpView>('installed')
   const [installSource, setInstallSource] = useState<ApiMcpTentacle | 'custom' | null>(null)
   const [authorization, setAuthorization] = useState<ApiMcp | null>(null)
@@ -497,6 +370,15 @@ export function SettingsPage() {
   const [skillPackId, setSkillPackId] = useState<string | null>(null)
 
   const agentsQuery = useAgents()
+  const channelsQuery = useChannels()
+  const showAgents = mgmtSec === 'agents' && agentView === 'agents'
+  const showProviders = mgmtSec === 'agents' && agentView === 'providers'
+  const options = useQuery({ queryKey: ['agent-options'], queryFn: fetchAgentOptions, enabled: showAgents, retry: false })
+  const preferences = useQuery({ ...preferencesQuery, enabled: showAgents })
+  const settingsNotice = preferences.isError
+    ? refusalText(preferences.error) ?? 'Could not load your saved preferences.'
+    : options.isError ? 'Could not load provider and habitat choices.' : undefined
+  const providersQuery = useQuery({ queryKey: ['providers'], queryFn: fetchProviders, enabled: mgmtSec === 'agents' })
   const serversQuery = useMcpServers()
   const tentaclesQuery = useMcpTentacles()
   const profileQuery = useProfile()
@@ -532,8 +414,8 @@ export function SettingsPage() {
     {
       key: 'actions',
       label: 'Actions',
-      width: '8%',
-      render: (mcp) => <div className="trk-mcp-actions">
+      width: 144,
+      render: (mcp) => <div className="trk-table-actions">
         <McpCatalogRefresh mcp={mcp} connected={mcp.auth_kind !== 'oauth' || grants.get(mcp.id)?.oauth?.status === 'active'} />
         <McpRemoval mcp={mcp} onRemoved={() => {
           if (installed?.id === mcp.id) setInstalled(null)
@@ -579,12 +461,14 @@ export function SettingsPage() {
   ]
   const activeProjectsTotal = activeProjectsQuery.data?.pages[0]?.total
   const count =
-    mgmtSec === 'agents' ? agents?.length
+    mgmtSec === 'channels' ? channelsQuery.data?.length
+    : mgmtSec === 'agents' ? (showProviders ? providersQuery.data?.length : agents?.length)
       : mgmtSec === 'projects' ? activeProjectsTotal
         : mgmtSec === 'mcp' ? (mcpView === 'installed' ? servers && servers.length + builtinMcps.length : tentacles?.length)
           : mgmtSec === 'skills' ? (skillsQuery.data?.find(pack => pack.id === skillPackId)?.skills.length ?? skillsQuery.data?.length) : undefined
   const menu =
-    mgmtSec === 'agents' ? `${routeCount ?? '—'} Routes`
+    mgmtSec === 'channels' ? `${count ?? '—'} Connected`
+    : mgmtSec === 'agents' ? (showProviders ? `${count ?? '—'} Providers` : `${routeCount ?? '—'} Routes`)
       : mgmtSec === 'projects' ? `${activeProjectsTotal ?? '—'} Active`
         : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
           : mgmtSec === 'skills' ? `${skillsQuery.data?.reduce((total, pack) => total + pack.skills.length, 0) ?? '—'} Installed`
@@ -596,32 +480,50 @@ export function SettingsPage() {
       <div id="trk-page" className="lt-entry trk-settings-card">
         <header className="trk-settings-header">
           <Button variant="ghost" onClick={goChat} style={{ padding: '4px 9px', fontSize: 9 }}>
-            ← Back to chat
+            ← Back
           </Button>
           <Masthead
             num={num}
             title={page.title}
             side={`Settings / ${page.title}`}
             menu={menu}
-            desc={page.desc}
-            meta={settingsHints[mgmtSec]}
+            desc={showProviders ? 'Config lists providers set up by the operator. Host lists providers detected on the server.' : page.desc}
+            meta={showProviders ? 'providers' : settingsHints[mgmtSec]}
           />
         </header>
 
         <div className="trk-settings-content" key={mgmtSec}>
-          {mgmtSec === 'agents' && (agents || !agentsQuery.isError ? (
-            <Table
-              className="trk-quiet-scroll trk-agent-table"
-              columns={agentColumns}
-              rows={agents ?? []}
-              loading={agentsQuery.isFetching}
-              rowKey={(a) => a.id}
-              dense
-              empty="No agents are registered."
-            />
-          ) : (
-            <Awaiting note="Could not load agents." />
-          ))}
+          {mgmtSec === 'agents' && (
+            <AgentsPanel view={agentView} onView={setAgentView} agents={agents} providers={providersQuery.data}
+              options={options.data} preferences={settingsNotice ? undefined : preferences.data} notice={settingsNotice}
+              loading={showProviders ? providersQuery.isFetching : agentsQuery.isFetching || options.isPending || preferences.isPending}
+              error={showProviders ? providersQuery.isError : agentsQuery.isError} />
+          )}
+
+          {mgmtSec === 'channels' && (
+            <>
+              <Button style={{ alignSelf: 'flex-end', marginBottom: 16 }} onClick={() => openSettings('profile')}>
+                Manage profiles
+              </Button>
+              <Table className="trk-quiet-scroll trk-agent-table" dense
+                rows={channelsQuery.data ?? []} rowKey={channel => channel.id}
+                loading={channelsQuery.isFetching}
+                empty={channelsQuery.isError ? 'Could not load channels.' : 'No channels are connected.'}
+                columns={[
+                  { key: 'id', label: 'Channel', mono: true, render: channel => <strong title={channel.id}>{channel.id}</strong> },
+                  { key: 'kind', label: 'Type', mono: true, render: channel => channel.kind?.replace(/Tentacle$/, '') },
+                  {
+                    key: 'profiles', label: 'Your linked profiles', mono: true,
+                    render: channel => {
+                      if (!profile) return profileQuery.isError ? 'Could not load profiles.' : '…'
+                      const names = profile.profiles.filter(item => item.channel_tentacle_id === channel.id)
+                        .map(item => item.name || item.channel_user_id).join(', ')
+                      return names ? <span title={names}>{names}</span> : '—'
+                    },
+                  },
+                ]} />
+            </>
+          )}
 
           {mgmtSec === 'mcp' && (
             <>
@@ -707,7 +609,7 @@ export function SettingsPage() {
                   { label: 'Agents', value: agents?.length, detail: 'Registered tentacles', error: agentsQuery.isError },
                   { label: 'Model routes', value: routeCount, detail: 'Available to dispatch', error: agentsQuery.isError },
                   { label: 'Enabled MCPs', value: enabledCount, detail: 'Installed by you', error: serversQuery.isError },
-                  { label: 'Channels', value: profile?.profiles.length, detail: 'Your channel identities', error: profileQuery.isError },
+                  { label: 'Channels', value: channelsQuery.data?.length, detail: 'Connected to this server', error: channelsQuery.isError },
                 ].map((stat) => (
                   <div key={stat.label}>
                     <span style={{ ...microSection, color: 'var(--fg-3)' }}>{stat.label}</span>

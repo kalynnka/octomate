@@ -105,6 +105,82 @@ async def test_mux_preserves_registry_change_notifications() -> None:
     ]
 
 
+async def test_provider_urls_use_the_active_settings_and_exact_directory_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://env.example/anthropic")
+    settings = OkResult(
+        value={
+            "namespaces": [
+                {
+                    "ns": "official",
+                    "value": {
+                        "baseURL": "https://profile.example/anthropic?key=secret"
+                    },
+                },
+                {"ns": "account", "value": {}},
+                {
+                    "ns": "custom",
+                    "value": {
+                        "providers": {
+                            "team": {"baseURL": "https://proxy.example/private-key"}
+                        }
+                    },
+                },
+            ]
+        }
+    )
+    directory = OkResult(
+        value=[
+            {
+                "provider": "deepseek-official",
+                "settingsNs": "official",
+                "settingsPath": [],
+            },
+            {
+                "provider": "deepseek-account",
+                "settingsNs": "account",
+                "settingsPath": [],
+            },
+            {
+                "provider": "team",
+                "settingsNs": "custom",
+                "settingsPath": ["providers", "team"],
+                "defaultBaseURL": "https://ignored.example/v1",
+            },
+            {
+                "provider": "deepseek",
+                "settingsNs": "custom",
+                "settingsPath": ["providers", "deepseek"],
+                "defaultBaseURL": "https://directory.example/v1",
+            },
+        ]
+    )
+    async with DeepseekApiClient(HttpUrl(BASE_URL), httpx2.AsyncClient()) as client:
+        with patch.object(
+            client, "remote", side_effect=[settings, directory]
+        ) as remote:
+            assert await client.answering(discover_providers=True)
+        assert [call.args[0] for call in remote.await_args_list] == [
+            "settings/describe",
+            "llm/listConfigurableProviders",
+        ]
+        assert client.provider_urls == {
+            "deepseek-official": HttpUrl("https://profile.example/anthropic"),
+            "deepseek-account": HttpUrl("https://env.example/anthropic"),
+            "deepseek": HttpUrl("https://directory.example/v1"),
+        }
+
+
+async def test_provider_directory_is_optional_for_readiness() -> None:
+    settings = OkResult(value={"namespaces": []})
+    unavailable = ErrResult(error=RpcError(code="unavailable", message="No directory"))
+    async with DeepseekApiClient(HttpUrl(BASE_URL), httpx2.AsyncClient()) as client:
+        with patch.object(client, "remote", side_effect=[settings, unavailable]):
+            assert await client.answering(discover_providers=True)
+        assert client.provider_urls == {}
+
+
 async def test_cookie_exchange_authenticates_http_and_websocket_requests() -> None:
     def respond(request: httpx2.Request) -> httpx2.Response:
         if request.method == "GET":

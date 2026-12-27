@@ -29,13 +29,13 @@ from octomate.mcp.server import (
 )
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.triage import (
     AgentRoute,
     SummonDecision,
 )
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.mcp import BareMcpTentacle
+from octomate.types.model import ModelMeta
 from tentacles.claude.mcp import octomate_mcp_server, sdk_tool
 from tests.channels.slack.test_mcp import into
 from tests.support.channels import FakeChannelTentacle

@@ -367,7 +367,7 @@ are shared by installation; authorization is checked on every request.
 Authorized artifact reads, mounted by the host independently of any channel.
 
 GET `/api/artifacts/{artifact_id}` reads an owned artifact without requiring a
-thread. GET `/api/trunkline/threads/{thread_id}/artifacts/{message_id}` additionally
+thread. GET `/api/threads/{thread_id}/artifacts/{message_id}` additionally
 requires thread access and a visible ledger reference, including fork cutoffs.
 
 Both return captured HTML or a saved invocation with its installed or captured UI resource,
@@ -548,7 +548,7 @@ can leave extra bytes in storage; reads and appends reject a size mismatch.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `provider` | `FileProviderName` | `'filesystem'` | — |
-| `storage` | `opendal.AsyncOperator` | `field(default_factory=(lambda: opendal.AsyncOperator('fs', root=(str(Path('.octomate/files')....` | — |
+| `storage` | `opendal.AsyncOperator` | `field(default_factory=(lambda: opendal.AsyncOperator('fs', root=(str((data_root() / 'files')....` | — |
 | `attachments` | `AttachmentConfig` | `field(default_factory=AttachmentConfig)` | — |
 
 #### `too_many_attachments`

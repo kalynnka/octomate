@@ -74,20 +74,16 @@ function ProjectAvailability({
   }
 
   return (
-    <div className="trk-project-availability">
+    <div>
       <div className="trk-project-row-actions">
         {project.enabled ? (
           <Button
             disabled={busy !== null}
             title={arming === 'archive' ? `Click again to archive ${project.name} and its threads` : `Archive ${project.name} and its threads`}
-            style={{
-              color: arming === 'archive' ? 'var(--trk-on-fill)' : 'color-mix(in srgb, var(--color-red) 60%, var(--fg-1))',
-              borderColor: 'var(--color-red)',
-              background: arming === 'archive' ? 'var(--color-red)' : 'color-mix(in srgb, var(--color-red) 10%, transparent)',
-            }}
+            variant={arming === 'archive' ? 'confirm' : 'danger'}
             onClick={() => void toggle()}
           >
-            {busy === 'archive' ? 'Archiving…' : arming === 'archive' ? 'Confirm archive' : 'Archive'}
+            {busy === 'archive' ? 'Archiving…' : arming === 'archive' ? 'Confirm' : 'Archive'}
           </Button>
         ) : (
           <>
@@ -106,14 +102,10 @@ function ProjectAvailability({
             <Button
               disabled={busy !== null}
               title={arming === 'delete' ? `Click again to permanently delete ${project.name}` : `Permanently delete ${project.name}`}
-              style={{
-                color: arming === 'delete' ? 'var(--trk-on-fill)' : 'color-mix(in srgb, var(--color-red) 60%, var(--fg-1))',
-                borderColor: 'var(--color-red)',
-                background: arming === 'delete' ? 'var(--color-red)' : 'color-mix(in srgb, var(--color-red) 10%, transparent)',
-              }}
+              variant={arming === 'delete' ? 'confirm' : 'danger'}
               onClick={() => void remove()}
             >
-              {busy === 'delete' ? 'Deleting…' : arming === 'delete' ? 'Confirm delete' : 'Delete'}
+              {busy === 'delete' ? 'Deleting…' : arming === 'delete' ? 'Confirm' : 'Delete'}
             </Button>
           </>
         )}
@@ -187,7 +179,7 @@ export function ProjectsPanel() {
       ariaLabel: 'Actions',
       width: '28%',
       render: (project) => (
-        <div className="trk-project-row-actions trk-project-row-actions-end">
+        <div className="trk-table-actions">
           <Button onClick={() => { setNotice(null); setEditing(project) }}>Edit</Button>
           <ProjectAvailability
             project={project}

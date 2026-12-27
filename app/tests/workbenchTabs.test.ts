@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import { threadTabId, useWorkbench } from '../src/state/workbench.ts'
 
-beforeEach(() => useWorkbench.setState({ ...useWorkbench.getInitialState(), threadId: 'thread' }))
+beforeEach(() => useWorkbench.setState({ ...useWorkbench.getInitialState(), workspaceId: 'thread' }))
 
 test('attachments use a temporary preview without disturbing pinned files or the sidebar', () => {
   const workbench = useWorkbench.getState()

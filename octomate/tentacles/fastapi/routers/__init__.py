@@ -1,6 +1,6 @@
 """Grouped HTTP and WebSocket routers for the FastAPI channel.
 
-Mounted under `/api/trunkline` by `build_fastapi_router`. Native readers may
+Mounted under `/api` by `build_fastapi_router`. Native readers may
 send an OAuth bearer in the Authorization header to HTTP reads and WebSocket
 handshakes with `api:read` for the configured issuer's `/api` resource;
 mutations require `api:write`. Browser sessions have first-party read/write

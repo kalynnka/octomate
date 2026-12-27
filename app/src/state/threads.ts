@@ -58,7 +58,8 @@ function changedThread(thread: ApiThread, event: Exclude<ThreadEvent, { event_ki
   if (event.event_kind === 'thread_handoff_recorded') {
     if (thread.handoffs.some(handoff => handoff.id === event.handoff.id)) return thread
     const handoffs = [...thread.handoffs, event.handoff].sort((a, b) => a.id.localeCompare(b.id))
-    return { ...thread, handoffs, active_agent_tentacle_id: handoffs.at(-1)!.to_agent_tentacle_id }
+    if (handoffs.at(-1) !== event.handoff) return { ...thread, handoffs }
+    return { ...thread, handoffs, active_agent_tentacle_id: event.handoff.to_agent_tentacle_id, active_model: event.handoff.to_model }
   }
   if (Date.parse(event.updated_at) < Date.parse(thread.updated_at)) return thread
   const updated = { ...thread, updated_at: event.updated_at }
@@ -71,7 +72,7 @@ function changedThread(thread: ApiThread, event: Exclude<ThreadEvent, { event_ki
  *  during a read are applied afterwards; an unseen row is read only by its id. */
 export function watchThreads(onError: (message: string) => void, onReady?: () => void): () => void {
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-  const socket = new WebSocket(`${scheme}://${location.host}/api/trunkline/live/user`)
+  const socket = new WebSocket(`${scheme}://${location.host}/api/live/user`)
   let stopped = false
   let updates = Promise.resolve()
 

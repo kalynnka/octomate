@@ -27,7 +27,7 @@ from octomate.events import MessageSentEvent
 from octomate.habitat import NativeHabitat
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager, OctomateSession, delivery_groups
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.managers.user import UserManager
 from octomate.nerve import ChannelTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress, ChatType

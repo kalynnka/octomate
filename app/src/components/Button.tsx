@@ -6,6 +6,8 @@ const variantClass: Record<string, string> = {
   solid: 'hov-accent-fill',
   accent: 'trk-accent-button',
   ghost: 'hov-wash',
+  danger: 'hov-panel',
+  confirm: 'hov-panel',
 }
 
 const variantStyle: Record<string, CSSProperties> = {
@@ -17,6 +19,12 @@ const variantStyle: Record<string, CSSProperties> = {
     borderColor: 'var(--color-accent)',
     boxShadow: 'inset 0 1px rgb(255 255 255 / .16), 0 1px 2px rgb(0 0 0 / .12)',
   },
+  danger: {
+    color: 'color-mix(in srgb, var(--color-red) 60%, var(--fg-1))',
+    borderColor: 'var(--color-red)',
+    background: 'color-mix(in srgb, var(--color-red) 10%, transparent)',
+  },
+  confirm: { color: 'var(--trk-on-fill)', borderColor: 'var(--color-red)', background: 'var(--color-red)' },
   ghost: { background: 'transparent', color: 'var(--fg-1)', borderColor: 'transparent' },
 }
 
@@ -26,15 +34,19 @@ export function Button({
   type = 'button',
   disabled,
   onClick,
+  onBlur,
+  ariaLabel,
   title,
   style,
   children,
 }: {
-  variant?: 'outline' | 'solid' | 'accent' | 'ghost'
+  variant?: 'outline' | 'solid' | 'accent' | 'ghost' | 'danger' | 'confirm'
   /** submit inside a form, so ↵ in any of its fields sends it */
   type?: 'button' | 'submit'
   disabled?: boolean
   onClick?: () => void
+  onBlur?: () => void
+  ariaLabel?: string
   title?: string
   style?: CSSProperties
   children: ReactNode
@@ -44,6 +56,8 @@ export function Button({
       type={type}
       disabled={disabled}
       onClick={onClick}
+      onBlur={onBlur}
+      aria-label={ariaLabel}
       title={title}
       className={disabled ? undefined : variantClass[variant]}
       style={{

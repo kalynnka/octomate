@@ -83,7 +83,7 @@ def test_prepare_persists_sbx_and_the_selected_core_port(
     deployment.prepare(8123, [], [agent], sandbox_image=image)
     config = OctomateConfig()
     habitat = config.habitats["sbx"]
-    assert habitat.provider == "sbx"
+    assert habitat.type == "sbx"
     assert habitat.image == image
     assert str(habitat.core_address) == "http://127.0.0.1:8123/"
     assert not (preparation / "octomate.db").exists()
@@ -123,7 +123,7 @@ def test_prepare_acp_persists_provider_and_channel_routing(
     channel = config.tentacles["trunkline"]
     assert isinstance(channel, FastapiChannelConfig)
     assert channel.agents == ["acp"]
-    assert config.habitats[agent.habitat].provider == ("sbx" if sandbox else "native")
+    assert config.habitats[agent.habitat.name].type == ("sbx" if sandbox else "native")
     assert not (preparation / "octomate.db").exists()
 
 
@@ -156,7 +156,7 @@ def test_prepare_inkling_persists_model_and_channel_routing(
     channel = config.tentacles["trunkline"]
     assert isinstance(channel, FastapiChannelConfig)
     assert channel.agents == ["inkling"]
-    assert config.habitats[agent.habitat].provider == ("sbx" if sandbox else "native")
+    assert config.habitats[agent.habitat.name].type == ("sbx" if sandbox else "native")
     assert "config/providers.yaml" in (preparation / "CONFIGURATION.md").read_text()
     assert not (preparation / "octomate.db").exists()
 
@@ -206,7 +206,7 @@ def test_prepare_creates_valid_private_claude_configuration(
         ["claude", "trunkline"] if console else ["claude"]
     )
     assert "projects" not in config.model_dump()
-    assert all(value is None for value in config.providers.model_dump().values())
+    assert config.providers.model_dump() == []
     assert config.auth is not None
     salts = {
         config.auth.access_token_salt.get_secret_value(),
@@ -640,8 +640,8 @@ async def test_verification_checks_protected_mcp_and_console_routes(
         return Response("console", status_code=401 if auth_configured else 503)
 
     if console_registered:
-        api.routes.append(Route("/api/trunkline/health", console))
-        api.routes.append(Route("/api/trunkline/threads", console))
+        api.routes.append(Route("/api/system/health", console))
+        api.routes.append(Route("/api/threads", console))
     monkeypatch.setattr(
         httpx2,
         "AsyncClient",
@@ -769,6 +769,7 @@ def test_prepare_mixed_habitats_share_one_sbx_definition(
         ["claude", "codex", "deepseek"],
         sandbox_image="image@sha256:" + "a" * 64,
         habitat_assignments=[f"claude={claude_habitat}", "codex=sbx", "deepseek=sbx"],
+        reh_dir=Path("/runtime") if claude_habitat == "srt" else None,
     )
     config = OctomateConfig()
     assert set(config.habitats) == {claude_habitat, "sbx"}
@@ -779,13 +780,23 @@ def test_prepare_mixed_habitats_share_one_sbx_definition(
     ):
         agent = config.tentacles[name]
         assert isinstance(agent, AgentConfig)
-        assert agent.habitat == selected
-        assert config.habitats[selected].provider == selected
+        assert agent.habitat.name == selected
+        assert config.habitats[selected].type == selected
         if selected != "native":
             assert (
                 str(config.habitats[selected].core_address) == "http://127.0.0.1:8123/"
             )
     payload = yaml.safe_load((preparation / "config/octomate.yaml").read_text())
+    if claude_habitat == "srt":
+        assert payload["habitats"]["srt"]["reh_dir"] == "/runtime"
     assert "habitat" not in payload
     assert "habitats" in payload
+    for name, entry in payload["habitats"].items():
+        assert entry["type"] == name
+        assert "modes" not in entry
+    agents = yaml.safe_load((preparation / "config/tentacles.yaml").read_text())[
+        "tentacles"
+    ]
+    assert agents["codex"]["habitat"] == {"name": "sbx"}
+    assert "mode" not in agents["codex"]
     assert not (preparation / "octomate.db").exists()

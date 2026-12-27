@@ -63,10 +63,10 @@ export function McpCatalogRefresh({ mcp, connected }: { mcp: ApiMcp; connected: 
   const busy = useIsMutating({ mutationKey: ['mcp-catalog', mcp.id], exact: true }) > 0
   const label = `${busy ? 'Refreshing' : 'Refresh'} ${mcp.name} catalog`
   return (
-    <Button disabled={busy || !mcp.enabled || !connected} title={label} onClick={() => refresh.mutate()}>
-      <svg className={busy ? 'lt-spin' : undefined} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" role="img" aria-label={label}>
+    <Button disabled={busy || !mcp.enabled || !connected} ariaLabel={label} title={label} onClick={() => refresh.mutate()}>
+      {busy ? <svg className="lt-spin" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
         <path d="M20 7a9 9 0 0 0-15-2L2 8m0-6v6h6M4 17a9 9 0 0 0 15 2l3-3m0 6v-6h-6" />
-      </svg>
+      </svg> : 'Refresh'}
     </Button>
   )
 }

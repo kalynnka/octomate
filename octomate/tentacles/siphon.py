@@ -99,7 +99,7 @@ class ReplyFiles:
                     habitat,
                 ):
                     source = files.workspace_reference(
-                        path, workspace=workspace, habitat=habitat
+                        path, thread_id=thread.id, workspace=workspace, habitat=habitat
                     )
                     async with files.live(
                         source, workspace=workspace, habitat=habitat
@@ -272,7 +272,7 @@ class Siphon:
         )
         files = ReplyFiles(
             threads=host.threads,
-            habitats=host.habitats[config.habitat]
+            habitats=host.habitats[config.habitat.name]
             if workspace and isinstance(config, AgentConfig) and config.enabled
             else None,
             owner_id=start.sender.user_id

@@ -32,12 +32,13 @@ for (const width of [1440, 390]) {
     let statusUnavailable = false
     let release: () => void = () => {}
     const pending = new Promise<void>(resolve => { release = resolve })
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/live/, () => {})
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: user })
-      if (path === '/api/trunkline/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
+      if (path === '/api/system/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
+      if (path === '/api/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/mcp') return route.fulfill({ json: [mcp] })
       if (path === `/api/mcp/${mcp.id}/namespace`) {
         expect(route.request().method()).toBe('PATCH')
@@ -89,10 +90,19 @@ for (const width of [1440, 390]) {
     await expect(page.getByRole('columnheader', { name: 'Connection', exact: true })).toBeVisible()
     await expect(page.getByRole('columnheader', { name: 'Catalog', exact: true })).toBeVisible()
     const cell = page.locator('.trk-mcp-catalog')
-    const actions = page.locator('.trk-mcp-actions')
+    const actions = page.locator('.trk-table-actions')
     const refresh = actions.getByRole('button', { name: 'Refresh Research catalog', exact: true })
     await expect(cell.getByRole('button')).toHaveCount(0)
-    await expect(refresh).toHaveText('')
+    await expect(refresh).toHaveText('Refresh')
+    const remove = actions.getByRole('button', { name: /^Remove / })
+    await expect(remove).toHaveText('Remove')
+    const widthBefore = await remove.evaluate(button => button.clientWidth)
+    await remove.click()
+    const confirm = actions.getByRole('button', { name: 'Confirm remove' })
+    await expect(confirm.locator('[data-text-current]')).toHaveText('Confirm')
+    await expect(confirm).toHaveJSProperty('clientWidth', widthBefore)
+    await page.clock.fastForward(3001)
+    await expect(remove).toBeVisible()
     await expect(actions.getByRole('button')).toHaveCount(2)
     await expect(cell.getByRole('status')).toHaveText('Unprepared')
     expect(refreshes).toBe(0)

@@ -46,8 +46,9 @@ async def guest(
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    workspaces = a_workspace_manager()
     manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), a_workspace_manager()
+        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sandbox = manager.residence(scope).habitat

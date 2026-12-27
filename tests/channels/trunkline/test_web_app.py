@@ -5,17 +5,18 @@ import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from datetime import UTC, datetime
-from functools import cached_property
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
 from fastapi import UploadFile
 from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 from octomate_protocol.stream import StreamHello, StreamLine, StreamWelcome
+from pydantic import HttpUrl
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
     ModelMessage,
@@ -41,24 +42,32 @@ from starlette.types import Message, Scope
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
+from octomate.app import build_tentacle
 from octomate.auth import current_user
-from octomate.config import AttachmentConfig, OctomateConfig
-from octomate.config.agents import DeepseekConfig, InklingConfig
+from octomate.config import AcpAgentConfig, AttachmentConfig, OctomateConfig
+from octomate.config.acp import AcpProvider
+from octomate.config.agents import (
+    AgentConfig,
+    CodexConfig,
+    DeepseekConfig,
+    InklingConfig,
+)
 from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
+from octomate.dependencies import invocation_manager
 from octomate.events import (
     RunActivityChangedEvent,
     RunEndedEvent,
     ThreadTitleChangedEvent,
 )
 from octomate.habitat import NativeHabitat
+from octomate.habitat.srt import SrtHabitat
 from octomate.managers.oauth import OAuthConnector
 from octomate.nerve import Impulse, ThreadTopic, UserTopic
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.mcp import NoAuthMcp, OAuthMcp
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.oauth import OAuthConnection
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import (
@@ -71,7 +80,12 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.schemas.thread import ThreadKey
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import (
+    AgentPreferences,
+    HabitatPreferences,
+    User,
+    UserProfile,
+)
 from octomate.tentacles.channel import ChannelTentacle
 from octomate.tentacles.fastapi import (
     FastapiTentacle,
@@ -85,18 +99,29 @@ from octomate.tentacles.fastapi.base import (
 )
 from octomate.types.deferred import DeferredResponseMode
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.permissions import InklingPermissionMode, PermissionMode
+from octomate.types.providers import AgentProbeResult, HostProvider
+from tentacles.codex import CodexTentacle
 from tentacles.deepseek import DeepseekTentacle
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.prompts import SYSTEM_PROMPT
+from tests.agent.acp.test_tentacle import custom_provider as custom_provider
 from tests.agent.claude import test_stream as claude
 from tests.agent.codex import test_stream as codex
 from tests.agent.core.test_inbound_run import WaitingAgent
 from tests.agent.deepseek import test_stream as deepseek
 from tests.managers.test_oauth import FakeDeviceFlow
-from tests.support.agents import FakeAgent, build_non_stream_agent, build_scripted_agent
+from tests.support.agents import (
+    FakeAgent,
+    build_non_stream_agent,
+    build_scripted_agent,
+    inkling_config,
+    override_model,
+)
+from tests.support.invocations import prepare_mounts
 from tests.support.managers import (
     a_loaded_thread,
     a_project,
@@ -143,11 +168,10 @@ async def _register(
         InklingTentacle(
             "inkling",
             octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
+            config=inkling_config(RECEPTION_MODEL, permission_mode=permission_mode),
             agent=agent,
             models={RECEPTION_MODEL: agent.model},
-            permission_mode=permission_mode,
+            **octomate.managers,
         )
     )
     channel = octomate.connect(
@@ -202,9 +226,7 @@ async def _send(
         listening(octomate),
         octomate.nerves.events.subscribe(ThreadTopic(key)) as live,
     ):
-        response = await client.post(
-            f"/api/trunkline/threads/{thread_key}/messages", json=body
-        )
+        response = await client.post(f"/api/threads/{thread_key}/messages", json=body)
         if response.status_code == 202:
             await settled(live)
     return response
@@ -258,24 +280,24 @@ def test_trunkline_router_requires_registered_channel() -> None:
         for context in iter_route_contexts(app.routes)
         if isinstance(context.original_route, APIRoute)
     }
-    assert "/api/trunkline/routes" in paths
-    assert "/api/trunkline/permissions" in paths
-    assert "/api/trunkline/conversations/{conversation_id}/permission-mode" in paths
-    assert "/api/trunkline/threads" in paths
-    assert "/api/trunkline/threads/{thread_id}" in paths
-    assert "/api/trunkline/threads/{thread_id}/messages" in paths
-    assert "/api/trunkline/threads/{thread_id}/conversations" in paths
-    assert "/api/trunkline/threads/{thread_id}/projects" in paths
-    assert "/api/trunkline/threads/{thread_id}/batches" in paths
-    assert "/api/trunkline/threads/{thread_key}/messages" in paths
-    assert "/api/trunkline/batches/{batch_id}/resolve" in paths
+    assert "/api/agents/routes" in paths
+    assert "/api/agents/permissions" in paths
+    assert "/api/threads/conversations/{conversation_id}/permission-mode" in paths
+    assert "/api/threads" in paths
+    assert "/api/threads/{thread_id}" in paths
+    assert "/api/threads/{thread_id}/messages" in paths
+    assert "/api/threads/{thread_id}/conversations" in paths
+    assert "/api/threads/{thread_id}/projects" in paths
+    assert "/api/threads/{thread_id}/batches" in paths
+    assert "/api/threads/{thread_key}/messages" in paths
+    assert "/api/threads/batches/{batch_id}/resolve" in paths
     sockets = {
         context.path
         for context in iter_route_contexts(app.routes)
         if isinstance(context.original_route, APIWebSocketRoute)
     }
-    assert "/api/trunkline/live" in sockets
-    assert "/api/trunkline/live/user" in sockets
+    assert "/api/live" in sockets
+    assert "/api/live/user" in sockets
 
 
 class ConsoleSocket:
@@ -289,7 +311,7 @@ class ConsoleSocket:
         octomate: Octomate,
         query: str = "",
         *,
-        path: str = "/api/trunkline/live",
+        path: str = "/api/live",
         headers: list[tuple[bytes, bytes]] | None = None,
     ) -> None:
         self.inbound: asyncio.Queue[Message] = asyncio.Queue()
@@ -338,7 +360,7 @@ async def test_user_sockets_subscribe_only_to_the_authenticated_user(
     await _register(octomate, agent)
     other = User(username="other")
     sockets = [
-        ConsoleSocket(octomate, f"user_id={other.id}", path="/api/trunkline/live/user")
+        ConsoleSocket(octomate, f"user_id={other.id}", path="/api/live/user")
         for _ in range(2)
     ]
     for socket in sockets:
@@ -346,7 +368,7 @@ async def test_user_sockets_subscribe_only_to_the_authenticated_user(
     assert len(octomate.nerves.events.subscribers[UserTopic(CONSOLE_USER_ID)]) == 2
 
     octomate.dependency_overrides[current_user] = lambda: other
-    other_socket = ConsoleSocket(octomate, path="/api/trunkline/live/user")
+    other_socket = ConsoleSocket(octomate, path="/api/live/user")
     assert (await other_socket.outbound.get())["type"] == "websocket.accept"
     event = ThreadTitleChangedEvent(
         thread_id=uuid7(), title="Renamed", updated_at=datetime.now(UTC)
@@ -367,9 +389,7 @@ async def test_user_sockets_subscribe_only_to_the_authenticated_user(
     assert octomate.nerves.events.subscribers == {}
 
 
-@pytest.mark.parametrize(
-    "path", ["/api/trunkline/live/user", "/api/trunkline/live/activity"]
-)
+@pytest.mark.parametrize("path", ["/api/live/user", "/api/live/activity"])
 async def test_user_socket_requires_sign_in(
     in_memory_engine: AsyncEngine, path: str
 ) -> None:
@@ -396,7 +416,7 @@ async def test_activity_socket_multiplexes_without_streaming_content(
     octomate = Octomate()
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
-    socket = ConsoleSocket(octomate, path="/api/trunkline/live/activity")
+    socket = ConsoleSocket(octomate, path="/api/live/activity")
     assert (await socket.outbound.get())["type"] == "websocket.accept"
     # Nerve exposes the subscription registry, without a readiness notification.
     keys = [f"thread-{i}" for i in range(30)]
@@ -473,7 +493,7 @@ async def test_activity_socket_checks_thread_access_and_scopes_new_keys() -> Non
     channel = await _register(octomate, agent)
     await _post(channel, "private work")
     thread = await octomate.threads.ensure(_console_address())
-    socket = ConsoleSocket(octomate, path="/api/trunkline/live/activity")
+    socket = ConsoleSocket(octomate, path="/api/live/activity")
     assert (await socket.outbound.get())["type"] == "websocket.accept"
     socket.inbound.put_nowait(
         {
@@ -496,7 +516,7 @@ async def test_activity_socket_checks_thread_access_and_scopes_new_keys() -> Non
 
     other = User(username="other")
     octomate.dependency_overrides[current_user] = lambda: other
-    denied = ConsoleSocket(octomate, path="/api/trunkline/live/activity")
+    denied = ConsoleSocket(octomate, path="/api/live/activity")
     assert (await denied.outbound.get())["type"] == "websocket.accept"
     denied.inbound.put_nowait(
         {
@@ -510,7 +530,7 @@ async def test_activity_socket_checks_thread_access_and_scopes_new_keys() -> Non
     assert refused["code"] == 1008
     assert octomate.nerves.events.subscribers == {}
 
-    scoped = ConsoleSocket(octomate, path="/api/trunkline/live/activity")
+    scoped = ConsoleSocket(octomate, path="/api/live/activity")
     assert (await scoped.outbound.get())["type"] == "websocket.accept"
     scoped.inbound.put_nowait(
         {"type": "websocket.receive", "text": json.dumps({"thread_keys": ["thread-1"]})}
@@ -551,7 +571,7 @@ async def test_activity_refresh_restores_awake_work_and_clears_finished_work(
     )
     async with awake_on(octomate, address):
         for _ in range(2):
-            socket = ConsoleSocket(octomate, path="/api/trunkline/live/activity")
+            socket = ConsoleSocket(octomate, path="/api/live/activity")
             assert (await socket.outbound.get())["type"] == "websocket.accept"
             socket.inbound.put_nowait(
                 {"type": "websocket.receive", "text": json.dumps(request)}
@@ -560,7 +580,7 @@ async def test_activity_refresh_restores_awake_work_and_clears_finished_work(
             assert json.loads(initial["text"])["event"]["activity"] == "working"
             await socket.leave()
     # No terminal event was sent while the browser was disconnected.
-    socket = ConsoleSocket(octomate, path="/api/trunkline/live/activity")
+    socket = ConsoleSocket(octomate, path="/api/live/activity")
     assert (await socket.outbound.get())["type"] == "websocket.accept"
     socket.inbound.put_nowait(
         {"type": "websocket.receive", "text": json.dumps(request)}
@@ -648,7 +668,7 @@ async def test_activity_refresh_restores_a_native_turn_without_another_event(
         assert thread is not None
 
         async def snapshot() -> trunkline_activity.ActivityUpdate:
-            socket = ConsoleSocket(host, path="/api/trunkline/live/activity")
+            socket = ConsoleSocket(host, path="/api/live/activity")
             try:
                 assert (await socket.outbound.get())["type"] == "websocket.accept"
                 socket.inbound.put_nowait(
@@ -731,18 +751,16 @@ async def test_a_console_watches_a_thread_over_its_live_socket(
         socket = ConsoleSocket(octomate, "thread_key=thread-1")
         assert (await socket.outbound.get())["type"] == "websocket.accept"
         posted = await client.post(
-            "/api/trunkline/threads/thread-1/messages", json={"text": "hi there"}
+            "/api/threads/thread-1/messages", json={"text": "hi there"}
         )
         assert posted.status_code == 202
         first = await socket.kinds_until_settled()
         await socket.leave()
 
-        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
+        [listed] = (await client.get("/api/threads")).json()["items"]
         socket = ConsoleSocket(octomate, f"thread_id={listed['id']}")
         assert (await socket.outbound.get())["type"] == "websocket.accept"
-        await client.post(
-            "/api/trunkline/threads/thread-1/messages", json={"text": "more"}
-        )
+        await client.post("/api/threads/thread-1/messages", json={"text": "more"})
         second = await socket.kinds_until_settled()
         await socket.leave()
 
@@ -811,8 +829,277 @@ async def test_late_and_reconnected_sockets_only_receive_new_activity() -> None:
     assert octomate.nerves.events.subscribers == {}
 
 
-async def test_a_followup_steers_the_running_trunkline_turn() -> None:
-    octomate = Octomate()
+@pytest.mark.parametrize(
+    "preferences",
+    [
+        {"provider": "bad name"},
+        {"model": ""},
+        {"permission_mode": ""},
+        {"efforts": {"test": ""}},
+        {"habitat": {}},
+        {"habitat": {"name": "native"}},
+        {"habitat": {"mode": "native"}},
+        {"habitat": {"name": "native", "mode": "invalid"}},
+    ],
+)
+async def test_invalid_agent_preferences_are_refused_before_dispatch(
+    octomate: Octomate, preferences: JsonObject
+) -> None:
+    await _register(octomate, build_non_stream_agent())
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        response = await client.post(
+            "/api/threads/thread-1/messages",
+            json={"text": "Start", "agents": {"inkling": preferences}},
+        )
+    assert response.status_code == 422
+    assert (await octomate.threads.list_thread(user_id=CONSOLE_USER_ID)).total == 0
+
+
+@pytest.mark.parametrize(
+    ("saved", "reason"),
+    [
+        ({"model": "gone"}, "no longer serves model 'gone'"),
+        ({"permission_mode": "gone"}, "is not one of codex's modes"),
+        ({"efforts": {"test": "gone"}}, "does not take effort 'gone'"),
+        ({"provider": "openai"}, "Unknown provider 'openai'"),
+        ({"provider": "other"}, "provider 'other' must support OpenAI Responses"),
+        (
+            {"habitat": HabitatPreferences(name="gone", mode="hosted")},
+            "unknown habitat 'gone'",
+        ),
+        (
+            {"habitat": HabitatPreferences(name="native", mode="workspace")},
+            "requested 'workspace'",
+        ),
+    ],
+)
+async def test_stale_preferences_block_every_turn_until_the_owner_clears_them(
+    saved: AgentPreferences, reason: str
+) -> None:
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": [
+                    {"name": "work", "type": "openai", "api_key": "test"},
+                    {"name": "other", "type": "openai-chat", "api_key": "test"},
+                ]
+            }
+        )
+    )
+    agent = FakeAgent(id="codex", config=CodexConfig())
+    agent.permission_modes = CodexTentacle.permission_modes
+    app.connect(agent)
+    channel = app.connect(
+        FastapiTentacle(
+            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+        )
+    )
+    await channel.probe()
+    await app.users.update_preferences(CONSOLE_USER_ID, {"agents": {agent.id: saved}})
+    key = ThreadKey.model_validate(_console_address())
+    async with (
+        listening(app),
+        app.nerves.events.subscribe(ThreadTopic(key)) as live,
+        asyncio.timeout(5),
+    ):
+        for attempt in range(2):
+            directive = FastapiDirective(
+                user=console_user(), thread_id="thread-1", text=f"Attempt {attempt}"
+            )
+            if attempt:
+                directive.agents[agent.id] = {
+                    "provider": "work",
+                    "habitat": HabitatPreferences(name="native", mode="native"),
+                }
+            await channel.handle_directive(directive)
+            events = await settled(live)
+            [error] = [event for event in events if event["event_kind"] == "run_error"]
+            assert reason in str(error["message"])
+            assert "Update or clear" in str(error["message"])
+            assert not agent.turns
+            assert not app.habitats["native"].residences
+            assert await app.users.saved_preferences(CONSOLE_USER_ID) == {
+                "agents": {agent.id: saved}
+            }
+        await app.users.update_preferences(CONSOLE_USER_ID, {})
+        await channel.handle_directive(
+            FastapiDirective(user=console_user(), thread_id="thread-1", text="Retry")
+        )
+        await settled(live)
+        assert len(agent.turns) == 1
+
+
+async def test_provider_routes_are_scoped_to_the_owner_and_reject_only_stale_agents() -> (
+    None
+):
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": {
+                    "work": {
+                        "type": "openai",
+                        "api_key": "synthetic",
+                        "models": {
+                            "basic": {},
+                            "pro:v2": {"efforts": ["high"], "default_effort": "high"},
+                        },
+                        "default_model": "pro:v2",
+                    }
+                }
+            }
+        )
+    )
+    agent = FakeAgent(id="codex", config=CodexConfig(), injected_models={"sdk": "sdk"})
+    agent.permission_modes = CodexTentacle.permission_modes
+    app.connect(agent)
+    app.connect(FakeAgent(id="other", injected_models={"second": "second"}))
+    channel = app.connect(
+        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=["codex"]))
+    )
+    await channel.probe()
+    other = await a_user("other")
+    await app.users.update_preferences(
+        CONSOLE_USER_ID, {"agents": {"codex": {"provider": "work"}}}
+    )
+    app.dependency_overrides[current_user] = console_user
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        codex, _ = (await client.get("/api/agents")).json()
+        assert codex["default_model"] == "work:pro:v2"
+        basic, pro = codex["routes"]
+        assert [basic["model"], pro["model"]] == ["work:basic", "work:pro:v2"]
+        assert pro["meta"]["efforts"] == ["high"]
+        assert pro["meta"]["default_effort"] == "high"
+        options = (await client.get("/api/agents/options")).json()["codex"]
+        assert "choices" not in options
+        assert "unavailable" not in options
+        catalogs = options["catalogs"]
+        native = {"name": "native", "mode": "native"}
+        assert catalogs[1] == {
+            "choices": [{"provider": "work", "habitat": native}],
+            "unavailable": [],
+            "default_model": "work:pro:v2",
+            "routes": [basic, pro],
+        }
+        routes = (await client.get("/api/agents/routes")).json()
+        assert [route["id"] for route in routes] == [
+            "codex:work:pro:v2",
+            "codex:work:basic",
+            "other:second",
+        ]
+
+        app.dependency_overrides[current_user] = lambda: other
+        codex, _ = (await client.get("/api/agents")).json()
+        assert codex["default_model"] == "sdk"
+        assert [r["model"] for r in codex["routes"]] == ["sdk"]
+        assert catalogs[0] == {
+            "choices": [{"habitat": native}],
+            "unavailable": [],
+            "default_model": "sdk",
+            "routes": codex["routes"],
+        }
+        routes = (await client.get("/api/agents/routes")).json()
+        assert [route["id"] for route in routes] == ["codex:sdk", "other:second"]
+
+        app.dependency_overrides[current_user] = console_user
+        await app.users.update_preferences(
+            CONSOLE_USER_ID, {"agents": {"codex": {"provider": "removed"}}}
+        )
+        codex, _ = (await client.get("/api/agents")).json()
+        assert codex["id"] == "codex"
+        assert codex["default_model"] is None
+        assert codex["routes"] == []
+        assert (await client.get("/api/agents/options")).json()["codex"][
+            "catalogs"
+        ] == catalogs
+        routes = (await client.get("/api/agents/routes")).json()
+        assert [route["id"] for route in routes] == ["other:second"]
+
+
+async def test_closing_agent_stops_offering_prepared_routes() -> None:
+    app = Octomate()
+    agent = app.connect(FakeAgent(id="assistant"))
+    channel = app.connect(
+        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=[agent.id]))
+    )
+    preferences = await app.invocations.prepare(None, app.agents, {})
+    assert channel.routable_agents(preferences)
+
+    agent.closing = True
+    info = agent.info(preferences.catalogs[agent.id])
+    assert info.default_model is None
+    assert info.routes == []
+    assert channel.routable_agents(preferences) == []
+    assert (
+        app.gateway.available_routes(app.channels, app.agents, preferences)[channel.id]
+        == []
+    )
+
+
+async def test_directive_selects_a_model_outside_sdk_discovery() -> None:
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": {
+                    "work": {
+                        "type": "openai",
+                        "api_key": "synthetic",
+                        "models": {"basic": {}, "pro:v2": {"efforts": ["high"]}},
+                    }
+                }
+            }
+        )
+    )
+    agent = FakeAgent(id="codex", config=CodexConfig())
+    agent.permission_modes = CodexTentacle.permission_modes
+    app.connect(agent)
+    agent.injected_models["work:pro:v2"] = "pro:v2"
+    assert "work:pro:v2" not in agent.catalog.models
+    channel = app.connect(
+        FastapiTentacle(
+            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+        )
+    )
+    await channel.probe()
+    key = ThreadKey.model_validate(_console_address())
+    async with listening(app), app.nerves.events.subscribe(ThreadTopic(key)) as live:
+        await channel.handle_directive(
+            FastapiDirective(
+                user=console_user(),
+                thread_id="thread-1",
+                text="Start",
+                agents={agent.id: {"provider": "work"}},
+                model="codex:work:pro:v2",
+                effort="high",
+            )
+        )
+        await settled(live)
+    [turn] = agent.turns
+    assert turn.invocation.provider is app.providers.providers["work"]
+    assert (turn.model, turn.effort) == ("pro:v2", "high")
+    assert turn.invocation.conversation.model == "work:pro:v2"
+    assert await app.users.saved_preferences(CONSOLE_USER_ID) == {}
+
+
+async def test_a_followup_steers_the_running_trunkline_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(SrtHabitat, "prepare", prepare_mounts)
+    octomate = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "habitats": {
+                    "native": {"type": "native"},
+                    "local-srt": {"type": "srt", "reh_dir": "/runtime"},
+                }
+            }
+        )
+    )
     octomate.dependency_overrides[current_user] = console_user
     agent = octomate.connect(WaitingAgent())
     channel = octomate.connect(
@@ -822,7 +1109,8 @@ async def test_a_followup_steers_the_running_trunkline_turn() -> None:
     )
     await channel.probe()
     key = ThreadKey.model_validate(_console_address())
-    url = "/api/trunkline/threads/thread-1/messages"
+    url = "/api/threads/thread-1/messages"
+    preferences = {"habitat": {"name": "local-srt", "mode": "hosted"}}
     async with (
         listening(octomate),
         octomate.nerves.events.subscribe(ThreadTopic(key)) as live,
@@ -833,13 +1121,25 @@ async def test_a_followup_steers_the_running_trunkline_turn() -> None:
         ) as client,
         asyncio.timeout(5),
     ):
-        opening = await client.post(url, json={"text": "Start"})
+        opening = await client.post(
+            url, json={"text": "Start", "agents": {agent.id: preferences}}
+        )
         assert opening.status_code == 202, opening.text
         await agent.entered.wait()
-        followup = await client.post(url, json={"text": "Adjust", "message_id": "m2"})
+        followup = await client.post(
+            url,
+            json={
+                "text": "Adjust",
+                "message_id": "m2",
+                "agents": {agent.id: {"habitat": {"name": "native", "mode": "native"}}},
+            },
+        )
         assert followup.status_code == 202, followup.text
         invocation, prompt = await agent.received.get()
         assert invocation is agent.turns[0].invocation
+        assert invocation.habitat.config is octomate.habitats["local-srt"].config
+        assert isinstance(invocation.habitat, SrtHabitat)
+        assert invocation.habitat.mode == "hosted"
         assert isinstance(prompt, str)
         assert prompt.endswith("#msg:m2:\nAdjust")
         thread = await a_loaded_thread(octomate.threads, key)
@@ -848,7 +1148,15 @@ async def test_a_followup_steers_the_running_trunkline_turn() -> None:
         ] == ["Start", "Adjust"]
         agent.release.set()
         await settled(live)
-    assert len(agent.turns) == 1
+        assert len(agent.turns) == 1
+
+        next_turn = await client.post(url, json={"text": "Next"})
+        assert next_turn.status_code == 202, next_turn.text
+        await settled(live)
+    assert len(agent.turns) == 2
+    assert agent.turns[1].invocation.model == agent.runtime_model("test")
+    assert agent.turns[1].invocation.habitat.mode == "native"
+    assert isinstance(agent.turns[1].invocation.habitat, NativeHabitat)
 
 
 @pytest.mark.parametrize(
@@ -882,7 +1190,7 @@ async def test_an_awake_thread_refuses_run_settings_or_input_during_interruption
             key = ThreadKey.model_validate(_console_address())
             octomate.active_reflexes[key].interrupt_requested = interrupt_requested
             refused = await client.post(
-                "/api/trunkline/threads/thread-1/messages",
+                "/api/threads/thread-1/messages",
                 json={"text": "hi there", **settings},
             )
 
@@ -1128,7 +1436,7 @@ async def test_directive_refuses_unavailable_attachments_before_dispatch(
         headers={"X-Octomate-Request": "1"},
     ) as client:
         response = await client.post(
-            "/api/trunkline/threads/refused/messages",
+            "/api/threads/refused/messages",
             json={"text": "", "attachment_ids": [str(file_id)]},
         )
     assert response.status_code == 422
@@ -1199,9 +1507,7 @@ async def test_review_segments_reach_the_agent_and_history(
             {"message_id": message_id, "text": text, "reviews": notes, "reply": reply},
         )
         assert response.status_code == 202, response.text
-        page = await client.get(
-            f"/api/trunkline/threads/{thread.id}/conversations/messages"
-        )
+        page = await client.get(f"/api/threads/{thread.id}/conversations/messages")
     [(request, row)] = [
         (message, entry)
         for message in page.json()["items"]
@@ -1268,10 +1574,10 @@ async def _register_routes(
             InklingTentacle(
                 agent_id,
                 octomate,
-                auth=octomate.auth,
-                habitats=octomate.habitats["native"],
+                config=inkling_config(RECEPTION_MODEL),
                 agent=agent,
                 models={RECEPTION_MODEL: agent.model},
+                **octomate.managers,
             )
         )
         receptions.append(agent_id)
@@ -1283,6 +1589,33 @@ async def _register_routes(
     assert isinstance(channel, FastapiTentacle)
     await channel.probe()
     return channel
+
+
+async def test_preferred_agent_only_sets_the_initial_implicit_route(
+    octomate: Octomate,
+) -> None:
+    channel = await _register_routes(
+        octomate,
+        {"inkling": build_non_stream_agent(), "claude": build_non_stream_agent()},
+    )
+    await octomate.users.update_preferences(CONSOLE_USER_ID, {"agent": "claude"})
+    await _post(channel, "one")
+    await _post(
+        channel,
+        "explicit",
+        thread_id="explicit",
+        model=f"inkling{ROUTE_SEP}{RECEPTION_MODEL}",
+    )
+    await octomate.users.update_preferences(CONSOLE_USER_ID, {})
+    await _post(channel, "two")
+    await _post(channel, "default", thread_id="default")
+
+    existing = await octomate.threads.ensure(_console_address())
+    assert existing.active_agent_tentacle_id == "claude"
+    assert len(existing.handoffs) == 1
+    for key in ("explicit", "default"):
+        thread = await octomate.threads.ensure(_console_address(key))
+        assert thread.active_agent_tentacle_id == "inkling"
 
 
 async def test_selected_route_routes_to_and_owns_the_chosen_agent(
@@ -1346,9 +1679,10 @@ async def test_routes_offer_and_run_all_registered_agents(
     )
     channel.config.agents = ["claude"]
 
+    preferences = await channel.invocations.prepare(None, channel.agents, {})
     offered = [
         (agent_config.agent, agent_config.model)
-        for agent_config in channel.routable_agents()
+        for agent_config in channel.routable_agents(preferences)
     ]
 
     assert offered == [("claude", RECEPTION_MODEL), ("inkling", RECEPTION_MODEL)]
@@ -1378,33 +1712,26 @@ async def test_model_choices_keep_only_the_configured_entry_default(
     in_memory_engine: AsyncEngine,
     other_agents: list[str],
 ) -> None:
-    class NativeDefaultAgent(FakeAgent):
-        @cached_property
-        def default_model(self) -> str | None:
-            return None
-
     octomate = Octomate()
-    for agent_id in other_agents:
-        octomate.connect(
-            NativeDefaultAgent(
-                id=agent_id,
-                octomate=octomate,
-                models={f"{agent_id}:future-model": "future-model"},
-            )
-        )
-    agent = NativeDefaultAgent(
-        id="claude",
-        octomate=octomate,
-        models={"anthropic:future-model": "future-model"},
-    )
-    octomate.connect(agent)
     channel = FastapiTentacle(
         "trunkline", octomate, config=FastapiChannelConfig(agents=["claude"])
     )
     octomate.connect(channel)
+    for agent_id in [*other_agents, "claude"]:
+        provider = "anthropic" if agent_id == "claude" else agent_id
+        agent = FakeAgent(
+            id=agent_id,
+            octomate=octomate,
+            injected_models={f"{provider}:future-model": "future-model"},
+        )
+        octomate.providers.register_models(agent_id, ModelCatalog(agent.catalog.models))
+        octomate.connect(agent)
     await channel.probe()
 
-    assert [(route.agent, route.model) for route in channel.routable_agents()] == [
+    preferences = await channel.invocations.prepare(None, channel.agents, {})
+    assert [
+        (route.agent, route.model) for route in channel.routable_agents(preferences)
+    ] == [
         ("claude", None),
         ("claude", "anthropic:future-model"),
         *((agent_id, f"{agent_id}:future-model") for agent_id in other_agents),
@@ -1519,7 +1846,7 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
         a_project(inky, owner_id=CONSOLE_USER_ID)
     )
     if worktree:
-        habitat = NativeHabitat()
+        habitat = NativeHabitat(mode="native")
         result = await habitat.run(
             ["git", "-C", str(inky), "init", "--template="], workdir=str(inky)
         )
@@ -1567,9 +1894,9 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
                 "worktree": worktree,
             },
         )
-        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
+        [listed] = (await client.get("/api/threads")).json()["items"]
         workspace = await client.get(
-            "/api/trunkline/threads",
+            "/api/threads",
             params={
                 "project_id": json.dumps({"eq": offered[0]["id"]}),
                 "kind": '{"eq":"thread"}',
@@ -1579,16 +1906,14 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
             },
         )
         assert workspace.json()["items"] == [listed]
-        filed = (
-            await client.get(f"/api/trunkline/threads/{listed['id']}/projects")
-        ).json()
+        filed = (await client.get(f"/api/threads/{listed['id']}/projects")).json()
         thread = await octomate.threads.get(
             uuid.UUID(listed["id"]), with_messages=False
         )
         assert thread is not None
         assert thread.worktree is worktree
         refused = await client.post(
-            "/api/trunkline/threads/trunkline-abc123/messages",
+            "/api/threads/trunkline-abc123/messages",
             json={"text": "change mode", "worktree": not worktree},
         )
         assert refused.status_code == 422
@@ -1620,7 +1945,7 @@ async def test_the_permission_modes_endpoint_lists_each_agents_own_in_order(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        offered = (await client.get("/api/trunkline/permissions")).json()
+        offered = (await client.get("/api/agents/permissions")).json()
 
     assert offered == {
         "inkling": {
@@ -1642,12 +1967,7 @@ async def test_an_agent_that_did_not_start_leaves_the_others_listed(
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
     octomate.connect(
-        DeepseekTentacle(
-            octomate,
-            auth=octomate.auth,
-            habitats=octomate.habitats["native"],
-            config=DeepseekConfig(),
-        )
+        DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
     )
 
     transport = httpx2.ASGITransport(app=octomate)
@@ -1659,7 +1979,7 @@ async def test_an_agent_that_did_not_start_leaves_the_others_listed(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        response = await client.get("/api/trunkline/permissions")
+        response = await client.get("/api/agents/permissions")
 
     assert response.status_code == 200
     assert list(response.json()) == ["inkling"]
@@ -1668,8 +1988,6 @@ async def test_an_agent_that_did_not_start_leaves_the_others_listed(
 async def test_the_configured_default_is_what_the_endpoint_reports(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    """Inkling takes no config object, so its default reaches the tentacle directly —
-    and this is the path that proves the knob is wired rather than merely declared."""
     octomate = Octomate()
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent, permission_mode="dontAsk")
@@ -1683,7 +2001,7 @@ async def test_the_configured_default_is_what_the_endpoint_reports(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        offered = (await client.get("/api/trunkline/permissions")).json()
+        offered = (await client.get("/api/agents/permissions")).json()
 
     assert offered["inkling"]["default"] == "dontAsk"
 
@@ -1714,18 +2032,18 @@ async def test_a_posture_rides_the_first_directive_then_switches_on_the_row(
             "trunkline-abc123",
             {"text": "get on with it", "model": route, "permission_mode": "dontAsk"},
         )
-        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
+        [listed] = (await client.get("/api/threads")).json()["items"]
         [opened] = (
-            await client.get(f"/api/trunkline/threads/{listed['id']}/conversations")
+            await client.get(f"/api/threads/{listed['id']}/conversations")
         ).json()
         assert opened["permission_mode"] == "dontAsk"
 
         switched = await client.patch(
-            f"/api/trunkline/conversations/{opened['id']}/permission-mode",
+            f"/api/threads/conversations/{opened['id']}/permission-mode",
             json={"permission_mode": "bypassPermissions"},
         )
         [reread] = (
-            await client.get(f"/api/trunkline/threads/{listed['id']}/conversations")
+            await client.get(f"/api/threads/{listed['id']}/conversations")
         ).json()
 
     assert switched.status_code == 200
@@ -1755,22 +2073,117 @@ async def test_a_posture_from_another_providers_vocabulary_is_refused(
         await _send(
             client, octomate, "trunkline-abc123", {"text": "hello", "model": route}
         )
-        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
+        [listed] = (await client.get("/api/threads")).json()["items"]
         [opened] = (
-            await client.get(f"/api/trunkline/threads/{listed['id']}/conversations")
+            await client.get(f"/api/threads/{listed['id']}/conversations")
         ).json()
         refused = await client.patch(
-            f"/api/trunkline/conversations/{opened['id']}/permission-mode",
+            f"/api/threads/conversations/{opened['id']}/permission-mode",
             json={"permission_mode": "user_review"},
         )
         unknown = await client.patch(
-            f"/api/trunkline/conversations/{uuid7()}/permission-mode",
+            f"/api/threads/conversations/{uuid7()}/permission-mode",
             json={"permission_mode": "default"},
         )
 
     assert refused.status_code == 422
     assert "not one of inkling's modes" in refused.json()["detail"]
     assert unknown.status_code == 404
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_user_agent_defaults_apply_only_to_omitted_choices(
+    octomate: Octomate, explicit: bool
+) -> None:
+    seen: list[ThinkingLevel | None] = []
+
+    async def respond(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        seen.append(info.model_request_parameters.thinking)
+        yield "done"
+
+    def model(name: str) -> FunctionModel:
+        return FunctionModel(
+            stream_function=respond,
+            model_name=name,
+            profile=ModelProfile(supports_thinking=True),
+        )
+
+    await _register(
+        octomate,
+        Agent(
+            model("first"),
+            deps_type=type(None),
+            output_type=[str, DeferredToolRequests],
+        ),
+    )
+    agent = octomate.agents["inkling"]
+    override_model(agent, "other", runtime=model("second"))
+    agent.providers.register_models(
+        agent.id,
+        replace(
+            agent.catalog,
+            models={
+                name: ModelMeta("Test", efforts=("low", "high"), default_effort="high")
+                for name in agent.catalog.models
+            },
+        ),
+    )
+    octomate.invocations.register(agent)
+    defaults = octomate.users.defaults["agents"][agent.id]
+    assert defaults["model"] == RECEPTION_MODEL
+    assert defaults["permission_mode"] == "default"
+    assert defaults["efforts"] == {RECEPTION_MODEL: "high", "other": "high"}
+    preferences = {
+        "agents": {
+            "inkling": {
+                "model": "other",
+                "permission_mode": "dontAsk",
+                "efforts": {RECEPTION_MODEL: "high", "other": "low"},
+            }
+        }
+    }
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        path = "/api/system/profile/preferences"
+        assert (await client.put(path, json=preferences)).status_code == 204
+        assert (await client.get(path)).json() == preferences
+        response = await _send(
+            client,
+            octomate,
+            "defaults",
+            {
+                "text": "hello",
+                "model": f"inkling:{RECEPTION_MODEL}" if explicit else None,
+                "permission_mode": "default" if explicit else None,
+                "effort": "low" if explicit else None,
+            },
+        )
+        assert response.status_code == 202
+        [thread] = (await client.get("/api/threads")).json()["items"]
+        [opened] = (
+            await client.get(f"/api/threads/{thread['id']}/conversations")
+        ).json()
+        assert opened["model"] == (RECEPTION_MODEL if explicit else None)
+        assert (await client.put(path, json={})).status_code == 204
+        follow_up = await _send(client, octomate, "defaults", {"text": "continue"})
+        assert follow_up.status_code == 202
+    conversation = await octomate.conversations.get(uuid.UUID(opened["id"]))
+    run, continued = conversation.runs
+    assert run.model_name == ("first" if explicit else "second")
+    assert run.permission_mode == ("default" if explicit else "dontAsk")
+    assert continued.model_name == "first"
+    assert continued.permission_mode == "default"
+    assert seen == ["low", "low" if explicit else "high"]
+    assert conversation.model == (RECEPTION_MODEL if explicit else None)
+    assert conversation.effort == ("low" if explicit else None)
+    assert conversation.permission_mode == ("default" if explicit else None)
+    assert agent.catalog.default_model == RECEPTION_MODEL
+    assert agent.default_permission_mode == "default"
 
 
 @pytest.mark.parametrize("effort", [None, "high", "invalid"])
@@ -1797,8 +2210,7 @@ async def test_first_directive_applies_effort_to_its_first_run(
     )
     await _register(octomate, agent)
     inkling = octomate.agents["inkling"]
-    inkling.model_meta = {RECEPTION_MODEL: ModelMeta("Test", efforts=("high",))}
-    inkling.routes = inkling.build_routes()
+    override_model(inkling, RECEPTION_MODEL, meta=ModelMeta("Test", efforts=("high",)))
     async with (
         listening(octomate),
         httpx2.AsyncClient(
@@ -1817,12 +2229,41 @@ async def test_first_directive_applies_effort_to_its_first_run(
         if effort == "invalid":
             assert seen == []
             return
-        [thread] = (await client.get("/api/trunkline/threads")).json()["items"]
+        [thread] = (await client.get("/api/threads")).json()["items"]
         [conversation] = (
-            await client.get(f"/api/trunkline/threads/{thread['id']}/conversations")
+            await client.get(f"/api/threads/{thread['id']}/conversations")
         ).json()
     assert seen == [effort]
     assert conversation["effort"] == effort
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [("permission-mode", {"permission_mode": None}), ("effort", {"effort": "high"})],
+)
+async def test_conversation_settings_resolve_defaults_through_injected_manager(
+    in_memory_engine: AsyncEngine, path: str, body: dict[str, str | None]
+) -> None:
+    app = Octomate()
+    channel = await _register(app, build_non_stream_agent())
+    await _post(channel, "hello")
+    thread = await app.threads.ensure(_console_address())
+    [conversation] = thread.conversations
+    invocations = Mock(
+        resolve=AsyncMock(side_effect=ValueError("Unavailable provider"))
+    )
+    app.dependency_overrides[invocation_manager] = lambda: invocations
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        response = await client.patch(
+            f"/api/threads/conversations/{conversation.id}/{path}", json=body
+        )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == "Unavailable provider"
+    invocations.resolve.assert_awaited_once_with(app.agents["inkling"], CONSOLE_USER_ID)
 
 
 async def test_an_effort_set_mid_thread_stays_on_the_row_until_cleared(
@@ -1832,10 +2273,9 @@ async def test_an_effort_set_mid_thread_stays_on_the_row_until_cleared(
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
     inkling = octomate.agents["inkling"]
-    inkling.model_meta = {
-        RECEPTION_MODEL: ModelMeta(description="test", efforts=("high",))
-    }
-    inkling.routes = inkling.build_routes()
+    override_model(
+        inkling, RECEPTION_MODEL, meta=ModelMeta(description="test", efforts=("high",))
+    )
     route = f"inkling{ROUTE_SEP}{RECEPTION_MODEL}"
 
     transport = httpx2.ASGITransport(app=octomate)
@@ -1850,10 +2290,10 @@ async def test_an_effort_set_mid_thread_stays_on_the_row_until_cleared(
         await _send(
             client, octomate, "trunkline-abc123", {"text": "hello", "model": route}
         )
-        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
-        conversations = f"/api/trunkline/threads/{listed['id']}/conversations"
+        [listed] = (await client.get("/api/threads")).json()["items"]
+        conversations = f"/api/threads/{listed['id']}/conversations"
         [opened] = (await client.get(conversations)).json()
-        effort = f"/api/trunkline/conversations/{opened['id']}/effort"
+        effort = f"/api/threads/conversations/{opened['id']}/effort"
         raised = await client.patch(effort, json={"effort": "high"})
         [reread] = (await client.get(conversations)).json()
         cleared = await client.patch(effort, json={"effort": None})
@@ -1872,10 +2312,11 @@ async def test_an_effort_the_route_does_not_claim_is_refused(
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
     inkling = octomate.agents["inkling"]
-    inkling.model_meta = {
-        RECEPTION_MODEL: ModelMeta(description="test", efforts=("low", "medium"))
-    }
-    inkling.routes = inkling.build_routes()
+    override_model(
+        inkling,
+        RECEPTION_MODEL,
+        meta=ModelMeta(description="test", efforts=("low", "medium")),
+    )
     route = f"inkling{ROUTE_SEP}{RECEPTION_MODEL}"
 
     transport = httpx2.ASGITransport(app=octomate)
@@ -1890,16 +2331,16 @@ async def test_an_effort_the_route_does_not_claim_is_refused(
         await _send(
             client, octomate, "trunkline-abc123", {"text": "hello", "model": route}
         )
-        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
+        [listed] = (await client.get("/api/threads")).json()["items"]
         [opened] = (
-            await client.get(f"/api/trunkline/threads/{listed['id']}/conversations")
+            await client.get(f"/api/threads/{listed['id']}/conversations")
         ).json()
         refused = await client.patch(
-            f"/api/trunkline/conversations/{opened['id']}/effort",
+            f"/api/threads/conversations/{opened['id']}/effort",
             json={"effort": "xhigh"},
         )
         unknown = await client.patch(
-            f"/api/trunkline/conversations/{uuid7()}/effort", json={"effort": "low"}
+            f"/api/threads/conversations/{uuid7()}/effort", json={"effort": "low"}
         )
 
     assert refused.status_code == 422
@@ -1945,7 +2386,7 @@ async def test_the_agents_endpoint_keeps_the_models_routes_drops(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        listed = (await client.get("/api/trunkline/agents")).json()
+        listed = (await client.get("/api/agents")).json()
 
     assert [agent["id"] for agent in listed] == ["inkling", "claude"]
     # /routes answers the composer with the entry agent's default alone; the page
@@ -1959,6 +2400,429 @@ async def test_the_agents_endpoint_keeps_the_models_routes_drops(
     assert all(agent["native_sessions"] == 0 for agent in listed)
 
 
+async def test_codex_options_match_sbx_credentials_at_dispatch() -> None:
+    sbx = {"type": "sbx", "image": "example.org/octomate@sha256:" + "a" * 64}
+    config = OctomateConfig.model_validate(
+        {
+            "habitats": {"managed": sbx},
+            "providers": [{"type": "openai", "name": "team", "api_key": "synthetic"}],
+            "tentacles": {"codex": {"type": "codex", "habitat": {"name": "managed"}}},
+        }
+    )
+    app = Octomate(config=config)
+    app.connect(build_tentacle("codex", config.tentacles["codex"], app))
+    app.dependency_overrides[current_user] = console_user
+    channel = FastapiTentacle(
+        "trunkline", app, config=FastapiChannelConfig(agents=["codex"])
+    )
+    app.connect(channel)
+    await channel.probe()
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get("/api/agents/options")
+    assert response.status_code == 200
+    (catalog,) = response.json()["codex"]["catalogs"]
+    choices = catalog["choices"]
+    assert len(choices) == 4
+    assert {
+        (c["habitat"]["name"], c["habitat"]["mode"], c.get("provider")) for c in choices
+    } == {
+        ("managed", "hosted", None),
+        ("managed", "workspace", None),
+        ("managed", "hosted", "team"),
+        ("managed", "workspace", "team"),
+    }
+    app.invocations.validate(
+        app.agents["codex"],
+        AgentPreferences(habitat=HabitatPreferences(name="managed", mode="hosted")),
+    )
+    assert all(not manager.residences for manager in app.habitats.values())
+
+
+@pytest.mark.parametrize(
+    "stale",
+    [
+        AgentPreferences(provider="removed"),
+        AgentPreferences(habitat=HabitatPreferences(name="tools", mode="hosted")),
+    ],
+)
+async def test_agent_options_list_deployment_choices_independently_of_saved_preferences(
+    in_memory_engine: AsyncEngine,
+    stale: AgentPreferences,
+) -> None:
+    config = OctomateConfig.model_validate(
+        {
+            "habitats": {
+                "native": {"type": "native"},
+                "tools": {
+                    "type": "srt",
+                    "reh_dir": "/runtime",
+                    "modes": ["workspace", "hosted", "workspace", "hosted"],
+                },
+                "isolated": {"type": "srt", "reh_dir": "/runtime", "modes": ["hosted"]},
+            },
+            "providers": [
+                {
+                    "name": name,
+                    "type": "openai",
+                    "auth": {"type": "api_key", "key": "secret"},
+                }
+                for name in ("team", "other")
+            ]
+            + [
+                {"name": "dsh-key", "type": "deepseek", "api_key": "synthetic"},
+                {"name": "dsh-empty", "type": "deepseek"},
+                {"name": "unconfigured", "type": "openai"},
+                {"name": "messages", "type": "anthropic", "api_key": "synthetic"},
+                {"name": "empty", "type": "anthropic"},
+                {
+                    "name": "local",
+                    "type": "anthropic",
+                    "api_key": "synthetic",
+                    "base_url": "http://localhost:5000",
+                    "models": {"local-model": {}},
+                },
+            ],
+            "tentacles": {
+                "codex": {"type": "codex"},
+                "claude": {"type": "claude"},
+                "deepseek": {"type": "deepseek"},
+                "external": {
+                    "type": "acp_agent",
+                    "provider": {"command": "unused-agent"},
+                },
+            },
+        }
+    )
+    app = Octomate(config=config)
+    for name, settings in config.tentacles.items():
+        app.connect(build_tentacle(name, settings, app))
+    agent, _ = build_scripted_agent(["done"])
+    await _register(app, agent)
+    app.agents["inkling"].config = inkling_config(
+        "team:first", "team:second", RECEPTION_MODEL, "openai-chat:third"
+    )
+    await app.users.update_preferences(CONSOLE_USER_ID, {"agents": {"codex": stale}})
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get("/api/agents/options")
+
+    assert response.status_code == 200
+    native = {"habitat": {"name": "native", "mode": "native"}}
+    workspace = {"habitat": {"name": "tools", "mode": "workspace"}}
+    hosted = {"habitat": {"name": "tools", "mode": "hosted"}}
+    isolated = {"habitat": {"name": "isolated", "mode": "hosted"}}
+    no_workspace = {
+        **workspace,
+        "reason": "Agent 'claude' does not support workspace mode.",
+    }
+    expected = {
+        "codex": {
+            "default": {**native, "permission_mode": "user_review"},
+            "unavailable": [
+                {
+                    **hosted,
+                    "reason": "Hosted codex requires nested OS sandbox support in 'tools'",
+                },
+                {
+                    **isolated,
+                    "reason": "Hosted codex requires nested OS sandbox support in 'isolated'",
+                },
+            ],
+            "choices": [
+                native,
+                {**native, "provider": "team"},
+                {**native, "provider": "other"},
+                workspace,
+                {**workspace, "provider": "team"},
+                {**workspace, "provider": "other"},
+            ],
+        },
+        "claude": {
+            "default": native,
+            "unavailable": [no_workspace],
+            "choices": [
+                native,
+                {**native, "provider": "messages"},
+                hosted,
+                {**hosted, "provider": "messages"},
+                isolated,
+                {**isolated, "provider": "messages"},
+            ],
+        },
+        "deepseek": {
+            "default": native,
+            "unavailable": [
+                {
+                    **hosted,
+                    "reason": "Hosted deepseek requires TCP port publishing in 'tools'",
+                },
+                {
+                    **isolated,
+                    "reason": "Hosted deepseek requires TCP port publishing in 'isolated'",
+                },
+            ],
+            "choices": [
+                native,
+                {**native, "provider": "dsh-key"},
+                workspace,
+                {**workspace, "provider": "dsh-key"},
+            ],
+        },
+        "external": {
+            "default": native,
+            "choices": [native],
+            "unavailable": [
+                {
+                    **workspace,
+                    "reason": "Agent 'external' does not support workspace mode.",
+                },
+                {
+                    **hosted,
+                    "reason": "Hosted external requires nested OS sandbox support in 'tools'",
+                },
+                {
+                    **isolated,
+                    "reason": "Hosted external requires nested OS sandbox support in 'isolated'",
+                },
+            ],
+        },
+        "inkling": {
+            "default": {
+                **native,
+                "model": RECEPTION_MODEL,
+                "permission_mode": "default",
+            },
+            "choices": [native, workspace],
+            "unavailable": [
+                {**hosted, "reason": "Agent 'inkling' does not support hosted mode."},
+                {**isolated, "reason": "Agent 'inkling' does not support hosted mode."},
+            ],
+            "model_providers": ["team", "deepseek", "openai"],
+        },
+    }
+    actual = response.json()
+    local = actual["claude"]["catalogs"].pop()
+    assert local["choices"] == [{**native, "provider": "local"}]
+    assert no_workspace in local["unavailable"]
+    https = {"provider": "local", "reason": "claude hosted providers require HTTPS"}
+    assert {**hosted, **https} in local["unavailable"]
+    assert {**isolated, **https} in local["unavailable"]
+    for name, options in expected.items():
+        (catalog,) = actual[name].pop("catalogs")
+        for field in ("choices", "unavailable"):
+            entries = options.pop(field)
+            assert isinstance(entries, list)
+            assert sorted(catalog[field], key=json.dumps) == sorted(
+                entries, key=json.dumps
+            )
+    assert actual == expected
+    with pytest.raises(ValueError, match="Update or clear your saved preferences"):
+        await app.invocations.resolve(app.agents["codex"], CONSOLE_USER_ID)
+    assert await app.users.saved_preferences(CONSOLE_USER_ID) == {
+        "agents": {"codex": stale}
+    }
+    assert all(not manager.residences for manager in app.habitats.values())
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"type": "codex", "account_id": "private-account"},
+        {"type": "chatgpt", "client_id": "private-client"},
+    ],
+)
+async def test_providers_list_only_public_fields_without_native_cli_agents(
+    in_memory_engine: AsyncEngine,
+    identity: dict[str, str],
+) -> None:
+    config = OctomateConfig.model_validate(
+        {
+            "providers": [
+                {
+                    "name": "glm",
+                    "type": "openai-chat",
+                    "description": "Team gateway",
+                    "source": "personal",
+                    "base_url": "https://user:secret@glm.example:8443/api/v1?key=private#token",
+                    "auth": {"type": "api_key", "key": "private-test-key"},
+                },
+                {"name": "work", "type": "openai-chat"},
+                {
+                    "name": "subscription",
+                    "type": "openai",
+                    "auth": {
+                        **identity,
+                        "access_token": "private-access",
+                        "refresh_token": "private-refresh",
+                    },
+                },
+            ]
+        }
+    )
+    octomate = Octomate(config=config)
+    agent, _ = build_scripted_agent(["done"])
+    await _register(octomate, agent)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        response = await client.get("/api/agents/providers")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "name": "glm",
+            "type": "openai-chat",
+            "api_format": "openai-chat",
+            "description": "Team gateway",
+            "source": "operator",
+            "auth_type": "api_key",
+            "base_url": "https://glm.example:8443/api/v1",
+        },
+        {
+            "name": "work",
+            "type": "openai-chat",
+            "api_format": "openai-chat",
+            "description": None,
+            "source": "operator",
+            "auth_type": None,
+            "base_url": None,
+        },
+        {
+            "name": "subscription",
+            "type": "openai",
+            "api_format": "openai-responses",
+            "description": None,
+            "source": "operator",
+            "auth_type": "oauth",
+            "base_url": None,
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("shared", "probed"),
+    [
+        ([], []),
+        (["codex"], ["codex"]),
+        (["claude", "deepseek"], ["claude"]),
+        (["codex", "claude", "deepseek"], ["claude", "codex"]),
+    ],
+)
+async def test_host_providers_are_discovered_once_at_startup(
+    monkeypatch: pytest.MonkeyPatch, shared: list[str], probed: list[str]
+) -> None:
+    for name in shared:
+        monkeypatch.setenv(
+            f"OCTOMATE__TENTACLES__{name.upper()}__HOST_PROVIDER", "true"
+        )
+    config = OctomateConfig.model_validate(
+        {
+            "providers": [{"name": "work", "type": "openai"}],
+            "tentacles": {
+                "codex": {"type": "codex"},
+                "claude": {"type": "claude"},
+                "deepseek": {"type": "deepseek", "enabled": False},
+            },
+        }
+    )
+    calls: list[str] = []
+
+    def probe(agent: AgentConfig) -> AgentProbeResult:
+        calls.append(agent.type)
+        if agent.type == "codex":
+            return AgentProbeResult(
+                "credentials detected",
+                HostProvider(
+                    "codex",
+                    "openai-responses",
+                    "oauth",
+                    HttpUrl("https://proxy.example/v1"),
+                ),
+            )
+        return AgentProbeResult("signed out")
+
+    app = Octomate(config=config)
+    for name, settings in config.tentacles.items():
+        if isinstance(settings, AgentConfig) and settings.enabled:
+            monkeypatch.setattr(type(settings), "probe_host_provider", probe)
+            app.connect(FakeAgent(id=name, octomate=app)).config = settings
+    agent, _ = build_scripted_agent(["done"])
+    await _register(app, agent)
+    async with (
+        app.lifespan(app),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+        ) as client,
+    ):
+        assert sorted(calls) == probed
+        if "codex" in probed:
+            app.providers.discovered["codex"].name = "work"
+        first = await client.get("/api/agents/providers")
+        second = await client.get("/api/agents/providers")
+        options = (await client.get("/api/agents/options")).json()
+    assert options["codex"].get("agent_provider") == (
+        "work" if "codex" in probed else None
+    )
+    assert "agent_provider" not in options["claude"]
+    assert "provider" not in options["codex"]["default"]
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    assert len(calls) == len(probed)
+    assert [item.name for item in config.providers] == ["work"]
+    assert first.json()[0]["name"] == "work"
+    assert first.json()[0]["type"] == "openai"
+    host = {
+        "name": "octomate-codex",
+        "agent_id": "codex",
+        "display_name": "work",
+        "type": "host",
+        "api_format": "openai-responses",
+        "description": "Detected on the server host for codex.",
+        "source": "operator",
+        "auth_type": "oauth",
+        "base_url": "https://proxy.example/v1",
+    }
+    assert first.json()[1:] == ([host] if "codex" in probed else [])
+
+
+async def test_providers_include_the_adapter_reported_by_acp(
+    octomate: Octomate, custom_provider: AcpProvider
+) -> None:
+    adapter = octomate.connect(
+        build_tentacle("external", AcpAgentConfig(provider=custom_provider), octomate)
+    )
+    await _register(octomate, build_non_stream_agent())
+    await octomate.providers.discover_host_providers(octomate.agents)
+    async with (
+        adapter,
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=octomate), base_url="http://testserver"
+        ) as client,
+    ):
+        options = (await client.get("/api/agents/options")).json()
+        providers = (await client.get("/api/agents/providers")).json()
+
+    assert options["external"]["agent_provider"] == "scripted"
+    assert providers == [
+        {
+            "name": "octomate-external",
+            "agent_id": "external",
+            "display_name": "scripted",
+            "type": "host",
+            "source": "operator",
+            "description": "Detected on the server host for external.",
+            "api_format": None,
+            "auth_type": None,
+            "base_url": None,
+        }
+    ]
+
+
 async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(
     in_memory_engine: AsyncEngine,
 ) -> None:
@@ -1969,9 +2833,14 @@ async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(
     tentacle.config = InklingConfig.model_validate(
         {"models": [{"name": RECEPTION_MODEL}], "icon_url": "/agent-icons/custom.svg"}
     )
-    tentacle.set_model_catalog(
-        dict(tentacle.models),
-        {RECEPTION_MODEL: ModelMeta("triage and reply", efforts=("low", "high"))},
+    tentacle.providers.register_models(
+        tentacle.id,
+        replace(
+            tentacle.catalog,
+            models={
+                RECEPTION_MODEL: ModelMeta("triage and reply", efforts=("low", "high"))
+            },
+        ),
     )
 
     transport = httpx2.ASGITransport(app=octomate)
@@ -1983,7 +2852,7 @@ async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        [listed] = (await client.get("/api/trunkline/agents")).json()
+        [listed] = (await client.get("/api/agents")).json()
 
     assert listed["icon_url"] == "/agent-icons/custom.svg"
     assert listed["routes"] == [
@@ -2015,7 +2884,7 @@ async def test_a_model_without_thinking_support_has_no_effort_controls(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        [listed] = (await client.get("/api/trunkline/agents")).json()
+        [listed] = (await client.get("/api/agents")).json()
 
     # Inkling serves the model's metadata even without configured descriptions.
     assert listed["routes"][0]["meta"]["efforts"] == []
@@ -2053,7 +2922,7 @@ async def test_the_profile_endpoint_answers_identity_and_channels(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        listed = (await client.get("/api/trunkline/profile")).json()
+        listed = (await client.get("/api/system/profile")).json()
 
     assert listed["user"]["username"] == "operator"
     assert [
@@ -2081,7 +2950,7 @@ async def test_the_profile_endpoint_does_not_treat_uninstalled_connectors_as_gra
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        listed = (await client.get("/api/trunkline/profile")).json()
+        listed = (await client.get("/api/system/profile")).json()
 
     assert listed["mcps"] == []
 
@@ -2144,7 +3013,7 @@ async def test_profile_oauth_status_belongs_to_each_users_installation(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        response = await client.get("/api/trunkline/profile")
+        response = await client.get("/api/system/profile")
 
     assert response.status_code == 200
     listed = {mcp["name"]: mcp for mcp in response.json()["mcps"]}
@@ -2278,7 +3147,7 @@ async def test_thread_status_requires_ownership_and_keeps_history(
                     )
                 ]
             )
-            base = f"/api/trunkline/threads/{thread.id}"
+            base = f"/api/threads/{thread.id}"
             response = await client.patch(f"{base}/status", json={"status": "archived"})
             assert response.status_code == expected
             detail = (await client.get(base)).json()
@@ -2287,11 +3156,11 @@ async def test_thread_status_requires_ownership_and_keeps_history(
             assert history["items"][0]["message_text"] == "Preserve this"
 
         archived = await client.get(
-            "/api/trunkline/threads", params={"status": '{"eq":"archived"}'}
+            "/api/threads", params={"status": '{"eq":"archived"}'}
         )
         [item] = archived.json()["items"]
         assert item["channel_thread_id"] == str(CONSOLE_USER_ID)
-        base = f"/api/trunkline/threads/{item['id']}"
+        base = f"/api/threads/{item['id']}"
         invalid = await client.patch(f"{base}/status", json={"status": "closed"})
         assert invalid.status_code == 422
         restored = await client.patch(f"{base}/status", json={"status": "active"})
@@ -2308,7 +3177,7 @@ async def test_archived_thread_skips_live_and_activity_until_restored(
     channel = await _register(octomate, agent)
     await _post(channel, "work")
     thread = await octomate.threads.ensure(_console_address())
-    lifecycle = ConsoleSocket(octomate, path="/api/trunkline/live/user")
+    lifecycle = ConsoleSocket(octomate, path="/api/live/user")
     assert (await lifecycle.outbound.get())["type"] == "websocket.accept"
     await octomate.threads.set_status(thread, "archived")
     queries = [
@@ -2322,7 +3191,7 @@ async def test_archived_thread_skips_live_and_activity_until_restored(
         await socket.task
         assert socket.outbound.get_nowait()["code"] == 1008
 
-    activity = ConsoleSocket(octomate, path="/api/trunkline/live/activity")
+    activity = ConsoleSocket(octomate, path="/api/live/activity")
     assert (await activity.outbound.get())["type"] == "websocket.accept"
     request = {
         "thread_ids": [str(thread.id)],
@@ -2380,7 +3249,7 @@ async def test_thread_search_precedes_pagination(octomate: Octomate) -> None:
         transport=httpx2.ASGITransport(app=octomate),
         base_url="http://testserver",
     ) as client:
-        path = "/api/trunkline/threads"
+        path = "/api/threads"
         order = ["-updated_at", "-id"]
         result = await client.get(
             path,
@@ -2545,7 +3414,7 @@ async def test_threads_and_detail_endpoints(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        listing = await client.get("/api/trunkline/threads")
+        listing = await client.get("/api/threads")
         assert listing.status_code == 200
         threads = listing.json()["items"]
         by_channel = {thread["channel_tentacle_id"]: thread for thread in threads}
@@ -2559,11 +3428,11 @@ async def test_threads_and_detail_endpoints(
         assert console["updated_at"].endswith("Z") or "+" in console["updated_at"]
         assert by_channel["slack"]["channel_thread_id"] == "171234.5678"
 
-        detail = await client.get(f"/api/trunkline/threads/{console['id']}")
+        detail = await client.get(f"/api/threads/{console['id']}")
         assert detail.status_code == 200
         assert "messages" not in detail.json()
 
-        base = f"/api/trunkline/threads/{console['id']}"
+        base = f"/api/threads/{console['id']}"
         messages = await client.get(f"{base}/messages")
         assert messages.status_code == 200
         ledger = messages.json()["items"]
@@ -2579,9 +3448,7 @@ async def test_threads_and_detail_endpoints(
         # The model ledger is the agent's own history, never a reader's.
         assert all("model_messages" not in entry for entry in ledger)
 
-        conversations = await client.get(
-            f"/api/trunkline/threads/{console['id']}/conversations"
-        )
+        conversations = await client.get(f"/api/threads/{console['id']}/conversations")
         assert conversations.status_code == 200
         [conversation] = conversations.json()
         assert conversation["agent_tentacle_id"] == "inkling"
@@ -2631,16 +3498,16 @@ async def test_threads_and_detail_endpoints(
         ).json()
         assert (unbound["items"], unbound["total"]) == ([], 0)
 
-        usage = await client.get(f"/api/trunkline/threads/{console['id']}/usage")
+        usage = await client.get(f"/api/threads/{console['id']}/usage")
         assert usage.status_code == 200
         assert set(usage.json()) >= {"input_tokens", "output_tokens"}
 
-        batches = await client.get(f"/api/trunkline/threads/{console['id']}/batches")
+        batches = await client.get(f"/api/threads/{console['id']}/batches")
         assert batches.json() == []
 
         # Any channel's thread is readable through the same endpoints.
         foreign_id = by_channel["slack"]["id"]
-        foreign = await client.get(f"/api/trunkline/threads/{foreign_id}")
+        foreign = await client.get(f"/api/threads/{foreign_id}")
         assert foreign.status_code == 200
         assert foreign.json()["channel_tentacle_id"] == "slack"
         scoped = await client.get(
@@ -2649,12 +3516,12 @@ async def test_threads_and_detail_endpoints(
         )
         assert scoped.json()["total"] == 0
         replay = await client.get(
-            f"/api/trunkline/threads/{foreign_id}/conversations/messages",
+            f"/api/threads/{foreign_id}/conversations/messages",
             params={"cursor": first["next_cursor"]},
         )
         assert replay.json()["total"] == 0
         assert (
-            await client.get(f"/api/trunkline/threads/{foreign_id}/conversations")
+            await client.get(f"/api/threads/{foreign_id}/conversations")
         ).json() == []
 
         for suffix, expected in (("/messages", page), ("/usage", usage.json())):
@@ -2665,7 +3532,7 @@ async def test_threads_and_detail_endpoints(
             assert selected.json() == expected
             for denied_base, conversation_id in (
                 (base, str(uuid7())),
-                (f"/api/trunkline/threads/{foreign_id}", conversation["id"]),
+                (f"/api/threads/{foreign_id}", conversation["id"]),
             ):
                 denied = await client.get(
                     f"{denied_base}/conversations/{conversation_id}{suffix}",
@@ -2686,7 +3553,7 @@ async def test_threads_and_detail_endpoints(
             "/projects",
             "/batches",
         ):
-            missing = await client.get(f"/api/trunkline/threads/{stray}{suffix}")
+            missing = await client.get(f"/api/threads/{stray}{suffix}")
             assert missing.status_code == 404, suffix
         # A cursor is checked before any query runs.
         forged = await client.get(
@@ -2718,11 +3585,11 @@ async def test_threads_and_detail_endpoints(
             invalid = await client.get(scoped_messages, params=params)
             assert invalid.status_code == 422, params
 
-        connected = await client.get("/api/trunkline/channels")
+        connected = await client.get("/api/system/channels")
         assert connected.status_code == 200
         assert [c["id"] for c in connected.json()] == ["trunkline"]
 
-        routes = await client.get("/api/trunkline/routes")
+        routes = await client.get("/api/agents/routes")
         assert routes.json() == [
             {
                 "id": f"inkling{ROUTE_SEP}{RECEPTION_MODEL}",
@@ -2781,9 +3648,9 @@ async def test_console_reads_never_load_the_model_ledger(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        base = f"/api/trunkline/threads/{thread.id}"
+        base = f"/api/threads/{thread.id}"
         for url in (
-            "/api/trunkline/threads",
+            "/api/threads",
             base,
             f"{base}/messages",
             f"{base}/conversations",
@@ -2818,7 +3685,7 @@ async def test_console_reads_never_load_the_model_ledger(
 
         # Routing reads conversation metadata in one batch, without histories.
         selects.clear()
-        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
+        [listed] = (await client.get("/api/threads")).json()["items"]
         assert listed["nested_session_count"] == 1
         assert not any(
             select.lstrip().startswith("SELECT thread_messages.") for select in selects
@@ -2893,11 +3760,11 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
+        [listed] = (await client.get("/api/threads")).json()["items"]
         assert listed["channel_tentacle_id"] == "claude"
         assert listed["kind"] == "native_thread"
         native = await client.get(
-            "/api/trunkline/threads",
+            "/api/threads",
             params={
                 "kind": '{"eq":"native_thread"}',
                 "active_agent_tentacle_id": '{"in":["claude"]}',
@@ -2906,12 +3773,12 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
         )
         assert native.json()["items"] == [listed]
         other_agent = await client.get(
-            "/api/trunkline/threads",
+            "/api/threads",
             params={"active_agent_tentacle_id": '{"in":["codex"]}'},
         )
         assert other_agent.json()["total"] == 0
         channel = await client.get(
-            "/api/trunkline/threads",
+            "/api/threads",
             params={
                 "channel_tentacle_id": '{"in":["claude"]}',
                 "kind": '{"ne":"native_thread"}',
@@ -2921,7 +3788,7 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
         # The runtime's own session id: what its editor extension reopens by.
         assert listed["chat_id"] == "session-1"
 
-        thread_url = f"/api/trunkline/threads/{listed['id']}"
+        thread_url = f"/api/threads/{listed['id']}"
         [registered] = (await client.get(f"{thread_url}/projects")).json()
         assert (registered["name"], registered["root"]) == ("inky", "/srv/inky")
         [conversation] = (await client.get(f"{thread_url}/conversations")).json()
@@ -2948,9 +3815,9 @@ async def test_a_thread_no_project_claims_reads_back_without_one(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
+        [listed] = (await client.get("/api/threads")).json()["items"]
         assert listed["project_id"] is None
-        thread_url = f"/api/trunkline/threads/{listed['id']}"
+        thread_url = f"/api/threads/{listed['id']}"
         assert (await client.get(f"{thread_url}/projects")).json() == []
         [conversation] = (await client.get(f"{thread_url}/conversations")).json()
         [run] = conversation["runs"]
@@ -3004,7 +3871,7 @@ async def test_batch_resolve_resolves_and_streams(
         ) as client,
     ):
         # A reload finds the waiting feeler on the thread it blocks.
-        waiting = await client.get(f"/api/trunkline/threads/{thread.id}/batches")
+        waiting = await client.get(f"/api/threads/{thread.id}/batches")
         [pending] = waiting.json()
         assert pending["id"] == str(batch.id)
         assert pending["status"] == "pending"
@@ -3016,7 +3883,7 @@ async def test_batch_resolve_resolves_and_streams(
         assert approval["args"]["tool_name"] == "dangerous_tool"
 
         missing = await client.post(
-            "/api/trunkline/batches/00000000-0000-7000-8000-000000000000/resolve",
+            "/api/threads/batches/00000000-0000-7000-8000-000000000000/resolve",
             json={"approvals": {}},
         )
         assert missing.status_code == 404
@@ -3025,7 +3892,7 @@ async def test_batch_resolve_resolves_and_streams(
         # and the batch stays answerable.
         async with awake_on(octomate, _console_address("thread-2")):
             busy = await client.post(
-                f"/api/trunkline/batches/{batch.id}/resolve",
+                f"/api/threads/batches/{batch.id}/resolve",
                 json={"approvals": {str(approval_id): True}},
             )
         assert busy.status_code == 409
@@ -3034,7 +3901,7 @@ async def test_batch_resolve_resolves_and_streams(
 
         async with octomate.nerves.events.subscribe(ThreadTopic(thread.key)) as live:
             response = await client.post(
-                f"/api/trunkline/batches/{batch.id}/resolve",
+                f"/api/threads/batches/{batch.id}/resolve",
                 json={"approvals": {str(approval_id): True}},
             )
             assert response.status_code == 202
@@ -3042,13 +3909,11 @@ async def test_batch_resolve_resolves_and_streams(
 
         # A resolved batch must not resume twice.
         again = await client.post(
-            f"/api/trunkline/batches/{batch.id}/resolve",
+            f"/api/threads/batches/{batch.id}/resolve",
             json={"approvals": {str(approval_id): True}},
         )
         assert again.status_code == 409
-        [saved] = (
-            await client.get(f"/api/trunkline/threads/{thread.id}/batches")
-        ).json()
+        [saved] = (await client.get(f"/api/threads/{thread.id}/batches")).json()
         assert saved["id"] == str(batch.id)
         assert saved["approvals"][0]["status"] == "approved"
         assert saved["approvals"][0]["resolved_at"]
@@ -3096,7 +3961,7 @@ async def test_another_user_cannot_answer_a_batch(
         headers={"X-Octomate-Request": "1"},
     ) as client:
         response = await client.post(
-            f"/api/trunkline/batches/{batch.id}/resolve",
+            f"/api/threads/batches/{batch.id}/resolve",
             json={"approvals": {str(approval.id): True}},
         )
     assert response.status_code == 404
@@ -3124,19 +3989,19 @@ async def test_custom_agent_permissions_are_listed_and_validated_on_selection(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        offered = (await client.get("/api/trunkline/permissions")).json()
-        [listed] = (await client.get("/api/trunkline/agents")).json()
+        offered = (await client.get("/api/agents/permissions")).json()
+        [listed] = (await client.get("/api/agents")).json()
         await _send(
             client,
             octomate,
             "trunkline-custom-permissions",
             {"text": "hello", "model": f"auditor{ROUTE_SEP}{RECEPTION_MODEL}"},
         )
-        [thread] = (await client.get("/api/trunkline/threads")).json()["items"]
+        [thread] = (await client.get("/api/threads")).json()["items"]
         [conversation] = (
-            await client.get(f"/api/trunkline/threads/{thread['id']}/conversations")
+            await client.get(f"/api/threads/{thread['id']}/conversations")
         ).json()
-        url = f"/api/trunkline/conversations/{conversation['id']}/permission-mode"
+        url = f"/api/threads/conversations/{conversation['id']}/permission-mode"
         selected = await client.patch(url, json={"permission_mode": "audit-only"})
         rejected = await client.patch(
             url, json={"permission_mode": "bypassPermissions"}
@@ -3173,7 +4038,7 @@ async def test_first_directive_refuses_a_mode_absent_from_its_agent(
         ) as client,
     ):
         response = await client.post(
-            "/api/trunkline/threads/trunkline-bad-mode/messages",
+            "/api/threads/trunkline-bad-mode/messages",
             json={
                 "text": "hello",
                 "model": f"inkling{ROUTE_SEP}{RECEPTION_MODEL}",
@@ -3235,7 +4100,7 @@ async def test_native_history_endpoints_page_by_message_id() -> None:
             ("conversations/messages", "run_id", "+role"),
             (f"conversations/{conversation.id}/messages", "run_id", "-role"),
         ):
-            url = f"/api/trunkline/threads/{thread.id}/{suffix}"
+            url = f"/api/threads/{thread.id}/{suffix}"
             first = (await client.get(url, params={"limit": 1})).json()
             continued = await client.get(
                 url,
@@ -3331,11 +4196,11 @@ async def test_timeline_search_scopes_and_pages_message_excerpts(
     ):
         await _send(client, octomate, "search", {"text": "match%_ prompt"})
         await _send(client, octomate, "other", {"text": "match%_ elsewhere"})
-        threads = (await client.get("/api/trunkline/threads")).json()["items"]
+        threads = (await client.get("/api/threads")).json()["items"]
         thread_id = next(
             row["id"] for row in threads if row["channel_thread_id"] == "search"
         )
-        base = f"/api/trunkline/threads/{thread_id}"
+        base = f"/api/threads/{thread_id}"
         [parent] = (await client.get(f"{base}/conversations")).json()
         child = await octomate.conversations.ensure(
             uuid.UUID(thread_id),
@@ -3410,7 +4275,7 @@ async def test_thread_run_briefs_load_lazily_for_requested_runs_including_subage
         for prompt in ("first prompt", "second prompt", "third prompt"):
             await _send(client, octomate, "trunkline-runs-whole", {"text": prompt})
         await _send(client, octomate, "trunkline-runs-other", {"text": "other thread"})
-        threads = (await client.get("/api/trunkline/threads")).json()["items"]
+        threads = (await client.get("/api/threads")).json()["items"]
         thread = next(
             t for t in threads if t["channel_thread_id"] == "trunkline-runs-whole"
         )
@@ -3418,12 +4283,10 @@ async def test_thread_run_briefs_load_lazily_for_requested_runs_including_subage
             t for t in threads if t["channel_thread_id"] == "trunkline-runs-other"
         )
         [parent_conversation] = (
-            await client.get(f"/api/trunkline/threads/{thread['id']}/conversations")
+            await client.get(f"/api/threads/{thread['id']}/conversations")
         ).json()
         [other_conversation] = (
-            await client.get(
-                f"/api/trunkline/threads/{other_thread['id']}/conversations"
-            )
+            await client.get(f"/api/threads/{other_thread['id']}/conversations")
         ).json()
         parent_run_ids = [run["id"] for run in parent_conversation["runs"]]
         other_run_id = other_conversation["runs"][0]["id"]
@@ -3448,42 +4311,40 @@ async def test_thread_run_briefs_load_lazily_for_requested_runs_including_subage
 
         # Fetch only the second run lazily (plus a run from another thread, which must be excluded).
         single_res = await client.post(
-            f"/api/trunkline/threads/{thread['id']}/runs/briefs",
+            f"/api/threads/{thread['id']}/runs/briefs",
             json={"run_ids": [parent_run_ids[1], other_run_id]},
         )
         assert single_res.status_code == 200, single_res.text
         single_briefs = single_res.json()
 
         batch_res = await client.post(
-            f"/api/trunkline/threads/{thread['id']}/runs/briefs",
+            f"/api/threads/{thread['id']}/runs/briefs",
             json={"run_ids": parent_run_ids},
         )
         assert batch_res.status_code == 200, batch_res.text
         batch_briefs = batch_res.json()
 
         subagent_res = await client.post(
-            f"/api/trunkline/threads/{thread['id']}/runs/briefs",
+            f"/api/threads/{thread['id']}/runs/briefs",
             json={"run_ids": [sub_run_id]},
         )
         assert subagent_res.status_code == 200, subagent_res.text
         subagent_briefs = subagent_res.json()
 
-        missing_param = await client.post(
-            f"/api/trunkline/threads/{thread['id']}/runs/briefs"
-        )
+        missing_param = await client.post(f"/api/threads/{thread['id']}/runs/briefs")
         for invalid_ids in ([], parent_run_ids[:1] * 201):
             invalid_batch = await client.post(
-                f"/api/trunkline/threads/{thread['id']}/runs/briefs",
+                f"/api/threads/{thread['id']}/runs/briefs",
                 json={"run_ids": invalid_ids},
             )
             assert invalid_batch.status_code == 422
         missing_thread = await client.post(
-            f"/api/trunkline/threads/{uuid7()}/runs/briefs",
+            f"/api/threads/{uuid7()}/runs/briefs",
             json={"run_ids": [parent_run_ids[0]]},
         )
-        ledger = (
-            await client.get(f"/api/trunkline/threads/{thread['id']}/messages")
-        ).json()["items"]
+        ledger = (await client.get(f"/api/threads/{thread['id']}/messages")).json()[
+            "items"
+        ]
 
     inbound_ids = [
         row["id"]
@@ -3601,7 +4462,7 @@ async def test_thread_run_briefs_support_multi_conversation_and_promptless_resum
         ) as client,
     ):
         response = await client.post(
-            f"/api/trunkline/threads/{thread.id}/runs/briefs",
+            f"/api/threads/{thread.id}/runs/briefs",
             json={"run_ids": [first_run_id, second_run_id, followup_run_id]},
             headers={"X-Octomate-Request": "1"},
         )

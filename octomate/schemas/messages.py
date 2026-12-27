@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from dataclasses import field
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from arcanus import (
@@ -182,6 +183,9 @@ class ModelResponse(Transmuter, PydanticModelResponse):
         description="Compaction that created or rewrote this message; None for original run messages.",
     )
     timestamp: AwareDatetime = Field(default_factory=now_utc)
+    request_timestamp: AwareDatetime | None = field(
+        default=None, compare=False, repr=False
+    )
     metadata: Annotated[JsonObject | None, Field(alias="meta")] = None
     workspace_ref: WorkspaceRef | None = Field(
         default=None,

@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.base import Octomate
+from octomate.config.agents import AgentConfig
 from octomate.config.base import OctomateConfig
 from octomate.config.channels import ChannelConfig
 from octomate.dependencies import http_client
@@ -38,7 +39,7 @@ from octomate.events import (
     RunEndedEvent,
 )
 from octomate.managers.gateway import GatewayManager, GatewayRefusal, OctomateSession
-from octomate.managers.habitat import Interruption
+from octomate.managers.invocation import Interruption
 from octomate.mcp.dependencies import native_session
 from octomate.mcp.gateway import CLIENT_HEADER, CONVERSATION_HEADER
 from octomate.mcp.history import HISTORY_TOOLS
@@ -64,6 +65,7 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import SchemeDecision
 from octomate.signals import NativeAwakeSignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.mcp import OAuthMcpTentacle
+from octomate.types.model import ModelCatalog, ModelMeta
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle, FakeOctomate
 from tests.support.nerve import finished, held, settled
@@ -139,19 +141,24 @@ async def test_tentacles_start_after_api_lifespan_and_agents_before_channels() -
 
     class DiscoveringAgent(FakeAgent):
         async def __aenter__(self) -> Self:
-            self.models = {"discovered": "fake-model"}
+            self.providers.register_models(
+                self.id,
+                ModelCatalog({"discovered": ModelMeta()}, default_model="discovered"),
+            )
             started.append("agent")
             return await super().__aenter__()
 
     class ReadyChannel(FakeChannelTentacle):
         async def probe(self) -> None:
-            assert list(self.octomate.agents["inkling"].models) == ["discovered"]
+            assert list(self.octomate.agents["inkling"].catalog.models) == [
+                "discovered"
+            ]
             started.append("channel")
             await super().probe()
 
     octomate = Octomate()
     octomate.connect(ReadyChannel(octomate=octomate))
-    octomate.connect(DiscoveringAgent(octomate=octomate, models={}))
+    octomate.connect(DiscoveringAgent(octomate=octomate, injected_models={}))
 
     async with octomate.lifespan(octomate):
         assert started == []
@@ -620,7 +627,13 @@ async def test_native_client_resolves_the_named_agent_and_profile(
     for agent_id in ("claude", "codex", "deepseek"):
         host.connect(FakeAgent(id=agent_id))
     session = await native_session(
-        host.tentacles, host.threads, host.workspaces, agent_tentacle_id, "owner"
+        host.tentacles,
+        host.invocations,
+        host.users,
+        host.threads,
+        host.workspaces,
+        agent_tentacle_id,
+        "owner",
     )
     assert session.current_agent_id == agent_tentacle_id
     assert session.user_profile is not None
@@ -634,13 +647,20 @@ async def test_native_session_discovers_routes_once_on_first_use(
     routes = Mock(wraps=GatewayManager.available_routes)
     monkeypatch.setattr(GatewayManager, "available_routes", routes)
     session = await native_session(
-        host.tentacles, host.threads, host.workspaces, "claude", "luhui"
+        host.tentacles,
+        host.invocations,
+        host.users,
+        host.threads,
+        host.workspaces,
+        "claude",
+        "luhui",
     )
     routes.assert_not_called()
     offered = await session.inspect("routes", channel="im")
-    assert offered == host.agents["other"].routes
+    other = host.agents["other"]
+    assert offered == other.routes(other.catalog)
     assert await session.inspect("routes", channel="im") == offered
-    routes.assert_called_once_with(host.channels, host.agents)
+    routes.assert_called_once_with(host.channels, host.agents, session.preferences)
 
 
 async def test_native_client_requires_a_configured_owner() -> None:
@@ -648,7 +668,13 @@ async def test_native_client_requires_a_configured_owner() -> None:
     host = Octomate()
     with pytest.raises(ToolError, match="names no configured agent"):
         await native_session(
-            host.tentacles, host.threads, host.workspaces, "claude", "owner"
+            host.tentacles,
+            host.invocations,
+            host.users,
+            host.threads,
+            host.workspaces,
+            "claude",
+            "owner",
         )
 
 
@@ -658,7 +684,14 @@ async def test_native_session_requires_the_same_runtime_thread_and_bearer() -> N
     host.connect(FakeAgent(id="codex"))
     host.connect(FakeAgent(id="other"))
     address = ChannelAddress("codex", "thread", "native-1", "lu")
-    native = partial(native_session, host.tentacles, host.threads, host.workspaces)
+    native = partial(
+        native_session,
+        host.tentacles,
+        host.invocations,
+        host.users,
+        host.threads,
+        host.workspaces,
+    )
     session = await native("codex", "lu")
     session.conversation_address = address
     session.conversation_id = uuid7()
@@ -730,7 +763,9 @@ async def test_identified_native_scheme_runs_before_observation_ends(
     driven_gateway: bool,
 ) -> None:
     host = await a_driven_deployment()
-    agent = host.connect(FakeAgent(id="codex", gateway=driven_gateway))
+    agent = host.connect(
+        FakeAgent(id="codex", config=AgentConfig(type="fake", gateway=driven_gateway))
+    )
     receiver = host.connect(FakeAgent(id="other"))
     channel = host.connect(
         FakeChannelTentacle(

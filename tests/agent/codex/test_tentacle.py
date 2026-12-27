@@ -59,6 +59,7 @@ from openai_codex.models import Notification, NotificationPayload
 from pydantic import UUID7, BaseModel, SecretStr, TypeAdapter
 from pydantic_ai import AgentRunResultEvent, BinaryContent
 from pydantic_ai.messages import PartStartEvent, TextPart
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_graph import GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -360,9 +361,12 @@ def native_thread_handles(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 
 class FakeCodex:
+    supported_efforts: ClassVar[tuple[str, ...]] = ()
     loaded_threads: ClassVar[set[str]] = set()
     thread_models: ClassVar[dict[str, str]] = {}
     thread_providers: ClassVar[dict[str, str]] = {}
+    workspace_provider: ClassVar[str | None] = None
+    provider_id: str | None = None
     script: ClassVar[list[Notification]] = []
     thread_name: ClassVar[str | None] = None
     model_name: ClassVar[str] = "runtime-model"
@@ -386,7 +390,9 @@ class FakeCodex:
         *,
         instrument: bool,
         habitat: ManagedHabitat | None = None,
+        provider: OpenAICompatibleProvider | None = None,
     ) -> None:
+        self.provider = provider
         FakeCodex.last_config = config
         FakeCodex.builds += 1
         FakeCodex.approval_handler = handler
@@ -428,7 +434,10 @@ class FakeCodex:
                         "isDefault": True,
                         "hidden": False,
                         "defaultReasoningEffort": "medium",
-                        "supportedReasoningEfforts": [],
+                        "supportedReasoningEfforts": [
+                            {"reasoningEffort": level, "description": level}
+                            for level in self.supported_efforts
+                        ],
                     }
                 ]
             }
@@ -449,6 +458,9 @@ class FakeCodex:
         else:
             payload = {
                 "config": {
+                    "model_provider": self.workspace_provider
+                    if params and "cwd" in params
+                    else None,
                     "mcp_servers": self.local_mcp_servers,
                     "permissions": {"octomate-workspace": codex_ink.WORKSPACE_PROFILE},
                 },
@@ -690,19 +702,8 @@ async def test_driven_names_are_persisted_and_revised_without_reading_turns(
             await session.commit()
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     expected = None
     names = [None, "", "  ", " First name ", "修复会话名称", "修复会话名称", None, " "]
@@ -823,19 +824,8 @@ async def test_driven_child_name_does_not_rename_parent_thread(
     )
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     async with (
         tentacle,
@@ -896,19 +886,8 @@ def _tentacle(
     host = host_with_conversations(conversations=conversations)
     return CodexTentacle(
         host,
-        habitats=host.habitats["native"],
         config=config or CodexConfig(permission_mode="auto_review"),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        auth=host.auth,
-        gateway_manager=host.gateway,
+        **host.managers,
     )
 
 
@@ -967,9 +946,8 @@ async def test_run_stream_events_starts_thread_proxies_events_and_persists(
         tentacle.run_stream_events(
             "fix it",
             conversation_address=KEY,
-            invocation=invocation,
+            invocation=replace(invocation, model="gpt-5.3-codex"),
             run_name="react",
-            model="gpt-5.3-codex",
         ) as stream,
     ):
         async for event in stream:
@@ -1042,8 +1020,7 @@ async def test_instructions_join_the_developer_instructions(
         await tentacle.run(
             "work the brief",
             conversation_address=KEY,
-            invocation=invocation,
-            model="gpt-5.3-codex",
+            invocation=replace(invocation, model="gpt-5.3-codex"),
             instructions="You are an accomplice.",
         )
 
@@ -1057,6 +1034,7 @@ async def test_run_resumes_prior_thread_and_applies_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
+    monkeypatch.setattr(FakeCodex, "supported_efforts", ("medium", "xhigh"))
     reset_fake_codex(text_script("done", thread_id="prev-thread"))
     conversations = FakeConversationManager()
     conversations.store[(_THREAD, "codex", "")] = FakeConversation(
@@ -1088,8 +1066,7 @@ async def test_run_resumes_prior_thread_and_applies_config(
         result = await tentacle.run(
             "again",
             conversation_address=KEY,
-            invocation=invocation,
-            model="gpt-5.5",
+            invocation=replace(invocation, model="test-model"),
         )
 
     assert result.output == "done"
@@ -1109,7 +1086,7 @@ async def test_run_resumes_prior_thread_and_applies_config(
     assert thread_call.base_instructions == "base"
     assert thread_call.developer_instructions == "dev"
     assert thread_call.ephemeral is None
-    assert thread_call.model == "gpt-5.5"
+    assert thread_call.model == "test-model"
     assert thread_call.model_provider == "openai"
     assert thread_call.personality == Personality.pragmatic
     assert thread_call.sandbox == Sandbox.workspace_write
@@ -1137,19 +1114,8 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     thread = await octomate.threads.ensure(KEY, owner_id=owner.id)
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     channel = FakeChannelTentacle(config=ChannelConfig(type="fake", agents=["codex"]))
     origin = ResponseTarget(channel_id="im", address=KEY)
@@ -1169,6 +1135,8 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
         conversation_manager=octomate.conversations,
         thread_manager=octomate.threads,
         action_manager=octomate.deferred_actions,
+        users=octomate.users,
+        invocations=octomate.invocations,
         gateway=octomate.gateway,
         impulses=unwired(),
         workspaces=octomate.workspaces,
@@ -1185,6 +1153,9 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
             )
         source = await octomate.conversations.ensure(
             thread.id, agent_tentacle_id="codex"
+        )
+        state.preferences = await octomate.invocations.prepare(
+            None, octomate.agents, {}
         )
         node = Teleport(
             request=TeleportRequest(
@@ -1469,19 +1440,8 @@ async def test_user_approval_mode_bridges_sdk_requests_to_cards(
     octomate.deferred_actions = cast(DeferredActionManager, deferred_actions)
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="user_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     octomate.connect(tentacle)
 
@@ -1534,19 +1494,8 @@ async def test_question_requests_bridge_to_cards() -> None:
     octomate.deferred_actions = cast(DeferredActionManager, deferred_actions)
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="user_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     octomate.connect(tentacle)
     tentacle.bridge_contexts["thread-1"] = codex_bridge_context(conversation, suspender)
@@ -1599,19 +1548,8 @@ async def test_an_mcp_tool_prompt_bridges_to_an_approval_card(approved: bool) ->
     octomate.deferred_actions = cast(DeferredActionManager, deferred_actions)
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="user_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     octomate.connect(tentacle)
     tentacle.bridge_contexts["thread-1"] = codex_bridge_context(
@@ -1672,19 +1610,8 @@ async def test_codex_approval_deny_and_timeout_paths() -> None:
     octomate.deferred_actions = cast(DeferredActionManager, deferred_actions)
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="user_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     octomate.connect(tentacle)
     tentacle.bridge_contexts["thread-1"] = codex_bridge_context(conversation, suspender)
@@ -1738,19 +1665,8 @@ async def test_codex_allow_session_auto_approves_the_next_request() -> None:
     octomate.deferred_actions = cast(DeferredActionManager, deferred_actions)
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="user_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     octomate.connect(tentacle)
     tentacle.bridge_contexts["thread-1"] = codex_bridge_context(conversation, suspender)
@@ -2381,7 +2297,9 @@ async def test_a_warm_thread_retains_the_reported_model(
                 tentacle, conversation_address=KEY, thread_id=_THREAD
             ) as invocation:
                 await tentacle.run(
-                    "go", conversation_address=KEY, invocation=invocation, model=model
+                    "go",
+                    conversation_address=KEY,
+                    invocation=replace(invocation, model=model),
                 )
 
     assert len(FakeCodex.thread_calls) == 1
@@ -2495,7 +2413,8 @@ async def test_provider_change_forks_history_and_only_persists_a_successful_fork
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     reset_fake_codex(text_script("done", thread_id="thread-fork"))
-    FakeCodex.thread_providers["source"] = "other-provider"
+    monkeypatch.setattr(FakeCodex, "workspace_provider", "project-provider")
+    FakeCodex.thread_providers["source"] = "openai"
     if loaded:
         FakeCodex.loaded_threads.add("source")
     fork = AsyncMock(
@@ -2522,12 +2441,13 @@ async def test_provider_change_forks_history_and_only_persists_a_successful_fork
                 await tentacle.run(
                     "go",
                     conversation_address=KEY,
-                    invocation=invocation,
-                    model="gpt-5.5",
+                    invocation=replace(invocation, model="gpt-5.5"),
                 )
         else:
             result = await tentacle.run(
-                "go", conversation_address=KEY, invocation=invocation, model="gpt-5.5"
+                "go",
+                conversation_address=KEY,
+                invocation=replace(invocation, model="gpt-5.5"),
             )
             assert result.output == "done"
             assert tentacle.ink.thread_bindings["thread-fork"] == binding
@@ -2540,7 +2460,7 @@ async def test_provider_change_forks_history_and_only_persists_a_successful_fork
     source, params = fork.call_args.args
     assert source == "source"
     assert isinstance(params, codex_ink.ThreadForkParams)
-    assert params.model_provider == "openai"
+    assert params.model_provider == "project-provider"
     assert params.permissions == "octomate-workspace"
     assert params.exclude_turns is True
 
@@ -2597,19 +2517,8 @@ async def test_native_identity_is_persisted_before_a_failed_first_turn(
     )
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
 
     def fail(thread_id: str) -> None:
@@ -2644,19 +2553,8 @@ async def test_concurrent_first_turns_share_the_persisted_native_identity(
     thread_id = await a_thread()
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     async with tentacle:
 
@@ -2832,19 +2730,8 @@ async def test_shared_client_reuses_keys_per_user(
     conversations = octomate.conversations
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     principals: dict[str, UUID7] = {}
     thread_ids: list[UUID7] = []
@@ -2986,19 +2873,8 @@ async def test_expired_user_key_is_replaced_once_and_applied_to_each_thread(
     conversations = octomate.conversations
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     profile = await a_kicker()
     assert profile.user_id is not None
@@ -3154,19 +3030,8 @@ async def test_cached_binding_reconfigures_a_changed_caller(
     octomate.gateway.register(session)
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     async with tentacle:
         async with invocation_for(
@@ -3285,19 +3150,8 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
     )
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode=permission_mode),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
 
     async with tentacle:
@@ -3404,7 +3258,11 @@ async def test_managed_habitat_preserves_local_mcp_configuration(
         CodexSdkConfig(),
         AsyncMock(return_value={}),
         instrument=False,
-        habitat=Mock(spec=ManagedHabitat, core_url="http://core.test:8000"),
+        habitat=Mock(
+            spec=ManagedHabitat,
+            mode="workspace",
+            core_url="http://core.test:8000",
+        ),
     )
     local_servers = {
         "drawio": {"url": "https://mcp.example/app", "enabled": True},
@@ -3445,7 +3303,7 @@ async def test_local_config_cannot_claim_the_driven_mcp_name(
         CodexSdkConfig(),
         AsyncMock(return_value={}),
         instrument=False,
-        habitat=Mock(spec=ManagedHabitat) if managed else None,
+        habitat=Mock(spec=ManagedHabitat, mode="workspace") if managed else None,
     )
     request = AsyncMock(
         return_value=ConfigReadResponse.model_validate(
@@ -3551,19 +3409,8 @@ async def test_a_turn_kicked_by_an_unregistered_user_launches_clean(
 
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
 
     async with (
@@ -3595,19 +3442,8 @@ async def test_an_mcp_wiring_flip_reloads_only_the_conversations_thread(
     )
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
 
     profile = await a_kicker()
@@ -3690,19 +3526,8 @@ async def test_a_registered_gateway_uses_the_default_served_endpoint(
     )
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
 
     async with (
@@ -3818,19 +3643,8 @@ async def test_a_teleport_mid_turn_interrupts_it_and_ends_it_as_a_deferral(
     monkeypatch.setattr(codex_ink.CodexInk, "start_thread", start_binding_thread)
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     suspender = RecordingSuspender(agent_tentacle_id="codex")
 
@@ -3957,19 +3771,8 @@ async def test_async_questions_continue_and_answers_resume_the_same_thread(
     thread_id = (await octomate.threads.ensure(KEY, owner_id=user.id)).id
     tentacle = CodexTentacle(
         octomate,
-        habitats=octomate.habitats["native"],
         config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
+        **octomate.managers,
     )
     octomate.connect(tentacle)
     suspender = ReflexSuspender(

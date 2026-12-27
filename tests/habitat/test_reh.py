@@ -78,7 +78,9 @@ async def test_oversized_protocol_frame_fails_before_reading_payload(
 @pytest.mark.parametrize("limit", [0, -1, True, "1024", 1.5])
 def test_habitat_rpc_limit_requires_a_positive_integer(limit: JsonValue) -> None:
     with pytest.raises(ValidationError, match="rpc_max_message_bytes"):
-        SrtHabitatConfig.model_validate({"rpc_max_message_bytes": limit})
+        SrtHabitatConfig.model_validate(
+            {"reh_dir": "/runtime", "rpc_max_message_bytes": limit}
+        )
 
 
 @pytest.mark.parametrize("endpoint", ["ws://localhost:1234", Path("/tmp/reh.sock")])
@@ -106,7 +108,8 @@ async def test_connection_uses_habitat_rpc_limit(
     monkeypatch.setattr("octomate.habitat.reh.client.connect", connection)
     monkeypatch.setattr("octomate.habitat.reh.client.unix_connect", connection)
     owner = SrtHabitat(
-        config=SrtHabitatConfig(rpc_max_message_bytes=4096),
+        mode="workspace",
+        config=SrtHabitatConfig(reh_dir=Path("/runtime"), rpc_max_message_bytes=4096),
         user_id=uuid7(),
         host_path=Path("/work"),
     )
@@ -278,6 +281,7 @@ async def test_reh_startup_failure_is_reported_and_close_releases_attachment() -
     attachment.__aenter__.return_value = stream
     attachment.__aexit__.return_value = False
     owner = SrtHabitat(
+        mode="workspace",
         config=SrtHabitatConfig(reh_dir=Path("/runtime")),
         user_id=uuid7(),
         host_path=Path("/work"),
@@ -298,7 +302,10 @@ async def test_reh_startup_failure_is_reported_and_close_releases_attachment() -
 
 async def test_reh_close_before_start_does_not_launch_a_process() -> None:
     owner = SrtHabitat(
-        config=SrtHabitatConfig(), user_id=uuid7(), host_path=Path("/work")
+        mode="workspace",
+        config=SrtHabitatConfig(reh_dir=Path("/runtime")),
+        user_id=uuid7(),
+        host_path=Path("/work"),
     )
     owner.bootstrap = Mock()
     await owner.stop_reh()
@@ -307,21 +314,15 @@ async def test_reh_close_before_start_does_not_launch_a_process() -> None:
     assert owner.reh.task is None
 
 
-async def test_srt_rpc_requires_explicit_runtime_before_startup(
-    tmp_path: Path,
-) -> None:
-    habitat = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path)
-    with pytest.raises(HabitatError, match="reh_dir"):
-        await habitat.rpc()
-    assert habitat.settings is None
+def test_srt_requires_explicit_runtime_before_startup() -> None:
+    with pytest.raises(ValidationError, match="reh_dir"):
+        SrtHabitatConfig.model_validate({})
 
 
 async def test_srt_reh_only_adds_its_private_socket_and_state(
     habitat: SrtHabitat,
-    tmp_path: Path,
 ) -> None:
-    runtime = tmp_path / "reh"
-    habitat.config = habitat.config.model_copy(update={"reh_dir": runtime})
+    runtime = habitat.config.reh_dir
     try:
         habitat.configure(habitat.config.executable)
         assert habitat.settings is not None

@@ -14,7 +14,7 @@ import socket
 import sys
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Mapping
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -23,19 +23,29 @@ from typing import ClassVar
 import anyio
 from anyio import to_thread
 from anyio.abc import ByteStream, SocketStream
+from octomate_protocol.config import HabitatType
 from pydantic_ai.workspaces import CommandResult, WorkspaceCommand
+from pydantic_core import to_json
 
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.habitat.base import HabitatError, RehPaths, WorkspaceHabitat
+from octomate.habitat.base import (
+    HabitatError,
+    ManagedHabitat,
+    ProxidCredential,
+    RehPaths,
+)
 from octomate.schemas.volumes import Volume
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(kw_only=True)
-class SrtHabitat(WorkspaceHabitat):
+class SrtHabitat(ManagedHabitat):
+    type: ClassVar[HabitatType] = "srt"
+    host_executables: ClassVar[bool] = True
     os_sandbox: ClassVar[bool] = False
     config: SrtHabitatConfig
+    protected_paths: frozenset[PurePosixPath] | None = frozenset()
     additional_dirs: tuple[Path, ...] = field(
         default=(), kw_only=True
     )  # Other selected project checkouts.
@@ -126,7 +136,7 @@ class SrtHabitat(WorkspaceHabitat):
                 state_paths=states,
                 mounts=mounts,
             )
-            if required_credentials:
+            if required_credentials and habitat.protected_paths is not None:
                 habitat.protected_paths -= required_credentials
             try:
                 await habitat.prepare()
@@ -236,12 +246,9 @@ class SrtHabitat(WorkspaceHabitat):
 
     @property
     def reh_directory(self) -> PurePosixPath:
-        directory = self.config.reh_dir
-        if directory is None:
-            raise HabitatError("Install VSCodium REH and set reh_dir for SRT RPC")
-        return PurePosixPath(directory.resolve())
+        return PurePosixPath(self.config.reh_dir.resolve())
 
-    async def prepare_reh(self) -> RehPaths:
+    async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths:
         await self.start_runtime()
         if self.settings is None:
             raise HabitatError("SRT policy is not prepared")
@@ -251,28 +258,27 @@ class SrtHabitat(WorkspaceHabitat):
     def configure(self, executable: str) -> None:
         """Build a core-owned policy while keeping trusted runtimes outside its write scope."""
         self.host_path = self.host_path.resolve()
-        node = shutil.which("node")
-        if node is None:
-            raise HabitatError("Install Node.js for the SRT SDK")
+        reh_directory = self.config.reh_dir.resolve()
+        node = reh_directory / "node"
+        srt = Path(executable).resolve()
         runtimes = [Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()]
-        reh_directory = self.config.reh_dir
-        if reh_directory is not None:
-            reh_directory = reh_directory.resolve()
-            if any(
-                reh_directory.is_relative_to(root.resolve())
-                for root in (self.host_path, *self.additional_dirs, *self.state_paths)
-            ):
-                raise HabitatError("Install REH outside owner-writable storage")
+        owner_roots = [
+            root.resolve()
+            for root in (self.host_path, *self.additional_dirs, *self.state_paths)
+        ]
         if any(
-            path.is_relative_to(self.host_path)
-            for path in [Path(executable).resolve(), Path(node).resolve(), *runtimes]
+            path.is_relative_to(root)
+            for path in (reh_directory, node.resolve(), srt, *runtimes)
+            for root in owner_roots
         ):
             raise HabitatError(
-                "Install trusted SRT, Node.js and Python runtimes outside owner-writable storage"
+                "Install SRT, REH and Python outside owner-writable storage"
             )
-        self.executable = str(Path(executable).resolve())
-        self.node = str(Path(node).resolve())
-        if not Path(self.executable).with_name("index.js").is_file():
+        if not node.is_file() or not os.access(node, os.X_OK):
+            raise HabitatError(f"Expected an executable Node.js runtime at {node}")
+        self.executable = str(srt)
+        self.node = str(node)
+        if not srt.with_name("index.js").is_file():
             raise HabitatError(
                 "Configure the srt executable from the @anthropic-ai/sandbox-runtime npm package"
             )
@@ -315,27 +321,28 @@ class SrtHabitat(WorkspaceHabitat):
         writable.extend(str(path.resolve()) for path in self.state_paths)
         if self.scratch is not None or self.read_only:
             writable.extend(self.environment[key] for key in ("HOME", "TMPDIR"))
+        state = Path(self.settings.name).resolve() / "reh"
+        state.mkdir(mode=0o700)
+        readable.extend((reh_directory, state))
+        writable.append(str(state))
         network = {
             "allowedDomains": [],
             "deniedDomains": self.config.denied_domains,
             "strictAllowlist": False,
             "allowLocalBinding": False,
+            "allowUnixSockets": [str(state)],
+            "allowMachLookup": ["com.apple.FSEvents"],
         }
-        if reh_directory is not None:
-            state = Path(self.settings.name).resolve() / "reh"
-            state.mkdir(mode=0o700)
-            readable.extend((reh_directory, state))
-            writable.append(str(state))
-            network["allowUnixSockets"] = [str(state)]
-            network["allowMachLookup"] = ["com.apple.FSEvents"]
         home = Path(self.environment["HOME"]).resolve()
+        if self.protected_paths is None:
+            raise HabitatError("SRT requires profile path protections")
         protected = [
             {"path": str(home / path), "literal": True}
             for path in sorted(self.protected_paths)
         ]
         policy = {
             "network": network,
-            "allowPty": reh_directory is not None,
+            "allowPty": True,
             "filesystem": {
                 "denyRead": ["/", *protected],
                 "allowRead": [
@@ -356,9 +363,17 @@ class SrtHabitat(WorkspaceHabitat):
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
+        credential: ProxidCredential | None = None,
     ) -> AsyncGenerator[ByteStream]:
         if self.settings is None:
             raise HabitatError("Prepare the SRT habitat before starting a process")
+        # REH shares a proxy across clients. Give this process its own SRT proxy.
+        if credential is not None:
+            async with self.bootstrap(
+                *command, workdir=workdir, env=env, stderr=stderr, credential=credential
+            ) as stream:
+                yield stream
+            return
         async with super().resident(
             *command,
             workdir=await self.resolve_workdir(workdir),
@@ -374,15 +389,15 @@ class SrtHabitat(WorkspaceHabitat):
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
+        credential: ProxidCredential | None = None,
     ) -> AsyncGenerator[SocketStream]:
         if self.settings is None or self.executable is None or self.node is None:
             raise HabitatError("Prepare the SRT habitat before starting a process")
         if not command:
             raise ValueError("Command must not be empty")
         cwd = await self.resolve_workdir(workdir)
-        if self.config.reh_dir is not None:
-            runtime = await anyio.Path(self.settings.name).resolve() / "reh"
-            env = {"XDG_RUNTIME_DIR": str(runtime)} | (env or {})
+        runtime = await anyio.Path(self.settings.name).resolve() / "reh"
+        env = {"XDG_RUNTIME_DIR": str(runtime)} | (env or {})
         parent, child = socket.socketpair()
         with parent, child:
             async with await SocketStream.from_socket(parent) as stream:
@@ -405,8 +420,14 @@ class SrtHabitat(WorkspaceHabitat):
                             *command,
                         ]
                     ),
+                    *(["--credential"] if credential is not None else []),
                     cwd=cwd,
-                    env=self.environment | {"PATH": os.environ.get("PATH", os.defpath)},
+                    # Keep the launcher's Unix socket below macOS's path limit.
+                    env=self.environment
+                    | {
+                        "PATH": os.environ.get("PATH", os.defpath),
+                        "TMPDIR": self.settings.name,
+                    },
                     stdin=child.fileno(),
                     stdout=child.fileno(),
                     stderr=asyncio.subprocess.PIPE,
@@ -419,6 +440,18 @@ class SrtHabitat(WorkspaceHabitat):
                 reader = asyncio.create_task(self.read_stderr(process.stderr, stderr))
                 failed = False
                 try:
+                    if credential is not None:
+                        # Only the trusted launcher consumes this frame, before guest stdio.
+                        await stream.send(
+                            to_json(
+                                {
+                                    "endpoints": credential.endpoints,
+                                    "placeholder": credential.placeholder,
+                                    "key": credential.key.get_secret_value(),
+                                }
+                            )
+                            + b"\n"
+                        )
                     yield stream
                 except BaseException:
                     failed = True

@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import json
+import shutil
 import signal
 from contextlib import AsyncExitStack
 from pathlib import Path, PurePosixPath
@@ -11,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import anyio
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions
-from pydantic import ValidationError
+from pydantic import HttpUrl, SecretStr, ValidationError
 from pydantic_ai.workspaces import CommandResult
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -20,7 +21,8 @@ from octomate import Octomate
 from octomate.config import AcpAgentConfig, CodexConfig, OctomateConfig
 from octomate.config.acp import AcpProvider
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.habitat import HabitatError, WorkspaceHabitat
+from octomate.habitat import Habitat, HabitatError
+from octomate.habitat.base import ProxidCredential
 from octomate.habitat.reh.client import RehClient
 from octomate.habitat.srt import SrtHabitat
 from octomate.schemas.habitat import HabitatScope, InvocationScope
@@ -112,7 +114,7 @@ async def test_reap_preserves_permission_failure_for_live_leader(
     ],
 )
 def test_valid_srt_domains_round_trip(domain: str) -> None:
-    config = SrtHabitatConfig(denied_domains=[domain])
+    config = SrtHabitatConfig(reh_dir=Path("/runtime"), denied_domains=[domain])
     assert config.denied_domains == [domain]
     assert SrtHabitatConfig.model_validate_json(config.model_dump_json()) == config
 
@@ -161,27 +163,29 @@ def test_valid_srt_domains_round_trip(domain: str) -> None:
 )
 def test_invalid_srt_domains_are_rejected(domain: str) -> None:
     with pytest.raises(ValidationError):
-        SrtHabitatConfig(denied_domains=[domain])
+        SrtHabitatConfig(reh_dir=Path("/runtime"), denied_domains=[domain])
 
 
 def test_srt_domains_reject_non_strings() -> None:
     with pytest.raises(ValidationError):
-        SrtHabitatConfig.model_validate({"denied_domains": [123]})
+        SrtHabitatConfig.model_validate(
+            {"reh_dir": "/runtime", "denied_domains": [123]}
+        )
 
 
 @pytest.fixture
-def habitat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SrtHabitat:
+def habitat(tmp_path: Path) -> SrtHabitat:
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     (runtime / "index.js").write_text("")
     executable = runtime / "cli.js"
-    executable.write_text("")
-    monkeypatch.setattr(
-        "octomate.habitat.srt.base.shutil.which",
-        lambda value: "/usr/bin/true" if value == "node" else value,
-    )
+    executable.touch(mode=0o755)
+    reh = tmp_path / "reh"
+    reh.mkdir()
+    (reh / "node").touch(mode=0o755)
     return SrtHabitat(
-        config=SrtHabitatConfig(executable=str(executable)),
+        mode="workspace",
+        config=SrtHabitatConfig(executable=str(executable), reh_dir=reh),
         user_id=uuid7(),
         host_path=tmp_path / "owner",
     )
@@ -210,6 +214,8 @@ async def test_policy_denies_other_storage_and_host_environment(
             if read_only
             else [str(habitat.host_path)]
         )
+        settings = Path(await anyio.Path(habitat.settings.name).resolve())
+        writable.append(str(settings / "reh"))
         assert policy["filesystem"]["allowWrite"] == [
             {"path": path, "literal": True} for path in writable
         ]
@@ -220,7 +226,6 @@ async def test_policy_denies_other_storage_and_host_environment(
         assert "OPERATOR_SECRET" not in habitat.environment
         assert Path(habitat.environment["HOME"]).is_relative_to(habitat.host_path)
         assert Path(habitat.environment["TMPDIR"]).is_relative_to(habitat.host_path)
-        settings = Path(habitat.settings.name)
         assert not settings.is_relative_to(habitat.host_path)
     finally:
         await habitat.stop()
@@ -248,16 +253,15 @@ async def test_prepare_checks_platform_and_executable(
     with pytest.raises(HabitatError, match="macOS only"):
         await habitat.prepare()
     monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
-    monkeypatch.setattr("octomate.habitat.srt.base.shutil.which", lambda _: None)
-    with pytest.raises(HabitatError, match="Install SRT"):
-        await habitat.prepare()
+    with monkeypatch.context() as missing:
+        missing.setattr("octomate.habitat.srt.base.shutil.which", lambda _: None)
+        with pytest.raises(HabitatError, match="Install SRT"):
+            await habitat.prepare()
     assert habitat.settings is None
-    monkeypatch.setattr(
-        "octomate.habitat.srt.base.shutil.which",
-        lambda value: "/usr/bin/true" if value == "node" else value,
-    )
+    monkeypatch.setenv("PATH", "")
     try:
         await habitat.prepare()
+        assert habitat.command_prefix()[0] == str(habitat.reh_directory / "node")
         assert habitat.settings is not None
         settings = habitat.settings
         volume = Volume(
@@ -272,6 +276,25 @@ async def test_prepare_checks_platform_and_executable(
         await habitat.stop()
 
 
+def test_srt_requires_executable_bundled_node(habitat: SrtHabitat) -> None:
+    (habitat.config.reh_dir / "node").chmod(0o644)
+    with pytest.raises(HabitatError, match="executable Node"):
+        habitat.configure(habitat.config.executable)
+    assert habitat.settings is None
+
+
+def test_srt_rejects_bundled_node_linked_into_owner_storage(
+    habitat: SrtHabitat,
+) -> None:
+    habitat.host_path.mkdir()
+    node = habitat.config.reh_dir / "node"
+    target = node.rename(habitat.host_path / "node")
+    node.symlink_to(target)
+    with pytest.raises(HabitatError, match="outside owner-writable"):
+        habitat.configure(habitat.config.executable)
+    assert habitat.settings is None
+
+
 async def test_resident_rejects_unprepared_and_external_cwd(
     habitat: SrtHabitat, tmp_path: Path
 ) -> None:
@@ -283,6 +306,75 @@ async def test_resident_rejects_unprepared_and_external_cwd(
         with pytest.raises(HabitatError, match="working directory"):
             async with habitat.resident("true", workdir=str(tmp_path)):
                 pytest.fail("External directory was accepted")
+    finally:
+        await habitat.stop()
+
+
+async def test_srt_proxy_injects_only_the_assigned_https_request(
+    tmp_path: Path,
+) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to exercise the SRT launcher")
+    (tmp_path / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "index.js").write_text(
+        """
+        import assert from 'node:assert/strict';
+        export const SandboxRuntimeConfigSchema = { parse: policy => policy };
+        export const SandboxManager = {
+          async initialize({ network }) {
+            assert.ok(network.tlsTerminate && network.requireHostMatch);
+            const send = (url, token, method = 'POST') => network.filterRequest(
+              new Request(url, { method, headers: { authorization: 'Bearer ' + token } })
+            );
+            const endpoint = 'https://test.example/v1/responses';
+            const token = process.argv[3].split(' ').at(-1);
+            assert.ok(!JSON.stringify([process.argv, process.env]).includes('synthetic-private-key'));
+            assert.deepEqual(send(endpoint, token), {
+              action: 'allow', setHeaders: [['Authorization', 'Bearer synthetic-private-key']]
+            });
+            assert.deepEqual(send(endpoint, 'other'), { action: 'allow' });
+            const messages = 'https://test.example/v1/messages';
+            const claude = url => network.filterRequest(
+              new Request(url, { method: 'POST', headers: { 'x-api-key': token } })
+            );
+            assert.deepEqual(claude(messages + '?beta=true'), {
+              action: 'allow', setHeaders: [['x-api-key', 'synthetic-private-key']]
+            });
+            assert.equal(claude(messages.replace('test.', 'other.')).action, 'deny');
+            assert.equal(claude(messages + '/other').action, 'deny');
+            assert.equal(send(endpoint, token, 'GET').action, 'deny');
+            assert.equal(send(endpoint + '/other', token).action, 'deny');
+            assert.equal(send(endpoint.replace('https:', 'http:'), token).action, 'deny');
+            assert.equal(send(endpoint.replace('test.', 'other.'), token).action, 'deny');
+          },
+          wrapWithSandbox() { return '/bin/cat'; },
+          reset() {},
+        };
+        """
+    )
+    habitat = SrtHabitat(
+        mode="hosted",
+        config=SrtHabitatConfig(reh_dir=Path(node).parent),
+        user_id=uuid7(),
+        host_path=tmp_path / "owner",
+    )
+    credential = ProxidCredential(
+        endpoints=(
+            HttpUrl("https://test.example/v1/responses"),
+            HttpUrl("https://test.example/v1/messages"),
+        ),
+        key=SecretStr("synthetic-private-key"),
+    )
+    habitat.configure(str(tmp_path / "cli.js"))
+    try:
+        async with habitat.resident(
+            credential.placeholder,
+            workdir=str(habitat.host_path),
+            credential=credential,
+        ) as stream:
+            await stream.send(b"first RPC\n")
+            assert await stream.receive() == b"first RPC\n"
     finally:
         await habitat.stop()
 
@@ -303,7 +395,6 @@ async def test_resident_accepts_granted_state_cwd(
     state = (tmp_path / "state").resolve()
     state.mkdir()
     habitat.state_paths = (state,)
-    habitat.config = habitat.config.model_copy(update={"reh_dir": tmp_path / "reh"})
     habitat.configure(habitat.config.executable)
     client = Mock(spec=RehClient)
     client.connect.return_value = AsyncMock()
@@ -340,7 +431,6 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
             read_paths=(Path("/trusted-runtime"),),
             state_paths=(state,),
         ) as scoped:
-            assert isinstance(scoped, WorkspaceHabitat)
             assert isinstance(scoped, SrtHabitat)
             assert scoped.settings is not None
             settings = Path(scoped.settings.name)
@@ -553,18 +643,20 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
     application = importlib.import_module("octomate.app")
     config = OctomateConfig.model_validate(
         {
-            "habitats": {"native": habitat.config},
+            "habitats": {"native": habitat.config, "local": {"type": "native"}},
             "tentacles": {
                 "codex": {"type": "codex"},
                 "claude": {"type": "claude"},
                 "deepseek": {"type": "deepseek"},
                 "first": {
                     "type": "acp_agent",
+                    "habitat": {"name": "local"},
                     "provider": {"command": "wrapper"},
                     "protected_paths": [".first/token"],
                 },
                 "second": {
                     "type": "acp_agent",
+                    "habitat": {"name": "local"},
                     "provider": {"command": "wrapper"},
                     "protected_paths": [".second/token"],
                 },
@@ -598,7 +690,7 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
         )
     }
 
-    def check_policy(runtime: WorkspaceHabitat, expected: set[Path]) -> None:
+    def check_policy(runtime: Habitat, expected: set[Path]) -> None:
         assert isinstance(runtime, SrtHabitat)
         assert runtime.settings is not None
         policy = json.loads((Path(runtime.settings.name) / "settings.json").read_text())
@@ -624,7 +716,7 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
             disallowed_tools=["WebFetch"],
         )
         assert not claude.parent.exists()
-        async with claude_workspace(owner, options) as (scoped, launch):
+        async with claude_workspace(owner, options, use_login=True) as (scoped, launch):
             assert claude.parent.is_dir()
             assert not claude.exists()
             check_policy(scoped, paths)
@@ -634,6 +726,8 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
                 f"Edit(/{claude.resolve()})",
             ]
         assert options.disallowed_tools == ["WebFetch"]
+        async with claude_workspace(owner, options, use_login=False) as (scoped, _):
+            check_policy(scoped, paths | {claude})
         async with owner.scope(work, read_only=True) as peer:
             check_policy(peer, paths | {claude})
         check_policy(owner, paths | {claude})

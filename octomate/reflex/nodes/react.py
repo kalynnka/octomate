@@ -16,7 +16,7 @@ from pydantic_graph import BaseNode, End, GraphRunContext
 
 from octomate.events import HabitatPreparationEvent, RunEndedEvent, RunReadyEvent
 from octomate.fibers import MemoryFiber
-from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.nerve import InvocationTopic
 from octomate.reflex.state import (
     ReflexDeps,
@@ -110,29 +110,37 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         # and which agents serve a channel is that channel's own config — resolving
         # against the origin swaps in whatever the origin happens to list first.
         resolved = deps.resolve_agent(
-            target.channel_id, decision.agent_id, decision.model
+            target.channel_id,
+            decision.agent_id,
+            decision.model,
+            preferences=state.preferences,
         )
+        agent = deps.agent(resolved.agent)
+        preferences = state.preferences.agents[agent.id]
+        if isinstance(preferences, str):
+            raise ValueError(preferences)
+        state.conversation_id = None
+        if state.handoff is not None:
+            await state.handoff.land(
+                deps, thread, decision.model_copy(update={"model": resolved.model})
+            )
+            state.handoff = None
+        conversation = await agent.resolve_conversation(
+            thread.id, conversation_address=target_address
+        )
+        catalog = state.preferences.catalogs[agent.id]
         model = resolved.model
+        if model is None:
+            model = catalog.select(
+                agent.id, conversation.model or preferences.get("model")
+            )
         decision = decision.model_copy(
             update={"agent_id": resolved.agent, "model": model}
         )
         state.decision = decision
         state.selection = decision.key
-        state.conversation_id = None
-        agent = deps.agent(resolved.agent)
-        if state.handoff is not None:
-            await state.handoff.land(deps, thread, decision)
-            state.handoff = None
-        conversation = await agent.resolve_conversation(
-            thread.id, conversation_address=target_address
-        )
         state.conversation_id = conversation.id
         session, suspender, capabilities = await deps.resources(state)
-        # A summon names the level it hands over at; every other turn runs at the
-        # one the conversation was set to.
-        effort = decision.effort
-        if effort is None:
-            effort = await agent.resolve_effort(conversation, model=model)
         await deps.prepare_user(
             state,
             state.user_profile,
@@ -154,11 +162,16 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
             yield HabitatPreparationEvent(phase="preparing")
             async with (
-                agent.inhabit(
+                deps.invocations.invoke(
+                    agent,
                     thread=thread,
+                    preferences=preferences,
+                    catalog=catalog,
                     interruption=state.interruption,
-                    conversation=conversation,
                     owner_id=state.user_profile.user_id,
+                    model=model,
+                    effort=decision.effort,
+                    conversation=conversation,
                 ) as invocation,
                 deps.gateway.bind_invocation(invocation),
                 agent.run_stream_events(
@@ -178,8 +191,6 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     invocation=invocation,
                     source_thread_message_ids=source_ids,
                     run_name=state.run_name,
-                    model=agent.models[model] if model is not None else None,
-                    effort=effort,
                     deferred_tool_results=deferred_results,
                     deferred_suspender=suspender,
                     capabilities=capabilities,

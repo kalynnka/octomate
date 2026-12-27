@@ -15,12 +15,12 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path, PurePosixPath
-from types import TracebackType
+from types import MappingProxyType, TracebackType
 from typing import (
     TYPE_CHECKING,
     ClassVar,
+    Unpack,
     cast,
-    get_args,
     overload,
 )
 
@@ -80,15 +80,17 @@ from pydantic_ai.agent.abstract import (
     RunOutputDataT,
 )
 from pydantic_ai.messages import ToolCallPart, UserContent
-from pydantic_ai.models import KnownModelName, Model
+from pydantic_ai.models import parse_model_id
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
 from rich.style import Style
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
+from yarl import URL
 
 from octomate.config.agents import ClaudeCodeConfig
+from octomate.config.habitat import HabitatMode
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
@@ -98,7 +100,7 @@ from octomate.events import (
 )
 from octomate.habitat import HabitatError, ManagedHabitat
 from octomate.habitat.reh.filesystem import FileType, RemoteFileSystem
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_instructions
 from octomate.nerve import Impulse
 from octomate.schemas.commands import (
@@ -117,7 +119,6 @@ from octomate.schemas.conversation import (
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.mcp import NativeAppCall
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
@@ -135,19 +136,19 @@ from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
-from octomate.types.permissions import (
-    ClaudePermissionMode,
-    PermissionMode,
-    is_claude_mode,
-)
+from octomate.types.model import ModelMeta
+from octomate.types.permissions import PermissionMode
 from octomate.utils import complete_on_cancel
 from tentacles.claude.adapter import ClaudeRunAccumulator
 from tentacles.claude.catalog import (
+    CLAUDE_PERMISSION_MODES,
     CONTROL_COMMANDS,
     HOST_COMMANDS,
     ClaudeCommandDescriptor,
+    ClaudeModelCatalog,
     ClaudeServerInfo,
     claude_effort_adapter,
+    claude_permission_adapter,
 )
 from tentacles.claude.hooks import ClaudeHookInput
 from tentacles.claude.ingest import ClaudeHookIngest
@@ -161,19 +162,7 @@ from tentacles.claude.transcript import (
 )
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
-    from octomate.managers.auth import AuthManager
-    from octomate.managers.commands import CommandManager
-    from octomate.managers.conversation import ConversationManager
-    from octomate.managers.deferred import DeferredActionManager
-    from octomate.managers.files import FileManager
-    from octomate.managers.habitat import HabitatManager
-    from octomate.managers.mcp import McpManager
-    from octomate.managers.project import ProjectManager
-    from octomate.managers.thread import ThreadManager
-    from octomate.managers.user import UserManager
-    from octomate.managers.workspaces import WorkspaceManager
-    from octomate.mcp.base import KnownBearers
+    from octomate.base import Managers, Octomate
 
 logger = logging.getLogger(__name__)
 
@@ -209,95 +198,54 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "claude"
+    habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "hosted")
+    # A Claude run stays live in-process; `pending` (from `AgentTentacle`) parks a
+    # waiter per gated tool / question until the signal receiver delivers the response.
+    in_process: ClassVar[bool] = True
+    # Claude's own orange, so its lines carry its identity in a console shared with
+    # every other tentacle, instead of whatever hue the connection order landed on.
+    brand_color: ClassVar[Style | None] = Style(color="#D97757", bold=True)
+    default_icon_url: ClassVar[URL | None] = URL("/agent-icons/claude.svg")
+
     id: str = field(default=type, init=False)
     config: ClaudeCodeConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     ink: ClaudeInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
     server_info: ClaudeServerInfo | None = field(default=None, init=False, repr=False)
     inspection_lock: asyncio.Lock = field(init=False, repr=False)
-    conversations: ConversationManager = field(init=False, repr=False)
-    deferred_actions: DeferredActionManager = field(init=False, repr=False)
-    workspaces: WorkspaceManager = field(init=False, repr=False)
-    users: UserManager = field(init=False, repr=False)
-    bearers: KnownBearers = field(init=False, repr=False)
-    mcp: McpManager = field(init=False, repr=False)
-    default_model: str | None = field(default=None, init=False)
-    # Claude Code's own names for models, such as `opus`, to the catalog entry each
-    # runs now, so a pin saved under one still finds its model.
-    model_aliases: dict[str, str] = field(init=False)
-
-    # A Claude run stays live in-process; `pending` (from `AgentTentacle`) parks a
-    # waiter per gated tool / question until the signal receiver delivers the response.
-    in_process: ClassVar[bool] = True
-
     permission_modes: tuple[PermissionMode, ...] = tuple(
-        PermissionMode(value=mode, name=mode) for mode in get_args(ClaudePermissionMode)
+        PermissionMode(value=mode, name=mode) for mode in CLAUDE_PERMISSION_MODES
     )
-
-    @property
-    def default_permission_mode(self) -> str | None:
-        return self.config.permission_mode
-
-    async def apply_permission_mode(
-        self, conversation: Conversation, mode: str
-    ) -> None:
-        if not is_claude_mode(mode):
-            raise ValueError(f"{mode!r} is not a Claude permission mode")
-        await self.ink.set_permission_mode(conversation.id, mode)
-
-    # Claude's own orange, so its lines carry its identity in a console shared with
-    # every other tentacle, instead of whatever hue the connection order landed on.
-    brand_color: ClassVar[Style | None] = Style(color="#D97757", bold=True)
-    default_icon_url: ClassVar[str | None] = "/agent-icons/claude.svg"
 
     description: str = (
         "Coding agent for software engineering and multi-step technical work in a "
         "code repository."
     )
 
+    async def apply_permission_mode(
+        self, conversation: Conversation, mode: str
+    ) -> None:
+        await self.ink.set_permission_mode(
+            conversation.id, claude_permission_adapter.validate_python(mode)
+        )
+
     def __init__(
         self,
         octomate: Octomate,
         *,
         config: ClaudeCodeConfig,
-        auth: AuthManager | None,
-        habitats: HabitatManager,
-        commands: CommandManager,
-        projects: ProjectManager,
-        threads: ThreadManager,
-        files: FileManager,
-        conversations: ConversationManager,
-        deferred_actions: DeferredActionManager,
-        workspaces: WorkspaceManager,
-        users: UserManager,
-        bearers: KnownBearers,
-        mcp: McpManager,
         description: str | None = None,
+        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=self.id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            commands=commands,
-            projects=projects,
-            threads=threads,
-            files=files,
-            auth=auth,
-            habitats=habitats,
+            config=config,
+            **managers,
         )
-        self.conversations = conversations
-        self.deferred_actions = deferred_actions
-        self.workspaces = workspaces
-        self.users = users
-        self.bearers = bearers
-        self.mcp = mcp
-        self.config = config
         self.description = description or self.description
         self.pendings = {}
-        self.gateway = config.gateway
         self.ink = ClaudeInk()
         self.inspection_lock = asyncio.Lock()
-        self.models = {}
-        self.model_aliases = {}
         # Per-session locks shared by the hook ingest and the transcript tailer, so a
         # session's ledger writes (hooks) and run commits (tailer) serialize.
         self.session_locks = SessionLocks()
@@ -760,14 +708,13 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         return data[:end], completed
 
     async def fork_transcript(
-        self,
-        source: Conversation,
-        target: Conversation,
-        *,
-        owner_id: UUID7,
-        cwd: Path,
+        self, source: Conversation, invocation: Invocation
     ) -> Conversation:
         """Fork retained history into the target runtime and persist its lineage."""
+        target = invocation.conversation
+        owner_id = invocation.owner_id
+        if owner_id is None:
+            raise ValueError("A native fork requires a registered owner")
         conversations = self.conversations
         async with conversations.lock(target.key):
             target = await conversations.get(target.id, with_runs=False)
@@ -776,20 +723,14 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             if source.external_id is None:
                 raise ValueError("Native Claude Code history has not been uploaded")
             data, completed = await self.read_fork_transcript(source, owner_id=owner_id)
-            thread = await self.threads.get(target.thread_id, with_messages=False)
-            if thread is None:
-                raise FileNotFoundError("No destination thread")
-            async with self.inhabit(
-                thread=thread, conversation=target, owner_id=owner_id
-            ) as invocation:
-                external_id = await self.ink.fork_session(
-                    source.external_id,
-                    cwd=invocation.cwd,
-                    habitat=invocation.habitat,
-                    home=invocation.home,
-                    env=invocation.habitat.environment,
-                    transcript=data,
-                )
+            external_id = await self.ink.fork_session(
+                source.external_id,
+                cwd=invocation.cwd,
+                habitat=invocation.habitat,
+                home=invocation.home,
+                env=invocation.habitat.environment,
+                transcript=data,
+            )
             await conversations.fork(
                 source,
                 target,
@@ -947,7 +888,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         )
         backend = habitat.workspace_backend(str(home))
 
-        async def collect(path: PurePosixPath, target: Conversation) -> None:
+        async def collect(path: Path | PurePosixPath, target: Conversation) -> None:
             if await fs.realpath(str(path)) != str(path):
                 raise HabitatError(
                     "Claude transcript must stay in its session directory"
@@ -1059,7 +1000,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 conversation_address=context.address,
                 invocation=invocation,
                 run_name=descriptor.name,
-                model=context.model,
                 deferred_suspender=deferred_suspender,
                 capabilities=capabilities,
             )
@@ -1070,13 +1010,16 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             except LookupError as error:
                 yield CommandError(status="stale", message=str(error))
 
+    def runtime_model(self, name: str) -> str:
+        return parse_model_id(name)[1]
+
     async def discover_models(self) -> None:
         info = await self.host_catalog(refresh=True)
+        self.set_permission_catalog(self.permission_modes, info.current_permission_mode)
         provider = info.account.api_provider
         if provider is None or provider == "firstParty":
             provider = "anthropic"
-        models: dict[str, Model | str] = {}
-        model_meta: dict[str, ModelMeta] = {}
+        models: dict[str, ModelMeta] = {}
         aliases: dict[str, str] = {}
         for model in info.models:
             # Named by the model it runs, so a pinned conversation keeps that model
@@ -1091,34 +1034,19 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 efforts: tuple[str, ...] = tuple(model.supported_effort_levels)
             else:
                 efforts = ()
-            models[key] = resolved
-            model_meta[key] = ModelMeta(
+            models[key] = ModelMeta(
                 model.description or model.display_name,
                 efforts,
             )
-        self.set_model_catalog(models, model_meta)
-        self.model_aliases = aliases
-        self.default_model = aliases.get("default")
-
-    def served_model(self, name: str) -> str | None:
-        """An entry by its own name, by a name Claude Code itself uses (`opus`,
-        `anthropic:opus[1m]`), or by the model id a transcript records, which
-        drops the context-window suffix an entry may carry: the larger window
-        takes whatever history there is."""
-        if name in self.models:
-            return name
-        bare = name.rpartition(":")[2]
-        alias = self.model_aliases.get(bare) or self.model_aliases.get(
-            bare.partition("[")[0]
+        detected = self.providers.register_models(
+            self.id,
+            ClaudeModelCatalog(
+                models,
+                default_model=aliases.get("default"),
+                aliases=MappingProxyType(aliases),
+            ),
         )
-        if alias is not None:
-            return alias
-        windows = [
-            key
-            for key, model in self.models.items()
-            if str(model).partition("[")[0] == bare
-        ]
-        return max(windows, key=lambda key: "[" in key, default=None)
+        detected.name = provider
 
     async def __aenter__(self) -> ClaudeTentacle:
         await self.discover_models()
@@ -1155,8 +1083,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
@@ -1164,10 +1090,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         deferred_suspender: DeferredSuspender | None = None,
         command: ClaudeCommandDescriptor | None = None,
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
-        cli_model = model.model_name if isinstance(model, Model) else model
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        effort = await self.resolve_effort(conversation, model=cli_model, effort=effort)
+        cli_model = invocation.model_name
         if deferred_tool_results is not None:
             # A resumed run. The CLI takes no tool result back, so the graph's
             # resolution of the deferral is this turn's prompt, ledgered as one.
@@ -1358,7 +1283,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 interjections.interject(activity)
             return {}
 
-        managed = isinstance(invocation.habitat, ManagedHabitat)
+        managed = invocation.habitat.mode == "hosted"
         home_volume = invocation.workspace.home
         memory_dir = (
             invocation.habitat.path(home_volume) / ".claude/memory"
@@ -1366,7 +1291,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             else None
         )
         run_cwd = str(invocation.cwd)
-        octomate_session = self.octomate.gateway.get(conversation.id)
+        octomate_session = self.gateway.get(conversation.id)
         # The turn's server, mounted in process with the session closed over —
         # identity by closure, nothing on the wire names it. Its tools take the
         # normal tool-approval route like any other MCP tool; deliberately
@@ -1378,8 +1303,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 self.threads,
                 manager=self.mcp,
                 conversations=self.conversations,
-                skills=self.octomate.skills,
-                artifacts=self.octomate.artifacts,
+                skills=self.skills,
+                artifacts=self.artifacts,
             )
         appended = "\n\n".join(
             part
@@ -1422,20 +1347,18 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     CLAUDE_CODE_ENABLE_TELEMETRY="1",
                     CLAUDE_CODE_ENHANCED_TELEMETRY_BETA="1",
                 )
+        permission_mode = conversation.permission_mode or invocation.permission_mode
         options = ClaudeAgentOptions(
             cwd=run_cwd,
             settings=settings,
             add_dirs=list(map(str, invocation.writable_dirs)),
             model=cli_model,
-            effort=claude_effort_adapter.validate_python(effort)
-            if effort is not None
+            effort=claude_effort_adapter.validate_python(invocation.effort)
+            if invocation.effort is not None
             else None,
-            # Stored in the SDK's own vocabulary, so it goes over untranslated.
-            permission_mode=(
-                conversation.permission_mode
-                if is_claude_mode(conversation.permission_mode)
-                else self.config.permission_mode
-            ),
+            permission_mode=claude_permission_adapter.validate_python(permission_mode)
+            if permission_mode is not None
+            else None,
             max_turns=self.config.max_turns,
             resume=conversation.external_id,
             session_id=None if conversation.external_id else session_id,
@@ -1486,7 +1409,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             conversation_address=str(conversation_address),
             **agent_input_message_attributes(user_prompt),
             habitat=invocation.habitat.id,
-            habitat_provider=self.habitats.config.provider,
+            habitat_provider=invocation.habitat.type,
             habitat_managed=managed,
         ):
             # The SDK injects the active W3C context when connecting. Starting a
@@ -1499,6 +1422,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         user_prompt,
                         options=options,
                         habitat=invocation.habitat,
+                        provider=invocation.provider,
                         memory_dir=memory_dir,
                         conversation_id=conversation.id,
                         should_interrupt=lambda: (
@@ -1674,8 +1598,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1703,8 +1625,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1731,8 +1651,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1755,8 +1673,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             source_thread_message_ids=source_thread_message_ids,
             run_name=run_name,
             output_type=output_type,
-            model=model,
-            effort=effort,
             interactive=interactive,
             instructions=instructions,
             capabilities=capabilities,
@@ -1786,8 +1702,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1814,8 +1728,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT],
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1841,8 +1753,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         output_type: OutputSpec[RunOutputDataT] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-        model: Model | KnownModelName | str | None = None,
-        effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[None] = None,
         deps: None = None,
@@ -1863,8 +1773,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             source_thread_message_ids=source_thread_message_ids,
             run_name=run_name,
             output_type=output_type,
-            model=model,
-            effort=effort,
             interactive=interactive,
             instructions=instructions,
             capabilities=capabilities,

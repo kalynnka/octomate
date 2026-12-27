@@ -92,20 +92,7 @@ async def test_driven_app_survives_its_session_and_reuses_the_owned_viewer(
         )
     )
     tentacle = CodexTentacle(
-        host,
-        habitats=host.habitats["native"],
-        config=CodexConfig(permission_mode="auto_review"),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        auth=host.auth,
-        gateway_manager=host.gateway,
+        host, config=CodexConfig(permission_mode="auto_review"), **host.managers
     )
     result: JsonObject = {
         "content": [{"type": "text", "text": "Chart ready"}],
@@ -284,7 +271,7 @@ async def test_driven_app_survives_its_session_and_reuses_the_owned_viewer(
     ) as client:
         for url in (
             f"/api/artifacts/{artifact.id}",
-            f"/api/trunkline/threads/{thread.id}/artifacts/{event.message_id}",
+            f"/api/threads/{thread.id}/artifacts/{event.message_id}",
         ):
             response = await client.get(url)
             assert response.status_code == 200, (url, response.text)

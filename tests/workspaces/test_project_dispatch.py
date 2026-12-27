@@ -77,22 +77,9 @@ async def a_thread(octomate: Octomate, chat_id: str, project: str = "") -> Threa
 
 
 def a_claude(octomate: Octomate) -> ClaudeTentacle:
-    return ClaudeTentacle(
-        octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
-        config=ClaudeCodeConfig(),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        mcp=octomate.mcp,
-    )
+    if isinstance(agent := octomate.agents.get(ClaudeTentacle.type), ClaudeTentacle):
+        return agent
+    return ClaudeTentacle(octomate, config=ClaudeCodeConfig(), **octomate.managers)
 
 
 async def claude_run(octomate: Octomate, thread: Thread) -> ClaudeAgentOptions:
@@ -113,24 +100,19 @@ async def claude_run(octomate: Octomate, thread: Thread) -> ClaudeAgentOptions:
     return options
 
 
+def a_codex(octomate: Octomate) -> CodexTentacle:
+    if isinstance(agent := octomate.agents.get(CodexTentacle.type), CodexTentacle):
+        return agent
+    return CodexTentacle(
+        octomate,
+        config=CodexConfig(permission_mode="auto_review"),
+        **octomate.managers,
+    )
+
+
 async def codex_run(octomate: Octomate, thread: Thread) -> str | None:
     """Drive one Codex run and answer with the cwd its thread was started in."""
-    tentacle = CodexTentacle(
-        octomate,
-        habitats=octomate.habitats["native"],
-        config=CodexConfig(permission_mode="auto_review"),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
-    )
+    tentacle = a_codex(octomate)
     async with (
         tentacle,
         invocation_for(

@@ -45,6 +45,7 @@ from tentacles.deepseek import DeepseekTentacle
 from tentacles.inkling import InklingTentacle
 from tests.agent.claude.test_driven_transcript import served
 from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
+from tests.support.agents import inkling_config
 from tests.support.channels import MainOnlyChannelTentacle
 from tests.support.managers import a_project, a_registry
 from tests.support.nerve import kick_and_wait
@@ -92,7 +93,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 env={"CODEX_HOME": str(home), "HOME": str(home), "OPENAI_API_KEY": ""},
                 config_overrides=(
                     'model_provider="audit"',
-                    'model="gpt-5"',
+                    'model="gpt-6-luna"',
                     "model_providers.audit="
                     + json.dumps(
                         {
@@ -106,19 +107,8 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             )
             agent = CodexTentacle(
                 host,
-                habitats=host.habitats["native"],
                 config=CodexConfig(runtime=runtime, permission_mode="full_access"),
-                commands=host.commands,
-                projects=host.projects,
-                threads=host.threads,
-                files=host.files,
-                conversations=host.conversations,
-                deferred_actions=host.deferred_actions,
-                workspaces=host.workspaces,
-                users=host.users,
-                bearers=host.bearers,
-                auth=host.auth,
-                gateway_manager=host.gateway,
+                **host.managers,
             )
         elif harness == "acp":
             executable = os.environ.get("CODEX_ACP_TEST_EXECUTABLE")
@@ -142,8 +132,6 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             agent = AcpAgentTentacle(
                 "codex-acp",
                 host,
-                auth=host.auth,
-                habitats=host.habitats["native"],
                 config=AcpAgentConfig(
                     gateway=False,
                     provider=AcpProvider(
@@ -160,6 +148,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                         },
                     ),
                 ),
+                **host.managers,
             )
         elif harness == "deepseek":
             executable = os.environ.get("DSH_TEST_EXECUTABLE")
@@ -208,8 +197,6 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 port = reservation.getsockname()[1]
             agent = DeepseekTentacle(
                 host,
-                auth=host.auth,
-                habitats=host.habitats["native"],
                 config=DeepseekConfig.model_validate(
                     {
                         "native": {
@@ -220,6 +207,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                         "extra_args": ["--patch", str(patch)],
                     }
                 ),
+                **host.managers,
             )
         else:
 
@@ -245,10 +233,9 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             agent = InklingTentacle(
                 "inkling",
                 host,
-                auth=host.auth,
-                habitats=host.habitats["native"],
+                config=inkling_config("test", permission_mode="bypassPermissions"),
                 models={"test": FunctionModel(stream_function=respond)},
-                permission_mode="bypassPermissions",
+                **host.managers,
             )
         host.connect(agent)
         host.connect(
@@ -262,9 +249,15 @@ async def test_interrupt_then_resume_preserves_files_and_history(
         assert port is not None
         host.config.port = port
         await resources.enter_async_context(agent)
+        conversation = await host.conversations.ensure(
+            thread.id, agent_tentacle_id=agent.id
+        )
+        if isinstance(agent, CodexTentacle):
+            await host.conversations.set_name(conversation, "Interruption test")
         if isinstance(agent, DeepseekTentacle):
             await host.threads.record_handoff(
                 thread,
+                target_conversation_id=conversation.id,
                 to_agent_tentacle_id=agent.id,
                 to_model="octomate-test:mock",
             )
@@ -302,11 +295,12 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                         f"run finished without writing its checkpoint: {await task}"
                     )
                 await asyncio.sleep(0.02)
+            [(_, invocation_id)] = host.invocations.interruptions
             host.nerves.signals.dispatch(
                 AgentTopic(agent.id),
                 AsleepSignal(thread=thread.key)
                 if target == "thread"
-                else AsleepSignal(invocation_id=next(iter(agent.invocations))),
+                else AsleepSignal(invocation_id=invocation_id),
             )
             interrupted = await task
         assert isinstance(interrupted, CommandError)
@@ -315,7 +309,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
         assert await checkpoint.read_text() == "before"
         assert not (workspace / "late.txt").exists()
         saved = await host.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
-        assert not agent.invocations
+        assert not host.invocations.interruptions
         # Inkling first defers approval, then executes the approved native tool.
         expected_runs = 2 if harness == "inkling" else 1
         assert len(saved.runs) == expected_runs
@@ -369,7 +363,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 run.native_session_id == saved.external_id for run in resumed.runs
             )
         assert len({run.id for run in resumed.runs}) == expected_runs * 2
-        assert not agent.invocations
+        assert not host.invocations.interruptions
         assert not agent.reflexes
         assert not host.active_reflexes
         async with async_session() as session:
@@ -412,10 +406,14 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             )  # The second tool reads before appending.
             assert "Continue with the next synthetic tool." in transcript
         elif isinstance(agent, DeepseekTentacle):
-            connection = await agent.ink.acquire()
-            process = agent.ink.processes["core"]
-            assert process.launch_token is not None
             assert saved.external_id is not None
+            connection = await agent.ink.acquire(session_id=saved.external_id)
+            [process] = [
+                agent.ink.processes[name]
+                for name, active in agent.ink.connections.items()
+                if active is connection
+            ]
+            assert process.launch_token is not None
             monkeypatch.setenv(
                 "DSH_LAUNCH_TOKEN", process.launch_token.get_secret_value()
             )

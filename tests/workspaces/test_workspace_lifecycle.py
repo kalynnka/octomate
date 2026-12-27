@@ -34,7 +34,7 @@ async def context(
     in_memory_engine: AsyncEngine, tmp_path: Path
 ) -> AsyncIterator[GraphRunContext[ReflexState, ReflexDeps]]:
     app = Octomate()
-    app.connect(FakeAgent(workspaces=app.workspaces))
+    app.connect(FakeAgent(octomate=app))
     app.connect(FakeChannelTentacle(octomate=app))
     owner = await a_user("alice")
     root = tmp_path / "project"
@@ -57,6 +57,7 @@ async def context(
             agent_id="inkling", model="test", reason="Work", hint="", brief=""
         ),
     )
+    state.preferences = await app.invocations.prepare(None, app.agents, {})
     async with app.nerves.events.publish(address) as impulses:
         yield GraphRunContext(
             state=state,
@@ -65,6 +66,8 @@ async def context(
                 thread_manager=app.threads,
                 conversation_manager=app.conversations,
                 action_manager=app.deferred_actions,
+                users=app.users,
+                invocations=app.invocations,
                 gateway=app.gateway,
                 workspaces=app.workspaces,
                 impulses=impulses,

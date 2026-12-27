@@ -9,8 +9,8 @@ dependencies = [
     "claude-agent-sdk>=0.2.200",
     "octomate-cli>=0.0.1,<0.1",
     "openai-codex>=0.179.0",
-    "pydantic-ai-slim[anthropic,bedrock,google,mcp,openai]>=2.77.0,<3",
-    "pydantic-ai-harness[code-mode]>=0.77.0",
+    "pydantic-ai-slim[anthropic,bedrock,google,mcp,openai]>=2.82.0,<3",
+    "pydantic-ai-harness[code-mode]>=0.82.0",
 ]
 
 [tool.uv]

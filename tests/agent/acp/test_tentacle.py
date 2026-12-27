@@ -18,6 +18,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import AcpAgentConfig, OctomateConfig
+from octomate.config.agents.common import AgentHabitatConfig
 from octomate.database import async_session
 from octomate.events import (
     ActionBatchEvent,
@@ -50,6 +51,7 @@ from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.acp.client import AcpProvider
 from tests.agent.acp.test_client import adapter_environment as adapter_environment
 from tests.agent.acp.test_routes import initialize, new_session, rpc
+from tests.habitat.test_contracts import IMAGE
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project, a_registry
 from tests.support.nerve import listening, publish_signal, settled
@@ -72,13 +74,17 @@ def custom_provider(tmp_path: Path) -> AcpProvider:
 
 
 @pytest.mark.parametrize("supports_close", [False, True])
-@pytest.mark.parametrize("habitat", ["native", "srt"])
+@pytest.mark.parametrize(
+    "habitat",
+    [{"type": "native"}, {"type": "sbx", "image": IMAGE}],
+    ids=["native", "sbx"],
+)
 async def test_catalog_discovery_closes_its_temporary_session_when_supported(
     custom_provider: AcpProvider,
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
     supports_close: bool,
-    habitat: str,
+    habitat: dict[str, str],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     provider = AcpProvider.model_validate(
@@ -91,20 +97,21 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
         }
     )
     host = Octomate(
-        config=OctomateConfig.model_validate(
-            {"habitats": {"selected": {"provider": habitat}}}
-        )
+        config=OctomateConfig.model_validate({"habitats": {"selected": habitat}})
     )
     agent = AcpAgentTentacle(
         "custom",
         host,
-        auth=host.auth,
-        habitats=host.habitats["selected"],
-        config=AcpAgentConfig(provider=provider),
+        config=AcpAgentConfig(
+            provider=provider, habitat=AgentHabitatConfig(name="selected")
+        ),
+        **host.managers,
     )
+    host.connect(agent)
     async with agent:
-        assert ("ACP cannot verify delegation" in caplog.text) == (habitat == "srt")
-        assert set(agent.models) == {"fast", "careful"}
+        assert "ACP cannot verify delegation" not in caplog.text
+        assert set(agent.catalog.models) == {"fast", "careful"}
+        assert host.invocations.options(agent).get("agent_provider") == "scripted"
         messages = [
             json.loads(line)["message"]
             for line in (tmp_path / "custom-requests.jsonl").read_text().splitlines()
@@ -116,8 +123,247 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
             assert closing[0]["params"] == {"sessionId": "native-1"}
 
 
+@pytest.mark.parametrize(
+    ("field", "reopen", "protocol", "kind"),
+    [
+        ("id", "resume", "openai-responses", "openai"),
+        ("providerId", "load", "openai-chat", "openai-chat"),
+        ("id", "load", "anthropic", "anthropic"),
+    ],
+)
+async def test_native_acp_reopens_the_same_session_with_the_current_provider(
+    custom_provider: AcpProvider,
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+    field: str,
+    reopen: str,
+    protocol: str,
+    kind: str,
+) -> None:
+    slot = {field: "primary", "supported": [protocol], "required": True}
+    custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(json.dumps([slot]))
+    custom_provider.env["ACP_TEST_LOAD"] = SecretStr("1" if reopen == "load" else "0")
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "auth": auth_config(),
+                "habitats": {
+                    "native": {"type": "native"},
+                    "sbx": {"type": "sbx", "image": "test@sha256:" + "a" * 64},
+                },
+                "providers": [
+                    {
+                        "name": "one",
+                        "type": kind,
+                        "api_key": "key-one",
+                        "base_url": "https://one.invalid/v1",
+                        "models": {"careful": {}},
+                    },
+                    {
+                        "name": "two",
+                        "type": kind,
+                        "api_key": "key-two",
+                        "base_url": "https://two.invalid/v1",
+                    },
+                    {"name": "unknown", "type": "gemini", "api_key": "unused"},
+                    {"name": "missing", "type": kind},
+                ],
+            }
+        )
+    )
+    agent = app.connect(
+        AcpAgentTentacle(
+            "custom",
+            app,
+            config=AcpAgentConfig(provider=custom_provider),
+            **app.managers,
+        )
+    )
+    (catalog,) = app.invocations.options(agent)["catalogs"]
+    assert all(choice.provider is None for choice in catalog["choices"])
+
+    async def run(thread: Thread, sender: UserProfile) -> None:
+        address = thread.key.address(sender.channel_user_id)
+        async with invocation_for(
+            agent,
+            conversation_address=address,
+            thread_id=thread.id,
+            owner_id=sender.user_id,
+        ) as invocation:
+            await agent.run(
+                "hello",
+                conversation_address=address,
+                invocation=invocation,
+                interactive=False,
+            )
+
+    async with agent:
+        discovered, configured = app.invocations.options(agent)["catalogs"]
+        assert {(c.provider, c.habitat.mode) for c in discovered["choices"]} == {
+            (None, "native"),
+            (None, "hosted"),
+            ("two", "native"),
+            ("two", "hosted"),
+        }
+        assert [route.model for route in configured["routes"]] == ["one:careful"]
+        assert {(c.provider, c.habitat.mode) for c in configured["choices"]} == {
+            ("one", "native"),
+            ("one", "hosted"),
+        }
+        for name in ("one", "two"):
+            user = await a_user(name)
+            sender = await app.users.link_verified_profile(agent.id, name, user)
+            thread = await app.threads.ensure(
+                ThreadKey(
+                    channel_tentacle_id=agent.id,
+                    chat_type="thread",
+                    chat_id=str(user.id),
+                    channel_thread_id=uuid7().hex,
+                ),
+                owner_id=user.id,
+            )
+            session_id = None
+            for method, selected in [
+                ("new", name),
+                (reopen, "two" if name == "one" else "one"),
+            ]:
+                await app.users.update_preferences(
+                    user.id, {"agents": {agent.id: {"provider": selected}}}
+                )
+                await run(thread, sender)
+                requests = [
+                    json.loads(line)["message"]
+                    for line in (tmp_path / "custom-requests.jsonl")
+                    .read_text()
+                    .splitlines()
+                ]
+                assert [item["method"] for item in requests[:4]] == [
+                    "initialize",
+                    "providers/list",
+                    "providers/set",
+                    f"session/{method}",
+                ]
+                assert [
+                    item["params"]["value"]
+                    for item in requests
+                    if item.get("method") == "session/set_config_option"
+                    and item["params"]["configId"] == "engine"
+                ] == (["careful"] if selected == "one" else [])
+                assert requests[2]["params"] == {
+                    field: "primary",
+                    "apiType": protocol,
+                    "baseUrl": f"https://{selected}.invalid/v1",
+                    "headers": {"x-api-key": f"key-{selected}"}
+                    if kind == "anthropic"
+                    else {"Authorization": f"Bearer key-{selected}"},
+                }
+                prompt = next(
+                    item for item in requests if item["method"] == "session/prompt"
+                )
+                if method == "new":
+                    session_id = prompt["params"]["sessionId"]
+                else:
+                    assert requests[3]["params"]["sessionId"] == session_id
+                    assert prompt["params"]["sessionId"] == session_id
+
+        secondary = {**slot, field: "secondary"}
+        for offered in ([slot, secondary], [secondary]):
+            custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(json.dumps(offered))
+            with pytest.raises(ValueError, match="no longer offers"):
+                await run(thread, sender)
+            requests = (tmp_path / "custom-requests.jsonl").read_text().splitlines()
+            assert [json.loads(line)["message"]["method"] for line in requests] == [
+                "initialize",
+                "providers/list",
+            ]
+        custom_provider.env.pop("ACP_TEST_PROVIDERS")
+        with pytest.raises(ValueError, match="no longer offers"):
+            await run(thread, sender)
+        requests = (tmp_path / "custom-requests.jsonl").read_text().splitlines()
+        assert [json.loads(line)["message"]["method"] for line in requests] == [
+            "initialize"
+        ]
+        app.config.providers.root.pop(0)
+        with pytest.raises(ValueError, match="Unknown provider 'one'"):
+            await run(thread, sender)
+        await app.users.update_preferences(user.id, {})
+        await run(thread, sender)
+        requests = (tmp_path / "custom-requests.jsonl").read_text().splitlines()
+        assert [json.loads(line)["message"]["method"] for line in requests[:2]] == [
+            "initialize",
+            f"session/{reopen}",
+        ]
+        assert json.loads(requests[1])["message"]["params"]["sessionId"] == session_id
+
+
+async def test_acp_requires_unambiguous_format_and_slot(
+    custom_provider: AcpProvider,
+) -> None:
+    primary = {"id": "primary", "supported": ["openai-chat"], "required": True}
+    secondary = {**primary, "id": "secondary"}
+    unknown = {"id": "other", "supported": ["openai", "_custom"], "required": False}
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "auth": auth_config(),
+                "habitats": {"native": {"type": "native"}},
+                "providers": [
+                    {"name": "responses", "type": "openai", "api_key": "unused"},
+                    {"name": "chat", "type": "openai-chat", "api_key": "unused"},
+                    {"name": "deepseek", "type": "deepseek", "api_key": "unused"},
+                ],
+            }
+        )
+    )
+    agent = app.connect(
+        AcpAgentTentacle(
+            "custom",
+            app,
+            config=AcpAgentConfig(provider=custom_provider),
+            **app.managers,
+        )
+    )
+    saved = app.invocations.options(agent)["default"].copy()
+    saved["provider"] = "chat"
+    custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(json.dumps([unknown]))
+    async with agent:
+        with pytest.raises(
+            ValueError, match=r"does not support openai-chat.*Update or clear"
+        ):
+            app.invocations.validate(agent, saved)
+    custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
+        json.dumps([primary, secondary])
+    )
+    async with agent:
+        with pytest.raises(ValueError, match=r"multiple routes.*Update or clear"):
+            app.invocations.validate(agent, saved)
+        (catalog,) = app.invocations.options(agent)["catalogs"]
+        assert all(choice.provider is None for choice in catalog["choices"])
+    custom_provider.env["ACP_TEST_PROVIDERS"] = SecretStr(
+        json.dumps([unknown, secondary])
+    )
+    async with agent:
+        manager, _ = app.invocations.validate(agent, saved)
+        assert manager is app.habitats["native"]
+        (catalog,) = app.invocations.options(agent)["catalogs"]
+        assert {choice.provider for choice in catalog["choices"]} == {
+            None,
+            "chat",
+            "deepseek",
+        }
+        other = app.connect(
+            AcpAgentTentacle("other", app, config=agent.config, **app.managers)
+        )
+        assert other.config is agent.config
+        with pytest.raises(ValueError, match="does not support openai-chat"):
+            app.invocations.validate(other, saved)
+
+
 @pytest.mark.parametrize("catalog", ["grouped", "flat", "none"])
-@pytest.mark.parametrize("reopen", ["load", "resume"])
+@pytest.mark.parametrize(
+    ("reopen", "supports_directories"),
+    [("load", True), ("resume", True), ("resume", False)],
+)
 @pytest.mark.parametrize("with_image", [False, True])
 async def test_custom_harness_discovers_selects_and_reopens(
     custom_provider: AcpProvider,
@@ -125,6 +371,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
     tmp_path: Path,
     catalog: str,
     reopen: str,
+    supports_directories: bool,
     with_image: bool,
 ) -> None:
     provider = AcpProvider.model_validate(
@@ -135,6 +382,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
                 "ACP_TEST_MODELS": "" if catalog == "none" else catalog,
                 "ACP_TEST_USAGE": "1",
                 "ACP_TEST_LOAD": "1" if reopen == "load" else "0",
+                "ACP_TEST_DIRECTORIES": "1" if supports_directories else "0",
             },
         }
     )
@@ -143,9 +391,8 @@ async def test_custom_harness_discovers_selects_and_reopens(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
-            habitats=app.habitats["native"],
             config=AcpAgentConfig(provider=provider),
+            **app.managers,
         )
     )
     user = await a_user("alice")
@@ -165,14 +412,15 @@ async def test_custom_harness_discovers_selects_and_reopens(
             channel_thread_id=uuid7().hex,
         ),
         project=projects[0],
-        additional_projects=projects[1:],
+        additional_projects=projects[1:] if supports_directories else [],
         owner_id=user.id,
     )
     async with agent:
-        assert set(agent.models) == (
+        assert set(agent.catalog.models) == (
             {"default"} if catalog == "none" else {"fast", "careful"}
         )
-        assert agent.default_model == (None if catalog == "none" else "fast")
+        assert agent.catalog.default_model == (None if catalog == "none" else "fast")
+        assert agent.catalog is agent.providers.models(agent.id)
         assert not agent.hook_router.routes
         async with async_session() as session:
             assert not await session.list(Conversation)
@@ -183,6 +431,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
                 conversation_address=thread.key.address(sender.channel_user_id),
                 thread_id=thread.id,
                 owner_id=sender.user_id,
+                model=model,
             ) as invocation:
                 result = await agent.run(
                     ["hello", BinaryContent(data=b"image", media_type="image/png")]
@@ -190,7 +439,6 @@ async def test_custom_harness_discovers_selects_and_reopens(
                     else "hello",
                     conversation_address=thread.key.address(sender.channel_user_id),
                     invocation=invocation,
-                    model=model,
                     interactive=False,
                 )
             assert result.output == "custom harness answer"
@@ -221,12 +469,16 @@ async def test_custom_harness_discovers_selects_and_reopens(
                 if item["method"] in {"session/new", "session/load", "session/resume"}
             )
             assert session_request["params"]["cwd"] == str(invocation.cwd)
-            assert session_request["params"]["additionalDirectories"] == list(
-                map(str, invocation.writable_dirs)
-            )
+            if supports_directories:
+                assert session_request["params"]["additionalDirectories"] == list(
+                    map(str, invocation.writable_dirs)
+                )
+            else:
+                assert invocation.writable_dirs
+                assert "additionalDirectories" not in session_request["params"]
             assert "replayed history" not in result.output
         with pytest.raises(ValueError, match="does not serve model"):
-            agent.resolve_model("unknown")
+            agent.catalog.select(agent.id, "unknown")
     async with async_session() as session:
         [conversation] = await session.list(Conversation)
         runs = await session.list(AgentRun)
@@ -257,7 +509,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
         for line in (tmp_path / "custom-requests.jsonl").read_text().splitlines()
     ]
     assert messages[1]["method"] == f"session/{reopen}"
-    assert not agent.routes
+    assert not agent.routes(agent.catalog)
 
 
 @pytest.mark.parametrize("lifecycle", ["new", "load", "resume"])
@@ -282,9 +534,8 @@ async def test_required_roots_rejected_before_provider_session_request(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
-            habitats=app.habitats["native"],
             config=AcpAgentConfig(provider=provider),
+            **app.managers,
         )
     )
     user = await a_user("alice")
@@ -357,9 +608,8 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
-            habitats=app.habitats["native"],
             config=AcpAgentConfig(provider=provider),
+            **app.managers,
         )
     )
     user = await a_user("alice")
@@ -376,11 +626,21 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
         thread.id, conversation_address=thread.key.address(sender.channel_user_id)
     )
     async with agent:
-        assert {route.model: route.meta.efforts for route in agent.info.routes} == {
+        assert {
+            route.model: route.meta.efforts
+            for route in agent.info(agent.catalog).routes
+        } == {
             "fast": ("low", "medium", "high"),
             "careful": ("high", "max"),
         }
-        assert agent.default_model == "fast"
+        assert agent.catalog.default_model == "fast"
+        assert {
+            route.model: route.meta.default_effort
+            for route in agent.info(agent.catalog).routes
+        } == {
+            "fast": "low" if catalog == "grouped" else None,
+            "careful": None,
+        }
         for model, explicit, stored, expected in [
             ("careful", "max", "high", "max"),
             ("fast", None, "low", "low"),
@@ -390,6 +650,8 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
             await app.conversations.set_effort(conversation, stored)
             async with invocation_for(
                 agent,
+                model=model,
+                effort=explicit,
                 conversation_address=thread.key.address(sender.channel_user_id),
                 thread_id=thread.id,
                 owner_id=sender.user_id,
@@ -398,8 +660,6 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
                     "hello",
                     conversation_address=thread.key.address(sender.channel_user_id),
                     invocation=invocation,
-                    model=model,
-                    effort=explicit,
                     interactive=False,
                 )
             assert result.output == "custom harness answer"
@@ -431,13 +691,13 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
                 conversation_address=thread.key.address(sender.channel_user_id),
                 thread_id=thread.id,
                 owner_id=sender.user_id,
+                model="fast",
+                effort="max",
             ) as invocation:
                 await agent.run(
                     "hello",
                     conversation_address=thread.key.address(sender.channel_user_id),
                     invocation=invocation,
-                    model="fast",
-                    effort="max",
                     interactive=False,
                 )
 
@@ -452,9 +712,8 @@ async def test_public_endpoint_drives_custom_harness(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
-            habitats=app.habitats["native"],
             config=AcpAgentConfig(provider=custom_provider),
+            **app.managers,
         )
     )
     app.connect(AcpChannelTentacle("entry", app))
@@ -541,9 +800,8 @@ async def test_harness_without_http_mcp(
         AcpAgentTentacle(
             "custom",
             app,
-            auth=app.auth,
-            habitats=app.habitats["native"],
             config=AcpAgentConfig(provider=provider, gateway=gateway),
+            **app.managers,
         )
     )
     user = await a_user("alice")
@@ -613,11 +871,10 @@ async def agent(
     )
     tentacle = app.connect(
         AcpAgentTentacle(
-            auth=app.auth,
-            habitats=app.habitats["native"],
             id="acp",
             octomate=app,
             config=AcpAgentConfig(provider=provider),
+            **app.managers,
         )
     )
     sender = await app.users.link_verified_profile(tentacle.id, user.username, user)
@@ -726,7 +983,9 @@ async def test_reflex_owns_dispatch_and_history(
         item["params"] for item in messages if item.get("method") == "session/new"
     )
     assert sender.user_id is not None
-    volume = await app.volumes.find(sender.user_id, thread.id, thread.project_id)
+    volume = await app.volumes.find_workspace(
+        sender.user_id, thread.id, thread.project_id
+    )
     assert volume is not None
     assert new["cwd"] == str(volume.path)
     [mcp] = new["mcpServers"]
@@ -876,11 +1135,12 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
         async for impulse in stream:
             if isinstance(impulse.event, ActionBatchEvent):
                 break
+        [(_, invocation_id)] = app.invocations.interruptions
         await publish_signal(
             app,
             AsleepSignal(thread=thread.key)
             if target == "thread"
-            else AsleepSignal(invocation_id=next(iter(tentacle.invocations))),
+            else AsleepSignal(invocation_id=invocation_id),
         )
         await settled(stream)
     assert not app.active_reflexes

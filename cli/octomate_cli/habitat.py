@@ -1,5 +1,6 @@
 """Prepare a habitat backend independently of agent credentials."""
 
+import os
 import platform
 import shutil
 import subprocess
@@ -8,17 +9,14 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
-from octomate_protocol.config import HabitatType
 from rich.console import Console
 from rich.prompt import Confirm
 
 from octomate_cli import sbx
-from octomate_cli.credentials import setup as setup_credentials
 from octomate_cli.ssh import ssh_config, ssh_proxy
 
 console = Console(stderr=True)
 habitat_typer = typer.Typer(help="Prepare the service account's agent habitats.")
-habitat_typer.command("credentials")(setup_credentials)
 habitat_typer.command("ssh-config")(ssh_config)
 habitat_typer.command("ssh-proxy")(ssh_proxy)
 
@@ -27,16 +25,6 @@ class HabitatProvider(StrEnum):
     native = "native"
     srt = "srt"
     sbx = "sbx"
-
-    @property
-    def type(self) -> HabitatType:
-        match self:
-            case HabitatProvider.native:
-                return HabitatType.native
-            case HabitatProvider.srt:
-                return HabitatType.workspace
-            case HabitatProvider.sbx:
-                return HabitatType.hosted
 
 
 def parse_agent_habitats(
@@ -68,6 +56,9 @@ def setup(
         bool,
         typer.Option("--check", help="Verify host setup without prompts or changes."),
     ] = False,
+    reh_dir: Annotated[
+        Path | None, typer.Option(help="VSCodium REH installation directory for SRT.")
+    ] = None,
 ) -> None:
     """Check SRT installation or sbx host access independently of credentials."""
     if backend == "srt":
@@ -80,9 +71,13 @@ def setup(
             raise typer.BadParameter(
                 "Install @anthropic-ai/sandbox-runtime with npm and put srt on the service account's PATH."
             )
-        node = shutil.which("node")
-        if node is None:
-            raise typer.BadParameter("Install Node.js on the service account's PATH.")
+        if reh_dir is None:
+            raise typer.BadParameter("SRT requires --reh-dir.")
+        node = reh_dir.expanduser().resolve() / "node"
+        if not node.is_file() or not os.access(node, os.X_OK):
+            raise typer.BadParameter(
+                f"Expected an executable Node.js runtime at {node}"
+            )
         sdk = Path(executable).resolve().with_name("index.js")
         if not sdk.is_file():
             raise typer.BadParameter(
@@ -108,6 +103,8 @@ def setup(
             "SRT dependencies checked. Runtime isolation is checked when a habitat starts."
         )
         return
+    if reh_dir is not None:
+        raise typer.BadParameter("--reh-dir applies only to SRT.")
     executable = sbx.executable()
     console.print(f"sbx host setup for {Path.home()}")
     if not check and Confirm.ask(

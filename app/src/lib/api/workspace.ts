@@ -94,7 +94,7 @@ function failure(value: unknown): WorkspaceError {
 
 type Session = {
   id: number
-  threadId: string
+  workspaceId: string
   connection: HabitatConnection
   ready: boolean
   clients: Map<WorkspaceClient, () => void>
@@ -104,17 +104,32 @@ type Session = {
 const connections = new Set<HabitatConnection>()
 const sessions = new Map<string, Session>()
 
+export const PROJECT_WORKSPACE_PREFIX = 'project:'
+
+export function workspacePath(id: string) {
+  return id.startsWith(PROJECT_WORKSPACE_PREFIX)
+    ? `/projects/${encodeURIComponent(id.slice(PROJECT_WORKSPACE_PREFIX.length))}/workspace`
+    : `/threads/${encodeURIComponent(id)}/workspace`
+}
+
+function workspaceTarget(id: string): { thread_id: string } | { project_id: string } {
+  return id.startsWith(PROJECT_WORKSPACE_PREFIX)
+    ? { project_id: id.slice(PROJECT_WORKSPACE_PREFIX.length) }
+    : { thread_id: id }
+}
+
 class HabitatConnection {
   readonly socket: WebSocket
   readonly requests = new Map<number, Request>()
-  readonly threads = new Map<number, Session>()
+  readonly sessions = new Map<number, Session>()
   nextId = 0
   private nextSession = 0
   initialized = false
 
-  constructor(threadId: string) {
+  constructor(workspaceId: string) {
+    const query = new URLSearchParams(workspaceTarget(workspaceId))
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-    this.socket = new WebSocket(`${scheme}://${location.host}/api/threads/${encodeURIComponent(threadId)}/workspace/rpc`)
+    this.socket = new WebSocket(`${scheme}://${location.host}/api/workspace/rpc?${query}`)
     this.socket.binaryType = 'arraybuffer'
     connections.add(this)
     const disconnected = (event?: CloseEvent) => {
@@ -133,10 +148,10 @@ class HabitatConnection {
         if (!Array.isArray(header)) throw new Error('Invalid workspace RPC header')
         if (!this.initialized && header.length === 1 && header[0] === 200 && body === null) {
           this.initialized = true
-          if (!this.threads.has(0)) this.socket.send(encodeWorkspaceFrame([105, 0], null))
-          for (const session of this.threads.values()) {
+          if (!this.sessions.has(0)) this.socket.send(encodeWorkspaceFrame([105, 0], null))
+          for (const session of this.sessions.values()) {
             if (session.id === 0) this.activate(session)
-            else this.socket.send(encodeWorkspaceFrame([104, session.id], session.threadId))
+            else this.socket.send(encodeWorkspaceFrame([104, session.id], workspaceTarget(session.workspaceId)))
           }
           return
         }
@@ -146,7 +161,7 @@ class HabitatConnection {
           throw new Error('Unexpected workspace RPC response')
         }
         if (kind === 200 || kind === 205) {
-          const session = this.threads.get(id)
+          const session = this.sessions.get(id)
           if (!session) return
           if (kind === 205) this.release(session, failure(body))
           else this.activate(session)
@@ -165,13 +180,13 @@ class HabitatConnection {
     }
   }
 
-  attach(threadId: string): Session {
-    if (this.threads.size >= 64) throw new WorkspaceError('Busy', 'Too many active workspaces')
+  attach(workspaceId: string): Session {
+    if (this.sessions.size >= 64) throw new WorkspaceError('Busy', 'Too many active workspaces')
     const id = this.nextSession++
-    const session: Session = { id, threadId, connection: this, ready: false, clients: new Map() }
-    this.threads.set(id, session)
-    sessions.set(threadId, session)
-    if (this.initialized) this.socket.send(encodeWorkspaceFrame([104, id], threadId))
+    const session: Session = { id, workspaceId, connection: this, ready: false, clients: new Map() }
+    this.sessions.set(id, session)
+    sessions.set(workspaceId, session)
+    if (this.initialized) this.socket.send(encodeWorkspaceFrame([104, id], workspaceTarget(workspaceId)))
     return session
   }
 
@@ -181,10 +196,10 @@ class HabitatConnection {
   }
 
   release(session: Session, error?: Error) {
-    if (!this.threads.delete(session.id)) return
-    sessions.delete(session.threadId)
+    if (!this.sessions.delete(session.id)) return
+    sessions.delete(session.workspaceId)
     clearTimeout(session.idle)
-    if (!this.threads.size) this.close()
+    if (!this.sessions.size) this.close()
     else if (this.initialized && !error) this.socket.send(encodeWorkspaceFrame([105, session.id], null))
     for (const client of session.clients.keys()) client.close(error)
   }
@@ -193,11 +208,11 @@ class HabitatConnection {
     if (!connections.delete(this)) return
     this.socket.onmessage = this.socket.onerror = this.socket.onclose = null
     this.socket.close()
-    for (const session of this.threads.values()) this.release(session, error)
+    for (const session of this.sessions.values()) this.release(session, error)
   }
 }
 
-/** Each consumer owns its requests. The socket and prepared thread outlive short reads. */
+/** Each consumer owns its requests. The socket and prepared workspace outlive short reads. */
 export class WorkspaceClient {
   private readonly session: Session
   private error: Error | null = null
@@ -218,20 +233,22 @@ export class WorkspaceClient {
     signal?.addEventListener('abort', abort, { once: true })
   }
 
-  static async connect(threadId: string, signal?: AbortSignal): Promise<WorkspaceClient> {
+  static async connect(workspaceId: string, signal?: AbortSignal): Promise<WorkspaceClient> {
     // Let synchronous effect cleanup cancel before opening a server connection.
     await Promise.resolve()
     const excluded = new Set<HabitatConnection>()
     for (;;) {
       signal?.throwIfAborted()
-      const existing = sessions.get(threadId)
-      const connection = existing?.connection ?? [...connections].find(item => !excluded.has(item)) ?? new HabitatConnection(threadId)
-      const client = new WorkspaceClient(existing ?? connection.attach(threadId), signal)
+      const existing = sessions.get(workspaceId)
+      const connection = existing?.connection
+        ?? [...connections].find(item => !excluded.has(item))
+        ?? new HabitatConnection(workspaceId)
+      const client = new WorkspaceClient(existing ?? connection.attach(workspaceId), signal)
       try {
         await client.ready
         return client
       } catch (error) {
-        // If the first thread failed to open, queued threads haven't been sent yet.
+        // If the first workspace failed to open, queued targets haven't been sent yet.
         const queued = client.session.id !== 0 && !connection.initialized
         if (!(error instanceof WorkspaceError)) throw error
         const startupFailed = queued && ['NoWorkspace', 'AgentUnavailable', 'ConnectionFailed'].includes(error.code)
@@ -241,12 +258,12 @@ export class WorkspaceClient {
     }
   }
 
-  static reset(threadId?: string) {
-    if (threadId === undefined) {
+  static reset(workspaceId?: string) {
+    if (workspaceId === undefined) {
       for (const connection of connections) connection.close()
       return
     }
-    const session = sessions.get(threadId)
+    const session = sessions.get(workspaceId)
     if (session) session.connection.release(session)
   }
 
@@ -263,7 +280,7 @@ export class WorkspaceClient {
       request.dispose()
       request.fail(error)
     }
-    if (session.clients.size || !connection.threads.has(session.id)) return
+    if (session.clients.size || !connection.sessions.has(session.id)) return
     if (!session.ready) connection.release(session)
     else session.idle = setTimeout(() => connection.release(session), 30_000)
   }

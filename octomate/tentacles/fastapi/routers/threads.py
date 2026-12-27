@@ -1,6 +1,6 @@
 """Thread listing, chat ledger, directives, interruption, and gateway operations."""
 
-from typing import Annotated, NotRequired, TypedDict
+from typing import Annotated, Any, NotRequired, TypedDict
 
 from arcanus import Page
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security
@@ -11,15 +11,18 @@ from pydantic_ai.usage import RequestUsage
 from octomate.auth import current_user
 from octomate.base import Octomate
 from octomate.dependencies import (
+    agent_tentacles,
     application,
     conversation_manager,
     deferred_action_manager,
+    invocation_manager,
     thread_manager,
 )
 from octomate.dependencies import nerves as nervous_system
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.gateway import GatewayRefusal, OctomateSession
+from octomate.managers.invocation import InvocationManager
 from octomate.managers.thread import ThreadManager
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.comments import CommentData
@@ -39,8 +42,9 @@ from octomate.schemas.thread import (
     ThreadMessage,
     ThreadQuery,
 )
-from octomate.schemas.user import User
+from octomate.schemas.user import AgentPreferenceMap, User
 from octomate.signals import DeferredActionBatchResponse, QuestionAnswer, StillAwake
+from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.fastapi.base import (
     FastapiDirective,
     FastapiTentacle,
@@ -95,9 +99,14 @@ class DirectiveBody(BaseModel):
     )
     model: str | None = Field(
         default=None,
-        description="A route id from GET /routes ('agent:model'). Honored only "
+        description="A route id from GET /agents/routes ('agent:model'). Honored only "
         "on a thread's first directive; a differing pick on an owned thread is "
         "refused with 409 (re-routing needs a manual handoff).",
+    )
+    agents: AgentPreferenceMap = Field(
+        default_factory=dict,
+        repr=False,
+        description="Preferences for this turn, keyed by agent tentacle ID.",
     )
     projects: list[UUID7] = Field(
         default_factory=list,
@@ -112,10 +121,10 @@ class DirectiveBody(BaseModel):
     )
     permission_mode: AgentPermissionMode | None = Field(
         default=None,
-        description="A posture from GET /permissions, in the vocabulary of the "
+        description="A posture from GET /agents/permissions, in the vocabulary of the "
         "agent this thread is routed to, stored on that agent's conversation before "
         "the run. This is how a thread that does not exist yet gets one; an owned "
-        "thread's is switched through PATCH /conversations/{id}/permission-mode. "
+        "thread's is switched through PATCH /threads/conversations/{id}/permission-mode. "
         "Null asks for no change, and never clears a posture already stored.",
     )
     effort: str | None = Field(
@@ -151,10 +160,10 @@ class SummonBody(TypedDict):
 
 def build_threads_router(channel: FastapiTentacle) -> APIRouter:
     """Build thread, conversation, batch, directive, and gateway routes."""
-    router = APIRouter()
+    router = APIRouter(prefix="/threads")
 
     @router.get(
-        "/threads",
+        "",
         summary="Threads this user participates in",
         response_model_exclude={"items": {"__all__": {"messages", "parent"}}},
     )
@@ -169,14 +178,14 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         except ValidationError as error:
             raise RequestValidationError(error.errors()) from error
 
-    @router.get("/threads/{thread_id}", response_model_exclude={"messages", "parent"})
+    @router.get("/{thread_id}", response_model_exclude={"messages", "parent"})
     async def read_thread(
         thread: Annotated[Thread, Security(accessible_thread, scopes=["api:read"])],
     ) -> Thread:
         """Read a thread and its handoffs by ID across all channels."""
         return thread
 
-    @router.patch("/threads/{thread_id}/status", status_code=204, response_model=None)
+    @router.patch("/{thread_id}/status", status_code=204, response_model=None)
     async def update_thread_status(
         status: Annotated[ThreadStatus, Body(embed=True)],
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:write"])],
@@ -185,7 +194,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         """Archive or restore a thread owned by the current user."""
         await threads.set_status(thread, status)
 
-    @router.get("/threads/{thread_id}/projects")
+    @router.get("/{thread_id}/projects")
     async def thread_projects(
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
     ) -> list[Project]:
@@ -196,7 +205,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         return [primary, *(await thread.additional_projects)]
 
     @router.get(
-        "/threads/{thread_id}/messages",
+        "/{thread_id}/messages",
         summary="The thread's chat ledger, newest first, a page at a time",
         response_model=Page[ThreadMessage | ThreadCommand | ThreadArtifact],
         response_model_exclude={"items": {"__all__": {"model_messages"}}},
@@ -218,7 +227,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         except ValidationError as error:
             raise RequestValidationError(error.errors()) from error
 
-    @router.post("/threads/{thread_id}/messages/search")
+    @router.post("/{thread_id}/messages/search")
     async def search_timeline(
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
@@ -239,7 +248,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         )
 
     @router.post(
-        "/threads/{thread_key}/messages",
+        "/{thread_key}/messages",
         status_code=202,
         response_model=None,
         summary="Send a directive; its run shows on the thread's live socket",
@@ -260,6 +269,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
             message_id=body.message_id,
             reply=body.reply,
             model=body.model,
+            agents=body.agents,
             projects=body.projects,
             worktree=body.worktree,
             permission_mode=body.permission_mode,
@@ -273,7 +283,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
     @router.get(
-        "/threads/{thread_id}/conversations",
+        "/{thread_id}/conversations",
         summary="The thread's agent conversations, each with its runs",
         response_model_exclude={
             "__all__": {
@@ -294,7 +304,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         return await conversations.for_thread(thread.id)
 
     @router.get(
-        "/threads/{thread_id}/conversations/messages",
+        "/{thread_id}/conversations/messages",
         summary="The model messages of the thread's own conversations, newest first",
         response_model=Page[ModelRequest | ModelResponse],
         response_model_exclude={
@@ -317,7 +327,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         except ValidationError as error:
             raise RequestValidationError(error.errors()) from error
 
-    @router.get("/threads/{thread_id}/usage")
+    @router.get("/{thread_id}/usage")
     async def thread_usage(
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
@@ -326,7 +336,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         responses — the total a reader paging the ledger cannot add up itself."""
         return await conversations.usage(thread.id)
 
-    @router.post("/threads/{thread_id}/runs/briefs")
+    @router.post("/{thread_id}/runs/briefs")
     async def thread_run_briefs(
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
         run_ids: Annotated[list[str], Body(embed=True, min_length=1, max_length=200)],
@@ -337,7 +347,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         return await conversations.run_briefs(thread.id, run_ids)
 
     @router.get(
-        "/threads/{thread_id}/conversations/{conversation_id}/messages",
+        "/{thread_id}/conversations/{conversation_id}/messages",
         summary="The model messages of one conversation, newest first",
         response_model=Page[ModelRequest | ModelResponse],
         response_model_exclude={
@@ -364,7 +374,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         except ValidationError as error:
             raise RequestValidationError(error.errors()) from error
 
-    @router.get("/threads/{thread_id}/conversations/{conversation_id}/usage")
+    @router.get("/{thread_id}/conversations/{conversation_id}/usage")
     async def conversation_usage(
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
         conversation_id: Annotated[
@@ -382,7 +392,8 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
     )
     async def set_permission_mode(
         conversation_id: UUID7,
-        app: Annotated[Octomate, Depends(application)],
+        agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
+        invocations: Annotated[InvocationManager, Depends(invocation_manager)],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         user: Annotated[User, Security(current_user, scopes=["api:write"])],
@@ -390,7 +401,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
             AgentPermissionMode | None,
             Body(
                 embed=True,
-                description="A posture from GET /permissions, in this conversation's "
+                description="A posture from GET /agents/permissions, in this conversation's "
                 "own agent's vocabulary. Null clears it: nothing is declared and the agent's "
                 "configured default decides again.",
             ),
@@ -407,12 +418,18 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
         try:
-            agent = app.agents.get(conversation.agent_tentacle_id)
+            agent = agents.get(conversation.agent_tentacle_id)
             if agent is None:
                 raise ValueError(
                     "This conversation has no driven agent to set permissions on"
                 )
-            return await agent.set_permission_mode(conversation, permission_mode)
+            default = None
+            if permission_mode is None:
+                preferences = await invocations.resolve(agent, user.id)
+                default = preferences.get("permission_mode")
+            return await agent.set_permission_mode(
+                conversation, permission_mode, default=default
+            )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -423,7 +440,8 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
     )
     async def set_effort(
         conversation_id: UUID7,
-        app: Annotated[Octomate, Depends(application)],
+        agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
+        invocations: Annotated[InvocationManager, Depends(invocation_manager)],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         user: Annotated[User, Security(current_user, scopes=["api:write"])],
@@ -444,7 +462,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         thread = await controlled_thread(conversation.thread_id, threads, user)
-        agent = app.agents.get(conversation.agent_tentacle_id)
+        agent = agents.get(conversation.agent_tentacle_id)
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
         if agent is None:
@@ -453,17 +471,21 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
                 detail="This conversation has no driven agent to set effort on",
             )
         if effort is not None:
-            surface = await threads.surface(thread)
             try:
-                await agent.resolve_effort(
-                    conversation, model=surface.active_model, effort=effort
+                preferences = await invocations.resolve(agent, user.id)
+                await invocations.resolve_effort(
+                    agent,
+                    conversation,
+                    model=conversation.model or preferences.get("model"),
+                    effort=effort,
+                    preferences=preferences,
                 )
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
         return await conversations.set_effort(conversation, effort)
 
     @router.get(
-        "/threads/{thread_id}/batches",
+        "/{thread_id}/batches",
         summary="Pending actions and approval decisions, oldest first",
         response_model_exclude={"__all__": {"requests"}},
     )
@@ -538,7 +560,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
             ),
         )
 
-    @router.post("/threads/{thread_id}/interrupt", status_code=202, response_model=None)
+    @router.post("/{thread_id}/interrupt", status_code=202, response_model=None)
     async def interrupt_thread(
         app: Annotated[Octomate, Depends(application)],
         thread: Annotated[Thread, Security(accessible_thread, scopes=["api:write"])],
@@ -549,7 +571,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         if not app.interrupt_thread(thread.key):
             raise HTTPException(409, "This thread has no active run.")
 
-    @router.get("/threads/{thread_id}/operations")
+    @router.get("/{thread_id}/operations")
     async def thread_operations(
         session: Annotated[
             OctomateSession, Security(thread_gateway, scopes=["api:read"])
@@ -558,7 +580,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         return await session.operations
 
     @router.get(
-        "/threads/{thread_id}/channels/{channel_id}/addresses",
+        "/{thread_id}/channels/{channel_id}/addresses",
         summary="List one level of a connected channel's destinations",
     )
     async def list_addresses(
@@ -573,7 +595,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         except GatewayRefusal as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @router.post("/threads/{thread_id}/teleport", status_code=202, response_model=None)
+    @router.post("/{thread_id}/teleport", status_code=202, response_model=None)
     async def teleport_thread(
         body: TeleportBody,
         session: Annotated[
@@ -599,7 +621,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         except (GatewayRefusal, StillAwake) as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @router.post("/threads/{thread_id}/summon", status_code=202, response_model=None)
+    @router.post("/{thread_id}/summon", status_code=202, response_model=None)
     async def summon_thread(
         body: SummonBody,
         session: Annotated[

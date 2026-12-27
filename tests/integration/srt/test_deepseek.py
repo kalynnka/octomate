@@ -55,6 +55,8 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
         pytest.fail("Set DSH_TEST_EXECUTABLE to the supported DSH executable")
     workspace = dsh_habitat.host_path / "workspace"
     workspace.mkdir()
+    additional = dsh_habitat.host_path / "additional"
+    additional.mkdir()
     process = DeepseekProcess(
         executable=executable,
         port=0,
@@ -62,17 +64,24 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
         dsh_home=dsh_habitat.host_path / "home" / ".dsh",
         ready_timeout=30,
         habitat=dsh_habitat,
+        cwd=str(workspace),
+        additional_dirs=(str(additional),),
     )
     patch = process.driven_patch(process.dsh_home)
     config = next(
-        entry["insert"][0]["config"] for entry in patch.root if "id" not in entry
+        plugin["config"]
+        for entry in patch.root
+        if "id" not in entry
+        for plugin in entry["insert"]
+        if plugin["id"] == "workspace-fs"
     )
+    assert config["node"] == str(dsh_habitat.reh_directory / "node")
     child = await asyncio.create_subprocess_exec(
         "node",
         str(Path(__file__).with_name("fixtures") / "deepseek_workspace.mjs"),
         json.dumps(config),
         str(workspace),
-        str(Path(__file__).parents[3] / "octomate/tentacles/deepseek/workspace.mjs"),
+        str(Path(__file__).parents[3] / "tentacles/deepseek/workspace.mjs"),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -83,11 +92,12 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
             child.kill()
         await child.wait()
     assert child.returncode == 0, stderr.decode()
-    assert json.loads(stdout)["passed"] == 18
+    assert json.loads(stdout)["passed"] == 21
 
 
 @pytest.fixture
 async def native_call(
+    storage_root: Path,
     dsh_habitat: SrtHabitat,
     sandbox_tree: SandboxTree,
     tmp_path: Path,
@@ -103,13 +113,17 @@ async def native_call(
     monkeypatch.setenv("PATH", f"{binary}:{os.environ['PATH']}")
     monkeypatch.setenv(SERVER_CANARY, "synthetic-server-only")
     owner = await a_user("sandbox-owner")
-    project = a_project(sandbox_tree.workspace, name="sandbox-audit", owner_id=owner.id)
     octomate = Octomate()
     octomate.habitats["native"].config = dsh_habitat.config
-    octomate.workspaces.projects = await a_registry(project)
-    octomate.volumes.host_storage.root = (
-        sandbox_tree.workspace.parent / "runs"
-    ).resolve()
+    octomate.volumes.host_storage.root = storage_root
+    projects = octomate.workspaces.root(owner.id) / "projects"
+    projects.mkdir(parents=True)
+    sandbox_tree.workspace = sandbox_tree.workspace.rename(projects / "sandbox-audit")
+    project = a_project(sandbox_tree.workspace, owner_id=owner.id)
+    additional = projects / "additional"
+    additional.mkdir()
+    extra = a_project(additional, owner_id=owner.id)
+    octomate.workspaces.projects = await a_registry(project, extra)
     thread = await octomate.threads.ensure(
         ThreadKey(
             channel_tentacle_id="sandbox-audit",
@@ -118,6 +132,7 @@ async def native_call(
             channel_thread_id="audit",
         ),
         project=project,
+        additional_projects=[extra],
         owner_id=project.owner_id,
     )
     workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
@@ -138,6 +153,15 @@ async def native_call(
         assert any(isinstance(process.habitat, SrtHabitat) for process in started)
     finally:
         await octomate.habitats["native"].close()
+
+
+async def test_additional_project(native_call: NativeCall) -> None:
+    written = await native_call(
+        "shell", "printf extra-proof > ../additional/proof.txt && echo done"
+    )
+    assert "done" in written.text
+    result = await native_call("file", "../additional/proof.txt")
+    assert "extra-proof" in result.text
 
 
 @pytest.mark.parametrize("check", SHELL_CHECKS)

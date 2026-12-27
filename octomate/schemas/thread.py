@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
@@ -488,6 +489,17 @@ class Thread(BaseTransmuter):
             for conversation in self.conversations
         )
 
+    @property
+    def active_conversation(self) -> Conversation | None:
+        """The handoff target on this thread, or its latest root before any handoff."""
+        handoff = self.latest_handoff
+        newest_first: Iterator[Conversation] = reversed(self.conversations)
+        if handoff is None:
+            return next((c for c in newest_first if not c.subagent_id), None)
+        return next(
+            (c for c in newest_first if c.id == handoff.target_conversation_id), None
+        )
+
     # Arcanus builds ThreadQuery before the circular message schemas are resolved.
     @computed_field(return_type=str | None)
     @provided
@@ -496,21 +508,19 @@ class Thread(BaseTransmuter):
         handoff = self.latest_handoff
         if handoff is not None:
             return handoff.to_agent_tentacle_id
-        conversations: list[Conversation] = [
-            conversation
-            for conversation in self.conversations
-            if not conversation.subagent_id
-        ]
-        if conversations:
-            return conversations[-1].agent_tentacle_id
+        if conversation := self.active_conversation:
+            return conversation.agent_tentacle_id
         return self.channel_tentacle_id if self.kind == "native_thread" else None
 
+    @computed_field(return_type=str | None)
     @property
     def active_model(self) -> AgentRouteModelName | None:
+        """The active conversation's selection, including a reset to the default."""
+        if conversation := self.active_conversation:
+            return conversation.model
+        # A surface can hand off to a conversation on a separate task thread.
         handoff = self.latest_handoff
-        if handoff is None:
-            return None
-        return handoff.to_model
+        return handoff.to_model if handoff else None
 
 
 class ThreadQuery(PagedCriteria[Thread]):

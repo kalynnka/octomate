@@ -283,6 +283,7 @@ def test_build_tentacle_does_not_mask_internal_import_errors(
 def test_provider_registry_reports_missing_inkling_extra(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delitem(sys.modules, "octomate.inference.anthropic", raising=False)
     block_import(
         monkeypatch,
         "pydantic_ai.providers.anthropic",

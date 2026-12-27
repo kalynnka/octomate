@@ -30,7 +30,7 @@ import type {
 
 /**
  * Presentation metadata per known channel id — labels, taglines, brand inks
- * from the comp. The list itself is live (/api/trunkline/channels); an
+ * from the comp. The list itself is live (/api/system/channels); an
  * unknown id falls back to its own name in neutral ink.
  */
 const CHANNEL_DISPLAY: Record<string, Omit<ChannelMeta, 'id'>> = {
@@ -99,7 +99,7 @@ function activeRoute(thread: ApiThread): {
   const last = thread.handoffs.at(-1)
   return {
     agent: last?.to_agent_tentacle_id ?? thread.active_agent_tentacle_id ?? null,
-    model: last?.to_model ?? null,
+    model: thread.active_model ?? null,
   }
 }
 
@@ -212,12 +212,12 @@ export function nestedSessions(conversations: ApiConversation[], names?: Record<
  * `native_session_id` is the runtime's own session id, and no handoff at all.
  */
 function liveSessions(
-  handoffs: ApiHandoff[],
+  thread: ApiThread,
   conversations: ApiConversation[],
   anchors: Map<string, string>,
 ): SessionInfo[] {
   const openedBy = new Map<string, ApiHandoff>()
-  for (const handoff of handoffs) {
+  for (const handoff of thread.handoffs) {
     const target = handoff.target_conversation_id
     if (target !== null && !openedBy.has(target)) openedBy.set(target, handoff)
   }
@@ -236,7 +236,9 @@ function liveSessions(
     .map(({ conversation, handoff, when }, index) => {
       const turns = conversation.runs.length
       const latest = conversation.runs.at(-1)
-      const model = conversation.runs.findLast((run) => run.model_name)?.model_name ?? null
+      const model = conversation.model ?? (thread.kind === 'native_thread'
+        ? conversation.runs.findLast((run) => run.model_name)?.model_name ?? null
+        : null)
       // An ingest is a session nothing claimed whose turns were rebuilt from a
       // runtime's own transcript. Unclaimed alone is not enough: a channel that
       // dispatches by config records no handoff either, and that session was
@@ -247,14 +249,12 @@ function liveSessions(
         id: sessionTag(conversation.id),
         name: conversation.name ?? undefined,
         conversationId: conversation.id,
-        route: routeLabel(
-          conversation.agent_tentacle_id,
-          handoff?.to_model ?? model,
-        ),
+        route: routeLabel(conversation.agent_tentacle_id, model),
         agent: conversation.agent_tentacle_id,
-        model: handoff?.to_model ?? model,
+        model,
         effort: conversation.effort,
-        mode: conversation.permission_mode ?? latest?.permission_mode ?? null,
+        // A driven run records its effective permissions, not a choice for the next turn.
+        mode: conversation.permission_mode ?? (thread.kind === 'native_thread' ? latest?.permission_mode ?? null : null),
         kind: ingested ? 'ingest' : index === 0 ? 'entry' : 'summon',
         t: when ? clock(when) : '',
         reason: ingested
@@ -641,7 +641,7 @@ export function liveThreadDetail(reads: ThreadReads, consumedReplies?: Set<strin
     msgCount: reads.totals.model + reads.totals.unbound,
     earlier: reads.cursors.model !== null || reads.cursors.unbound !== null,
     reads,
-    sessions: liveSessions(thread.handoffs, own, anchors),
+    sessions: liveSessions(thread, own, anchors),
     ledger,
     ...threadMetrics(own, spent, reads.conversationId),
   }

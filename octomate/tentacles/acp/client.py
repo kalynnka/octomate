@@ -16,19 +16,24 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Self
+from typing import TYPE_CHECKING, Literal, Self
 
 import acp
 from acp import schema
 from acp.connection import Connection
-from acp.utils import request_model
-from pydantic import JsonValue
+from acp.utils import request_model, serialize_params
+from pydantic import HttpUrl, JsonValue, SecretStr
 
 from octomate.config.acp import AcpProvider
-from octomate.habitat import HostedHabitat
-from octomate.habitat.base import Habitat
+from octomate.habitat.base import Habitat, ProxidCredential
 from octomate.tentacles.acp.transport import stdio_connection
 from octomate.types.permissions import PermissionMode
+from octomate.types.providers import ApiFormat
+
+if TYPE_CHECKING:
+    from anthropic import AsyncAnthropic
+    from openai import AsyncOpenAI
+    from pydantic_ai.providers import Provider
 
 type AcpClientHandler = Callable[
     [str, JsonValue | None, bool], Awaitable[JsonValue | None]
@@ -187,6 +192,19 @@ class NativeAcpSession[
             else ()
         )
 
+    @property
+    def recommended_effort(self) -> str | None:
+        """A session's current effort can carry over from the previous model."""
+        option = self.effort_option
+        if option is None:
+            return None
+        match option.field_meta:
+            case {
+                "jetbrains": {"air": {"version": 1, "recommendedValue": str(value)}}
+            } if value in self.efforts:
+                return value
+        return None
+
     async def select_model(
         self, connection: Connection, model: str | None
     ) -> str | None:
@@ -235,6 +253,14 @@ class NativeAcpSession[
 
 
 @dataclass(frozen=True)
+class AcpProviderRoute:
+    api_format: ApiFormat
+    slot: str
+    protocol: str
+    id_field: Literal["id", "providerId"]
+
+
+@dataclass(frozen=True)
 class NativeAcpClient:
     """One initialized adapter connection, which may own several native sessions.
 
@@ -260,6 +286,10 @@ class NativeAcpClient:
         env: dict[str, str] | None = None,
         habitat: Habitat | None = None,
         cwd: str | None = None,
+        override: tuple[
+            AcpProviderRoute, Provider[AsyncOpenAI] | Provider[AsyncAnthropic]
+        ]
+        | None = None,
     ) -> AsyncGenerator[Self]:
         """Start an installed adapter and negotiate ACP v1 before yielding.
 
@@ -275,6 +305,26 @@ class NativeAcpClient:
         """
         if initialize.protocol_version != acp.PROTOCOL_VERSION:
             raise ValueError("The native ACP client requires protocol version 1")
+        credential = None
+        if override is not None and habitat is not None:
+            route, selected = override
+            key = selected.client.api_key
+            if not key:
+                raise ValueError("ACP provider requires an API key")
+            base_url = selected.base_url.rstrip("/")
+            match route.api_format:
+                case "anthropic-messages":
+                    paths = ("/v1/messages", "/v1/messages/count_tokens")
+                case "openai-responses":
+                    paths = ("/responses", "/responses/compact")
+                case "openai-chat":
+                    paths = ("/chat/completions",)
+                case _:
+                    raise ValueError(f"Unsupported ACP API format {route.api_format!r}")
+            credential = ProxidCredential(
+                endpoints=tuple(HttpUrl(base_url + path) for path in paths),
+                key=SecretStr(key),
+            )
         async with stdio_connection(
             handler,
             provider.command,
@@ -287,6 +337,7 @@ class NativeAcpClient:
                 **(env or {}),
             },
             habitat=habitat,
+            credential=credential,
             cwd=cwd,
         ) as connection:
             response = await request_model(
@@ -312,19 +363,100 @@ class NativeAcpClient:
                     schema.AuthenticateRequest(method_id=provider.auth_method),
                     schema.AuthenticateResponse,
                 )
-            yield cls(provider, connection, response, habitat)
+            client = cls(provider, connection, response, habitat)
+            if override is not None:
+                await client.set_provider(*override, credential=credential)
+            yield client
 
-    def check_additional_directories(self, directories: list[str] | None) -> None:
-        """Reject required roots that the provider has not agreed to accept."""
+    async def provider_routes(self) -> dict[ApiFormat, AcpProviderRoute | None]:
+        """Discover configurable routes without retaining the adapter's credentials."""
+        capabilities = self.initialization.agent_capabilities
+        if capabilities is None or capabilities.providers is None:
+            return {}
+        protocols: dict[str, ApiFormat] = {
+            "openai-responses": "openai-responses",
+            "openai-chat": "openai-chat",
+            "anthropic-messages": "anthropic-messages",
+            "anthropic": "anthropic-messages",
+        }
+        # ACP's "openai" alone does not distinguish Responses from Chat Completions.
+        identity = self.initialization.agent_info
+        if identity and identity.name == "@agentclientprotocol/codex-acp":
+            protocols["openai"] = "openai-responses"
+        result = await self.connection.send_request(
+            acp.AGENT_METHODS["providers_list"], {}
+        )
+        routes: dict[ApiFormat, AcpProviderRoute | None] = {}
+        for slot in result["providers"]:
+            # The unstable SDK schema uses id, some adapters use providerId.
+            field: Literal["id", "providerId"] = (
+                "providerId" if "providerId" in slot else "id"
+            )
+            info = schema.ProviderInfo.model_validate({**slot, "id": slot[field]})
+            for protocol in info.supported:
+                if api_format := protocols.get(protocol):
+                    routes[api_format] = (
+                        None
+                        if api_format in routes
+                        else AcpProviderRoute(api_format, info.id, protocol, field)
+                    )
+        return routes
+
+    async def set_provider(
+        self,
+        route: AcpProviderRoute,
+        provider: Provider[AsyncOpenAI] | Provider[AsyncAnthropic],
+        *,
+        credential: ProxidCredential | None,
+    ) -> None:
+        if self.habitat is not None and credential is None:
+            raise ValueError("Hosted ACP requires a proxied API key")
+        key = credential.placeholder if credential else provider.client.api_key
+        if not key:
+            raise ValueError("ACP provider requires an API key")
+        api_format = route.api_format
+        if (await self.provider_routes()).get(api_format) != route:
+            raise ValueError(
+                f"ACP adapter no longer offers the same unique {api_format} route"
+            )
+        match api_format:
+            case "anthropic-messages":
+                headers = {"x-api-key": key}
+            case "openai-responses" | "openai-chat":
+                headers = {"Authorization": f"Bearer {key}"}
+            case _:
+                raise ValueError(f"Unsupported ACP API format {api_format!r}")
+        params = serialize_params(
+            schema.SetProviderRequest(
+                id=route.slot,
+                apiType=route.protocol,
+                baseUrl=provider.base_url.rstrip("/"),
+                headers=headers,
+            )
+        )
+        if route.id_field == "providerId":
+            params["providerId"] = params.pop("id")
+        result = await self.connection.send_request(
+            acp.AGENT_METHODS["providers_set"], params
+        )
+        schema.SetProviderResponse.model_validate(result)
+
+    def additional_directories(
+        self, directories: list[str] | None, *, required: bool = True
+    ) -> list[str] | None:
+        """Omit optional storage roots when unsupported, never selected projects."""
         capabilities = self.initialization.agent_capabilities
         if directories and (
             capabilities is None
             or capabilities.session_capabilities is None
             or capabilities.session_capabilities.additional_directories is None
         ):
-            raise ValueError(
-                "The ACP provider does not support additional workspace directories"
-            )
+            if required:
+                raise ValueError(
+                    "The ACP provider does not support additional workspace directories"
+                )
+            return None
+        return directories
 
     async def new_session(
         self, request: schema.NewSessionRequest
@@ -340,8 +472,8 @@ class NativeAcpClient:
             for server in request.mcp_servers
         ):
             raise ValueError("Only HTTP MCP servers are supported")
-        self.check_additional_directories(request.additional_directories)
-        if isinstance(self.habitat, HostedHabitat):
+        self.additional_directories(request.additional_directories)
+        if self.habitat is not None:
             if any(
                 not PurePosixPath(path).is_absolute()
                 for path in [request.cwd, *(request.additional_directories or [])]

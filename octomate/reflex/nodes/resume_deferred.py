@@ -65,15 +65,12 @@ class ResumeDeferred(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             decision = batch.decision
         else:
             resolved = ctx.deps.resolve_agent(
-                batch.source_address.channel_tentacle_id,
-                batch.agent_tentacle_id,
-                None,
+                batch.source_address.channel_tentacle_id, batch.agent_tentacle_id
             )
-            model = resolved.model
             decision = SummonDecision(
                 action="summon",
                 agent_id=resolved.agent,
-                model=model,
+                model=resolved.model,
                 reason="Resuming deferred human input.",
                 hint="Resuming deferred human input.",
                 brief="",

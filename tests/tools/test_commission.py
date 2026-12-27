@@ -26,6 +26,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
+from octomate.config import OctomateConfig
+from octomate.config.channels import ChannelConfig
+from octomate.config.habitat import NativeHabitatConfig
 from octomate.events import (
     SubagentSettledEvent,
     SubagentStartedEvent,
@@ -35,27 +38,29 @@ from octomate.managers.gateway import (
     GatewayRefusal,
     OctomateSession,
 )
-from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import (
     AgentRoute,
 )
+from octomate.schemas.user import HabitatPreferences
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
+from octomate.types.model import ModelMeta
 from tentacles.inkling.mcp import Accomplices
-from tests.support.agents import FakeAgent
+from tests.support.agents import FakeAgent, override_model
+from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,
+    FakeUserManager,
     RecordingWorkspaceManager,
     a_project,
     a_registry,
-    a_workspace_manager,
+    an_invocation_manager,
 )
 from tests.support.users import a_user, an_owned_profile
 
@@ -87,7 +92,7 @@ async def _gate(
     agents: dict[str, AgentTentacle[Any, Any]] | None = None,
     conversations: FakeConversationManager | None = None,
     commission_timeout: float = 5.0,
-    workspaces: WorkspaceManager | None = None,
+    host: Octomate | None = None,
 ) -> tuple[
     OctomateSession,
     dict[str, AgentTentacle[Any, Any]],
@@ -99,7 +104,15 @@ async def _gate(
         "claude": cast(AgentTentacle[Any, Any], FakeAgent(id="claude")),
     }
     conversations = conversations or FakeConversationManager()
-    threads = FakeThreadManager()
+    if host is None:
+        users = FakeUserManager()
+        workspaces = RecordingWorkspaceManager()
+        invocations = an_invocation_manager(users, workspaces)
+    else:
+        users = host.users
+        workspaces = host.workspaces
+        invocations = host.invocations
+    threads = FakeThreadManager(users=users)
     thread = await threads.ensure(ADDRESS)
     threads.threads_by_key[thread.key] = Thread(
         id=THREAD,
@@ -112,9 +125,8 @@ async def _gate(
     for agent in agents.values():
         agent.conversations = conversations
         if isinstance(agent, FakeAgent):
-            agent.adopt(
-                workspaces if workspaces is not None else RecordingWorkspaceManager()
-            )
+            agent.adopt(workspaces)
+        invocations.register(agent)
     gate = OctomateSession(
         user_profile=an_owned_profile(),
         nerves=Nerves(),
@@ -124,8 +136,9 @@ async def _gate(
         thread_id=THREAD,
         conversation_address=ADDRESS,
         threads=threads,
-        workspaces=a_workspace_manager(),
-        users=threads.users,
+        workspaces=workspaces,
+        users=users,
+        invocations=invocations,
     )
     parent = await conversations.ensure(THREAD, agent_tentacle_id="inkling")
     return (
@@ -227,6 +240,7 @@ async def test_a_name_owned_by_another_conversation_cannot_be_continued_here() -
 async def test_whisper_continues_the_same_accomplice_in_a_later_parent_turn() -> None:
     gate, agents, conversations, ctx = await _gate()
     claude = cast(FakeAgent, agents["claude"])
+    override_model(claude, "opus", runtime="opus-runtime")
     await gate.commission(
         **ctx, name="repo-audit", agent_id="claude", model="opus", brief="Audit."
     )
@@ -247,6 +261,8 @@ async def test_whisper_continues_the_same_accomplice_in_a_later_parent_turn() ->
     assert follow_up.run_name == "whisper"
     assert follow_up.prompt == "Now fix finding two."
     child = conversations.store[(THREAD, "claude", "repo-audit")]
+    assert child.model == "opus"
+    assert follow_up.model == claude.runtime_model("opus")
     assert follow_up.conversation_id == child.id
     assert follow_up.invocation.parent_run_id == "run-parent-2"
     assert follow_up.invocation.parent_tool_call_id == "call-2"
@@ -387,13 +403,19 @@ async def test_three_commissions_in_one_reply_run_concurrently() -> None:
     }
 
 
-async def test_accomplice_requires_a_live_core_session() -> None:
-    gate, _, _, ctx = await _gate()
-    gate.agents = None
-    with pytest.raises(RuntimeError, match="need agents"):
+@pytest.mark.parametrize(
+    "missing", ["agents", "invocations", "thread_id", "conversation_address"]
+)
+async def test_accomplice_requires_a_live_core_session(missing: str) -> None:
+    gate, _, conversations, ctx = await _gate()
+    setattr(gate, missing, None)
+    with pytest.raises(RuntimeError, match="Accomplice runs need"):
         await gate.commission(
             **ctx, name="probe", agent_id="claude", model="opus", brief="Go."
         )
+    with pytest.raises(RuntimeError, match="Accomplice runs need"):
+        await gate.whisper(**ctx, name="probe", message="Continue.")
+    assert not await conversations.subagents(ctx["parent_id"])
 
 
 async def _watched(
@@ -488,6 +510,70 @@ async def test_an_accomplice_left_running_settles_as_cancelled_with_the_run() ->
     )
 
 
+async def test_commission_uses_the_turns_provider_and_efforts(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    owner = await a_user("alice", profiles={"im": "alice"})
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {
+                "providers": {
+                    "team": {
+                        "type": "openai",
+                        "api_key": "synthetic",
+                        "models": {
+                            "custom": {"efforts": ["high"], "default_effort": "high"}
+                        },
+                    }
+                }
+            }
+        )
+    )
+    app.connect(FakeAgent(id="inkling"))
+    child = app.connect(FakeAgent(id="other"))
+    child.injected_models["team:custom"] = "custom"
+    app.connect(
+        FakeChannelTentacle(
+            config=ChannelConfig(type="fake", agents=["inkling", "other"])
+        )
+    )
+    gate, agents, conversations, ctx = await _gate(host=app, agents=app.agents)
+    profile = await app.users.profile("im", "alice")
+    assert profile is not None
+    thread = await app.threads.ensure(ADDRESS, owner_id=owner.id)
+    parent = await conversations.ensure(thread.id, agent_tentacle_id="inkling")
+    ctx["parent_id"] = parent.id
+    gate = replace(
+        gate,
+        thread_id=thread.id,
+        threads=app.threads,
+        user_profile=profile,
+        channels=app.channels,
+        channel_routes=None,
+        preferences=await app.invocations.prepare(
+            owner.id, agents, {"other": {"provider": "team"}}
+        ),
+    )
+    [route] = gate.other_routes
+    assert route.model == "team:custom"
+    assert route.meta.efforts == ("high",)
+    with pytest.raises(GatewayRefusal, match="does not accept effort"):
+        await gate.commission(
+            **ctx,
+            name="audit",
+            agent_id="other",
+            model=route.model,
+            effort="low",
+            brief="Audit.",
+        )
+    await gate.commission(
+        **ctx, name="audit", agent_id="other", model=route.model, brief="Audit."
+    )
+    [turn] = child.turns
+    assert turn.invocation.provider is app.providers.providers["team"]
+    assert (turn.model, turn.effort) == ("custom", "high")
+
+
 async def test_commission_inherits_the_parent_owner_in_a_project(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
@@ -496,7 +582,15 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
     root.mkdir()
     owner = await a_user("alice", profiles={"im": "alice"})
     project = a_project(root, owner_id=owner.id)
-    app = Octomate()
+    app = Octomate(
+        config=OctomateConfig(
+            habitats={"native": NativeHabitatConfig(), "other": NativeHabitatConfig()}
+        )
+    )
+    selected = HabitatPreferences(name="other", mode="native")
+    await app.users.update_preferences(
+        owner.id, {"agents": {"claude": {"habitat": selected}}}
+    )
     app.workspaces.projects = await a_registry(project)
     thread = await app.threads.ensure(
         ThreadKey(
@@ -509,18 +603,17 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
         owner_id=owner.id,
     )
     gate, agents, conversations, ctx = await _gate(
-        workspaces=app.workspaces,
+        host=app,
         agents={
             "inkling": cast(AgentTentacle[Any, Any], FakeAgent(id="inkling")),
             "claude": cast(
                 AgentTentacle[Any, Any],
-                FakeAgent(id="claude", workspaces=app.workspaces),
+                FakeAgent(id="claude", octomate=app),
             ),
         },
     )
     gate.thread_id = thread.id
     gate.threads = app.threads
-    gate.workspaces = app.workspaces
     profile = await app.users.profile("im", "alice")
     assert profile is not None
     gate = replace(gate, user_profile=profile)
@@ -536,6 +629,8 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
     [turn] = child.turns
     assert turn.session is None
     assert turn.invocation.owner_id == owner.id
+    assert turn.invocation.habitat.config is app.habitats[selected.name].config
+    assert turn.invocation.habitat.mode == selected.mode
     assert turn.invocation.thread_id == thread.id
     assert turn.invocation.workspace.path.is_dir()
     assert all(

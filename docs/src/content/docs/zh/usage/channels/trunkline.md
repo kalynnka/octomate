@@ -40,9 +40,9 @@ auth:
 
 ### 统一 Thread 视图、实时时间线与输入器
 
-- **分页 Thread 侧栏与快速启动：** 在全新设计的侧栏集中浏览 `Trunkline`、`Slack`、`Lark`、`Discord`、`NapCat` 与本机原生会话，经 WebSocket（`/api/trunkline/live/user` 与 `/api/trunkline/live/activity`）实时更新，支持快速新建 Agent 运行。
-- **增量历史加载与时间线搜索：** 长对话按滚动增量加载历史消息，内置时间线搜索（`POST /api/trunkline/threads/{thread_id}/messages/search`）支持在线程内搜索关键词直达任意历史节点。
-- **异步执行与实时同步：** 任务在服务端异步持续执行，中途切走或关掉标签页都不中断；再次打开 Thread 时先建立 `/api/trunkline/live?thread_id=...&replay=batch` 订阅再拉取持久化账本，随时无缝接上当前进度。
+- **分页 Thread 侧栏与快速启动：** 在全新设计的侧栏集中浏览 `Trunkline`、`Slack`、`Lark`、`Discord`、`NapCat` 与本机原生会话，经 WebSocket（`/api/live/user` 与 `/api/live/activity`）实时更新，支持快速新建 Agent 运行。
+- **增量历史加载与时间线搜索：** 长对话按滚动增量加载历史消息，内置时间线搜索（`POST /api/threads/{thread_id}/messages/search`）支持在线程内搜索关键词直达任意历史节点。
+- **异步执行与实时同步：** 任务在服务端异步持续执行，中途切走或关掉标签页都不中断；再次打开 Thread 时先建立 `/api/live?thread_id=...&replay=batch` 订阅再拉取持久化账本，随时无缝接上当前进度。
 - **运行中跟进与 Steer：** Steering 是 Octomate 所有 Channel 通用的能力；在 `Trunkline` 中，当 Agent 正在执行且 Harness 就绪后，底部输入器会直接提供 **Stop（`■`）** 与 **Steer（`↵`）** 按钮（见 **Settings → Preferences → Composer**），按 `Enter`（展开模式下按 `⌘↵` / `Ctrl+↵`）即可随时追发补充指令、附件或 Diff 行内评审批注（各运行时行为见 [Threads 与聊天室](/zh/usage/workflows/threads/#运行中跟进与-steer)）。
 - **Model、Effort、权限与媒体附件：** 首条消息可选 Agent、Model、主/附加 `Projects`、可选 `Worktree` 模式与推理档位；支持随时切换 `/effort [level]` 与权限模式；支持图片、视频与 PDF 附件上传与持久化缩略图预览。
 - **斜杠命令面板（`/`）：** 分组展示 **Gateway** 命令（`/summon`、`/teleport`、`/effort`、`/new`）以及当前 Agent 的原生命令与 Skill，并对不可用项就地标明原因。

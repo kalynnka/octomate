@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import sys
+from copy import copy
 from dataclasses import replace
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -12,8 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from httpx2 import URL
-from logfire.testing import CaptureLogfire
-from logfire.testing import capfire as capfire
+from logfire.testing import TestExporter
 from openai_codex import AsyncThread, CodexConfig
 from openai_codex.api import ApprovalMode, Sandbox
 from openai_codex.errors import CodexError, TransportClosedError
@@ -24,20 +24,23 @@ from openai_codex.generated.v2_all import (
     ThreadStartResponse,
 )
 from opentelemetry import trace
-from pydantic import BaseModel
+from pydantic import BaseModel, HttpUrl
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig as AgentCodexConfig
-from octomate.config.habitat import SbxHabitatConfig
+from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
+from octomate.config.providers import ProvidersConfig
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
     NativeHabitat,
-    WorkspaceHabitat,
 )
 from octomate.habitat.sbx import SbxHabitat
+from octomate.habitat.srt import SrtHabitat
+from octomate.inference.openai import OpenAIProvider
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
+from octomate.providers import ProviderRegistry
 from octomate.schemas.habitat import InvocationScope
 from octomate.types.json import JsonObject
 from tentacles.codex import pool as codex_pool
@@ -72,7 +75,12 @@ async def test_workspace_preserves_and_rejects_persistent_executor_configuration
     pool.watch_notifications = AsyncMock()
     with pytest.raises(HabitatError, match="no persistent environments"):
         await pool.acquire(
-            Mock(spec=WorkspaceHabitat, id="workspace"),
+            SrtHabitat(
+                mode="workspace",
+                config=SrtHabitatConfig(reh_dir=Path("/runtime")),
+                user_id=uuid7(),
+                host_path=tmp_path,
+            ),
             env={"CODEX_HOME": str(tmp_path)},
         )
     assert config.read_text() == "include_local = true\n"
@@ -113,9 +121,15 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
         (home / "auth.json").write_text('{"OPENAI_API_KEY":"synthetic-user-login"}')
         (home / "config.toml").write_text('model="user-model"\n')
     try:
-        first = await ink.pool.acquire(NativeHabitat(), home=homes[0].parent)
-        later = await ink.pool.acquire(NativeHabitat(), home=homes[0].parent)
-        other = await ink.pool.acquire(NativeHabitat(), home=homes[1].parent)
+        first = await ink.pool.acquire(
+            NativeHabitat(mode="native"), home=homes[0].parent
+        )
+        later = await ink.pool.acquire(
+            NativeHabitat(mode="native"), home=homes[0].parent
+        )
+        other = await ink.pool.acquire(
+            NativeHabitat(mode="native"), home=homes[1].parent
+        )
         assert first is later
         assert first is not other
         assert first is not ink.pool.core_client
@@ -156,7 +170,7 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
         assert await ink.pool.acquire(thread_id=thread.thread.id) is first
         with pytest.raises(ValueError, match="already open in another habitat"):
             await ink.pool.acquire(
-                NativeHabitat(),
+                NativeHabitat(mode="native"),
                 env={"CODEX_HOME": str(homes[1])},
                 thread_id=thread.thread.id,
             )
@@ -164,6 +178,171 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
         await ink.close()
     assert first.transport.closing
     assert other.transport.closing
+
+
+async def test_one_habitat_keeps_workspace_and_hosted_clients_separate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
+    monkeypatch.setattr(SharedCodex, "start", AsyncMock())
+    pool = codex_pool.CodexClientPool(
+        CodexConfig(), handler=AsyncMock(), instrument=False, handle_request=AsyncMock()
+    )
+    habitat = SbxHabitat(
+        mode="workspace",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=tmp_path,
+    )
+    await pool.start(watch_notifications=AsyncMock())
+    try:
+        guest = copy(habitat)
+        guest.mode = "hosted"
+        workspace = await pool.acquire(habitat, home=tmp_path)
+        hosted = await pool.acquire(guest, home=tmp_path)
+        assert workspace.habitat is habitat
+        assert hosted.habitat is guest
+        assert await pool.acquire(habitat) is workspace
+        assert await pool.acquire(guest) is hosted
+        pool.bind_thread(workspace, "active")
+        with pytest.raises(ValueError, match="another habitat"):
+            await pool.acquire(guest, thread_id="active")
+    finally:
+        await pool.close()
+
+
+def test_codex_requires_a_provider_that_preserves_the_configured_name() -> None:
+    with pytest.raises(TypeError, match="named OpenAI-compatible provider"):
+        SharedCodex(
+            CodexConfig(),
+            handler=AsyncMock(),
+            instrument=False,
+            provider=OpenAIProvider(api_key="synthetic"),
+        )
+
+
+async def test_hosted_codex_logs_in_with_only_the_proxy_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = ProviderRegistry(
+        ProvidersConfig.model_validate(
+            [{"type": "openai", "api_key": "synthetic-private-key"}]
+        )
+    )
+    habitat = SbxHabitat(
+        mode="hosted",
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=tmp_path,
+    )
+    client = SharedCodex(
+        CodexConfig(cwd=str(tmp_path)),
+        handler=AsyncMock(),
+        instrument=False,
+        habitat=habitat,
+        provider=registry.get("openai"),
+    )
+    resident = Mock(return_value=AsyncMock())
+    monkeypatch.setattr(habitat, "resident", resident)
+    config = Mock(
+        model_provider=client.provider_id,
+        model_extra={"cli_auth_credentials_store": "ephemeral"},
+    )
+    monkeypatch.setattr(
+        client._client, "request", AsyncMock(return_value=Mock(config=config))
+    )
+    login = AsyncMock()
+    monkeypatch.setattr(client._client, "account_login_start", login)
+    async with client.connection:
+        await client.connect()
+        await client.login()
+    credential = resident.call_args.kwargs["credential"]
+    assert credential.key.get_secret_value() == "synthetic-private-key"
+    assert credential.endpoints == (
+        HttpUrl("https://api.openai.com/v1/responses"),
+        HttpUrl("https://api.openai.com/v1/responses/compact"),
+    )
+    assert login.call_args.args[0].root.api_key == credential.placeholder
+    assert "synthetic-private-key" not in repr(resident.call_args)
+    assert "synthetic-private-key" not in repr(login.call_args)
+
+
+@pytest.mark.parametrize("same_sdk_name", [False, True])
+async def test_native_clients_isolate_providers_in_one_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same_sdk_name: bool
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
+    monkeypatch.setattr(SharedCodex, "start", AsyncMock())
+    registry = ProviderRegistry(
+        ProvidersConfig.model_validate(
+            [
+                {"name": "first", "type": "openai", "api_key": "one"},
+                {"name": "second", "type": "openai", "api_key": "two"},
+            ]
+        )
+    )
+    first = registry.get("first")
+    second = registry.get("second")
+    assert first is not None
+    assert second is not None
+    if same_sdk_name:
+        monkeypatch.setattr(type(first), "name", "openai")
+        assert first.name == second.name
+    assert registry.get("first") is first
+    assert first.base_url == second.base_url == "https://api.openai.com/v1/"
+    assert first.client.api_key == "one"
+    assert second.client.api_key == "two"
+    pool = codex_pool.CodexClientPool(
+        CodexConfig(),
+        handler=AsyncMock(),
+        instrument=False,
+        handle_request=AsyncMock(),
+        provider=first,
+    )
+    habitat = NativeHabitat(mode="native")
+    await pool.start(watch_notifications=AsyncMock())
+    try:
+        a, b, host = await asyncio.gather(
+            pool.acquire(habitat, home=tmp_path, provider=first),
+            pool.acquire(habitat, home=tmp_path, provider=second),
+            pool.acquire(habitat, home=tmp_path),
+        )
+        assert len({a, b, host, pool.core_client}) == 4
+        assert a.provider_id == "octomate-first"
+        assert b.provider_id == "octomate-second"
+        assert a.provider is first
+        assert b.provider is second
+        assert host.provider is None
+        assert not any(
+            "model_provider" in arg for arg in host.transport.config.config_overrides
+        )
+        assert not any(
+            "octomate-first" in arg for arg in b.transport.config.config_overrides
+        )
+        assert await pool.acquire(habitat, home=tmp_path, provider=second) is b
+        assert await pool.acquire() is pool.core_client
+        with pytest.raises(ValueError, match="another provider"):
+            await pool.acquire(habitat)
+        pool.bind_thread(a, "active")
+        with pytest.raises(ValueError, match="another provider"):
+            await pool.acquire(thread_id="active", provider=second)
+        with pytest.raises(ValueError, match="another provider"):
+            await pool.acquire(provider=second)
+        assert (
+            await pool.acquire(
+                habitat, home=tmp_path, provider=second, thread_id="active"
+            )
+            is b
+        )
+        with pytest.raises(ValueError, match="already open"):
+            pool.bind_thread(b, "active")
+        with pytest.raises(ValueError, match="another habitat"):
+            await pool.acquire(
+                habitat, home=tmp_path / "other", provider=second, thread_id="active"
+            )
+        assert await pool.acquire(thread_id="active") is a
+    finally:
+        await pool.close()
 
 
 @pytest.mark.parametrize("method", ["thread/start", "thread/resume", "thread/fork"])
@@ -191,7 +370,13 @@ async def test_ink_reuses_and_isolates_habitat_clients(
     second = tmp_path / "second"
     first.mkdir()
     second.mkdir()
-    other = replace(sandbox, user_id=uuid7())
+    other = SbxHabitat(
+        mode="hosted",
+        config=sandbox.config,
+        host_path=sandbox.host_path,
+        mounts=sandbox.mounts,
+        user_id=uuid7(),
+    )
     try:
         peers = await asyncio.gather(
             *(
@@ -231,7 +416,7 @@ async def test_ink_reuses_and_isolates_habitat_clients(
         ink.thread_bindings[core_thread] = ThreadBinding(uuid7())
         peer_thread = str(uuid7())
         ink.thread_bindings[peer_thread] = ThreadBinding(uuid7())
-        assert await ink.pool.acquire(other, thread_id=peer_thread) is sibling
+        ink.pool.bind_thread(sibling, peer_thread)
         with pytest.raises(ValueError, match="no thread in this habitat"):
             await sibling.transport.handler("approve", {"threadId": thread_id})
         handler.assert_not_called()
@@ -270,6 +455,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SbxHabitat:
     )
     executable.chmod(0o700)
     return SbxHabitat(
+        mode="hosted",
         config=SbxHabitatConfig(executable=str(executable), image=IMAGE),
         user_id=uuid7(),
         host_path=tmp_path,
@@ -305,7 +491,7 @@ async def test_guest_router_keeps_reading_during_approval(
     monkeypatch: pytest.MonkeyPatch,
     instrument: bool,
     override: bool,
-    capfire: CaptureLogfire,
+    span_exporter: TestExporter,
 ) -> None:
     monkeypatch.setenv("CORE_ONLY", "must-not-reach-the-guest")
     if override:
@@ -357,7 +543,7 @@ async def test_guest_router_keeps_reading_during_approval(
     if first.trace is not None:
         [rpc] = [
             span
-            for span in capfire.exporter.exported_spans
+            for span in span_exporter.exported_spans
             if span.name == "codex.rpc {method}"
             and span.parent is not None
             and span.parent.span_id == 2
@@ -369,7 +555,7 @@ async def test_guest_router_keeps_reading_during_approval(
         )
         assert rpc.attributes is not None
         assert rpc.attributes["transport"] == "habitat-stdio"
-    assert "must-not-be-traced" not in str(capfire.exporter.exported_spans_as_dict())
+    assert "must-not-be-traced" not in str(span_exporter.exported_spans_as_dict())
     assert client.transport.reader_thread is not None
     assert not client.transport.reader_thread.is_alive()
     with pytest.raises(ProcessLookupError):
@@ -483,7 +669,10 @@ async def test_context_exit_preserves_request_failure_but_reports_failed_close(
 async def test_invocations_reuse_clients_until_their_own_habitat_stops(
     sandbox: SbxHabitat, config: CodexConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    manager = HabitatManager(sandbox.config, Nerve(), a_workspace_manager())
+    workspaces = a_workspace_manager()
+    manager = HabitatManager(
+        sandbox.config, Nerve(), workspaces, volumes=workspaces.volumes
+    )
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     peer = owner.model_copy(update={"conversation_id": uuid7()})

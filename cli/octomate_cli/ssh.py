@@ -141,7 +141,7 @@ def ssh_proxy(target: str, url: Annotated[str, typer.Option()]) -> None:
         public_key = " ".join(fields[:2])
         endpoint = store.server.replace("http", "ws", 1)
         with connect(
-            f"{endpoint}/api/threads/{thread}/workspace/ssh",
+            f"{endpoint}/api/workspace/ssh?thread_id={thread}",
             additional_headers={
                 "Authorization": f"Bearer {bearer.get_secret_value()}",
                 "X-Octomate-SSH-Key": public_key,

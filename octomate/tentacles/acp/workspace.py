@@ -13,7 +13,6 @@ from acp import schema
 from pydantic import JsonValue
 from uuid_utils.compat import uuid7
 
-from octomate.habitat import WorkspaceHabitat
 from octomate.habitat.base import Habitat, ManagedHabitat
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.workspace import RehWorkspaceBackend
@@ -229,9 +228,9 @@ class AcpWorkspace:
 
 @asynccontextmanager
 async def workspace(
-    habitat: Habitat, cwd: str, *, additional_dirs: tuple[str, ...] = ()
+    habitat: Habitat | None, cwd: str, *, additional_dirs: tuple[str, ...] = ()
 ) -> AsyncGenerator[AcpWorkspace | None]:
-    if not isinstance(habitat, WorkspaceHabitat):
+    if not isinstance(habitat, ManagedHabitat):
         yield None
         return
     async with habitat.scope(

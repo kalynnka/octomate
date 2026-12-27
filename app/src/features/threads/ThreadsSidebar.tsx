@@ -22,7 +22,7 @@ import { useChanges } from '@/features/workbench/changes/useChanges'
 import { ActivityRail, type ThreadFilters } from './ActivityRail'
 import { ProjectActions } from './ProjectActions'
 
-const ALL: ThreadFilters = { mode: 'All', agents: [], channels: [] }
+const ALL: ThreadFilters = { mode: 'All', agents: [], channels: [], projectIds: [] }
 const sections = new Map([
   ['pinned', { name: 'Pinned', icon: 'pin', rank: 0 }],
   ['native', { name: 'Uploads', icon: 'terminal', rank: 3 }],
@@ -233,8 +233,10 @@ class ThreadList extends Component<ThreadListProps> {
   }
 
   getSnapshotBeforeUpdate(previous: ThreadListProps) {
-    if (previous.pending || this.props.pending
-      || previous.filters !== this.props.filters || previous.query !== this.props.query) return null
+    if (this.props.pending) return null
+    if (previous.pending || previous.filters !== this.props.filters || previous.query !== this.props.query) {
+      return matchMedia('(prefers-reduced-motion: reduce)').matches ? null : 'results'
+    }
     const list = this.list.current!
     const settled = [...previous.pendingGroups].filter(id => !this.props.pendingGroups.has(id))
     const countChanged = previous.threadCount !== this.props.threadCount || previous.projectCount !== this.props.projectCount
@@ -260,6 +262,18 @@ class ThreadList extends Component<ThreadListProps> {
   componentDidUpdate(_previous: ThreadListProps, _state: unknown, before: ReturnType<ThreadList['getSnapshotBeforeUpdate']>) {
     const list = this.list.current!
     if (!before || !list.clientHeight) return
+    if (before === 'results') {
+      const style = getComputedStyle(list)
+      list.getAnimations().find(animation => animation.id === 'thread-results')?.cancel()
+      list.animate([
+        { opacity: 0, transform: 'translateY(8px)' },
+        { opacity: 1, transform: 'none' },
+      ], {
+        id: 'thread-results', duration: parseFloat(style.getPropertyValue('--motion-base')),
+        easing: style.getPropertyValue('--ease-out').trim(),
+      })
+      return
+    }
     if (before.heights) {
       const style = getComputedStyle(list)
       const timing = { duration: parseFloat(style.getPropertyValue('--motion-fast')), easing: style.getPropertyValue('--ease-out').trim() }
@@ -332,14 +346,14 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   const [searchCollapsed, setSearchCollapsed] = useState<string[]>([])
   const query = search.trim()
   const pattern = query ? new RegExp('(' + query.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&') + ')', 'iu') : undefined
-  const { agents, channels, mode } = filters
+  const { agents, channels, projectIds, mode } = filters
   const recentOnly = mode === 'Recent'
-  const filtered = !!(query || agents.length || channels.length || mode !== 'All')
+  const filtered = !!(query || agents.length || channels.length || projectIds.length || mode !== 'All')
   const { collapsed, pinnedProjects, pinnedThreads, groupOrder } = useConsole(s => s.sidebarPrefs)
   const groupDrag = useRef<{ id: string; target?: HTMLElement } | null>(null)
   const projects = useManagedProjects('all', '', signedIn)
   const catalog = projects.data?.pages.flatMap(page => page.items ?? []) ?? []
-  const projectIds = query ? catalog.filter(p => p.name.toLowerCase().includes(query.toLowerCase())).map(p => p.id) : []
+  const searchProjectIds = query ? catalog.filter(p => p.name.toLowerCase().includes(query.toLowerCase())).map(p => p.id) : []
   const sbFold = useConsole(s => s.sbFold)
   const [preview, setPreview] = useState(false)
   const folded = sbFold && !preview
@@ -349,7 +363,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
     id: p.id, open: watchProjects && !collapsed.includes(p.id) && !!nearby.get(p.id),
   }))
   const { threads, hits, rows: threadRows, total, isPending: pending, isRefetching, isError, hasMore, loadingMore, loadMore, projectPaging } =
-    useThreads({ query, archived: mode === 'Archived', agents, channels, projectIds }, projectGroups)
+    useThreads({ query, archived: mode === 'Archived', agents, channels, projectIds, searchProjectIds }, projectGroups)
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = projects
   useEffect(() => {
     if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage()
@@ -450,6 +464,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   const live = rows.filter(t => t.running)
   const candidates = rows.filter(t => {
     if (t.archived !== (mode === 'Archived') || (mode === 'Live' && !t.running)) return false
+    if (projectIds.length && (!t.projectId || !projectIds.includes(t.projectId))) return false
     if (t.id !== 'THR-NEW') return !hits || hits.has(t.id)
     if (recentOnly) return false
     if (channels.length && (t.native || !channels.includes(t.channelId))) return false
@@ -536,7 +551,11 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   }
   const order = ordered.flatMap(([, group]) => group)
   const currentIndex = order.findIndex(t => t.on)
-  const summary = [agents.join('+'), channels.map(id => id === 'trunkline' ? 'web' : id).join('+')].filter(Boolean).join(' · ') || 'all'
+  const railProjects = catalog.filter(p => managed.has(p.id) || projectIds.includes(p.id)).sort((a, b) => compareGroups(a.id, b.id))
+  const summary = [
+    agents.join('+'), channels.map(id => id === 'trunkline' ? 'web' : id).join('+'),
+    railProjects.filter(p => projectIds.includes(p.id)).map(p => p.name).join('+'),
+  ].filter(Boolean).join(' · ') || 'all'
   const setSearch = (value: string) => {
     setSearchText(value)
     if (value.trim() !== query) setSearchCollapsed([])
@@ -582,7 +601,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
         </>}
       </header>
       <div className="trk-sidebar-body">
-        <ActivityRail signedIn={signedIn} rows={rows} filters={filters} live={live.length > 0}
+        <ActivityRail signedIn={signedIn} rows={rows} projects={railProjects} filters={filters} live={live.length > 0}
           change={next => { setFilters(next); if (sbFold) toggleSidebar() }} />
         {!folded && <div id="trk-sidebar-index" className="trk-sidebar-index">
           <div className="trk-sidebar-count trk-dot-grid">
@@ -615,7 +634,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
             loadMore={loadOlder} loadingMore={!recentOnly && loadingMore}
             projectCount={catalog.length} threadCount={listing.length}
             order={ordered.map(([id, group]) => `${id}:${group.map(t => t.id).join(',')}`).join('|')}>
-            {isPending && mode !== 'Archived' && [58, 39, 50].map((width, index) => (
+            {isPending && [58, 39, 50].map((width, index) => (
               <div key={width} className="trk-channel-placeholder" aria-hidden="true">
                 <div className="trk-channel-placeholder-heading">
                   <span className="lt-skeleton" />

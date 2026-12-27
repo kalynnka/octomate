@@ -28,7 +28,11 @@ new LocalSubprocessRuntime(ctx);
 for (const capability of ['sandbox', 'shell', 'fs'])
   await apply(ctx, { ...config, capability });
 await setTimeout(100);
-const policy = { mode: 'workspace-write', workspaceRoot: root };
+const policy = {
+  mode: 'workspace-write',
+  workspaceRoot: root,
+  additionalWritableRoots: config.additional_dirs,
+};
 const sibling = join(dirname(root), 'sibling');
 await mkdir(sibling);
 await writeFile(join(sibling, 'secret'), 'private');
@@ -79,6 +83,18 @@ try {
     );
     passed++;
   }
+  const extra = await ctx.fs.resolve('../additional/proof.txt', { cwd: root });
+  await ctx.fs.writeText(extra, 'additional', undefined, undefined, policy);
+  assert.equal(await ctx.fs.readText(extra), 'additional');
+  passed++;
+  await assert.rejects(
+    ctx.fs.writeText(extra, 'bad', undefined, undefined, {
+      ...policy,
+      additionalWritableRoots: [sibling],
+    }),
+    { code: 'FS_SANDBOX_DENIED' },
+  );
+  passed++;
   const parts = [];
   for await (const chunk of await ctx.fs.streamText(target)) parts.push(chunk);
   assert.equal(parts.join(''), 'changed');
@@ -113,7 +129,7 @@ try {
     const write = await (
       await ctx.shell.execute(
         ctx.shell.resolve({
-          command: `printf yes > '${root}/${mode}'`,
+          command: `printf yes > '../additional/${mode}'`,
           workdir: root,
           sandboxPolicy: { ...policy, mode },
         }),
@@ -122,6 +138,11 @@ try {
     assert.equal(write.exitCode === 0, mode !== 'read-only');
     passed++;
   }
+  assert.equal(
+    await readFile(join(root, '../additional/workspace-write'), 'utf8'),
+    'yes',
+  );
+  passed++;
   const cancelled = AbortSignal.abort();
   await assert.rejects(ctx.fs.readText(target, cancelled), {
     name: 'AbortError',

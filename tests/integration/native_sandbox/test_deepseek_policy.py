@@ -102,7 +102,7 @@ async def test_deepseek_managed_config_overrides_unsafe_backends(
         await dsh.stop()
 
 
-@pytest.mark.parametrize("native_call", ["deepseek"], indirect=True)
+@pytest.mark.parametrize("native_harness", ["deepseek"], indirect=True)
 async def test_deepseek_native_temp_is_usable(native_call: NativeCall) -> None:
     outcome = await native_call(
         "shell",

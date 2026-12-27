@@ -46,7 +46,7 @@ def test_native_habitat_translates_its_core_address(
     address: str, expected: str
 ) -> None:
     configured = NativeHabitatConfig(core_address=HttpUrl(address))
-    habitat = NativeHabitat(config=configured)
+    habitat = NativeHabitat(mode="native", config=configured)
     assert habitat.config is configured
     assert habitat.core_url == expected
 

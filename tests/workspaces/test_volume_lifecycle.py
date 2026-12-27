@@ -69,7 +69,7 @@ async def test_mounting_open_volumes_preserves_existing_state(
         usage="environments",
         storage=HostDirectory(tmp_path / "environments"),
     )
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     async with home():
         await habitat.prepare(home)
         transcript = home.path / "session.jsonl"
@@ -104,7 +104,7 @@ async def test_mount_preparation_uses_only_the_habitat_path(
         usage="environments",
         storage=HostDirectory(tmp_path / "unmounted"),
     )
-    habitat = NativeHabitat()
+    habitat = NativeHabitat(mode="native")
     monkeypatch.setattr(
         habitat, "path", lambda volume: PurePosixPath("/guest/environments")
     )

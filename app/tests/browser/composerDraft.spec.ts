@@ -13,7 +13,7 @@ for (const width of [1280, 390]) {
       status: 'active', created_at: timestamp, updated_at: timestamp, handoffs: [] }
     const posts: { text: string }[] = []
     let stream: WebSocketRoute | undefined
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+    await page.routeWebSocket(/\/api\/live/, socket => {
       if (socket.url().includes('thread_key=key')) stream = socket
     })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))

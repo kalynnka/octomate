@@ -25,7 +25,7 @@ from octomate.events import (
     RunResultEvent,
     RunStartedEvent,
 )
-from octomate.managers.habitat import Interruption, RunInterrupted
+from octomate.managers.invocation import Interruption, RunInterrupted
 from octomate.nerve import AgentTopic, Impulse, ThreadTopic
 from octomate.reflex.graph import React, ReflexDeps, ReflexResult, ReflexState
 from octomate.reflex.state import ActiveReflex
@@ -225,9 +225,15 @@ async def react_context(
 ) -> GraphRunContext[ReflexState, ReflexDeps]:
     tailer, state, _ = attached
     app = Octomate()
-    agent = FakeAgent(id="codex", gateway=False)
-    agent.octomate = app
-    for method in ("inhabit", "run_stream_events", "resolve_conversation"):
+    agent = FakeAgent(id="codex")
+    agent.config.gateway = False
+    app.connect(agent)
+    monkeypatch.setattr(
+        app.invocations,
+        "invoke",
+        AsyncMock(side_effect=AssertionError("called invoke")),
+    )
+    for method in ("run_stream_events", "resolve_conversation"):
         monkeypatch.setattr(
             agent, method, AsyncMock(side_effect=AssertionError(f"called {method}"))
         )
@@ -237,6 +243,8 @@ async def react_context(
         conversation_manager=tailer.conversation_manager,
         action_manager=app.deferred_actions,
         workspaces=app.workspaces,
+        users=app.users,
+        invocations=app.invocations,
         gateway=app.gateway,
         impulses=state.impulses,
     )
@@ -246,17 +254,18 @@ async def react_context(
         state.conversation.thread_id, with_messages=False
     )
     assert thread is not None
-    return GraphRunContext(
-        state=ReflexState(
-            user_profile=state.sender,
-            thread=thread,
-            conversation_id=state.conversation.id,
-            selection=AgentRouteKey(agent.id, None),
-            source_target=target,
-            target=target,
-        ),
-        deps=deps,
+    reflex = ReflexState(
+        user_profile=state.sender,
+        thread=thread,
+        conversation_id=state.conversation.id,
+        selection=AgentRouteKey(agent.id, None),
+        source_target=target,
+        target=target,
     )
+    reflex.preferences = await app.invocations.prepare(
+        state.sender.user_id, app.agents, {}
+    )
+    return GraphRunContext(state=reflex, deps=deps)
 
 
 @pytest.mark.parametrize("boundary", ["completed", "cancelled", "disconnect"])

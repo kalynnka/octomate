@@ -11,7 +11,6 @@ from openai_codex.generated.v2_all import (
     ThreadApproveGuardianDeniedActionResponse,
 )
 from openai_codex.models import Notification
-from pydantic_ai import AgentRunResultEvent
 from pydantic_ai.exceptions import AgentRunError
 
 from octomate.config.channels import FastapiChannelConfig
@@ -19,19 +18,19 @@ from octomate.database import async_session
 from octomate.schemas.commands import (
     CommandContext,
     CommandError,
-    CommandIntent,
     CommandResult,
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
 from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from tentacles.codex import CodexTentacle
+from tests.agent.codex.test_command_execution import deliver, request_for
 from tests.agent.codex.test_command_execution import execution as execution
-from tests.agent.codex.test_command_execution import request_for
 from tests.agent.codex.test_tentacle import FakeCodex, failed_script, text_script
+from tests.support.agents import override_model
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_conversation_manager, a_project
 from tests.support.users import a_linked_profile
@@ -89,36 +88,6 @@ async def recorded_context(
         conversation=await agent.conversations.get(context.conversation.id),
         cwd=invocation.workspace.path,
     )
-
-
-async def deliver(
-    agent: CodexTentacle,
-    context: CommandContext,
-    command: str,
-    *,
-    arguments: str = "",
-    delivery_id: str = "delivery-1",
-) -> CommandResult | CommandError:
-    intent = CommandIntent(command_id=f"builtin:{command}", arguments=arguments)
-    async with agent.commands.validate(
-        agent, context, intent, delivery_id=delivery_id
-    ) as validated:
-        if isinstance(validated, CommandResult | CommandError):
-            return validated
-        async with agent.commands.execute(
-            agent, context, intent, validated, delivery_id=delivery_id
-        ) as result:
-            if isinstance(result, CommandResult | CommandError):
-                return result
-            events = [event async for event in result]
-            assert isinstance(events[-1], AgentRunResultEvent)
-    assert context.conversation is not None
-    receipt = await agent.threads.find_message(
-        context.conversation.thread_id, delivery_id, "inbound"
-    )
-    assert isinstance(receipt, ThreadCommand)
-    assert receipt.outcome is not None
-    return receipt.outcome
 
 
 async def test_approve_preserves_late_denial_and_records_one_retry(
@@ -330,7 +299,7 @@ async def test_fork_copies_history_settings_and_preserves_source(
     tmp_path: Path,
 ) -> None:
     agent, context, _ = execution
-    reported_model = next(iter(agent.models.values()))
+    reported_model = agent.runtime_model(next(iter(agent.catalog.models)))
     assert isinstance(reported_model, str)
     FakeCodex.model_name = reported_model
     if trunkline:
@@ -390,9 +359,10 @@ async def test_fork_copies_history_settings_and_preserves_source(
         (context.cwd / "work.txt").write_text("Uncommitted work")
     await agent.conversations.set_effort(original, "high")
     await agent.conversations.set_permission_mode(original, "user_review")
-    model = next(iter(agent.models))
-    agent.model_meta = {model: ModelMeta(description="Test model", efforts=("high",))}
-    agent.routes = agent.build_routes()
+    model = next(iter(agent.catalog.models))
+    override_model(
+        agent, model, meta=ModelMeta(description="Test model", efforts=("high",))
+    )
     context = replace(context, model=model, permission_mode="user_review")
     source_thread = await agent.threads.get(original.thread_id)
     assert source_thread is not None

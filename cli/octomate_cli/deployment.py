@@ -209,6 +209,7 @@ def prepare(
     acp_args: list[str] | None = None,
     inkling_model: str | None = None,
     habitat_assignments: list[str] | None = None,
+    reh_dir: Path | None = None,
 ) -> None:
     default = HabitatProvider.sbx if sandbox_image else HabitatProvider.native
     explicit = parse_agent_habitats(agents, habitat_assignments or [])
@@ -228,8 +229,10 @@ def prepare(
                 image=sandbox_image, core_address=HttpUrl(f"http://127.0.0.1:{port}")
             )
         elif backend == HabitatProvider.srt:
+            if reh_dir is None:
+                raise ValueError("SRT requires --reh-dir.")
             habitats[backend] = SrtHabitatConfig(
-                core_address=HttpUrl(f"http://127.0.0.1:{port}")
+                reh_dir=reh_dir, core_address=HttpUrl(f"http://127.0.0.1:{port}")
             )
         else:
             habitats[backend] = NativeHabitatConfig()
@@ -253,7 +256,7 @@ def prepare(
     configured_tentacles = tentacle_configs_adapter.validate_python(
         {
             name: {
-                "habitat": selections[name],
+                "habitat": {"name": selections[name]},
                 "type": "acp_agent",
                 "provider": {"command": acp_command, "args": acp_args or []},
             }
@@ -261,10 +264,10 @@ def prepare(
             else {
                 "type": "inkling",
                 "models": [{"name": inkling_model}],
-                "habitat": selections[name],
+                "habitat": {"name": selections[name]},
             }
             if name == "inkling"
-            else {"type": name, "habitat": selections[name]}
+            else {"type": name, "habitat": {"name": selections[name]}}
             for name in agents
         }
     )
@@ -368,6 +371,7 @@ def prepare(
         mode="json",
         exclude={
             "auth": set(salts),
+            "habitats": {"__all__": {"modes"}},
             "oauth": {"encryption_key"},
             "tentacles": {mcp.name: {"client_secret"} for mcp in mcps},
         },
@@ -574,7 +578,7 @@ async def verify(config: OctomateConfig) -> None:
             raise ValueError(
                 f"The MCP endpoint returned {status}; expected 401 without credentials."
             )
-        for path in ("/api/trunkline/health", "/api/trunkline/threads"):
+        for path in ("/api/system/health", "/api/threads"):
             status = (await client.get(path)).status_code
             if status != console_status:
                 raise ValueError(
@@ -595,6 +599,7 @@ def main() -> None:
     )
     parser.add_argument("--port", type=int)
     parser.add_argument("--sandbox-image")
+    parser.add_argument("--reh-dir", type=Path)
     parser.add_argument("--agent-habitat", action="append")
     parser.add_argument(
         "--target", type=DeploymentTarget, choices=list(DeploymentTarget)
@@ -641,6 +646,7 @@ def main() -> None:
             args.acp_arg,
             args.inkling_model,
             args.agent_habitat,
+            args.reh_dir,
         )
         return
     if (
@@ -650,13 +656,14 @@ def main() -> None:
         or args.mcp_presets
         or args.target
         or args.sandbox_image
+        or args.reh_dir
         or args.agent_habitat
         or args.acp_command is not None
         or args.acp_arg is not None
         or args.inkling_model is not None
     ):
         parser.error(
-            "--port, --agent, --channel, --mcp-presets, --target, --sandbox-image, --agent-habitat, "
+            "--port, --agent, --channel, --mcp-presets, --target, --sandbox-image, --reh-dir, --agent-habitat, "
             "--acp-command, --acp-arg and --inkling-model apply only to prepare"
         )
     config = OctomateConfig()

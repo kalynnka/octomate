@@ -15,6 +15,7 @@ from octomate.schemas.commands import (
     CommandResult,
 )
 from octomate.schemas.segments import TextSegment
+from octomate.schemas.user import HabitatPreferences
 from octomate.types.json import JsonObject
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude.transport import HabitatTransport
@@ -47,7 +48,7 @@ async def deliver(
         if isinstance(validated, CommandResult | CommandError):
             return validated
         async with agent.commands.execute(
-            agent, context, intent, validated, delivery_id="control"
+            agent, intent, validated, delivery_id="control"
         ) as result:
             assert isinstance(result, CommandResult | CommandError)
             return result
@@ -64,7 +65,11 @@ async def test_fixed_command_reaches_the_configured_habitat(
     arguments: str,
 ) -> None:
     agent, context, client, host_options = execution
-    agent.habitats.config = SbxHabitatConfig(image=IMAGE)
+    agent.octomate.habitats["native"].config = SbxHabitatConfig(image=IMAGE)
+    selected = HabitatPreferences(name="native", mode="hosted")
+    await agent.octomate.users.update_preferences(
+        context.user_id, {"agents": {agent.id: {"habitat": selected}}}
+    )
     monkeypatch.setattr(agent, "retain_transcripts", AsyncMock())
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
@@ -82,7 +87,7 @@ async def test_fixed_command_reaches_the_configured_habitat(
     try:
         outcome = await deliver(agent, context, command, arguments)
     finally:
-        await agent.habitats.close()
+        await agent.octomate.habitats["native"].close()
     transport.assert_called_once()
     habitat, _ = transport.call_args.args
     assert isinstance(habitat, SbxHabitat)

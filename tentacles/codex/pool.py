@@ -1,39 +1,46 @@
 """Retained Codex connections, notification readers, and thread routing."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from functools import partial
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 import anyio
 from openai_codex import CodexConfig
 
+from octomate.config.habitat import HabitatMode
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
-    NativeHabitat,
-    WorkspaceHabitat,
 )
 from octomate.habitat.base import Habitat
 from octomate.telemetry import codex_logfire
 from octomate.types.json import JsonObject
 from tentacles.codex.client import RequestHandler, SharedCodex
 
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+
+    from octomate.inference.base import Provider
+
 
 class CodexClientPool:
     """Own core discovery and clients scoped to a managed habitat or native user home."""
 
     core_client: SharedCodex
-    # Indexed by habitat ID or native user home.
-    habitat_clients: dict[str, SharedCodex]
+    config: CodexConfig  # Launch settings before client-specific provider overrides.
+    # Indexed by habitat ID or native home, execution mode and provider.
+    habitat_clients: dict[tuple[str, HabitatMode, str | None], SharedCodex]
     thread_routes: dict[
         str, SharedCodex
     ]  # References to clients, including closed ones.
     notification_readers: dict[SharedCodex, asyncio.Task[None]]
     creation_lock: asyncio.Lock
-    guest_binary: str
     instrument: bool
     handle_request: RequestHandler
     watch_notifications: Callable[[SharedCodex], Coroutine[None, None, None]] | None
@@ -45,13 +52,16 @@ class CodexClientPool:
         handler: RequestHandler,
         instrument: bool,
         handle_request: RequestHandler,
+        provider: Provider[AsyncOpenAI] | None = None,
     ) -> None:
-        self.core_client = SharedCodex(config, handler=handler, instrument=instrument)
+        self.config = config
+        self.core_client = SharedCodex(
+            config, handler=handler, instrument=instrument, provider=provider
+        )
         self.habitat_clients = {}
         self.thread_routes = {}
         self.notification_readers = {}
         self.creation_lock = asyncio.Lock()
-        self.guest_binary = config.codex_bin or "codex"
         self.instrument = instrument
         self.handle_request = handle_request
         self.watch_notifications = None
@@ -72,7 +82,9 @@ class CodexClientPool:
             and previous is not client
             and not previous.transport.closing
         ):
-            raise ValueError("Codex thread is already open in another habitat")
+            raise ValueError(
+                "Codex thread is already open in another habitat or provider"
+            )
         self.thread_routes[thread_id] = client
 
     async def start(
@@ -118,23 +130,33 @@ class CodexClientPool:
         home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         thread_id: str | None = None,
+        provider: Provider[AsyncOpenAI] | None = None,
     ) -> SharedCodex:
-        """Select an existing thread's client, a habitat client, or core discovery."""
-        if habitat is None and thread_id is not None:
-            return self.thread_routes.get(thread_id, self.core_client)
+        """Select a client without claiming the source thread of a provider fork."""
+        owner = self.thread_routes.get(thread_id) if thread_id is not None else None
         if home is not None:
             # The CLI initializes its default home; an explicit missing CODEX_HOME
             # is rejected before startup. Clear inherited host overrides.
             env = {**(env or {}), "HOME": str(home), "CODEX_HOME": ""}
         native_home = (
             (str(home) if home is not None else (env or {}).get("CODEX_HOME"))
-            if isinstance(habitat, NativeHabitat)
+            if habitat is not None and not isinstance(habitat, ManagedHabitat)
             else None
         )
         if not isinstance(habitat, ManagedHabitat) and native_home is None:
-            client = self.core_client
-            if thread_id is not None:
-                self.bind_thread(client, thread_id)
+            client = (
+                owner if habitat is None and owner is not None else self.core_client
+            )
+            if (
+                habitat is not None or provider is not None
+            ) and provider != client.provider:
+                raise ValueError("Codex client belongs to another provider")
+            if (
+                owner is not None
+                and owner is not client
+                and not owner.transport.closing
+            ):
+                raise ValueError("Codex thread is already open in another habitat")
             return client
         if self.watch_notifications is None:
             raise RuntimeError("Codex runtime is not running")
@@ -143,8 +165,15 @@ class CodexClientPool:
             if isinstance(habitat, ManagedHabitat)
             else f"native:{native_home}"
         )
+        mode = habitat.mode if habitat is not None else "native"
+        key = (name, mode, provider.key if provider is not None else None)
         async with self.creation_lock:
-            existing = self.habitat_clients.get(name)
+            if owner is not None and not owner.transport.closing:
+                # A provider fork may read the source only within the same profile and mode.
+                source = (name, mode, owner.provider.key if owner.provider else None)
+                if self.habitat_clients.get(source) is not owner:
+                    raise ValueError("Codex thread is already open in another habitat")
+            existing = self.habitat_clients.get(key)
             codex_logfire.info(
                 "Acquire Codex client in {habitat}",
                 habitat=name,
@@ -152,8 +181,6 @@ class CodexClientPool:
                 thread_id=thread_id,
             )
             if existing is not None and not existing.transport.closing:
-                if thread_id is not None:
-                    self.bind_thread(existing, thread_id)
                 return existing
             if existing is not None:
                 await self.notification_readers[existing]
@@ -167,13 +194,15 @@ class CodexClientPool:
             )
             cwd = str(codex_home.parent)
             overrides = (
-                *self.core_client.transport.config.config_overrides,
+                *self.config.config_overrides,
                 f"sqlite_home={json.dumps(str(codex_home))}",
                 "features.memories=true",
                 "memories.generate_memories=true",
                 "memories.use_memories=true",
             )
-            if isinstance(habitat, NativeHabitat | WorkspaceHabitat):
+            guest = mode == "hosted"
+            workspace = mode == "workspace"
+            if not guest:
                 environments = anyio.Path(codex_home) / "environments.toml"
                 # Earlier workspace clients persisted their process-only policy here.
                 if (
@@ -181,26 +210,18 @@ class CodexClientPool:
                     and await environments.read_text() == "include_local = false\n"
                 ):
                     await environments.unlink()
-                if (
-                    isinstance(habitat, WorkspaceHabitat)
-                    and await environments.exists()
-                ):
+                if workspace and await environments.exists():
                     raise HabitatError(
                         "Workspace Codex requires no persistent environments.toml; "
                         "its executor is provided by the habitat"
                     )
             config = replace(
-                self.core_client.transport.config,
-                codex_bin=self.core_client.transport.config.codex_bin
-                if isinstance(habitat, WorkspaceHabitat | NativeHabitat)
-                else self.guest_binary,
+                self.config,
                 cwd=cwd,
                 env={
-                    **(self.core_client.transport.config.env or {}),
+                    **(self.config.env or {}),
                     **env,
-                    "CODEX_EXEC_SERVER_URL": "none"
-                    if isinstance(habitat, WorkspaceHabitat)
-                    else "",
+                    "CODEX_EXEC_SERVER_URL": "none" if workspace else "",
                 },
                 config_overrides=overrides,
             )
@@ -219,14 +240,13 @@ class CodexClientPool:
             client = SharedCodex(
                 config,
                 handler=handle,
+                provider=provider,
                 instrument=self.instrument,
                 habitat=habitat if isinstance(habitat, ManagedHabitat) else None,
             )
             client.transport.thread_opened = partial(self.bind_thread, client)
             self.notification_readers[client] = await self.start_client(client)
-            self.habitat_clients[name] = client
+            self.habitat_clients[key] = client
             if existing is not None:
                 self.notification_readers.pop(existing)
-            if thread_id is not None:
-                self.bind_thread(client, thread_id)
             return client

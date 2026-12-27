@@ -109,19 +109,24 @@ export function SkillsPanel({ packs, loading, error, packId, onPackChange }: {
     onPackChange(null)
   }
   const columns: TableColumn<ApiSkill | ApiSkillPack>[] = [
-    { key: 'name', label: 'Name', mono: true, width: '22%', render: item => <>
-      <strong style={{ color: 'var(--fg-1)' }}>{'skills' in item ? item.name : item.manifest.frontmatter.name}</strong>
-      {'skills' in item && <span className="trk-skill-pack-count">{item.skills.length} skills</span>}
-    </> },
+    { key: 'name', label: 'Name', mono: true, width: 260, render: item => {
+      const name = 'skills' in item ? item.name : item.manifest.frontmatter.name
+      return <strong className="trk-skill-name" title={name}>{name}</strong>
+    } },
     { key: 'description', label: 'Description', render: item => 'skills' in item
       ? <span className="trk-skill-description" title={item.description ?? undefined}>{item.description || '—'}</span>
       : <span className="trk-skill-description" title={item.manifest.frontmatter.description}>{item.manifest.frontmatter.description}</span> },
+    { key: 'skills', label: 'Skills', mono: true, width: 64, render: item => 'skills' in item ? item.skills.length : '-' },
     { key: 'files', label: 'Files', mono: true, width: 54, render: item => 'skills' in item
       ? item.skills.reduce((total, skill) => total + Object.keys(skill.manifest.files).length, 0)
       : Object.keys(item.manifest.files).length },
     { key: 'installed', label: 'Installed', mono: true, width: 184, render: item => <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time> },
-    { key: 'manage', label: 'Inspect', ariaLabel: 'Inspect', width: 80, render: item => <div className="trk-skill-actions"><Button onClick={() => inspect(item)}>Manage</Button></div> },
-    { key: 'delete', label: '', ariaLabel: 'Delete', width: 110, render: item => <SkillRemoval compact skill={item} onRemoved={() => setSelectedId(null)} /> },
+    { key: 'actions', label: '', ariaLabel: 'Actions', width: 144, render: item => (
+      <div className="trk-table-actions">
+        <Button onClick={() => inspect(item)}>Manage</Button>
+        <SkillRemoval compact skill={item} onRemoved={() => setSelectedId(null)} />
+      </div>
+    ) },
   ]
 
   return (

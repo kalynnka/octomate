@@ -11,14 +11,25 @@ from arcanus import (
     RelationCollection,
     Relationships,
 )
-from pydantic import UUID7, BaseModel, ConfigDict, Field, SecretStr
+from pydantic import (
+    UUID7,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    with_config,
+)
+from typing_extensions import TypedDict
 from uuid_utils.compat import uuid7
 
+from octomate.config.habitat import HabitatMode, HabitatName
+from octomate.config.providers import ProviderName
 from octomate.models.user import LocalOwner as LocalOwnerModel
 from octomate.models.user import User as UserModel
 from octomate.models.user import UserProfile as UserProfileModel
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.mcp import McpServerSummary
+from octomate.types.model import ModelPreferences
 
 # Placeholder channel_user_id for a profile with no real channel identity — an
 # agent's display shim, an unenriched default. "0" is the value the field has
@@ -73,6 +84,27 @@ class UserProfile(BaseTransmuter):
     )
 
 
+class HabitatPreferences(BaseModel, extra="allow", frozen=True):
+    name: HabitatName
+    mode: HabitatMode
+
+
+@with_config(ConfigDict(extra="allow"))
+class AgentPreferences(ModelPreferences, total=False):
+    permission_mode: Annotated[str, Field(min_length=1)]
+    provider: ProviderName
+    habitat: HabitatPreferences
+
+
+type AgentPreferenceMap = dict[str, AgentPreferences]
+
+
+@with_config(ConfigDict(extra="allow"))
+class UserPreferences(TypedDict, total=False):
+    agent: Annotated[str, Field(min_length=1)]
+    agents: AgentPreferenceMap
+
+
 @sqlalchemy_materia.bless(UserModel)
 class User(BaseTransmuter):
     """A registered human across channels."""
@@ -93,6 +125,12 @@ class User(BaseTransmuter):
     nickname: str | None = Field(
         default=None,
         description="A shorter, casual name for this human.",
+    )
+    preferences: UserPreferences = Field(
+        default_factory=UserPreferences,
+        exclude=True,
+        repr=False,
+        description="Private client preferences, available only through the preferences endpoint.",
     )
     password_hash: SecretStr | None = Field(
         default=None,

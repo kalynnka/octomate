@@ -21,10 +21,12 @@ import logging
 import os
 import re
 import shutil
+import socket
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 import anyio
@@ -32,15 +34,25 @@ from anyio.abc import ByteStream
 from anyio.streams.buffered import BufferedByteReceiveStream
 from pydantic import HttpUrl, SecretStr
 
-from octomate.habitat import HostedHabitat, WorkspaceHabitat
+from octomate.habitat import (
+    HabitatError,
+    HostedHabitat,
+    ManagedHabitat,
+    PublishedHabitat,
+)
+from octomate.habitat.base import ProxidCredential
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from tentacles.deepseek.schema import (
     DeepseekMcpConnection,
     DrivenConfigPatch,
-    McpClientPlugin,
+    DrivenInsertPatch,
     WorkspaceConfig,
     WorkspacePlugin,
 )
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+    from pydantic_ai.providers import Provider
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +105,11 @@ class DeepseekProcess:
     ready_timeout: float
     settings_home: Path | None = None  # Native configuration outside owned sessions.
     browser_url: HttpUrl | None = None
-    habitat: HostedHabitat | WorkspaceHabitat | None = None
+    habitat: ManagedHabitat | None = None
+    cwd: str | None = None
+    additional_dirs: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
+    provider: Provider[AsyncOpenAI] | None = field(default=None, repr=False)
     mcp: DeepseekMcpConnection | None = field(default=None, repr=False)
     guest_task: asyncio.Task[None] | None = field(default=None, init=False)
     guest_stop: asyncio.Event = field(default_factory=asyncio.Event, init=False)
@@ -165,7 +180,12 @@ class DeepseekProcess:
         the retry would only hide the real error behind a second identical
         failure.
         """
-        if isinstance(self.habitat, HostedHabitat):
+        if self.provider is not None:
+            self.env = {
+                **self.env,
+                "DEEPSEEK_BASE_URL": self.provider.base_url.rstrip("/") + "/anthropic",
+            }
+        if self.habitat is not None and self.habitat.mode == "hosted":
             endpoint: asyncio.Future[HttpUrl] = (
                 asyncio.get_running_loop().create_future()
             )
@@ -203,9 +223,19 @@ class DeepseekProcess:
     ) -> None:
         """Keep the guest process and its port mapping in one owning task."""
         try:
+            if not isinstance(habitat, PublishedHabitat):
+                raise HabitatError("Hosted DSH requires TCP port publishing")
             launcher = await asyncio.to_thread(
                 Path(__file__).with_name("guest.py").read_text
             )
+            credential = None
+            env = self.env
+            if self.provider is not None:
+                credential = ProxidCredential(
+                    endpoints=(HttpUrl(env["DEEPSEEK_BASE_URL"] + "/v1/messages"),),
+                    key=SecretStr(self.provider.client.api_key),
+                )
+                env = {**env, "DEEPSEEK_API_KEY": credential.placeholder}
             async with habitat.resident(
                 "python",
                 "-c",
@@ -223,7 +253,8 @@ class DeepseekProcess:
                     else []
                 ),
                 workdir=str(self.dsh_home.parent),
-                env=self.env,
+                env=env,
+                credential=credential,
                 stderr=self.capture_diagnostic,
             ) as stream:
                 stdout = BufferedByteReceiveStream(stream)
@@ -246,7 +277,7 @@ class DeepseekProcess:
 
     async def connect_guest(
         self,
-        habitat: HostedHabitat,
+        habitat: PublishedHabitat,
         stream: ByteStream,
         stdout: BufferedByteReceiveStream,
         endpoint: asyncio.Future[HttpUrl],
@@ -296,6 +327,51 @@ class DeepseekProcess:
         except (anyio.EndOfStream, anyio.IncompleteRead):
             return
 
+    async def relay_workspace(
+        self, habitat: ManagedHabitat, cwd: str, endpoint: socket.socket
+    ) -> None:
+        """Carry DSH's execution-host stream over a single confined REH process."""
+        command = habitat.workspace_command(
+            (
+                "/usr/local/bin/node",
+                "/usr/local/lib/octomate/dsh-exec-host.mjs",
+                "serve",
+                "--stdio",
+                "--ripgrep",
+                "/usr/bin/rg",
+            ),
+            cwd=cwd,
+            additional_dirs=self.additional_dirs,
+        )
+        loop = asyncio.get_running_loop()
+        endpoint.setblocking(False)
+
+        async def send() -> None:
+            while data := await loop.sock_recv(endpoint, 65536):
+                await remote.send(data)
+            await remote.send_eof()
+
+        try:
+            first = await loop.sock_recv(endpoint, 65536)
+            if not first:
+                return
+            async with (
+                habitat.resident(*command, workdir=cwd) as remote,
+                asyncio.TaskGroup() as tasks,
+            ):
+                await remote.send(first)
+                sender = tasks.create_task(send())
+                async for chunk in remote:
+                    await loop.sock_sendall(endpoint, chunk)
+                sender.cancel()
+        except HabitatError as error:
+            raise HabitatError(
+                "DSH workspace connection failed. Check that the sandbox image "
+                "includes a compatible DSH execution daemon."
+            ) from error
+        finally:
+            endpoint.close()
+
     async def launch(self, *, suppress_browser: bool) -> HttpUrl:
         """One spawn attempt, up to the banner.
 
@@ -311,46 +387,31 @@ class DeepseekProcess:
         self.diagnostic_count = 0
         self.unknown_option = None
         self.launch_token = None
-        self.runtime_home = await asyncio.to_thread(
-            lambda: TemporaryDirectory(prefix="octomate-dsh-")
-        )
-        shared_home = await asyncio.to_thread(self.dsh_home.resolve)
-        patch = Path(self.runtime_home.name) / "driven.json"
-        await asyncio.to_thread(
-            patch.write_text,
-            self.driven_patch(shared_home).model_dump_json(),
-        )
-        process = await asyncio.create_subprocess_exec(
-            self.executable,
-            "web",
-            *self.extra_args,
-            "--patch",
-            str(patch),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(self.port),
-            *(
-                ["--trusted-host", urlsplit(str(self.browser_url)).netloc]
-                if self.browser_url is not None
-                else []
-            ),
-            *([NO_OPEN] if suppress_browser else []),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env={
-                **self.child_environment(),
-                **self.env,
-                "DSH_HOME": self.runtime_home.name,
-            },
-        )
+        if self.habitat is not None and not self.habitat.host_executables:
+            if self.cwd is None:
+                raise ValueError(
+                    "Remote DSH workspace requires a guest working directory"
+                )
+            parent, child = socket.socketpair()
+            try:
+                with child:
+                    process = await self.spawn(
+                        suppress_browser=suppress_browser, fd=child.fileno()
+                    )
+            except BaseException:
+                parent.close()
+                raise
+            relay = self.relay_workspace(self.habitat, self.cwd, parent)
+            self.relays.append(asyncio.create_task(relay))
+        else:
+            process = await self.spawn(suppress_browser=suppress_browser)
         self.process = process
         stdout, stderr = process.stdout, process.stderr
         if stdout is None or stderr is None:
             raise RuntimeError("dsh web subprocess was spawned without pipes")
         # Drain stderr from the first byte: a chatty dsh must not fill the pipe
         # and stall behind a banner nobody can read.
-        self.relays = [asyncio.create_task(self.watch_stderr(stderr))]
+        self.relays.append(asyncio.create_task(self.watch_stderr(stderr)))
         try:
             base_url = await asyncio.wait_for(
                 self.read_banner(process, stdout), self.ready_timeout
@@ -367,19 +428,62 @@ class DeepseekProcess:
         self.relays.append(asyncio.create_task(self.relay_stdout(stdout)))
         return base_url
 
-    def driven_patch(self, shared_home: Path) -> DrivenConfigPatch:
+    async def spawn(
+        self, *, suppress_browser: bool, fd: int | None = None
+    ) -> asyncio.subprocess.Process:
+        self.runtime_home = await asyncio.to_thread(
+            lambda: TemporaryDirectory(prefix="octomate-dsh-")
+        )
+        shared_home = await asyncio.to_thread(self.dsh_home.resolve)
+        runtime = Path(self.runtime_home.name)
+        patch = runtime / "driven.json"
+        await asyncio.to_thread(
+            patch.write_text,
+            self.driven_patch(shared_home, fd).model_dump_json(),
+        )
+        return await asyncio.create_subprocess_exec(
+            self.executable,
+            "web",
+            *self.extra_args,
+            "--patch",
+            str(patch),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(self.port),
+            *(
+                ["--trusted-host", urlsplit(str(self.browser_url)).netloc]
+                if self.browser_url is not None
+                else []
+            ),
+            *([NO_OPEN] if suppress_browser else []),
+            pass_fds=() if fd is None else (fd,),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env={
+                **self.child_environment(),
+                # Workspace mode runs DSH and Node on the host. Only tools use the sandbox PATH.
+                **{key: value for key, value in self.env.items() if key != "PATH"},
+                **(
+                    {"DEEPSEEK_API_KEY": self.provider.client.api_key}
+                    if self.provider
+                    else {}
+                ),
+                "DSH_HOME": str(runtime),
+            },
+        )
+
+    def driven_patch(
+        self, shared_home: Path, fd: int | None = None
+    ) -> DrivenConfigPatch:
         """Isolate extensions while keeping durable data in the runtime home."""
-        settings_home = self.settings_home or shared_home
+        remote = (
+            self.habitat is not None
+            and self.habitat.mode == "workspace"
+            and not self.habitat.host_executables
+        )
         patch = DrivenConfigPatch(
             [
-                {
-                    "id": "settings",
-                    "config": {"path": settings_home / "settings.yaml"},
-                },
-                {
-                    "id": "credentials",
-                    "config": {"path": settings_home / ".credentials.yaml"},
-                },
                 {
                     "id": "session-persistence-jsonl",
                     "config": {"root": shared_home / "sessions"},
@@ -398,7 +502,12 @@ class DeepseekProcess:
                     "id": "sandbox-policy",
                     "name": "@deepseek-ai/dsh-sandbox-policy",
                     "disabled": False,
-                    "config": {"mode": "workspace-write"},
+                    "config": {
+                        "mode": "workspace-write",
+                        "additionalWritableRoots": []
+                        if remote
+                        else list(self.additional_dirs),
+                    },
                 },
                 {
                     "id": "bash-sandbox",
@@ -453,8 +562,21 @@ class DeepseekProcess:
                 },
             ]
         )
+        if self.provider is None:
+            settings_home = self.settings_home or shared_home
+            patch.root[:0] = [
+                {"id": "settings", "config": {"path": settings_home / "settings.yaml"}},
+                {
+                    "id": "credentials",
+                    "config": {"path": settings_home / ".credentials.yaml"},
+                },
+            ]
         if self.mcp is not None:
-            if isinstance(self.habitat, HostedHabitat) and self.mcp.bearer is not None:
+            if (
+                self.habitat is not None
+                and self.habitat.mode == "hosted"
+                and self.mcp.bearer is not None
+            ):
                 raise ValueError("A hosted DSH process cannot receive a Core bearer")
             patch.root.append(
                 {
@@ -478,18 +600,41 @@ class DeepseekProcess:
                     ]
                 }
             )
-        if isinstance(self.habitat, WorkspaceHabitat):
+        if self.habitat is not None and self.habitat.mode == "workspace":
             habitat = self.habitat
             executable = shutil.which(self.executable)
             if executable is None:
                 raise RuntimeError("Configured DSH executable was not found")
+            executable = str(Path(executable).resolve())
+            if remote:
+                if fd is None or self.cwd is None:
+                    raise HabitatError("Remote workspace requires a DSH execution host")
+                patch.root.append(
+                    {
+                        "insert": [
+                            {
+                                "id": "remote-workspace",
+                                "name": Path(__file__).with_name(
+                                    "workspace-client.mjs"
+                                ),
+                                "config": {
+                                    "fd": fd,
+                                    "executable": executable,
+                                    "additional_dirs": self.additional_dirs,
+                                },
+                            },
+                        ]
+                    }
+                )
+                return patch
+            root = self.cwd or str(habitat.host_path)
             plugin = Path(__file__).with_name("workspace.mjs")
-            plugins: list[WorkspacePlugin | McpClientPlugin] = []
+            plugins: DrivenInsertPatch = {"insert": []}
             for entry in patch.root:
                 if "insert" in entry:
                     continue
                 if entry["id"] == "sandbox-policy":
-                    entry["config"]["workspaceRoot"] = str(habitat.host_path)
+                    entry["config"]["workspaceRoot"] = root
                 if (
                     entry["id"] == "sandbox"
                     or entry["id"] == "bash-sandbox"
@@ -497,7 +642,7 @@ class DeepseekProcess:
                 ):
                     entry["disabled"] = True
             for capability in ("sandbox", "shell", "fs"):
-                plugins.append(
+                plugins["insert"].append(
                     WorkspacePlugin(
                         id="workspace-sandbox"
                         if capability == "sandbox"
@@ -507,22 +652,30 @@ class DeepseekProcess:
                         name=plugin,
                         config=WorkspaceConfig(
                             capability=capability,
-                            executable=str(Path(executable).resolve()),
+                            executable=executable,
+                            node=str(habitat.reh_directory / "node"),
                             command=habitat.command_prefix(),
-                            root=str(habitat.host_path),
+                            root=root,
+                            additional_dirs=self.additional_dirs,
                         ),
                     )
                 )
-            patch.root.append({"insert": plugins})
+            patch.root.append(plugins)
         return patch
 
     async def read_banner(
         self, process: asyncio.subprocess.Process, stdout: asyncio.StreamReader
     ) -> HttpUrl:
+        workspace_ready = self.habitat is None or self.habitat.host_executables
         while line_bytes := await stdout.readline():
             line = line_bytes.decode(errors="replace").rstrip()
+            if line == "octomate: workspace ready":
+                workspace_ready = True
+                continue
             match = BANNER.search(line)
             if match is not None:
+                if not workspace_ready:
+                    raise HabitatError("DSH started without its remote workspace")
                 launch_url = HttpUrl(match.group(1))
                 token = dict(launch_url.query_params()).get("token")
                 self.launch_token = SecretStr(token) if token else None
@@ -606,10 +759,7 @@ class DeepseekProcess:
             self.launch_token = None
         for task in self.relays:
             task.cancel()
-        for task in self.relays:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        self.relays = []
+        relays, self.relays = self.relays, []
         self.launch_token = None
         process = self.process
         self.process = None
@@ -623,3 +773,6 @@ class DeepseekProcess:
         if self.runtime_home is not None:
             await asyncio.to_thread(self.runtime_home.cleanup)
             self.runtime_home = None
+        for task in relays:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task

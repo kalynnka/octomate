@@ -29,7 +29,7 @@ from octomate.config.file import FileConfig
 from octomate.database import async_session
 from octomate.habitat import Habitat, ManagedHabitat
 from octomate.managers.base import Locks, Manager
-from octomate.managers.habitat import Interruption, Invocation
+from octomate.managers.invocation import Interruption, Invocation
 from octomate.schemas.artifacts import FileArtifact, HtmlArtifact, McpAppArtifact
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import (
@@ -752,7 +752,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
 
     @staticmethod
     def workspace_reference(
-        path: str, *, workspace: Workspace, habitat: Habitat
+        path: str, *, thread_id: uuid.UUID, workspace: Workspace, habitat: Habitat
     ) -> HabitatFileData:
         """Map a path inside the mounted workspace. Only live() authorizes a read."""
         target = (
@@ -773,7 +773,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
             raise PermissionError("File is outside the selected workspace")
 
         return HabitatFileData(
-            thread_id=workspace.thread_id,
+            thread_id=thread_id,
             volume_id=volume_id,
             relative_path=target.relative_to(roots[volume_id]),
         )
@@ -782,7 +782,10 @@ class FileManager(Manager, Locks[uuid.UUID]):
         """Bind an agent path to its source volume and check access without reading."""
         workspace = invocation.workspace
         source = self.workspace_reference(
-            path, workspace=workspace, habitat=invocation.habitat
+            path,
+            thread_id=invocation.thread_id,
+            workspace=workspace,
+            habitat=invocation.habitat,
         )
         invocation.interruption.check()
         async with self.live(source, workspace=workspace, habitat=invocation.habitat):

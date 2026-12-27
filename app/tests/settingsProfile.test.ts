@@ -5,7 +5,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { createServer, type ViteDevServer } from 'vite'
-import type { ApiProfileInfo, ApiUserProfile } from '../src/lib/api/events.ts'
+import type { ApiAgentInfo, ApiProfileInfo, ApiUserProfile } from '../src/lib/api/events.ts'
 
 let server: ViteDevServer
 let queryClient: typeof import('../src/lib/queryClient.ts').queryClient
@@ -73,7 +73,7 @@ test('projects have their own settings page in settings navigation', () => {
   const active = navigation.match(/<button\b[^>]*aria-current="page"[^>]*>.*?<\/button>/g) ?? []
   assert.equal(active.length, 1)
   assert.match(active[0], />Projects<\/span>/)
-  for (const category of ['Overview', 'Workspace', 'Capabilities', 'Account', 'Preferences']) {
+  for (const category of ['Overview', 'Environment', 'Tentacles', 'Capabilities', 'Account', 'Preferences']) {
     assert.ok(navigation.includes(`>${category}</div>`), `Missing settings category: ${category}`)
   }
   const page = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
@@ -329,23 +329,75 @@ for (const failed of [false, true]) {
   })
 }
 
-test('Agents show the supplied permission names and mark the configured default', () => {
+test('Expandable agent rows include provider, habitat, models, permissions and defaults', async () => {
+  const { AgentsPanel } = await server.ssrLoadModule('/src/features/settings/AgentsPanel.tsx')
   useConsole.getInitialState().mgmtSec = 'agents'
-  queryClient.setQueryData(['agents'], [{
+  const agent: ApiAgentInfo = {
     id: 'auditor', description: 'Review agent', gateway: false,
-    default_model: null, routes: [], driven_sessions: 0, native_sessions: 0,
+    default_model: 'first', driven_sessions: 0, native_sessions: 0,
+    routes: [
+      { agent_id: 'auditor', model: 'first', meta: { description: 'Model summary', efforts: ['low', 'high'], default_effort: 'high' } },
+      { agent_id: 'auditor', model: 'second', meta: { description: '', efforts: ['low'], default_effort: null } },
+    ],
     default_permission_mode: 'audit-only',
     permission_modes: [
       { value: 'audit-only', name: 'Read & review', description: 'No edits allowed.' },
       { value: 'workspace-write', name: 'Workspace edits', description: null },
     ],
-  }])
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
-  assert.match(html, />Permissions</)
-  assert.match(html, />Read &amp; review</)
-  assert.match(html, />Workspace edits</)
-  assert.match(html, /No edits allowed\./)
-  assert.equal((html.match(/aria-label="Default permission mode"/g) ?? []).length, 1)
+  }
+  queryClient.setQueryData(['agents'], [agent])
+  const page = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
+  assert.match(page, /aria-expanded="false"/)
+  assert.match(page, />Auditor</)
+  assert.match(page, />Provider</)
+  assert.match(page, />Habitat</)
+  assert.match(page, />Mode</)
+  assert.match(page, />Default model</)
+  assert.match(page, /Models &amp; effort/)
+  assert.match(page, />Providers</)
+  assert.doesNotMatch(page, /Review agent|Model summary|title="Default model"/)
+  assert.doesNotMatch(page, /lt-disclose/)
+  assert.match(page, />Permissions</)
+  assert.match(page, />Workspace edits</)
+  assert.match(page, /No edits allowed\./)
+  assert.match(page, /aria-label="Read &amp; review \(default permission mode\)">Read &amp; review<\/mark>/)
+  assert.match(page, /aria-label="first \(default model\)">first<\/mark>/)
+  assert.match(page, /aria-label="High \(default thinking level\)">High<\/mark>/)
+  assert.match(page, /aria-label="Auto \(default thinking level\)">Auto<\/mark>/)
+  assert.equal((page.match(/<mark /g) ?? []).length, 4)
+  const providers = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(AgentsPanel, {
+    view: 'providers', loading: false, error: false,
+    providers: [
+      { name: 'glm', type: 'openai-chat', api_format: 'openai-chat', source: 'operator', auth_type: 'api_key', base_url: 'https://glm.example/v1' },
+      { name: 'subscription', type: 'openai', api_format: 'openai-responses', source: 'personal', auth_type: 'oauth', base_url: null },
+      { name: 'deepseek-account', type: 'host', api_format: 'anthropic-messages', source: 'operator', auth_type: 'subscription', base_url: 'https://api.deepseek.com/anthropic' },
+      { name: 'cloud', type: 'vertex', api_format: 'gemini-generate-content', source: 'operator', auth_type: null, base_url: null },
+      { name: 'aws', type: 'bedrock', api_format: 'converse', source: 'operator', auth_type: null, base_url: null },
+      { name: 'octomate-codex', display_name: 'openai', type: 'host', api_format: null, source: 'operator', description: 'Detected on the server host.', auth_type: null, base_url: null },
+    ],
+  })))
+  assert.match(providers, />API format</)
+  assert.match(providers, />glm</)
+  assert.match(providers, />OpenAI Chat Completions</)
+  assert.match(providers, />OpenAI Responses</)
+  assert.match(providers, />Gemini GenerateContent</)
+  assert.match(providers, />Amazon Bedrock Converse</)
+  assert.match(providers, />Authentication</)
+  assert.match(providers, />API key</)
+  assert.match(providers, />OAuth</)
+  assert.match(providers, />Subscription</)
+  assert.match(providers, />Base URL</)
+  assert.ok(providers.includes('>https://glm.example/v1<'))
+  assert.match(providers, />SDK default</)
+  assert.match(providers, />Source</)
+  assert.match(providers, />Config</)
+  assert.match(providers, />Host</)
+  assert.match(providers, />Personal</)
+  assert.match(providers, />openai\(host\)</)
+  assert.doesNotMatch(providers, /octomate-codex/)
+  assert.match(providers, /title="openai\(host\) — Detected on the server host\."/)
+  assert.doesNotMatch(providers, /CLI-managed|CLI credentials/)
+  assert.equal((providers.match(/>—</g) ?? []).length, 3)
 })
 
 test('permission selection and cycling share mode IDs and start from the configured default', async () => {
@@ -366,5 +418,9 @@ test('permission selection and cycling share mode IDs and start from the configu
   assert.equal(useConsole.getState().ntPermissionMode, 'audit-only')
   await useConsole.getState().actions.cyclePermissionMode()
   assert.equal(useConsole.getState().ntPermissionMode, 'workspace-write')
+  queryClient.setQueryData(['profile-preferences'], { agents: { auditor: { permission_mode: 'workspace-write' } } })
+  useConsole.setState({ ntPermissionMode: null })
+  await useConsole.getState().actions.cyclePermissionMode()
+  assert.equal(useConsole.getState().ntPermissionMode, 'audit-only')
   useConsole.setState({ ntOn: false, ntAgent: '', ntPermissionMode: null })
 })

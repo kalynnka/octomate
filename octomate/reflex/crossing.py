@@ -31,9 +31,7 @@ async def open_crossing(
     channel = ctx.deps.channel(destination.channel_tentacle_id)
     profile = ctx.state.user_profile
     if profile.channel_tentacle_id != channel.id:
-        linked = await ctx.deps.thread_manager.users.profile(
-            channel.id, destination.user_id
-        )
+        linked = await ctx.deps.users.profile(channel.id, destination.user_id)
         if linked is not None and linked.user_id == profile.user_id:
             profile = linked
         elif channel.thread_user_id(profile) != destination.user_id:

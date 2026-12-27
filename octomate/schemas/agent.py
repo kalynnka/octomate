@@ -1,10 +1,46 @@
 """What the host reports about a registered agent."""
 
+from typing import NotRequired
+
 from pydantic import BaseModel, Field
+from typing_extensions import TypedDict
 
 from octomate.config.agents import AgentRouteModelName
+from octomate.config.providers import ProviderName
 from octomate.schemas.triage import AgentRoute
+from octomate.schemas.user import AgentPreferences, HabitatPreferences
 from octomate.types.permissions import PermissionMode
+
+
+class AgentChoice(BaseModel, frozen=True):
+    habitat: HabitatPreferences
+    provider: ProviderName | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class UnavailableChoice(AgentChoice):
+    reason: str
+
+
+class AgentCatalog(TypedDict):
+    """Provider and habitat combinations that share the same model routes."""
+
+    choices: set[AgentChoice]
+    unavailable: set[UnavailableChoice]
+    default_model: AgentRouteModelName | None
+    routes: list[AgentRoute]
+
+
+class AgentOptions(TypedDict):
+    """Deployment default and valid execution choices for one registered agent."""
+
+    default: AgentPreferences
+    catalogs: list[AgentCatalog]
+    # The detected provider's display name, never a credential override.
+    agent_provider: NotRequired[str]
+    # Providers chosen by the model, in catalog order, separate from user overrides.
+    model_providers: NotRequired[list[str]]
 
 
 class AgentInfo(BaseModel):

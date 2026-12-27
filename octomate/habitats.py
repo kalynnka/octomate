@@ -23,7 +23,6 @@ from octomate.managers.habitat import HabitatError, HabitatManager
 from octomate.nerve import HabitatTopic, Nerves
 from octomate.schemas.habitat import HabitatScope
 from octomate.schemas.user import User
-from octomate.types.volumes import HabitatUsage
 
 habitat_router = APIRouter(prefix="/api/habitats", tags=["habitats"])
 
@@ -31,7 +30,6 @@ habitat_router = APIRouter(prefix="/api/habitats", tags=["habitats"])
 class HabitatStatus(BaseModel):
     name: str
     type: HabitatType
-    provider: HabitatUsage
     event: HabitatEvent | None = Field(
         description="Latest observation for this user; null before the first invocation or workspace connection."
     )
@@ -43,7 +41,6 @@ class HabitatStatus(BaseModel):
         return cls(
             name=manager.name,
             type=manager.config.type,
-            provider=manager.config.provider,
             event=residence.status if residence is not None else None,
         )
 
@@ -68,7 +65,7 @@ async def release_habitat(
     manager = managers.get(name)
     if manager is None:
         raise HTTPException(404, "Habitat not found")
-    if manager.config.type == HabitatType.native:
+    if manager.config.type == "native":
         raise HTTPException(409, "Native execution has no sandbox to release.")
     residence = manager.residence(HabitatScope(user_id=user.id))
     try:

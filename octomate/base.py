@@ -12,7 +12,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache, partial
 from itertools import count
-from typing import Any, TypeVar
+from typing import Any, TypedDict, TypeVar
 
 import httpx2
 from fastapi import FastAPI, Request
@@ -35,6 +35,7 @@ from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager
 from octomate.managers.habitat import HabitatManager
+from octomate.managers.invocation import InvocationManager
 from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import OAuthManager
 from octomate.managers.project import ProjectManager
@@ -49,6 +50,7 @@ from octomate.mcp.base import KnownBearers
 from octomate.mcp.dependencies import resolve_session
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME, octomate_mcp
 from octomate.nerve import AgentTopic, Nerves
+from octomate.providers import ProviderRegistry
 from octomate.reflex import ActiveReflex
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.mcp import OAuthMcp
@@ -118,6 +120,29 @@ def muted_log_style(tag: str) -> Style:
     return Style(color=Color.from_rgb(red * 255, green * 255, blue * 255))
 
 
+class Managers(TypedDict):
+    nerves: Nerves
+    commands: CommandManager
+    providers: ProviderRegistry
+    invocations: InvocationManager
+    habitats: dict[str, HabitatManager]
+    projects: ProjectManager
+    threads: ThreadManager
+    files: FileManager
+    conversations: ConversationManager
+    deferred_actions: DeferredActionManager
+    workspaces: WorkspaceManager
+    volumes: VolumeManager
+    users: UserManager
+    auth: AuthManager | None
+    oauth: OAuthManager
+    bearers: KnownBearers
+    mcp: McpManager
+    gateway: GatewayManager
+    skills: SkillManager
+    artifacts: ArtifactManager
+
+
 @dataclass(eq=False)
 class Octomate(FastAPI):
     """Application host for shared services, tentacles, and routers."""
@@ -130,11 +155,13 @@ class Octomate(FastAPI):
     oauth_encryption_key: SecretStr | None = field(default=None, repr=False)
 
     http_client: httpx2.AsyncClient = field(init=False)
+    providers: ProviderRegistry = field(init=False, repr=False)
     auth: AuthManager | None = field(init=False)
     oauth: OAuthManager = field(init=False)
     mcp: McpManager = field(init=False)
     artifacts: ArtifactManager = field(init=False)
     users: UserManager = field(init=False)
+    invocations: InvocationManager = field(init=False)
     files: FileManager = field(init=False)
     skills: SkillManager = field(init=False)
 
@@ -146,6 +173,8 @@ class Octomate(FastAPI):
     commands: CommandManager = field(init=False)
     deferred_actions: DeferredActionManager = field(init=False)
     gateway: GatewayManager = field(default_factory=GatewayManager)
+    volumes: VolumeManager = field(init=False)
+    projects: ProjectManager = field(init=False)
     workspaces: WorkspaceManager = field(init=False)
     nerves: Nerves = field(default_factory=Nerves)
     habitats: dict[str, HabitatManager] = field(init=False)
@@ -194,6 +223,7 @@ class Octomate(FastAPI):
         self.http_client = httpx2.AsyncClient(
             trust_env=False, follow_redirects=False, timeout=15
         )
+        self.providers = ProviderRegistry(self.config.providers)
         self.users = UserManager(
             authorization_base_uri=(
                 self.config.oauth.callback_base_uri
@@ -215,14 +245,12 @@ class Octomate(FastAPI):
             cipher=self.oauth.cipher,
             oauth=self.oauth,
         )
-        volumes = VolumeManager(
+        self.volumes = VolumeManager(
             host_storage=HostStorageManager(),
             tentacles=self.tentacles,
         )
-        self.workspaces = WorkspaceManager(
-            projects=ProjectManager(volumes=volumes),
-            volumes=volumes,
-        )
+        self.projects = ProjectManager(volumes=self.volumes)
+        self.workspaces = WorkspaceManager(projects=self.projects, volumes=self.volumes)
         self.files = FileManager(
             config=self.config.files,
             attachments=self.config.attachments,
@@ -240,12 +268,20 @@ class Octomate(FastAPI):
                 config,
                 self.nerves.events,
                 self.workspaces,
+                volumes=self.volumes,
                 name=name,
             )
             for name, config in self.config.habitats.items()
         }
+        self.invocations = InvocationManager(
+            users=self.users,
+            conversations=self.conversations,
+            habitats=self.habitats,
+            providers=self.providers,
+        )
         self.deferred_actions = DeferredActionManager(nerve=self.nerves.events)
         self.commands = CommandManager(
+            invocations=self.invocations,
             tentacles=self.tentacles,
             users=self.users,
             conversations=self.conversations,
@@ -283,15 +319,30 @@ class Octomate(FastAPI):
         with sqlalchemy_materia():
             await super().__call__(scope, receive, send)
 
-    @property
-    def projects(self) -> ProjectManager:
-        """The project registry owned by the workspace manager."""
-        return self.workspaces.projects
-
-    @property
-    def volumes(self) -> VolumeManager:
-        """The volume registry shared with workspace preparation."""
-        return self.workspaces.volumes
+    @cached_property
+    def managers(self) -> Managers:
+        return Managers(
+            nerves=self.nerves,
+            commands=self.commands,
+            providers=self.providers,
+            invocations=self.invocations,
+            habitats=self.habitats,
+            projects=self.projects,
+            threads=self.threads,
+            files=self.files,
+            conversations=self.conversations,
+            deferred_actions=self.deferred_actions,
+            workspaces=self.workspaces,
+            volumes=self.volumes,
+            users=self.users,
+            auth=self.auth,
+            oauth=self.oauth,
+            bearers=self.bearers,
+            mcp=self.mcp,
+            gateway=self.gateway,
+            skills=self.skills,
+            artifacts=self.artifacts,
+        )
 
     @property
     def agents(self) -> dict[str, AgentTentacle[Any, Any]]:
@@ -324,6 +375,13 @@ class Octomate(FastAPI):
     def connect(self, tentacle: TentacleT) -> TentacleT:
         if tentacle.id in self.tentacles:
             raise ValueError(f"tentacle {tentacle.id!r} already connected")
+        if isinstance(tentacle, AgentTentacle):
+            if tentacle.octomate is not self:
+                if tentacle.catalog.models:
+                    self.providers.register_models(tentacle.id, tentacle.catalog)
+                for name, manager in self.managers.items():
+                    setattr(tentacle, name, manager)
+            self.invocations.register(tentacle)
         tentacle.octomate = self
         if isinstance(tentacle, AgentTentacle | ChannelTentacle):
             tentacle.nerves = self.nerves
@@ -353,6 +411,7 @@ class Octomate(FastAPI):
 
     @asynccontextmanager
     async def lifespan(self, app: FastAPI) -> AsyncGenerator[dict[str, Octomate]]:
+        await self.providers.discover_host_providers(self.agents)
         with sqlalchemy_materia():
             # A live request's waiter died with the last process, so a reply to
             # one still pending would be lost: it is refused as expired instead.
@@ -394,6 +453,9 @@ class Octomate(FastAPI):
                             stack.enter_async_context(tentacle),
                             timeout=TENTACLE_START_TIMEOUT,
                         )
+                        if isinstance(tentacle, AgentTentacle):
+                            # CLI catalogs become available only after entering the agent.
+                            self.invocations.register(tentacle)
                     except Exception:
                         logger.exception(
                             "Tentacle %s failed to start; serving without it",
@@ -426,6 +488,8 @@ class Octomate(FastAPI):
             partial(
                 resolve_session,
                 self.gateway,
+                self.invocations,
+                self.users,
                 self.tentacles,
                 self.threads,
                 self.workspaces,

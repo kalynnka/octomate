@@ -14,6 +14,7 @@ from pydantic import (
     model_validator,
 )
 
+from octomate.config.habitat import HabitatMode, HabitatName
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.segments import (
     FileSegment,
@@ -62,6 +63,13 @@ class CommandContext:
         str | None, Field(description="The effective runtime approval posture.")
     ] = None
 
+    profile: Annotated[tuple[HabitatName, HabitatMode] | None, Field(exclude=True)] = (
+        None
+    )
+    provider: Annotated[str | None, Field(exclude=True)] = None
+    effort: Annotated[str | None, Field(exclude=True)] = None
+    discovery_error: Annotated[str | None, Field(exclude=True)] = None
+
     def matches(self, other: "CommandContext") -> bool:
         """Whether a resolved context can reuse this context's catalog."""
         conversation = self.conversation
@@ -73,6 +81,8 @@ class CommandContext:
             and self.cwd == other.cwd
             and self.model == other.model
             and self.permission_mode == other.permission_mode
+            and self.profile == other.profile
+            and self.provider == other.provider
             and (
                 (conversation is None and other_conversation is None)
                 or (
@@ -103,6 +113,11 @@ class CommandDescriptor(BaseModel, frozen=True):
     description: str = Field(description="Upstream description, preserved verbatim.")
     argument_hint: str | None = Field(
         default=None, description="Upstream free-form input hint, when provided."
+    )
+    control: Literal["fork", "status", "reasoning"] | None = Field(
+        default=None,
+        exclude=True,
+        description="Host preparation for controls that run without a source invocation.",
     )
     requires_conversation: bool = Field(
         default=True,

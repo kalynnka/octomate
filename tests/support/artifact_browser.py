@@ -41,10 +41,8 @@ async def reply(request: Request) -> Response:
 app = ArtifactSandbox(
     Starlette(
         routes=[
-            WebSocketRoute("/api/trunkline/live", live),
-            Route(
-                "/api/trunkline/threads/{thread_key}/messages", reply, methods=["POST"]
-            ),
+            WebSocketRoute("/api/live", live),
+            Route("/api/threads/{thread_key}/messages", reply, methods=["POST"]),
         ]
     ),
     origin=AnyHttpUrl("http://127.0.0.1:8765"),

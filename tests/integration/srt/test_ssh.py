@@ -18,7 +18,6 @@ from octomate.config.agents import (
     DeepseekConfig,
 )
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.dependencies import agent_habitat_managers
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import HabitatScope
@@ -41,7 +40,7 @@ async def test_workspace_ssh(
     for config in (ClaudeCodeConfig(), DeepseekConfig()):
         connected = FakeAgent(id=config.type, octomate=c.app)
         connected.config = config
-        c.app.tentacles[config.type] = connected
+        c.app.connect(connected)
     for variable in (
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
@@ -65,13 +64,12 @@ async def test_workspace_ssh(
         ),
         c.app.nerves.events,
         c.app.workspaces,
+        volumes=c.app.volumes,
     )
     residence = manager.residence(
         HabitatScope(user_id=c.user.id, thread_id=c.thread.id)
     )
-    c.app.dependency_overrides[agent_habitat_managers] = lambda: dict.fromkeys(
-        c.app.agents, manager
-    )
+    await c.select_habitat(manager)
     c.principal.scopes = ["habitat:ssh"]
     key = asyncssh.generate_private_key("ssh-ed25519")
     client, relay = socket.socketpair()
@@ -99,7 +97,8 @@ async def test_workspace_ssh(
         link.symlink_to(hidden[0])
         ws = ConsoleSocket(
             c.app,
-            path=f"/api/threads/{c.thread.id}/workspace/ssh",
+            path="/api/workspace/ssh",
+            query=f"thread_id={c.thread.id}",
             headers=[(b"x-octomate-ssh-key", key.export_public_key().strip())],
         )
         resources.push_async_callback(ws.leave)
@@ -127,6 +126,7 @@ async def test_workspace_ssh(
             ) as connection:
                 result = await connection.run("pwd", check=True)
                 assert result.stdout == f"{c.root}\n"
+                assert habitat.protected_paths is not None
                 assert {profile / p for p in habitat.protected_paths} == set(hidden)
                 await connection.run(
                     'test -z "$OPENAI_API_KEY$ANTHROPIC_API_KEY$DEEPSEEK_API_KEY$OCTOMATE_CLI_TOKEN"'

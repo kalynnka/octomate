@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from datetime import timedelta
 from enum import StrEnum
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
-from octomate_protocol.config import HabitatType
 from pydantic import BaseModel, Field
 
 from octomate.config.agents.common import AgentConfig
+from octomate.config.habitat import HabitatMode
 from octomate.config.models import ModelConfig
+from octomate.config.providers import ProviderConfig
 from octomate.types.permissions import InklingPermissionMode
 
 
@@ -136,11 +137,6 @@ class InklingConfig(AgentConfig):
     """The in-process pydantic-ai agent, selected by `type: inkling`: its models,
     request limit, tool-output handling and permission posture."""
 
-    habitat_types: ClassVar[tuple[HabitatType, ...]] = (
-        HabitatType.native,
-        HabitatType.workspace,
-        HabitatType.hosted,
-    )
     type: Literal["inkling"] = "inkling"  # ty: ignore[incompatible-mutable-override]
 
     models: list[ModelConfig] = Field(min_length=1)
@@ -171,6 +167,15 @@ class InklingConfig(AgentConfig):
             "what deferred approvals can resolve."
         ),
     )
+
+    @property
+    def model_providers(self) -> tuple[str, ...]:
+        return tuple(
+            model.provider for model in self.models if model.provider is not None
+        )
+
+    def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None:
+        raise ValueError("Inkling selects its provider per model.")
 
     @property
     def default_model(self) -> ModelConfig:

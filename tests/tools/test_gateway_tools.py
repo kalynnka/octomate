@@ -42,7 +42,6 @@ from octomate.mcp.server import history_tool, octomate_instructions, octomate_mc
 from octomate.nerve import Nerve, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MarkdownSegment, TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import (
@@ -54,6 +53,7 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import UserProfile
 from octomate.signals import NativeGatewaySignal, Signal
 from octomate.tentacles.fastapi import FastapiTentacle
+from octomate.types.model import ModelMeta
 from tentacles.claude.mcp import sdk_tool
 from tentacles.inkling.mcp import OctomateTools
 from tests.support.agents import FakeAgent
@@ -64,6 +64,7 @@ from tests.support.managers import (
     RecordingWorkspaceManager,
     a_thread_manager,
     a_workspace_manager,
+    an_invocation_manager,
     fixed_session,
 )
 from tests.support.mcp import core_tool_server
@@ -212,14 +213,17 @@ async def test_accomplices_run_and_resume_without_harness_specific_metadata(
     )
     agent = FakeAgent(
         id="research",
-        models={model: "selected-model"},
+        injected_models={model: "selected-model"},
         conversations=conversations,
-        workspaces=RecordingWorkspaceManager(),
     )
+    agent.adopt(RecordingWorkspaceManager())
+    invocations = an_invocation_manager(session.users, agent.workspaces)
+    invocations.register(agent)
     agent.reception_output = "Three findings"
     session = replace(
         session,
         agents={agent.id: agent},
+        invocations=invocations,
         channel_routes={
             "im": [
                 AgentRoute(

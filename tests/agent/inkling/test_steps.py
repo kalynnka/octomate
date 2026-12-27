@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from copy import copy
+from dataclasses import replace
 from itertools import pairwise
 from unittest.mock import AsyncMock
 
 import pytest
 from pydantic_ai import AgentRunResult, AgentRunResultEvent, RunContext
+from pydantic_ai.capabilities import CompactionThreshold
 from pydantic_ai.conversation_store import ConversationConflict
 from pydantic_ai.messages import (
     CompactionPart,
@@ -27,12 +29,11 @@ from pydantic_ai.toolsets import FunctionToolset
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import ModelConfig, ProvidersConfig
+from octomate.config import ModelConfig
 from octomate.config.agents import InklingConfig
 from octomate.database import async_session
 from octomate.managers.conversation import ConversationStore
 from octomate.managers.steps import StepStore
-from octomate.providers import ProviderRegistry
 from octomate.schemas.commands import CommandContext, CommandIntent, CommandResult
 from octomate.schemas.compactions import Compaction, CompactionMembership
 from octomate.schemas.conversation import ChannelAddress, Conversation, ConversationRun
@@ -42,10 +43,7 @@ from octomate.schemas.segments import TextSegment
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.build import build_inkling
-from tentacles.inkling.capabilities.compaction import (
-    CompactOnRequest,
-    SummarizingCompaction,
-)
+from tentacles.inkling.capabilities.compaction import SummarizingCompaction
 from tentacles.inkling.react import (
     ReactDeps,
     ReactState,
@@ -69,9 +67,7 @@ def inkling() -> InklingTentacle:
         "inkling",
         InklingConfig(models=[ModelConfig(name="test")], gateway=False),
         host,
-        registry=ProviderRegistry(ProvidersConfig()),
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        **host.managers,
     )
 
 
@@ -152,9 +148,8 @@ async def test_supplied_conversation_must_belong_to_the_agent(
             ) as invocation,
             inkling.run_stream_events(
                 "continue",
-                invocation=invocation,
+                invocation=replace(invocation, model=TestModel()),
                 conversation_address=ADDRESS,
-                model=TestModel(),
             ) as stream,
         ):
             with pytest.raises(ValueError, match="does not belong"):
@@ -169,9 +164,8 @@ async def test_supplied_conversation_must_belong_to_the_agent(
             ) as invocation:
                 await inkling.run(
                     "continue",
-                    invocation=invocation,
+                    invocation=replace(invocation, model=TestModel()),
                     conversation_address=ADDRESS,
-                    model=TestModel(),
                 )
     assert await StepStore().list_runs() == []
 
@@ -208,9 +202,8 @@ async def test_configured_turns_register_before_tools_and_archive_once(
             inkling.run_stream_events(
                 "look up",
                 conversation_address=ADDRESS,
-                invocation=invocation,
+                invocation=replace(invocation, model=TestModel(call_tools=["lookup"])),
                 output_type=str,
-                model=TestModel(call_tools=["lookup"]),
                 toolsets=[FunctionToolset([lookup])],
             ) as stream,
         ):
@@ -227,9 +220,8 @@ async def test_configured_turns_register_before_tools_and_archive_once(
             result = await inkling.run(
                 "look up",
                 conversation_address=ADDRESS,
-                invocation=invocation,
+                invocation=replace(invocation, model=TestModel(call_tools=["lookup"])),
                 output_type=str,
-                model=TestModel(call_tools=["lookup"]),
                 toolsets=[FunctionToolset([lookup])],
             )
     load.assert_not_awaited()
@@ -253,9 +245,8 @@ async def test_configured_turns_register_before_tools_and_archive_once(
         second = await inkling.run(
             "continue",
             conversation_address=ADDRESS,
-            invocation=invocation,
+            invocation=replace(invocation, model=TestModel(call_tools=[])),
             output_type=str,
-            model=TestModel(call_tools=[]),
         )
     await assert_completed_run(conversation, second)
     assert second.usage.requests == result.usage.requests + 1
@@ -344,9 +335,10 @@ async def test_model_failure_preserves_the_registered_run_and_settled_checkpoint
             await inkling.run(
                 "go",
                 conversation_address=ADDRESS,
-                invocation=invocation,
+                invocation=replace(
+                    invocation, model=FunctionModel(stream_function=fail)
+                ),
                 output_type=str,
-                model=FunctionModel(stream_function=fail),
                 toolsets=[FunctionToolset([lookup])],
             )
     store = StepStore()
@@ -383,8 +375,9 @@ async def test_deferred_resume_registers_a_new_run_in_the_same_conversation(
         first = await inkling.run(
             "ask before proceeding",
             conversation_address=ADDRESS,
-            invocation=invocation,
-            model=TestModel(call_tools=["ask_questions"]),
+            invocation=replace(
+                invocation, model=TestModel(call_tools=["ask_questions"])
+            ),
         )
     assert isinstance(first.output, DeferredToolRequests)
     await assert_completed_run(conversation, first)
@@ -393,12 +386,11 @@ async def test_deferred_resume_registers_a_new_run_in_the_same_conversation(
     ) as invocation:
         second = await inkling.run(
             conversation_address=ADDRESS,
-            invocation=invocation,
+            invocation=replace(invocation, model=TestModel(call_tools=[])),
             output_type=str,
             deferred_tool_results=DeferredToolResults(
                 calls={call.tool_call_id: "proceed" for call in first.output.calls}
             ),
-            model=TestModel(call_tools=[]),
         )
     await assert_completed_run(conversation, second)
     assert second.usage.requests == first.usage.requests + 1
@@ -432,9 +424,8 @@ async def test_tool_failure_is_recorded_when_the_model_can_continue(
         result = await inkling.run(
             "use the tool",
             conversation_address=ADDRESS,
-            invocation=invocation,
+            invocation=replace(invocation, model=TestModel(call_tools=["broken"])),
             output_type=str,
-            model=TestModel(call_tools=["broken"]),
             toolsets=[FunctionToolset([broken])],
         )
     await assert_completed_run(conversation, result)
@@ -460,9 +451,8 @@ async def test_failed_continuation_saves_usage_without_rearchiving_prior_turns(
         first = await inkling.run(
             "remember",
             conversation_address=ADDRESS,
-            invocation=invocation,
+            invocation=replace(invocation, model=TestModel(call_tools=[])),
             output_type=str,
-            model=TestModel(call_tools=[]),
         )
     prior = await inkling.conversations.history(conversation.id)
     requests = 0
@@ -580,8 +570,7 @@ async def test_subagent_inherits_persistence_and_records_parent_lineage(
             result = await inkling.subagent_run(
                 "help",
                 conversation_address=ADDRESS,
-                invocation=invocation,
-                model=TestModel(call_tools=[]),
+                invocation=replace(invocation, model=TestModel(call_tools=[])),
             )
         results.append(result)
         return "delegated"
@@ -592,9 +581,8 @@ async def test_subagent_inherits_persistence_and_records_parent_lineage(
         parent = await inkling.run(
             "delegate",
             conversation_address=ADDRESS,
-            invocation=invocation,
+            invocation=replace(invocation, model=TestModel(call_tools=["delegate"])),
             output_type=str,
-            model=TestModel(call_tools=["delegate"]),
             toolsets=[FunctionToolset([delegate])],
         )
     assert results, parent.output
@@ -606,28 +594,37 @@ async def test_subagent_inherits_persistence_and_records_parent_lineage(
     assert record.parent_run_id == parent.run_id
 
 
+@pytest.fixture(autouse=True)
+def threshold(inkling: InklingTentacle) -> CompactionThreshold:
+    threshold = next(
+        cap for cap in inkling.capabilities if isinstance(cap, CompactionThreshold)
+    )
+    # Scripted models have no context window in their profiles.
+    threshold.context_window = 100_000
+    return threshold
+
+
 @pytest.fixture
-def summarizing(inkling: InklingTentacle) -> SummarizingCompaction[None]:
+def summarizing(
+    inkling: InklingTentacle, threshold: CompactionThreshold
+) -> SummarizingCompaction[None]:
+    threshold.fraction = None
+    threshold.tokens = 1
     capability = next(
         cap for cap in inkling.capabilities if isinstance(cap, SummarizingCompaction)
     )
     strategy = SummarizingCompaction[None](
         model=TestModel(custom_output_text="The earlier work is summarized."),
-        max_messages=2,
         keep_messages=1,
-        preserve_first_user_message=False,
     )
     inkling.capabilities[inkling.capabilities.index(capability)] = strategy
-    requested = next(
-        cap for cap in inkling.capabilities if isinstance(cap, CompactOnRequest)
-    )
-    requested.strategy = strategy
     return strategy
 
 
 async def test_compact_command_persists_context_and_usage_without_a_run(
     inkling: InklingTentacle,
     conversation: Conversation,
+    threshold: CompactionThreshold,
     summarizing: SummarizingCompaction[None],
 ) -> None:
     async with invocation_for(
@@ -638,10 +635,12 @@ async def test_compact_command_persists_context_and_usage_without_a_run(
     ) as invocation:
         await inkling.run(
             "old question " * 200,
-            invocation=invocation,
+            invocation=replace(
+                invocation,
+                model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
+            ),
             conversation_address=ADDRESS,
             output_type=str,
-            model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
         )
     loaded = await inkling.resolve_conversation(
         conversation.thread_id, conversation_address=ADDRESS
@@ -661,7 +660,7 @@ async def test_compact_command_persists_context_and_usage_without_a_run(
         yield "The unfinished work is summarized."
 
     summarizing.model = FunctionModel(summarize, stream_function=stream_summary)
-    summarizing.max_messages = 10000
+    threshold.tokens = 100_000
     context = CommandContext(
         agent_id=inkling.id,
         user_id=uuid7(),
@@ -724,10 +723,11 @@ async def test_compact_command_persists_context_and_usage_without_a_run(
     ) as invocation:
         await inkling.run(
             "continue",
-            invocation=invocation,
+            invocation=replace(
+                invocation, model=FunctionModel(reply, stream_function=stream_reply)
+            ),
             conversation_address=ADDRESS,
             output_type=str,
-            model=FunctionModel(reply, stream_function=stream_reply),
         )
     assert any(isinstance(p, CompactionPart) for m in received for p in m.parts)
     assert not any(
@@ -773,6 +773,7 @@ async def test_compact_command_with_empty_context_does_not_create_history(
 async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
     inkling: InklingTentacle,
     conversation: Conversation,
+    threshold: CompactionThreshold,
     summarizing: SummarizingCompaction[None],
     streaming: bool,
     automatic: bool,
@@ -785,12 +786,14 @@ async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
     ) as invocation:
         await inkling.run(
             "old question " * 200,
-            invocation=invocation,
+            invocation=replace(
+                invocation,
+                model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
+            ),
             conversation_address=ADDRESS,
             output_type=str,
-            model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
         )
-    summarizing.max_messages = 4 if automatic else 10000
+    threshold.tokens = 100_000
     summarizing.keep_messages = 2
     calls = 0
 
@@ -798,6 +801,8 @@ async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
         nonlocal calls
         calls += 1
         if calls == 1:
+            if automatic:
+                threshold.tokens = 1
             assert any(tool.name == "compact_context" for tool in info.function_tools)
             return ModelResponse(
                 parts=[
@@ -847,10 +852,9 @@ async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
             ) as invocation,
             inkling.run_stream_events(
                 "compact yourself",
-                invocation=invocation,
+                invocation=replace(invocation, model=model),
                 conversation_address=ADDRESS,
                 output_type=str,
-                model=model,
             ) as stream,
         ):
             async for event in stream:
@@ -865,10 +869,9 @@ async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
         ) as invocation:
             result = await inkling.run(
                 "compact yourself",
-                invocation=invocation,
+                invocation=replace(invocation, model=model),
                 conversation_address=ADDRESS,
                 output_type=str,
-                model=model,
             )
     assert result is not None
     assert calls == 2
@@ -893,6 +896,7 @@ async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
 async def test_compaction_archives_originals_and_continues_from_summary(
     inkling: InklingTentacle,
     conversation: Conversation,
+    threshold: CompactionThreshold,
     summarizing: SummarizingCompaction[None],
     streaming: bool,
 ) -> None:
@@ -904,10 +908,12 @@ async def test_compaction_archives_originals_and_continues_from_summary(
     ) as invocation:
         first = await inkling.run(
             "old question " * 200,
-            invocation=invocation,
+            invocation=replace(
+                invocation,
+                model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
+            ),
             conversation_address=ADDRESS,
             output_type=str,
-            model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
         )
     loaded = await inkling.resolve_conversation(
         conversation.thread_id, conversation_address=ADDRESS
@@ -937,10 +943,9 @@ async def test_compaction_archives_originals_and_continues_from_summary(
             ) as invocation,
             inkling.run_stream_events(
                 "continue",
-                invocation=invocation,
+                invocation=replace(invocation, model=model),
                 conversation_address=ADDRESS,
                 output_type=str,
-                model=model,
             ) as stream,
         ):
             async for event in stream:
@@ -955,10 +960,9 @@ async def test_compaction_archives_originals_and_continues_from_summary(
         ) as invocation:
             result = await inkling.run(
                 "continue",
-                invocation=invocation,
+                invocation=replace(invocation, model=model),
                 conversation_address=ADDRESS,
                 output_type=str,
-                model=model,
             )
     assert result is not None
     assert any(isinstance(part, CompactionPart) for part in received[0].parts)
@@ -988,7 +992,7 @@ async def test_compaction_archives_originals_and_continues_from_summary(
     assert snapshot is not None
     assert [m.parts for m in snapshot.messages] == [m.parts for m in restored.messages]
 
-    summarizing.max_messages = 100
+    threshold.tokens = 100_000
     received.clear()
     async with invocation_for(
         inkling,
@@ -998,10 +1002,9 @@ async def test_compaction_archives_originals_and_continues_from_summary(
     ) as invocation:
         third = await inkling.run(
             "next turn",
-            invocation=invocation,
+            invocation=replace(invocation, model=model),
             conversation_address=ADDRESS,
             output_type=str,
-            model=model,
         )
     assert any(isinstance(part, CompactionPart) for part in received[0].parts)
     assert not any(
@@ -1046,10 +1049,9 @@ async def test_multiple_compactions_keep_independent_membership_and_tool_pairs(
     ) as invocation:
         result = await inkling.run(
             "long original request " * 200,
-            invocation=invocation,
+            invocation=replace(invocation, model=FunctionModel(stream_function=reply)),
             conversation_address=ADDRESS,
             output_type=str,
-            model=FunctionModel(stream_function=reply),
             toolsets=[FunctionToolset([lookup])],
         )
     async with async_session() as session:
@@ -1113,10 +1115,12 @@ async def test_compacted_run_preserves_failures_and_revision_checks(
     ) as invocation:
         first = await inkling.run(
             "old question " * 200,
-            invocation=invocation,
+            invocation=replace(
+                invocation,
+                model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
+            ),
             conversation_address=ADDRESS,
             output_type=str,
-            model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
         )
     loaded = await inkling.resolve_conversation(
         conversation.thread_id, conversation_address=ADDRESS
@@ -1189,10 +1193,12 @@ async def test_rejected_summary_does_not_record_a_compaction(
     ) as invocation:
         first = await inkling.run(
             "old question " * 20,
-            invocation=invocation,
+            invocation=replace(
+                invocation,
+                model=TestModel(call_tools=[], custom_output_text="old answer " * 20),
+            ),
             conversation_address=ADDRESS,
             output_type=str,
-            model=TestModel(call_tools=[], custom_output_text="old answer " * 20),
         )
     summarizing.model = TestModel(custom_output_text="a much larger summary " * 2000)
     record = AsyncMock(wraps=ConversationStore.record_compaction)
@@ -1202,10 +1208,12 @@ async def test_rejected_summary_does_not_record_a_compaction(
     ) as invocation:
         result = await inkling.run(
             "continue",
-            invocation=invocation,
+            invocation=replace(
+                invocation,
+                model=TestModel(call_tools=[], custom_output_text="continued"),
+            ),
             conversation_address=ADDRESS,
             output_type=str,
-            model=TestModel(call_tools=[], custom_output_text="continued"),
         )
     record.assert_not_awaited()
     assert result.usage.requests == first.usage.requests + 2
@@ -1229,10 +1237,12 @@ async def test_compaction_archives_unsaved_input_before_replacing_it(
     ) as invocation:
         first = await inkling.run(
             "old question " * 200,
-            invocation=invocation,
+            invocation=replace(
+                invocation,
+                model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
+            ),
             conversation_address=ADDRESS,
             output_type=str,
-            model=TestModel(call_tools=[], custom_output_text="old answer " * 200),
         )
     loaded = await inkling.resolve_conversation(
         conversation.thread_id, conversation_address=ADDRESS
@@ -1249,10 +1259,12 @@ async def test_compaction_archives_unsaved_input_before_replacing_it(
     ) as invocation:
         result = await inkling.run(
             "continue",
-            invocation=invocation,
+            invocation=replace(
+                invocation,
+                model=TestModel(call_tools=[], custom_output_text="continued"),
+            ),
             conversation_address=ADDRESS,
             output_type=str,
-            model=TestModel(call_tools=[], custom_output_text="continued"),
         )
     archive = await inkling.conversations.history(conversation.id)
     assert [m.parts for m in archive[:3]] == [m.parts for m in loaded.messages]

@@ -387,7 +387,7 @@ Host storage layout and shared handles, resolved without creating contents.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `root` | `Path` | `Path('.octomate')` | — |
+| `root` | `Path` | `field(default_factory=data_root)` | — |
 | `directories` | `dict[Path, HostDirectory]` | `field(default_factory=dict, init=False)` | — |
 | `volumes_dir` | `Path` | — | Where registered owners' volumes are allocated. |
 

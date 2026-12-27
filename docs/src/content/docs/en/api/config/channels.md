@@ -386,6 +386,7 @@ available through the API.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `type` | `Literal['fastapi']` | `'fastapi'` | — |
+| `agents` | `list[str]` | — | Preferred entry agents in order. An empty list allows setup before any agent is registered. |
 | `stream` | `FastapiStreamConfig` | — | — |
 
 ### `NapcatChannelConfig`

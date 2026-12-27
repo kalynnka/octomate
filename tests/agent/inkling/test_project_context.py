@@ -47,6 +47,7 @@ from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.prompts import SYSTEM_PROMPT
 from tentacles.inkling.workspace import HabitatWorkspace
+from tests.support.agents import inkling_config
 from tests.support.invocations import a_native_invocation, invocation_for, volume_for
 from tests.support.managers import a_project, a_registry
 
@@ -115,13 +116,16 @@ async def a_thread(octomate: Octomate, chat_id: str, project: str = "") -> Threa
 
 async def inkling_run(octomate: Octomate, thread: Thread, scripted: Scripted) -> None:
     """Drive one inkling run through the real react graph."""
-    tentacle = InklingTentacle(
-        "inkling",
-        octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
-        agent=scripted.agent(),
-    )
+    tentacle = octomate.tentacles.get("inkling")
+    if tentacle is None:
+        tentacle = InklingTentacle(
+            "inkling",
+            octomate,
+            config=inkling_config("scripted"),
+            agent=scripted.agent(),
+            **octomate.managers,
+        )
+    assert isinstance(tentacle, InklingTentacle)
     async with invocation_for(
         tentacle, conversation_address=ADDRESS, thread_id=thread.id, owner_id=OWNER_ID
     ) as invocation:
@@ -255,9 +259,9 @@ async def test_project_file_calls_defer_for_user_approval(tmp_path: Path) -> Non
     tentacle = InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("scripted"),
         agent=agent,
+        **octomate.managers,
     )
 
     async with invocation_for(
@@ -339,9 +343,9 @@ async def test_attachment_read_approval_and_thread_reentry(
     tentacle = InklingTentacle(
         "inkling",
         octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
+        config=inkling_config("scripted"),
         agent=agent,
+        **octomate.managers,
     )
     invocation_ids = set()
     for turn in range(2):
@@ -386,8 +390,9 @@ async def test_attachment_read_approval_and_thread_reentry(
             )
             assert result.output == "done"
         if turn == 0 and cold_reentry:
-            for residence in tentacle.habitats.residences.values():
-                await tentacle.habitats.stop(residence)
+            manager = octomate.habitats["native"]
+            for residence in manager.residences.values():
+                await manager.stop(residence)
                 assert residence.status.phase == "stopped"
     assert len(invocation_ids) == 4
     assert len(results) == 2
@@ -425,9 +430,9 @@ def test_every_capability_is_rooted_at_the_workspace(tmp_path: Path) -> None:
     tentacle = InklingTentacle(
         "inkling",
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
+        config=inkling_config("scripted"),
         agent=Scripted().agent(),
+        **host.managers,
     )
 
     local_workspace, repo_context, files, shell = tentacle.workspace_capabilities(
@@ -568,13 +573,8 @@ async def test_file_tools_cover_selected_projects_and_reject_other_trees(
     scripted = Scripted()
     await inkling_run(octomate, thread, scripted)
     assert '"name": "additional"' in scripted.instructions[0]
-    tentacle = InklingTentacle(
-        "inkling",
-        octomate,
-        auth=octomate.auth,
-        habitats=octomate.habitats["native"],
-        agent=scripted.agent(),
-    )
+    tentacle = octomate.tentacles["inkling"]
+    assert isinstance(tentacle, InklingTentacle)
     async with invocation_for(
         tentacle, conversation_address=ADDRESS, thread_id=thread.id, owner_id=OWNER_ID
     ) as invocation:

@@ -14,6 +14,7 @@ Deployment config locations shared by the server and operator CLI.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `OCTOMATE_HOME_ENV` | — | `'OCTOMATE_HOME'` | — |
+| `OCTOMATE_DATA_ROOT_ENV` | — | `'OCTOMATE_DATA_ROOT'` | — |
 | `CONFIG_FILES` | `tuple[str, ...]` | `('octomate.yaml', 'tentacles.yaml', 'auth.yaml', 'providers.yaml', 'observability.yaml', 'oau...` | — |
 
 ### `HabitatType`
@@ -31,6 +32,14 @@ Execution contracts, independent of the configured backend provider.
 | `native` | — | `'native'` | — |
 | `workspace` | — | `'workspace'` | — |
 | `hosted` | — | `'hosted'` | — |
+
+### `data_root`
+
+```python
+def data_root() -> Path
+```
+
+Root of managed files, volumes and the default SQLite database.
 
 ### `config_home`
 

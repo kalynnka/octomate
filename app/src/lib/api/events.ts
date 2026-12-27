@@ -593,7 +593,50 @@ export interface ApiAgentRoute {
   }
 }
 
-/** One registered agent, as the Agents page reads it. `/routes` answers the
+export interface ApiProviderInfo {
+  name: string
+  agent_id?: string
+  display_name?: string
+  type: string
+  api_format: 'openai-responses' | 'responses' | 'openai-chat' | 'chat' | 'anthropic-messages' | 'gemini-generate-content' | 'converse' | null
+  source: 'operator' | 'personal'
+  description?: string | null
+  auth_type: 'api_key' | 'oauth' | 'subscription' | null
+  base_url: string | null
+}
+
+export interface ApiAgentChoice {
+  model?: string
+  permission_mode?: string
+  efforts?: Record<string, string>
+  provider?: string
+  habitat: { name: string; mode: 'native' | 'workspace' | 'hosted' }
+}
+
+export interface ApiUnavailableChoice extends ApiAgentChoice {
+  reason: string
+}
+
+export interface ApiAgentOptions {
+  default: ApiAgentChoice
+  catalogs: {
+    choices: ApiAgentChoice[]
+    unavailable: ApiUnavailableChoice[]
+    default_model: string | null
+    routes: ApiAgentRoute[]
+  }[]
+  agent_provider?: string
+  model_providers?: string[]
+}
+
+export interface ApiUserPreferences {
+  agent?: string
+  agent_order?: string[]
+  agents?: Record<string, Partial<ApiAgentChoice> & Record<string, unknown>>
+  [key: string]: unknown
+}
+
+/** One registered agent, as the Agents page reads it. `/agents/routes` answers the
  *  composer's narrower question and keeps only the entry agent's default; this
  *  keeps every model, and adds what no route id carries. */
 export interface ApiAgentInfo {
@@ -698,7 +741,7 @@ export interface ApiMcpServerSummary {
   } | null
 }
 
-/** `GET /api/trunkline/profile` — who the console is signed in as, where else
+/** `GET /api/system/profile` — who the console is signed in as, where else
  *  they are, and what they have connected. */
 export interface ApiProfileInfo {
   user: ApiUser
@@ -736,6 +779,7 @@ export interface ApiThread {
   nested_session_count?: number
   /** Derived from an explicit handoff or the thread’s own conversation. */
   active_agent_tentacle_id?: string | null
+  active_model?: string | null
   /** thread row id (uuid) — the read key for every /threads/{id} read */
   id: string
   kind: 'dm' | 'group' | 'thread' | 'native_thread'
@@ -830,6 +874,7 @@ export interface ApiConversation {
   parent_conversation_id: string | null
   name: string | null
   status: string
+  model?: string | null
   /** the agent's own approval vocabulary — `agent_tentacle_id` says which;
    *  null is nothing declared, and the agent's configured default decides */
   permission_mode: string | null
@@ -885,7 +930,7 @@ export interface ApiDeferredBatch {
 }
 
 /**
- * GET /permissions — each registered agent's approval vocabulary, in the
+ * GET /agents/permissions — each registered agent's approval vocabulary, in the
  * order a picker steps through it, keyed by agent tentacle id. The vocabularies
  * do not overlap: a posture only means something under the agent that reads it,
  * and an agent absent here is one the console cannot switch — either it answers
@@ -919,7 +964,7 @@ export interface DirectiveBody {
   projects?: string[]
   /** On creation, prepare persistent Git worktree checkouts for the selected projects. */
   worktree?: boolean
-  /** a posture from /permissions, in the picked agent's own vocabulary —
+  /** a posture from /agents/permissions, in the picked agent's own vocabulary —
    *  how a thread with no row yet gets one; an owned thread's is PATCHed */
   permission_mode?: string
 }

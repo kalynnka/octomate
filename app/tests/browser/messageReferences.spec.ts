@@ -40,14 +40,14 @@ for (const width of [1280, 390]) {
     const response: ApiModelMessage = { id: 'reply', run_id: 'run', kind: 'response', timestamp, thread_messages: [], parts: [{ part_kind: 'text', content: fixture.bodies[2], provider_details: { annotations: fixture.citation } }] }
     const prefixedResponse: ApiModelMessage = { ...response, id: 'intro', parts: [{ part_kind: 'text', content: 'Assistant message with prepended context.', provider_details: { annotations: fixture.ide } }] }
     const sockets = new Set<WebSocketRoute>()
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => { sockets.add(socket); socket.onClose(() => sockets.delete(socket)) })
-    await page.routeWebSocket('**/api/threads/thread-a/workspace/rpc', socket =>
+    await page.routeWebSocket(/\/api\/live/, socket => { sockets.add(socket); socket.onClose(() => sockets.delete(socket)) })
+    await page.routeWebSocket(/\/api\/workspace\/rpc\?thread_id=thread-a$/, socket =>
       socket.close({ code: 4409, reason: 'Files from external sessions are not available in Trunkline.' }))
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+      if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path.endsWith('/threads/thread-a')) return route.fulfill({ json: thread })
       if (path.endsWith('/conversations/messages')) return route.fulfill({ json: { items: [response, prefixedResponse], total: 2, has_more: false, next_cursor: '' } })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [...prompts].reverse(), total: prompts.length, has_more: false, next_cursor: '' } })

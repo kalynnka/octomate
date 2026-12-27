@@ -8,13 +8,18 @@ from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import logfire
 import pytest
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 from argon2 import PasswordHasher
+from logfire.testing import TestExporter
 from octomate_cli.config import cli_settings
+from opentelemetry.propagate import get_global_textmap, set_global_textmap
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
 from pydantic_ai import Conversation as PydanticConversation
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
@@ -72,6 +77,30 @@ def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool 
     if collection_path == Path(__file__).parent / "integration" / "native_sandbox":
         return not config.getoption("--native-sandbox")
     return None
+
+
+@pytest.fixture
+def span_exporter() -> Iterator[TestExporter]:
+    """Capture spans only for the requesting test, including across async tasks."""
+    previous = get_global_textmap()
+    exporter = TestExporter()
+    logfire.configure(
+        send_to_logfire=False,
+        console=False,
+        metrics=False,
+        distributed_tracing=False,
+        additional_span_processors=[SimpleSpanProcessor(exporter)],
+    )
+    try:
+        yield exporter
+    finally:
+        logfire.configure(
+            send_to_logfire=False,
+            console=False,
+            metrics=False,
+            sampling=logfire.SamplingOptions(head=ALWAYS_OFF),
+        )
+        set_global_textmap(previous)
 
 
 @pytest.fixture(autouse=True)

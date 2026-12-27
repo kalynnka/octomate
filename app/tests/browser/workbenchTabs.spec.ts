@@ -15,14 +15,14 @@ for (const width of [1440, 390]) {
       status: 'active', created_at: timestamp, updated_at: timestamp, handoffs: [], active_agent_tentacle_id: 'codex' }
     const second = { ...first, id: '01a18bed-47d7-75d0-b346-54d52be38615', channel_thread_id: 'second-key', title: 'CI triage' }
     const third = { ...first, id: '01a25e57-b53f-7d30-90fe-3e188beae5c0', channel_thread_id: 'third-key', title: 'Release review', project_id: null }
-    const deniedEditor = `/api/threads/${second.id}/workspace/editor`
+    const deniedEditor = `/api/workspace/editor?thread_id=${second.id}`
     page.on('console', message => {
       if (message.location().url.endsWith(deniedEditor) && /^Failed to load resource: .*403 /.test(message.text())) return
       if (message.type() === 'error') errors.push(message.text())
     })
     let activitySocket: WebSocketRoute
     let watched: string[] = []
-    await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+    await page.routeWebSocket(/\/api\/live/, socket => {
       if (!new URL(socket.url()).pathname.endsWith('/activity')) return
       activitySocket = socket
       socket.onMessage(message => {
@@ -38,7 +38,7 @@ for (const width of [1440, 390]) {
     } }))
     let editor = { directory: '/volumes/projects/kraken/my branch #1', os: 'linux' }
     const editorRequests: string[] = []
-    await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
+    await page.routeWebSocket(/\/api\/workspace\/rpc\?/, socket => {
       socket.onMessage(message => {
         const { header, body } = decodeWorkspaceFrame(Uint8Array.from(message as Buffer).buffer)
         if (!Array.isArray(header)) return
@@ -61,8 +61,9 @@ for (const width of [1440, 390]) {
       if (path.endsWith('/workspace/editor')) {
         expect(route.request().method()).toBe('POST')
         expect(route.request().headers()['x-octomate-request']).toBe('1')
-        editorRequests.push(path)
-        if (path === deniedEditor) {
+        const endpoint = path + new URL(route.request().url()).search
+        editorRequests.push(endpoint)
+        if (endpoint === deniedEditor) {
           return route.fulfill({ status: 403, json: { detail: 'Remote editor access is disabled for this workspace.' } })
         }
         return route.fulfill({ json: editor })
@@ -129,7 +130,7 @@ for (const width of [1440, 390]) {
     await expect(firstTab).toHaveCSS('border-radius', '0px')
     await expect(firstTab).toHaveCSS('outline-style', 'solid')
     expect(await firstTab.evaluate(node => parseFloat(getComputedStyle(node).outlineWidth))).toBeGreaterThan(0)
-    await expect(firstTab).toHaveCSS('outline-offset', '-2px')
+    expect(await firstTab.evaluate(node => parseFloat(getComputedStyle(node).outlineOffset))).toBeCloseTo(-2, 1)
     const projectLabel = (await page.locator('#trk-projstrip [data-text-current]').first().boundingBox())!
     const tabLabel = (await firstTab.locator('span').last().boundingBox())!
     expect(Math.abs(projectLabel.x - tabLabel.x)).toBeLessThan(1)
@@ -192,7 +193,7 @@ for (const width of [1440, 390]) {
     const sshHost = `${first.id}.30b91d027b6599c481e380b5c94f94ed.octomate.invalid`
     await expect(dialog.getByRole('link', { name: 'Open in VS Code' })).toHaveAttribute('href',
       `vscode://vscode-remote/ssh-remote+linux.${sshHost}/volumes/projects/kraken/my%20branch%20%231?windowId=_blank`)
-    expect(editorRequests).toEqual([`/api/threads/${first.id}/workspace/editor`])
+    expect(editorRequests).toEqual([`/api/workspace/editor?thread_id=${first.id}`])
     const hint = dialog.getByText('Only needed once per Octomate server.')
     const setup = dialog.getByRole('button', { name: 'Set up Remote-SSH on this computer' })
     const socketSetting = dialog.getByRole('button', { name: 'Copy VS Code socket setting' })

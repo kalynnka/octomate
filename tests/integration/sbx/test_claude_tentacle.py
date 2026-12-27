@@ -3,6 +3,7 @@
 import json
 import os
 from contextlib import AsyncExitStack
+from dataclasses import replace
 
 import pytest
 from pydantic import HttpUrl
@@ -48,20 +49,9 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
     host.habitats["native"].config = SbxHabitatConfig(image=image)
     tentacle = ClaudeTentacle(
         host,
-        auth=host.auth,
-        habitats=host.habitats["native"],
         # Edits inside the working directory need no approval, so no user is asked.
         config=ClaudeCodeConfig(permission_mode="acceptEdits", max_turns=4),
-        commands=host.commands,
-        projects=host.projects,
-        threads=host.threads,
-        files=host.files,
-        conversations=host.conversations,
-        deferred_actions=host.deferred_actions,
-        workspaces=host.workspaces,
-        users=host.users,
-        bearers=host.bearers,
-        mcp=host.mcp,
+        **host.managers,
     )
     host.connect(tentacle)
     owner = await a_user(profiles={"claude": "lu"})
@@ -80,9 +70,8 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
             tentacle.run_stream_events(
                 prompt,
                 conversation_address=ADDRESS,
-                invocation=invocation,
+                invocation=replace(invocation, model=model),
                 run_name="react",
-                model=model,
                 interactive=False,
             ) as stream,
         ):

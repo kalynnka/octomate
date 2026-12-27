@@ -21,11 +21,10 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
-from octomate.habitat import HostedHabitat
 from octomate.habitat.base import ManagedHabitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
@@ -44,6 +43,7 @@ from tentacles.inkling.react import (
 from tentacles.inkling.workspace import HabitatWorkspace
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
+from tests.support.agents import inkling_config
 from tests.support.managers import a_project, a_registry
 
 
@@ -55,6 +55,7 @@ async def inkling_habitat(
         SbxHabitat, "path", lambda self, volume: PurePosixPath(tmp_path / "guest")
     )
     habitat = SbxHabitat(
+        mode="workspace",
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         host_path=tmp_path,
@@ -109,27 +110,22 @@ async def test_approved_project_tools_run_in_the_habitat(
     )
     invocation = Invocation(
         id=uuid7(),
+        permission_mode="default",
         conversation=conversation,
         workspace=Workspace(
             thread_id=thread.id,
             project=project,
             volume=Volume(
                 owner_id=inkling_habitat.user_id,
-                storage=HostDirectory(
-                    core if isinstance(inkling_habitat, HostedHabitat) else guest
-                ),
+                storage=HostDirectory(core),
             ),
             home=Volume(
                 owner_id=inkling_habitat.user_id,
-                storage=HostDirectory(
-                    core if isinstance(inkling_habitat, HostedHabitat) else guest
-                ),
+                storage=HostDirectory(core),
             ),
             environments=Volume(
                 owner_id=inkling_habitat.user_id,
-                storage=HostDirectory(
-                    core if isinstance(inkling_habitat, HostedHabitat) else guest
-                ),
+                storage=HostDirectory(core),
             ),
         ),
         habitat=inkling_habitat,
@@ -160,7 +156,11 @@ async def test_approved_project_tools_run_in_the_habitat(
         output_type=[str, DeferredToolRequests],
     )
     tentacle = InklingTentacle(
-        "inkling", app, auth=app.auth, habitats=app.habitats["native"], agent=agent
+        "inkling",
+        app,
+        config=inkling_config("scripted"),
+        agent=agent,
+        **app.managers,
     )
     address = ChannelAddress(
         channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
@@ -205,7 +205,12 @@ async def test_workspace_scope_closes_when_the_graph_fails(
 ) -> None:
     work = tmp_path / "work"
     work.mkdir()
-    owner = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path)
+    owner = SrtHabitat(
+        mode="workspace",
+        config=SrtHabitatConfig(reh_dir=Path("/runtime")),
+        user_id=uuid7(),
+        host_path=tmp_path,
+    )
     scopes: list[SrtHabitat] = []
 
     async def prepare(self: SrtHabitat) -> None:
@@ -236,11 +241,12 @@ async def test_workspace_scope_closes_when_the_graph_fails(
         TestModel(), deps_type=type(None), output_type=[str, DeferredToolRequests]
     )
     tentacle = InklingTentacle(
-        "inkling", app, auth=app.auth, habitats=app.habitats["native"], agent=agent
+        "inkling", app, config=inkling_config("test"), agent=agent, **app.managers
     )
     thread = uuid7()
     invocation = Invocation(
         id=uuid7(),
+        permission_mode="default",
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
         workspace=Workspace(
             thread_id=thread,

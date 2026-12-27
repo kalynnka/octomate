@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import type { ReactNode } from 'react'
+import type { HTMLAttributes, ReactNode } from 'react'
+import { Fold } from './Fold'
 import { label, mono } from './text'
 
 /** One column of a dossier table.
@@ -11,6 +12,7 @@ import { label, mono } from './text'
 export interface TableColumn<Row> {
   key: string
   label: string
+  title?: string
   /** Accessible name for a blank or symbolic column header. */
   ariaLabel?: string
   /** Render the cell in the console's data voice — codes, endpoints, counts. */
@@ -21,24 +23,30 @@ export interface TableColumn<Row> {
 
 function Row<R>({
   row,
+  rowProps,
   columns,
   pad,
   entering,
   exiting,
   onSettled,
   onClick,
+  renderDetail,
 }: {
   row: R
+  rowProps?: HTMLAttributes<HTMLTableRowElement>
   columns: TableColumn<R>[]
   pad: string
   entering: boolean
   exiting: boolean
   onSettled: () => void
   onClick?: (row: R) => void
+  renderDetail?: (row: R) => { open: boolean; content: ReactNode }
 }) {
   const [hover, setHover] = useState(false)
-  return (
+  const detail = renderDetail?.(row)
+  const summary = (
     <tr
+      {...rowProps}
       className="trk-table-row"
       data-entering={entering ? '' : undefined}
       data-exiting={exiting ? '' : undefined}
@@ -46,6 +54,7 @@ function Row<R>({
       tabIndex={onClick ? 0 : undefined}
       inert={exiting}
       aria-hidden={exiting || undefined}
+      aria-expanded={detail?.open}
       onAnimationEnd={(event) => {
         if (event.target === event.currentTarget) onSettled()
       }}
@@ -82,6 +91,18 @@ function Row<R>({
       ))}
     </tr>
   )
+  return (
+    <>
+      {summary}
+      {detail && (
+        <tr inert={!detail.open || exiting} aria-hidden={!detail.open || exiting || undefined}>
+          <td colSpan={columns.length} style={{ padding: 0 }}>
+            <Fold open={detail.open}>{detail.content}</Fold>
+          </td>
+        </tr>
+      )}
+    </>
+  )
 }
 
 /** Lonetrail data table — caps-mono header over a 2px ink rule, hairline rows.
@@ -96,7 +117,9 @@ export function Table<R>({
   empty,
   loading = false,
   rowKey,
+  rowProps,
   onRowClick,
+  renderDetail,
 }: {
   columns: TableColumn<R>[]
   rows: R[]
@@ -107,7 +130,10 @@ export function Table<R>({
   /** Keeps headers and existing rows visible while data is being fetched. */
   loading?: boolean
   rowKey: (row: R) => string
+  rowProps?: (row: R) => HTMLAttributes<HTMLTableRowElement> | undefined
   onRowClick?: (row: R) => void
+  /** Keep the detail mounted so the fold animates in both directions. */
+  renderDetail?: (row: R) => { open: boolean; content: ReactNode }
 }) {
   const pad = dense ? '7px 8px' : '11px 14px'
   const [display, setDisplay] = useState(() => ({
@@ -136,6 +162,7 @@ export function Table<R>({
               <th
                 key={column.key}
                 scope="col"
+                title={column.title}
                 aria-label={column.ariaLabel}
                 style={{
                   background: 'var(--card-bg-hover)',
@@ -166,7 +193,7 @@ export function Table<R>({
           {display.entries.map((entry) => (
             <Row key={entry.key} row={entry.row} columns={columns} pad={pad}
               entering={entry.entering} exiting={entry.exiting}
-              onClick={onRowClick}
+              rowProps={rowProps?.(entry.row)} onClick={onRowClick} renderDetail={renderDetail}
               onSettled={() => setDisplay(current => ({
                 ...current,
                 entries: current.entries.flatMap(item => item.key !== entry.key ? [item]
