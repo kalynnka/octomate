@@ -50,7 +50,7 @@ from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.model import ModelMeta
 from tentacles.inkling.mcp import Accomplices
-from tests.support.agents import FakeAgent
+from tests.support.agents import FakeAgent, override_model
 from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,
@@ -222,7 +222,7 @@ async def test_commissioning_a_live_name_again_is_refused() -> None:
 async def test_whisper_continues_the_same_accomplice_in_a_later_parent_turn() -> None:
     gate, agents, conversations, ctx = await _gate()
     claude = cast(FakeAgent, agents["claude"])
-    claude.models["opus"] = "opus-runtime"
+    override_model(claude, "opus", runtime="opus-runtime")
     await gate.commission(
         **ctx, name="repo-audit", agent_id="claude", model="opus", brief="Audit."
     )
@@ -244,7 +244,7 @@ async def test_whisper_continues_the_same_accomplice_in_a_later_parent_turn() ->
     assert follow_up.prompt == "Now fix finding two."
     child = conversations.store[(THREAD, "claude", "repo-audit")]
     assert child.model == "opus"
-    assert follow_up.model == claude.models["opus"]
+    assert follow_up.model == claude.runtime_model("opus")
     assert follow_up.conversation_id == child.id
     assert follow_up.invocation.parent_run_id == "run-parent-2"
     assert follow_up.invocation.parent_tool_call_id == "call-2"

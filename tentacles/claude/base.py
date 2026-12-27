@@ -80,7 +80,7 @@ from pydantic_ai.agent.abstract import (
     RunOutputDataT,
 )
 from pydantic_ai.messages import ToolCallPart, UserContent
-from pydantic_ai.models import Model
+from pydantic_ai.models import parse_model_id
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
@@ -249,7 +249,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         self.pendings = {}
         self.ink = ClaudeInk()
         self.inspection_lock = asyncio.Lock()
-        self.models = {}
         self.model_aliases = {}
         # Per-session locks shared by the hook ingest and the transcript tailer, so a
         # session's ledger writes (hooks) and run commits (tailer) serialize.
@@ -1027,14 +1026,16 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             except LookupError as error:
                 yield CommandError(status="stale", message=str(error))
 
+    def runtime_model(self, name: str) -> str:
+        return parse_model_id(name)[1]
+
     async def discover_models(self) -> None:
         info = await self.host_catalog(refresh=True)
         self.set_permission_catalog(self.permission_modes, info.current_permission_mode)
         provider = info.account.api_provider
         if provider is None or provider == "firstParty":
             provider = "anthropic"
-        models: dict[str, Model | str] = {}
-        model_meta: dict[str, ModelMeta] = {}
+        models: dict[str, ModelMeta] = {}
         aliases: dict[str, str] = {}
         for model in info.models:
             # Named by the model it runs, so a pinned conversation keeps that model
@@ -1049,13 +1050,12 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 efforts: tuple[str, ...] = tuple(model.supported_effort_levels)
             else:
                 efforts = ()
-            models[key] = resolved
-            model_meta[key] = ModelMeta(
+            models[key] = ModelMeta(
                 model.description or model.display_name,
                 efforts,
             )
-        detected = self.set_model_catalog(
-            models, model_meta, default=aliases.get("default")
+        detected = self.providers.register_models(
+            self.id, models, default=aliases.get("default")
         )
         detected.name = provider
         self.model_aliases = aliases
@@ -1075,8 +1075,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             return alias
         windows = [
             key
-            for key, model in self.models.items()
-            if str(model).partition("[")[0] == bare
+            for key in self.models
+            if self.runtime_model(key).partition("[")[0] == bare
         ]
         return max(windows, key=lambda key: "[" in key, default=None)
 

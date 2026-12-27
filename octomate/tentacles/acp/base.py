@@ -39,7 +39,6 @@ from pydantic_ai.agent.abstract import (
     RunOutputDataT,
 )
 from pydantic_ai.messages import ToolCallPart, UserContent
-from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
@@ -132,7 +131,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         self.provider_routes = {}
         self.ink = AcpInk()
         self.pendings = {}
-        self.models = {}
 
     async def __aenter__(self) -> Self:
         """Discover a harness catalog without prompting or creating Octomate history."""
@@ -175,29 +173,24 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 self.set_permission_catalog(
                     session.permission_modes, session.permission_mode
                 )
-                models: dict[str, Model | str] = (
-                    {option.value: option.value for option in session.models}
-                    if session.model_option is not None
-                    else {"default": "default"}
-                )
-                default = (
-                    session.model_option.current_value
-                    if session.model_option is not None
-                    else None
-                )
-                abilities = {
-                    option.value: option.description or option.name
-                    for option in session.models
-                }
-                model_meta = {}
-                for model in models:
-                    await session.select_model(client.connection, model)
-                    model_meta[model] = ModelMeta(
-                        abilities.get(model, self.description),
+                if session.model_option is None:
+                    descriptions = {"default": self.description}
+                    default = None
+                else:
+                    descriptions = {
+                        option.value: option.description or option.name
+                        for option in session.models
+                    }
+                    default = session.model_option.current_value
+                models = {}
+                for name, description in descriptions.items():
+                    await session.select_model(client.connection, name)
+                    models[name] = ModelMeta(
+                        description,
                         efforts=session.efforts,
                         default_effort=session.recommended_effort,
                     )
-                self.set_model_catalog(models, model_meta, default=default)
+                self.providers.register_models(self.id, models, default=default)
                 capabilities = client.initialization.agent_capabilities
                 if (
                     capabilities is not None

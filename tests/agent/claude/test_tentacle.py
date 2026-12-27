@@ -980,7 +980,8 @@ async def test_models_are_discovered_on_connect(
     tentacle = _tentacle(FakeConversationManager())
     assert tentacle.models == {}
     async with tentacle:
-        assert tentacle.models == {"anthropic:a-future-model": "a-future-model"}
+        assert list(tentacle.models) == ["anthropic:a-future-model"]
+        assert tentacle.runtime_model("anthropic:a-future-model") == "a-future-model"
         assert tentacle.default_model is None
 
 
@@ -1025,13 +1026,13 @@ async def test_the_catalog_names_each_model_by_what_it_runs(
     tentacle = _tentacle(FakeConversationManager())
 
     async with tentacle:
-        assert tentacle.models == {
+        assert {name: tentacle.runtime_model(name) for name in tentacle.models} == {
             "anthropic:claude-opus-5-5": "claude-opus-5-5",
             "anthropic:claude-opus-5-5[1m]": "claude-opus-5-5[1m]",
             "anthropic:claude-sonnet-5-5": "claude-sonnet-5-5",
         }
         # Two names for one model are one entry, described by the first.
-        assert tentacle.model_meta["anthropic:claude-opus-5-5"].description == (
+        assert tentacle.models["anthropic:claude-opus-5-5"].description == (
             "Opus 5.5 · Best for everyday, complex tasks"
         )
 

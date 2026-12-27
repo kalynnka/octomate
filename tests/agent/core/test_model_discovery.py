@@ -84,13 +84,13 @@ async def test_claude_uses_native_model_metadata(
         assert "agent_provider" not in host.invocations.options(tentacle)
         assert tentacle.default_model == f"{prefix}:default"
         assert tentacle.resolve_model() is None
-        assert tentacle.models[f"{prefix}:default"] == "default"
+        assert tentacle.runtime_model(f"{prefix}:default") == "default"
         assert tentacle.info.default_model == f"{prefix}:default"
-        assert tentacle.model_meta[f"{prefix}:future-model"] == ModelMeta(
+        assert tentacle.models[f"{prefix}:future-model"] == ModelMeta(
             "From the harness", efforts=("low", "high", "max")
         )
-        assert tentacle.model_meta[f"{prefix}:default"] == ModelMeta("Account default")
-        assert tentacle.model_meta[f"{prefix}:small"].efforts == ()
+        assert tentacle.models[f"{prefix}:default"] == ModelMeta("Account default")
+        assert tentacle.models[f"{prefix}:small"].efforts == ()
         assert [route.meta.efforts for route in tentacle.routes] == [
             ("low", "high", "max"),
             (),
@@ -243,19 +243,19 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
     async with tentacle:
         assert detected.base_url == (HttpUrl(expected_url) if expected_url else None)
         assert detected.auth_type == (auth if provider is None else None)
-        assert tentacle.models == {
+        assert {name: tentacle.runtime_model(name) for name in tentacle.models} == {
             f"{prefix}:recommended": "recommended",
             f"{prefix}:future-model": "future-model",
         }
         assert tentacle.default_model == f"{prefix}:{configured_model or 'recommended'}"
         assert detected.default_model == tentacle.default_model
-        assert set(detected.models) == set(tentacle.models)
+        assert detected.models is tentacle.models
         assert (
             tentacle.info.default_model
             == f"{prefix}:{configured_model or 'recommended'}"
         )
         assert tentacle.resolve_model() is None
-        assert tentacle.model_meta[f"{prefix}:future-model"] == ModelMeta(
+        assert tentacle.models[f"{prefix}:future-model"] == ModelMeta(
             "Native description",
             efforts=("none", "high", "max", "ultra", "future-effort"),
             default_effort="high",
@@ -369,7 +369,7 @@ async def test_codex_reports_the_effort_a_turn_runs_at_by_default(
 
     await tentacle.discover_models()
 
-    assert tentacle.model_meta["openai:recommended"].default_effort == default
+    assert tentacle.models["openai:recommended"].default_effort == default
 
 
 async def test_codex_empty_catalog_fails_without_fabricating_models(
@@ -431,7 +431,7 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
         assert tentacle.info.default_model == "second:future-model"
         assert tentacle.default_model == "second:future-model"
         assert tentacle.resolve_model() is None
-        assert tentacle.model_meta["first:future-model"] == ModelMeta(
+        assert tentacle.models["first:future-model"] == ModelMeta(
             "Native description", efforts=("low", "max", "plugin-effort")
         )
         assert all(
@@ -472,9 +472,13 @@ async def test_deepseek_resolves_bare_models_before_starting_a_session(
     host = host_with_conversations(conversations=FakeConversationManager())
     agent = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
     async with agent:
-        agent.set_model_catalog(
-            {name: name for name in ("first:shared", "second:shared", "second:unique")},
-            {"second:unique": ModelMeta("Unique", efforts=("high",))},
+        agent.providers.register_models(
+            agent.id,
+            {
+                "first:shared": ModelMeta(),
+                "second:shared": ModelMeta(),
+                "second:unique": ModelMeta("Unique", efforts=("high",)),
+            },
             default="first:shared",
         )
         registered = host.providers.models(agent.id)
@@ -625,6 +629,16 @@ def harness(
     return DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
 
 
+def test_runtime_model_keeps_colons_in_the_sdk_id(
+    harness: AgentTentacle[Any, Any],
+) -> None:
+    name = "source:pro:v2"
+    harness.providers.register_models(harness.id, {name: ModelMeta()}, default=name)
+    assert harness.resolve_model(name) == name
+    expected = name if isinstance(harness, DeepseekTentacle) else "pro:v2"
+    assert harness.runtime_model(name) == expected
+
+
 def test_agent_receives_host_managers_before_connect(
     harness: AgentTentacle[Any, Any],
 ) -> None:
@@ -647,12 +661,10 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
     async with tentacle:
         names = ["source:included", "source:excluded"]
         assert list(tentacle.models) == names
-        assert list(tentacle.model_meta) == names
         catalog = tentacle.providers.models(tentacle.id)
-        assert catalog.models is tentacle.model_meta
+        assert catalog.models is tentacle.models
         assert catalog.default_model == tentacle.default_model
         assert [route.model for route in tentacle.routes] == names
-        assert tentacle.routes is tentacle.routes
         assert tentacle.default_model == (
             None if tentacle.id == "claude" else "source:excluded"
         )
@@ -693,5 +705,4 @@ async def test_inkling_uses_the_shared_agent_lifecycle() -> None:
         assert len(routes) == 2
         assert routes[0].meta == ModelMeta("test")
         assert host.providers.models("inkling").models["alias"] == routes[1].meta
-        assert tentacle.routes is routes
     assert tentacle.routes == []

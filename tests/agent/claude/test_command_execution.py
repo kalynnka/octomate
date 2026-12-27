@@ -599,7 +599,6 @@ async def test_runs_apply_saved_effort(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.routes = agent.build_routes()
     context = replace(context, model=model)
     await agent.conversations.set_effort(conversation, "max" if saved else None)
     client.receive_response.side_effect = lambda: native_messages(streams["skill"])

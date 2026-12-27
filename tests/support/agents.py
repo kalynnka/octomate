@@ -16,7 +16,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field
 from typing import ClassVar, Never, NotRequired, Unpack, cast, overload
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
@@ -88,6 +88,7 @@ from octomate.types.json import JsonObject
 from octomate.types.model import ModelMeta
 from octomate.types.permissions import InklingPermissionMode
 from tentacles.inkling.agent import Agent
+from tentacles.inkling.base import InklingTentacle
 from tentacles.inkling.capabilities.ask import AskCapability
 from tentacles.inkling.prompts import SYSTEM_PROMPT
 from tests.support.managers import FakeVolumeManager, a_conversation_manager
@@ -107,6 +108,24 @@ def inkling_config(
         permission_mode=permission_mode,
         gateway=gateway,
     )
+
+
+def override_model[Output, Deps](
+    agent: AgentTentacle[Output, Deps],
+    name: str,
+    *,
+    runtime: Model | str | None = None,
+    meta: ModelMeta | None = None,
+) -> None:
+    """Replace one test route while preserving other routes and the SDK default."""
+    models = dict(agent.models)
+    if runtime is not None:
+        assert isinstance(agent, (FakeAgent, InklingTentacle))
+        agent.injected_models[name] = runtime
+        models.setdefault(name, ModelMeta())
+    if meta is not None:
+        models[name] = meta
+    agent.providers.register_models(agent.id, models, default=agent.default_model)
 
 
 def _teleport_requests(
@@ -250,7 +269,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     reception_recorded_teleport: str | None = None
     # What a streamed run yields in place of its bare result.
     reception_script: list[ReactStreamEvent[ChannelOutput]] | None = None
-    models: dict[AgentRouteModelName, Model | str] = field(
+    injected_models: dict[AgentRouteModelName, Model | str] = field(
         default_factory=lambda: {
             "test": "fake-model",
             "deepseek:deepseek-v4-flash": "fake-model",
@@ -259,29 +278,34 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
             "opusplan[1m]": "fake-model",
         }
     )
-    # Model metadata supplies effort controls; empty metadata keeps models routable.
-    model_meta: Mapping[AgentRouteModelName, ModelMeta] = field(
-        default_factory=lambda: {
-            model: ModelMeta(
-                description="fake agent",
-                efforts=("minimal", "low", "medium", "high", "xhigh"),
-            )
-            for model in (
-                "test",
-                "deepseek:deepseek-v4-flash",
-                "deepseek:deepseek-v4-pro",
-                "opus",
-                "opusplan[1m]",
-            )
-        }
-    )
+    metadata: InitVar[Mapping[AgentRouteModelName, ModelMeta] | None] = None
     turns: list[RecordedRun] = field(default_factory=list)
 
-    def __post_init__(self) -> None:
+    def __post_init__(
+        self,
+        metadata: Mapping[AgentRouteModelName, ModelMeta] | None,
+    ) -> None:
         managers = self.octomate.managers.copy()
         managers["projects"] = self.projects
         managers["conversations"] = self.conversations
         super().__init__(self.id, self.octomate, config=self.config, **managers)
+
+        default_meta = ModelMeta(
+            self.description, efforts=("minimal", "low", "medium", "high", "xhigh")
+        )
+        self.providers.register_models(
+            self.id,
+            {
+                name: default_meta
+                if metadata is None
+                else metadata.get(name, ModelMeta())
+                for name in self.injected_models
+            },
+            default=next(iter(self.injected_models), None),
+        )
+
+    def runtime_model(self, name: str) -> Model | str:
+        return self.injected_models[name]
 
     def adopt(self, workspaces: WorkspaceManager) -> None:
         """Use the graph's workspace manager when preparing test invocations."""

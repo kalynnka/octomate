@@ -65,6 +65,7 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import SchemeDecision
 from octomate.signals import NativeAwakeSignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.mcp import OAuthMcpTentacle
+from octomate.types.model import ModelMeta
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle, FakeOctomate
 from tests.support.nerve import finished, held, settled
@@ -140,7 +141,9 @@ async def test_tentacles_start_after_api_lifespan_and_agents_before_channels() -
 
     class DiscoveringAgent(FakeAgent):
         async def __aenter__(self) -> Self:
-            self.models = {"discovered": "fake-model"}
+            self.providers.register_models(
+                self.id, {"discovered": ModelMeta()}, default="discovered"
+            )
             started.append("agent")
             return await super().__aenter__()
 
@@ -152,7 +155,7 @@ async def test_tentacles_start_after_api_lifespan_and_agents_before_channels() -
 
     octomate = Octomate()
     octomate.connect(ReadyChannel(octomate=octomate))
-    octomate.connect(DiscoveringAgent(octomate=octomate, models={}))
+    octomate.connect(DiscoveringAgent(octomate=octomate, injected_models={}))
 
     async with octomate.lifespan(octomate):
         assert started == []

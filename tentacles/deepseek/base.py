@@ -62,7 +62,6 @@ from pydantic_ai.agent.abstract import (
 )
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import BinaryContent, TextContent, ToolCallPart, UserContent
-from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
@@ -231,7 +230,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.ink = DeepseekInk(tentacle=self, commands=self.commands)
         self.bridge_contexts = {}
         self.pendings = {}
-        self.models = {}
         # Serializes turns per conversation: dsh queues a second prompt into a
         # live turn as steering, which would interleave two runs' frames.
         self.conversation_locks = SessionLocks()
@@ -791,8 +789,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 failure.id,
                 failure.message,
             )
-        models: dict[str, Model | str] = {}
-        model_meta: dict[str, ModelMeta] = {}
+        models: dict[str, ModelMeta] = {}
         for provider in catalog.groups:
             for model in provider.models:
                 key = f"{provider.id}:{model.id}"
@@ -801,16 +798,15 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     if model.reasoning is not None
                     else ()
                 )
-                models[key] = key
-                model_meta[key] = ModelMeta(
+                models[key] = ModelMeta(
                     model.description or model.name,
                     efforts,
                 )
         if not models:
             raise ValueError("DeepSeek Harness advertised no available models")
-        detected = self.set_model_catalog(
+        detected = self.providers.register_models(
+            self.id,
             models,
-            model_meta,
             default=f"{catalog.default.provider}:{catalog.default.model}",
         )
         detected.name = catalog.default.provider

@@ -351,8 +351,8 @@ def test_available_routes_skip_disconnected_reception_agents() -> None:
     )
     other = FakeAgent(
         id="other",
-        models={"test": "fake-model"},
-        model_meta={"test": ModelMeta(description="fake agent")},
+        injected_models={"test": "fake-model"},
+        metadata={"test": ModelMeta(description="fake agent")},
     )
     workspaces = RecordingWorkspaceManager()
     users = FakeUserManager()
@@ -377,20 +377,20 @@ def test_available_routes_skip_disconnected_reception_agents() -> None:
 def test_agent_routes_evict_models_the_agent_does_not_serve() -> None:
     served = ModelMeta(description="fake agent")
     agent = FakeAgent(
-        models={"test": "fake-model"},
-        model_meta={"test": served, "haiku": ModelMeta(description="phantom")},
+        injected_models={"test": "fake-model"},
+        metadata={"test": served, "haiku": ModelMeta(description="phantom")},
     )
 
     assert agent.routes == [AgentRoute(agent_id="inkling", model="test", meta=served)]
 
 
-def test_installing_a_catalog_refreshes_cached_routes_and_efforts() -> None:
-    agent = FakeAgent(models={}, model_meta={})
+def test_replacing_provider_models_refreshes_routes_and_efforts() -> None:
+    agent = FakeAgent(injected_models={}, metadata={})
     assert agent.routes == []
     assert agent.default_model is None
     claim = ModelMeta("First catalog", efforts=("low",))
-    agent.set_model_catalog(
-        {"provider:future": "future"},
+    agent.providers.register_models(
+        agent.id,
         {"provider:future": claim},
         default="provider:future",
     )
@@ -398,14 +398,15 @@ def test_installing_a_catalog_refreshes_cached_routes_and_efforts() -> None:
     routes = agent.routes
     assert len(routes) == 1
     assert routes[0].meta is claim
-    assert agent.routes is routes
 
     updated = ModelMeta("Updated capabilities", efforts=("high",))
-    agent.set_model_catalog(
-        {"provider:future": "future"}, {"provider:future": updated}, default=None
+    agent.providers.register_models(
+        agent.id,
+        {"provider:future": updated},
+        default=None,
     )
     assert agent.default_model is None
-    assert agent.routes is not routes
+    assert routes[0].meta is claim
     assert agent.routes[0].meta is updated
     assert agent.routes[0].meta.efforts == ("high",)
 
@@ -415,7 +416,9 @@ async def test_agent_lifecycle_clears_routes_on_exit_and_prepares_them_on_entry(
 ):
     claim = ModelMeta("Test agent", efforts=("high",))
     agent = FakeAgent(
-        models={"test": "fake-model"}, model_meta={"test": claim}, octomate=Octomate()
+        injected_models={"test": "fake-model"},
+        metadata={"test": claim},
+        octomate=Octomate(),
     )
     assert agent.routes[0].meta is claim
 
@@ -427,7 +430,6 @@ async def test_agent_lifecycle_clears_routes_on_exit_and_prepares_them_on_entry(
     async with agent as entered:
         assert entered is agent
         assert agent.routes[0].meta is claim
-        assert agent.routes is agent.routes
     assert agent.routes == []
 
 
@@ -449,18 +451,21 @@ def test_available_routes_are_the_exposed_agents_own_routes() -> None:
     )
     other = FakeAgent(
         id="other",
-        models={"test": "fake-model"},
-        model_meta={"test": ModelMeta(description="fake agent")},
+        injected_models={"test": "fake-model"},
+        metadata={"test": ModelMeta(description="fake agent")},
     )
     second = FakeAgent(
         id="second",
-        models={"test": "fake-model", "deepseek:deepseek-v4-pro": "fake-model"},
-        model_meta={
+        injected_models={
+            "test": "fake-model",
+            "deepseek:deepseek-v4-pro": "fake-model",
+        },
+        metadata={
             "test": ModelMeta(description="fake agent"),
             "deepseek:deepseek-v4-pro": pro_claim,
         },
     )
-    third = FakeAgent(id="third", models={"test": "fake-model"}, model_meta={})
+    third = FakeAgent(id="third", injected_models={"test": "fake-model"}, metadata={})
     workspaces = RecordingWorkspaceManager()
     users = FakeUserManager()
     deps = ReflexDeps(
@@ -532,7 +537,7 @@ def test_saved_native_model_names_require_an_exact_unambiguous_match(
     selection: str,
     expected: str | None,
 ) -> None:
-    agent = FakeAgent(id="other", models=dict.fromkeys(models, "fake-model"))
+    agent = FakeAgent(id="other", injected_models=dict.fromkeys(models, "fake-model"))
     deps = _deps(
         agent=agent,
         channels={"im": _channel()},
@@ -1113,7 +1118,7 @@ async def test_react_rejects_saved_effort_unsupported_by_current_model() -> None
     thread = _thread(address)
     agent = FakeAgent(
         id="other",
-        model_meta={"test": ModelMeta(description="Current model", efforts=("low",))},
+        metadata={"test": ModelMeta(description="Current model", efforts=("low",))},
     )
     conversations = FakeConversationManager()
     stored = await conversations.ensure(thread.id, agent_tentacle_id=agent.id)

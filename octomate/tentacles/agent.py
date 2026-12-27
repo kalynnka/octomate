@@ -17,7 +17,7 @@ from contextlib import (
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType, TracebackType
+from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar, Self, Unpack, overload
 
 import anyio
@@ -124,7 +124,6 @@ if TYPE_CHECKING:
     from octomate.reflex.state import ReflexGraphResult
     from octomate.tentacles.channel import ChannelOutput
     from octomate.tentacles.deferred import DeferredSuspender
-    from octomate.types.providers import HostProvider
 
 type AgentSpecInput = JsonObject | AgentSpec
 
@@ -212,15 +211,10 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     # Subclasses refine this default; overridable at init.
     description: str = "General-purpose agent for handling user requests."
 
-    # Model metadata supplied by the runtime.
-    model_meta: Mapping[AgentRouteModelName, ModelMeta] = MappingProxyType({})
-
     pendings: dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]
 
     permission_modes: tuple[PermissionMode, ...] = ()
     default_permission_mode: str | None
-
-    models: dict[AgentRouteModelName, Model | str]
 
     def __init__(
         self,
@@ -537,10 +531,26 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                         exc_info=error,
                     )
 
-    @cached_property
+    def runtime_model(self, name: AgentRouteModelName) -> Model | str:
+        """Translate a resolved route into the model argument accepted by this SDK."""
+        return name
+
+    @property
+    def models(self) -> Mapping[AgentRouteModelName, ModelMeta]:
+        return self.providers.models(self.id).models
+
+    @property
+    def default_model(self) -> str | None:
+        return self.providers.models(self.id).default_model
+
+    @property
     def routes(self) -> list[AgentRoute]:
-        """Every served model, using discovered or configured routing metadata."""
-        return self.build_routes()
+        if self.closing:
+            return []
+        return [
+            AgentRoute(agent_id=self.id, model=name, meta=meta)
+            for name, meta in self.models.items()
+        ]
 
     @asynccontextmanager
     async def driving(
@@ -561,21 +571,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             if sessions[session_id] == 0:
                 del sessions[session_id]
 
-    def build_routes(self) -> list[AgentRoute]:
-        return [
-            AgentRoute(
-                agent_id=self.id,
-                model=model,
-                meta=self.model_meta.get(model)
-                or ModelMeta(self.description, efforts=()),
-            )
-            for model in self.models
-        ]
-
     async def __aenter__(self) -> Self:
         """Enter after the subclass has prepared its models and metadata."""
         self.closing = False
-        self.routes = self.build_routes()
         signals = MemoryFiber[Signal]()
         self.resources.enter_context(
             self.nerves.signals.accept(AgentTopic(self.id), signals)
@@ -618,13 +616,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         finally:
             self.signals = None
             self.sensing_task = None
-            self.routes = []
             await self.resources.__aexit__(exc_type, exc_value, traceback)
-
-    @cached_property
-    def default_model(self) -> str | None:
-        """Configured first model, replaced by discovery with the harness's default."""
-        return next(iter(self.models), None)
 
     def resolve_model(
         self, model: AgentRouteModelName | None = None
@@ -646,13 +638,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         """The catalog entry a stored model name means: the entry itself, or, for
         a name saved without its provider, the one entry it can be. None when this
         agent serves no such model."""
-        if name in self.models:
-            return name
-        if name and ":" not in name:
-            matches = [key for key in self.models if key.partition(":")[2] == name]
-            if len(matches) == 1:
-                return matches[0]
-        return None
+        return self.providers.models(self.id).resolve(name)
 
     def check_provider(self, name: str, mode: HabitatMode) -> ProviderConfig:
         provider = self.providers.resolve(name, configured_only=True)
@@ -674,7 +660,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             raise ValueError(
                 "The runtime's model is unknown; select a model to set effort"
             )
-        meta = self.model_meta.get(model)
+        meta = self.models.get(model)
         efforts = meta.efforts if meta is not None else ()
         if effort not in efforts:
             raise ValueError(
@@ -782,7 +768,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     async def discover_models(self) -> None:
         """Refresh models and metadata once the harness connection is ready.
 
-        Harnesses call this during entry and install results with set_model_catalog.
+        Harnesses register their discoveries with the provider registry during entry.
         Agents with config-supplied catalogs keep their existing models and metadata.
         """
 
@@ -1042,27 +1028,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             status="unsupported",
             message=f"{self.id} does not support explicit command execution.",
         )
-
-    def set_model_catalog(
-        self,
-        models: dict[str, Model | str],
-        model_meta: dict[str, ModelMeta],
-        *,
-        default: str | None,
-    ) -> HostProvider:
-        provider = self.providers.register_models(
-            self.id,
-            {
-                name: model_meta.get(name) or ModelMeta(self.description)
-                for name in models
-            },
-            default=default,
-        )
-        self.models = models
-        self.model_meta = provider.models
-        self.default_model = provider.default_model
-        self.routes = self.build_routes()
-        return provider
 
     def set_permission_catalog(
         self, modes: tuple[PermissionMode, ...], default: str | None = None

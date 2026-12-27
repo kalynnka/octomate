@@ -243,7 +243,9 @@ async def test_mcp_accomplices_leave_parent_run_attribution_to_core_persistence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     host, initial = await a_turn()
-    child = FakeAgent(id="claude", octomate=host, models={"opus": "fake-model"})
+    child = FakeAgent(
+        id="claude", octomate=host, injected_models={"opus": "fake-model"}
+    )
     host.connect(child)
     child.reception_output = "Three findings"
     scope = replace(

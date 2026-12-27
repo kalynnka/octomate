@@ -211,7 +211,7 @@ async def test_accomplices_run_and_resume_without_harness_specific_metadata(
     )
     agent = FakeAgent(
         id="research",
-        models={model: "selected-model"},
+        injected_models={model: "selected-model"},
         conversations=conversations,
     )
     agent.adopt(RecordingWorkspaceManager())

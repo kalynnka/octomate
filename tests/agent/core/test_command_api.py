@@ -77,6 +77,7 @@ from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.permissions import PermissionMode
 from tests.agent.core.test_command_execution import ExecutingAgent
 from tests.agent.core.test_command_manager import DiscoveringAgent
+from tests.support.agents import override_model
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import a_project, a_registry, a_workspace_manager
 from tests.support.nerve import drawing, held, listening
@@ -827,7 +828,7 @@ async def test_subthread_uses_its_own_model_and_workspace(
     parent = await app.threads.get(conversation.thread_id)
     assert parent is not None
     child = await app.threads.open_sub_thread(parent, owner_id=user.id)
-    agent.models["child"] = "child-runtime"
+    override_model(agent, "child", runtime="child-runtime")
     child_conversation = await app.conversations.ensure(
         child.id, agent_tentacle_id=agent.id, model="child"
     )

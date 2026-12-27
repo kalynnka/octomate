@@ -50,12 +50,18 @@ from octomate.schemas.user import HabitatPreferences, User
 from octomate.schemas.volumes import Volume
 from octomate.signals import AsleepSignal
 from octomate.tentacles.acp.channel import AcpChannelTentacle
+from octomate.types.model import ModelMeta
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink
 from tentacles.inkling.base import InklingTentacle
 from tentacles.inkling.capabilities.ask import AskCapability
 from tests.agent.claude.test_tentacle import FakeClaudeClient
-from tests.support.agents import ScriptedStream, ScriptedTurn, inkling_config
+from tests.support.agents import (
+    ScriptedStream,
+    ScriptedTurn,
+    inkling_config,
+    override_model,
+)
 from tests.support.managers import a_project, a_registry
 from tests.support.mcp import served_inkling_mcp
 from tests.support.nerve import listening
@@ -290,17 +296,23 @@ async def test_todos_follow_client_capabilities_live_and_on_load(
     assert isinstance(app, Octomate)
     agent = app.agents["first"]
     assert isinstance(agent, InklingTentacle)
-    agent.models["test"] = FunctionModel(
-        stream_function=ScriptedStream(
-            turns=[
-                ScriptedTurn("load_capability", {"id": "todos"}, "load"),
-                ScriptedTurn(
-                    "add_todo", {"content": "Check", "active_form": "Checking"}, "add"
-                ),
-                ScriptedTurn("write_todos", {"todos": []}, "clear"),
-                "Done",
-            ]
-        )
+    override_model(
+        agent,
+        "test",
+        runtime=FunctionModel(
+            stream_function=ScriptedStream(
+                turns=[
+                    ScriptedTurn("load_capability", {"id": "todos"}, "load"),
+                    ScriptedTurn(
+                        "add_todo",
+                        {"content": "Check", "active_form": "Checking"},
+                        "add",
+                    ),
+                    ScriptedTurn("write_todos", {"todos": []}, "clear"),
+                    "Done",
+                ]
+            )
+        ),
     )
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket, plan=plan)
@@ -371,7 +383,7 @@ async def test_failed_prompt_reports_error_after_cleanup_and_can_continue(
         finally:
             closed = True
 
-    agent.models["test"] = FunctionModel(stream_function=reply)
+    override_model(agent, "test", runtime=FunctionModel(stream_function=reply))
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         session_id = new_session(socket)
@@ -430,7 +442,7 @@ async def test_reopen_replays_only_delivered_content_in_order(
             return
         yield "Tool finished"
 
-    agent.models["test"] = FunctionModel(stream_function=reply)
+    override_model(agent, "test", runtime=FunctionModel(stream_function=reply))
     agent.capabilities.append(Toolset(FunctionToolset[None]([echo])))
     content: list[JsonValue] = [
         {"type": "text", "text": "Read this "},
@@ -534,7 +546,7 @@ async def test_load_replays_segment_output_without_internal_tool_calls(
             yield {0: DeltaToolCall(json_args=" ")}
             raise RuntimeError("Segment stream failed")
 
-    agent.models["test"] = FunctionModel(stream_function=reply)
+    override_model(agent, "test", runtime=FunctionModel(stream_function=reply))
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         session_id = new_session(socket)
@@ -1075,7 +1087,7 @@ async def test_cancel_targets_the_running_agent_after_selection_changes(
         finally:
             closed = True
 
-    agent.models["test"] = FunctionModel(stream_function=reply)
+    override_model(agent, "test", runtime=FunctionModel(stream_function=reply))
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         session_id = new_session(socket)
@@ -1178,7 +1190,7 @@ async def test_permission_config_and_empty_model_catalog(client: TestClient) -> 
     app = client.app
     assert isinstance(app, Octomate)
     for agent in app.agents.values():
-        agent.models.clear()
+        agent.providers.register_models(agent.id, {}, default=None)
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         assert "No agent models" in str(
@@ -1284,7 +1296,9 @@ async def test_native_live_approval_returns_to_existing_run(
     agent = app.connect(
         ClaudeTentacle(app, config=ClaudeCodeConfig(gateway=False), **app.managers)
     )
-    agent.models = {"anthropic:sonnet": "sonnet"}
+    agent.providers.register_models(
+        agent.id, {"anthropic:sonnet": ModelMeta()}, default="anthropic:sonnet"
+    )
     assert client.portal is not None
     with (
         client.portal.wrap_async_context_manager(listening(app)),

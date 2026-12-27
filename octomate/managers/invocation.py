@@ -226,7 +226,7 @@ class InvocationManager(Manager):
             defaults["model"] = model
         efforts = {
             name: meta.default_effort
-            for name, meta in agent.model_meta.items()
+            for name, meta in agent.models.items()
             if meta.default_effort is not None
         }
         if efforts:
@@ -346,7 +346,7 @@ class InvocationManager(Manager):
         effort = await agent.resolve_effort(
             conversation, model=model, effort=effort, preferences=preferences
         )
-        runtime_model = agent.models[model] if model is not None else None
+        runtime_model = agent.runtime_model(model) if model is not None else None
         selection = preferences["habitat"]
         manager = self.habitats[selection.name]
         provider = self.providers.get(preferences.get("provider"))

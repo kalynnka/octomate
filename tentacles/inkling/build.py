@@ -97,11 +97,9 @@ def build_inkling(
         )
 
     registry = managers["providers"]
-    models = {model.name: registry.build_model(model) for model in config.models}
     return InklingTentacle(
         id,
         octomate,
-        models=models,
         naming_model=(
             registry.build_model(config.naming_model)
             if config.naming_model is not None

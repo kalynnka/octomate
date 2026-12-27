@@ -88,6 +88,7 @@ from tests.agent.codex.test_tentacle import (
     text_script,
     turn_started,
 )
+from tests.support.agents import override_model
 from tests.support.channels import FakeChannelTentacle
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_conversation_manager
@@ -205,13 +206,14 @@ async def test_runs_apply_saved_effort(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.model_meta = {
-        model: ModelMeta(
+    override_model(
+        agent,
+        model,
+        meta=ModelMeta(
             description="Test model",
             efforts=("high", "none", "max", "ultra", "future-effort"),
-        )
-    }
-    agent.routes = agent.build_routes()
+        ),
+    )
     selected = (
         model
         if model_selection == "qualified"
@@ -269,7 +271,7 @@ async def test_turn_keeps_the_effort_selected_before_the_conversation_changes(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.model_meta = {model: ModelMeta("Test model", efforts=("high",))}
+    override_model(agent, model, meta=ModelMeta("Test model", efforts=("high",)))
     async with invocation_for(
         agent,
         conversation_address=context.address,
@@ -342,8 +344,8 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    agent.set_model_catalog(
-        {"openai:test-model": "test-model", "openai:previous": "previous"},
+    agent.providers.register_models(
+        agent.id,
         {
             "openai:test-model": ModelMeta("Default", efforts=("low",)),
             "openai:previous": ModelMeta("Previous", efforts=("high",)),
@@ -372,8 +374,9 @@ async def test_command_rejects_effort_unsupported_by_current_model(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.model_meta = {model: ModelMeta(description="Test model", efforts=("low",))}
-    agent.routes = agent.build_routes()
+    override_model(
+        agent, model, meta=ModelMeta(description="Test model", efforts=("low",))
+    )
     await agent.conversations.set_effort(conversation, "high")
     async with AsyncExitStack() as stack:
         with pytest.raises(ValueError, match="does not take effort 'high'"):
@@ -944,8 +947,7 @@ async def test_reasoning_saves_host_effort_without_a_run(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.model_meta = {model: ModelMeta(description="Test", efforts=("high",))}
-    agent.routes = agent.build_routes()
+    override_model(agent, model, meta=ModelMeta(description="Test", efforts=("high",)))
     await agent.conversations.set_effort(conversation, "high")
     events = [
         event
@@ -985,8 +987,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
     assert conversation is not None
     model = next(iter(agent.models))
     agent.config.effort = CodexReasoningEffort.xhigh
-    agent.model_meta = {model: ModelMeta(description="Test", efforts=("high",))}
-    agent.routes = agent.build_routes()
+    override_model(agent, model, meta=ModelMeta(description="Test", efforts=("high",)))
     await agent.conversations.set_effort(conversation, effort)
     await agent.conversations.set_external_id(conversation, "existing")
     conversation = await agent.conversations.get(conversation.id)
@@ -1625,8 +1626,9 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
     start = AsyncMock(return_value=FakeTurn())
     monkeypatch.setattr(agent.ink, "start_command", start)
     model = next(iter(agent.models))
-    agent.model_meta = {model: ModelMeta(description="Review", efforts=("medium",))}
-    agent.routes = agent.build_routes()
+    override_model(
+        agent, model, meta=ModelMeta(description="Review", efforts=("medium",))
+    )
     context = replace(context, model=model)
     await agent.conversations.set_effort(conversation, "medium")
     async with invocation_for(

@@ -626,8 +626,8 @@ async def test_reception_model_is_resolved_from_agent() -> None:
     )
     claude = FakeAgent(
         id="claude",
-        models={"openai:gpt-4o-mini": "pro-m"},
-        model_meta={"openai:gpt-4o-mini": ModelMeta(description="fake agent")},
+        injected_models={"openai:gpt-4o-mini": "pro-m"},
+        metadata={"openai:gpt-4o-mini": ModelMeta(description="fake agent")},
     )
     channel = FakeChannelTentacle(
         config=ChannelConfig(

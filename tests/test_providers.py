@@ -175,6 +175,21 @@ def test_registry_resolves_configured_models_without_building_clients() -> None:
     assert not registry.providers
 
 
+def test_connect_transfers_discovery_without_sharing_the_previous_host_login() -> None:
+    agent = FakeAgent(id="local", injected_models={"work:basic": "basic"})
+    previous = agent.providers.discovered[agent.id]
+    previous.name = "work"
+    previous.available = True
+
+    app = Octomate()
+    app.connect(agent)
+    assert agent.runtime_model("work:basic") == "basic"
+    assert agent.default_model == "work:basic"
+    assert agent.models == previous.models
+    assert app.providers.host_provider(agent.id) is None
+    assert previous.available
+
+
 def test_registry_scopes_discovery_to_the_agent_without_advertising_a_login() -> None:
     registry = ProviderRegistry(
         ProvidersConfig.model_validate({"work": {"type": "openai"}})
@@ -288,8 +303,8 @@ async def test_named_providers_can_share_an_api_type(
     managers["providers"] = registry
     inkling = build_inkling("inkling", agent, host, **managers)
     assert inkling.providers is registry
-    glm = inkling.models["glm:glm-5"]
-    work = inkling.models["work:glm-5"]
+    glm = inkling.runtime_model("glm:glm-5")
+    work = inkling.runtime_model("work:glm-5")
     naming = inkling.naming_model
     assert isinstance(glm, OpenAIChatModel)
     assert isinstance(work, OpenAIChatModel)
@@ -301,6 +316,10 @@ async def test_named_providers_can_share_an_api_type(
     assert catalog.default_model == "glm:glm-5"
     assert catalog.models == {"glm:glm-5": glm.meta, "work:glm-5": work.meta}
     assert isinstance(naming, OpenAIChatModel)
+    again = inkling.runtime_model("glm:glm-5")
+    assert isinstance(again, OpenAIChatModel)
+    assert again is not glm
+    assert again.client is glm.client
     assert naming.client is glm.client
     assert work.client is not glm.client
     assert registry.get("work") is work.provider
@@ -585,9 +604,9 @@ def test_inkling_derives_metadata_without_configured_claims() -> None:
     managers["providers"] = make_registry()
     tentacle = build_inkling("inkling", config, host, **managers)
 
-    assert tentacle.model_meta["openai:gpt-5.2"].default_effort == "medium"
-    assert tentacle.model_meta["openai:gpt-5-mini"].default_effort == "xhigh"
-    assert tentacle.model_meta["openai:gpt-5.2"].efforts == (
+    assert tentacle.models["openai:gpt-5.2"].default_effort == "medium"
+    assert tentacle.models["openai:gpt-5-mini"].default_effort == "xhigh"
+    assert tentacle.models["openai:gpt-5.2"].efforts == (
         "minimal",
         "low",
         "medium",
@@ -595,7 +614,7 @@ def test_inkling_derives_metadata_without_configured_claims() -> None:
         "xhigh",
         "max",
     )
-    assert tentacle.routes[0].meta == tentacle.model_meta["openai:gpt-5.2"]
+    assert tentacle.routes[0].meta == tentacle.models["openai:gpt-5.2"]
     tentacle.check_effort("openai:gpt-5.2", "high")
     with pytest.raises(ValueError, match="does not take effort"):
         tentacle.check_effort("openai:gpt-5.2", "ultra")
@@ -801,7 +820,7 @@ def test_inkling_selects_responses_alongside_other_providers() -> None:
     assert tentacle.resolve_model() == "deepseek:deepseek-chat"
     for configured in config.models:
         assert tentacle.resolve_model(configured.name) == configured.name
-    model = tentacle.models["openai:gpt-6.1-terra"]
+    model = tentacle.runtime_model("openai:gpt-6.1-terra")
     assert isinstance(model, OpenAIResponsesModel)
     assert dict(model.settings or {})["thinking"] == "medium"
 

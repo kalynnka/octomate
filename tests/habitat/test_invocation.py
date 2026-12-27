@@ -660,7 +660,9 @@ async def test_overlapping_invocations_keep_their_own_provider(
     )
     runtime_model = TestModel()
     agent = app.connect(
-        FakeAgent(octomate=app, models={"test": runtime_model, "opus": "runtime-b"})
+        FakeAgent(
+            octomate=app, injected_models={"test": runtime_model, "opus": "runtime-b"}
+        )
     )
     owner = await a_user()
     build = Mock(wraps=app.providers.build_provider)

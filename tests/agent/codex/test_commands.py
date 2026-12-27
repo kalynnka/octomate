@@ -124,7 +124,8 @@ async def test_models_and_skills_share_client(
         catalog = await agent.discover_commands(context)
         await agent.discover_models()
         assert catalog.status == "ready"
-        assert agent.models == {"openai:test-model": "test-model"}
+        assert list(agent.models) == ["openai:test-model"]
+        assert agent.runtime_model("openai:test-model") == "test-model"
         assert (
             agent.ink.pool.notification_readers.get(agent.ink.pool.core_client)
             is watcher

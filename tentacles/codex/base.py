@@ -103,7 +103,7 @@ from pydantic_ai.agent.abstract import (
 )
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import TextContent, ToolCallPart, UserContent
-from pydantic_ai.models import Model
+from pydantic_ai.models import Model, parse_model_id
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset
@@ -331,7 +331,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         self.conversation_locks = SessionLocks()
         self.bridge_contexts = {}
         self.pendings = {}
-        self.models = {}
         self.session_locks = SessionLocks()
         self.session_tailer = CodexTranscriptTailer(
             self.conversations,
@@ -1081,7 +1080,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             raise ValueError("This command requires a prepared invocation")
         model = invocation.model
         if model is None and self.default_model is not None:
-            model = self.models[self.default_model]
+            model = self.runtime_model(self.default_model)
         if isinstance(model, Model):
             model = model.model_name
         permission_mode = conversation.permission_mode or invocation.permission_mode
@@ -1340,12 +1339,14 @@ class CodexTentacle(AgentTentacle[str, None]):
             raise RuntimeError("Codex runtime is not running")
         return await super().runtime_api_key(user_id)
 
+    def runtime_model(self, name: str) -> str:
+        return parse_model_id(name)[1]
+
     async def discover_models(self) -> None:
         catalog = await self.ink.models(
             discover_provider=self.providers.host_provider(self.id) is not None
         )
-        models: dict[str, Model | str] = {}
-        model_meta: dict[str, ModelMeta] = {}
+        models: dict[str, ModelMeta] = {}
         for model in catalog.models:
             key = f"{catalog.namespace}:{model.model}"
             efforts = tuple(
@@ -1357,15 +1358,14 @@ class CodexTentacle(AgentTentacle[str, None]):
                 or catalog.configured_effort
                 or model.default_reasoning_effort
             ).value
-            models[key] = model.model
-            model_meta[key] = ModelMeta(
+            models[key] = ModelMeta(
                 model.description or model.display_name,
                 efforts,
                 default if default in efforts else None,
             )
-        detected = self.set_model_catalog(
+        detected = self.providers.register_models(
+            self.id,
             models,
-            model_meta,
             default=f"{catalog.namespace}:{catalog.default_model}"
             if catalog.default_model is not None
             else None,

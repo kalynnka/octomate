@@ -68,7 +68,7 @@ from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.fastapi.base import FastapiTentacle
 from octomate.tentacles.stream import ReactStreamEvent
 from tests.agent.core.test_command_execution import ExecutingAgent
-from tests.support.agents import FakeAgent
+from tests.support.agents import FakeAgent, override_model
 from tests.support.channels import FakeChannelTentacle
 from tests.support.nerve import drawing, held, kicked
 from tests.support.users import a_linked_profile, a_user
@@ -356,7 +356,7 @@ async def test_command_defers_through_reflex_then_resumes_as_an_ordinary_agent_r
     assert conversation is not None
     thread = await app.threads.get(conversation.thread_id, with_messages=False)
     assert thread is not None
-    agent.models["opus"] = "selected-model"
+    override_model(agent, "opus", runtime="selected-model")
     await app.threads.record_handoff(
         thread, to_agent_tentacle_id=agent.id, to_model="opus"
     )
@@ -444,7 +444,7 @@ async def test_command_teleport_before_first_event_continues_the_agent_run(
     assert runs[0].run_name == "teleport"
     assert signal.context.conversation is not None
     assert runs[0].thread_id == signal.context.conversation.thread_id
-    assert runs[0].model == agent.models["test"]
+    assert runs[0].model == agent.runtime_model("test")
     assert runs[0].deferred_results is not None
     assert "move" in runs[0].deferred_results.calls
     assert len(agent.intents) == 1

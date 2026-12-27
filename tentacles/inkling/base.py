@@ -205,6 +205,9 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
 
     ink: AgentInk = field(init=False)
     agent: Agent[None, InklingOutput] = field(init=False)
+    injected_models: dict[AgentRouteModelName, Model | str] = field(
+        init=False, repr=False
+    )
     # Held on the tentacle, not baked into the Agent: every run decides what to
     # mount — an accomplice run gets none of them.
     capabilities: list[AgentCapability[None]] = field(init=False)
@@ -231,6 +234,14 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     toolsets: list[AbstractToolset[None]] = field(init=False)
     # Background MCP/agent warming, spawned by `__aenter__`; `__aexit__` settles it.
     warm_task: asyncio.Task[None] | None = field(init=False)
+
+    def runtime_model(self, name: AgentRouteModelName) -> Model | str:
+        if name in self.injected_models:
+            return self.injected_models[name]
+        for spec in self.config.models:
+            if spec.name == name:
+                return self.providers.build_model(spec)
+        raise ValueError(f"unknown Inkling model {name!r}")
 
     def resolve_model(
         self, model: AgentRouteModelName | None = None
@@ -318,7 +329,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             compacted = await compact_now(
                 strategy,
                 conversation.messages,
-                model=self.models[selected],
+                model=self.runtime_model(selected),
                 focus=intent.arguments or None,
                 usage=conversation.usage,
                 conversation_id=conversation.conversation_id,
@@ -367,7 +378,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         )
         self.ink = AgentInk()
         self.request_limit = request_limit
-        self.models = dict(models or {})
+        self.injected_models = dict(models or {})
         self.naming_model = naming_model
         self.capabilities = [
             capability
@@ -379,8 +390,26 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             for capability in (capabilities or [])
             if isinstance(capability, UserScopedCapability)
         ]
+        self.description = description or self.description
+        if models is None and agent is None:
+            entries = (
+                (spec.name, self.providers.build_model(spec)) for spec in config.models
+            )
+        else:
+            entries = self.injected_models.items()
+        metadata = {}
+        default_model = None
+        for route, model in entries:
+            if default_model is None:
+                default_model = model
+            match model:
+                case RuntimeModel():
+                    metadata[route] = model.meta
+                case Model():
+                    metadata[route] = ModelMeta.from_model(model)
+                case str():
+                    metadata[route] = ModelMeta(self.description)
         if agent is None:
-            default_model = next(iter(self.models.values()), None)
             if default_model is None:
                 raise ValueError("InklingTentacle requires at least one model")
             agent = Agent(
@@ -393,16 +422,8 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             )
         self.agent = agent
         self.deferred_resolver = deferred_resolver
-        self.description = description or self.description
-        metadata = {}
-        for route, model in self.models.items():
-            match model:
-                case RuntimeModel():
-                    metadata[route] = model.meta
-                case Model():
-                    metadata[route] = ModelMeta.from_model(model)
-        self.set_model_catalog(
-            self.models, metadata, default=next(iter(self.models), None)
+        self.providers.register_models(
+            self.id, metadata, default=next(iter(metadata), None)
         )
         self.exit_stack = AsyncExitStack()
         self.toolsets = list(toolsets or [])

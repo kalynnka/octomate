@@ -374,6 +374,12 @@ class Octomate(FastAPI):
             raise ValueError(f"tentacle {tentacle.id!r} already connected")
         if isinstance(tentacle, AgentTentacle):
             if tentacle.octomate is not self:
+                if tentacle.models:
+                    self.providers.register_models(
+                        tentacle.id,
+                        tentacle.models,
+                        default=tentacle.default_model,
+                    )
                 for name, manager in self.managers.items():
                     setattr(tentacle, name, manager)
             self.invocations.register(tentacle)

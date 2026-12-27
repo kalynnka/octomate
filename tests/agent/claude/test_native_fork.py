@@ -30,6 +30,7 @@ from octomate.nerve import Impulse
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
+from octomate.types.model import ModelMeta
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude.transcript import (
     CompactBoundary,
@@ -246,7 +247,11 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
     await tailer.finish_remote(state)
     source = await octomate.conversations.get(conversation.id)
     # The model the session's turns ran, as a transcript records it.
-    tentacle.models = {"anthropic:claude-opus-4-8": "claude-opus-4-8"}
+    tentacle.providers.register_models(
+        tentacle.id,
+        {"anthropic:claude-opus-4-8": ModelMeta()},
+        default="anthropic:claude-opus-4-8",
+    )
     await tentacle.validate_fork(source, sender=sender)
 
     landed = await tentacle.fork(
@@ -312,7 +317,11 @@ async def test_a_session_on_a_model_this_server_does_not_offer_cannot_fork(
         )
     await tailer.finish_remote(state)
     source = await octomate.conversations.get(conversation.id)
-    tentacle.models = {"anthropic:claude-sonnet-5-5": "claude-sonnet-5-5"}
+    tentacle.providers.register_models(
+        tentacle.id,
+        {"anthropic:claude-sonnet-5-5": ModelMeta()},
+        default="anthropic:claude-sonnet-5-5",
+    )
 
     with pytest.raises(ValueError, match="'claude-opus-4-8', which 'claude' does not"):
         await tentacle.validate_fork(source, sender=sender)

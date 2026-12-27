@@ -29,6 +29,7 @@ from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import AgentPreferences
 from octomate.types.json import JsonObject
+from octomate.types.model import ModelMeta
 from tentacles.codex import CodexTentacle
 from tentacles.codex.transcript import TurnPermissions
 from tests.support.managers import a_conversation_manager, a_thread
@@ -65,7 +66,11 @@ async def case(
     client = await tentacle.ink.pool.acquire()
     client.transport.config = runtime
     # The model the native session ran, which its fork resumes on.
-    tentacle.models = {"openai:gpt-6-luna": "gpt-6-luna"}
+    tentacle.providers.register_models(
+        tentacle.id,
+        {"openai:gpt-6-luna": ModelMeta()},
+        default="openai:gpt-6-luna",
+    )
     owner = await a_user()
     source_thread = await octomate.threads.ensure(
         ThreadKey(

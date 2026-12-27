@@ -23,6 +23,7 @@ from octomate.config.base import OctomateConfig
 from octomate.config.database import database_settings
 from octomate.server import ReplicaAlreadyRunning, Server, run, single_replica
 from octomate.tentacles.base import Tentacle
+from octomate.types.model import ModelMeta
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
@@ -82,7 +83,9 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
                     mode="legacy",
                 ) as mcp:
                     assert await mcp.list_tools()
-                self.models = {"discovered": "fake-model"}
+                self.providers.register_models(
+                    self.id, {"discovered": ModelMeta()}, default="discovered"
+                )
                 entered.append("agent")
                 return await super().__aenter__()
 
@@ -126,7 +129,7 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
                 await super().__aexit__(exc_type, exc, traceback)
 
         app.connect(ReadyChannel(octomate=app))
-        app.connect(CallbackAgent(octomate=app, models={}))
+        app.connect(CallbackAgent(octomate=app, injected_models={}))
         app.connect(CallbackIntegration(id="integration", octomate=app))
         server = Server(
             uvicorn.Config(app, lifespan="on", ws="websockets-sansio", log_config=None)

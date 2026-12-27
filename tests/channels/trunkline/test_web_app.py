@@ -119,6 +119,7 @@ from tests.support.agents import (
     build_non_stream_agent,
     build_scripted_agent,
     inkling_config,
+    override_model,
 )
 from tests.support.invocations import prepare_mounts
 from tests.support.managers import (
@@ -1000,7 +1001,7 @@ async def test_a_followup_steers_the_running_trunkline_turn(
         assert next_turn.status_code == 202, next_turn.text
         await settled(live)
     assert len(agent.turns) == 2
-    assert agent.turns[1].invocation.model == agent.models["test"]
+    assert agent.turns[1].invocation.model == agent.runtime_model("test")
     assert agent.turns[1].invocation.habitat.mode == "native"
     assert isinstance(agent.turns[1].invocation.habitat, NativeHabitat)
 
@@ -1572,13 +1573,13 @@ async def test_model_choices_keep_only_the_configured_entry_default(
             NativeDefaultAgent(
                 id=agent_id,
                 octomate=octomate,
-                models={f"{agent_id}:future-model": "future-model"},
+                injected_models={f"{agent_id}:future-model": "future-model"},
             )
         )
     agent = NativeDefaultAgent(
         id="claude",
         octomate=octomate,
-        models={"anthropic:future-model": "future-model"},
+        injected_models={"anthropic:future-model": "future-model"},
     )
     octomate.connect(agent)
     await channel.probe()
@@ -1971,12 +1972,15 @@ async def test_user_agent_defaults_apply_only_to_omitted_choices(
         ),
     )
     agent = octomate.agents["inkling"]
-    agent.models["other"] = model("second")
-    agent.model_meta = {
-        name: ModelMeta("Test", efforts=("low", "high"), default_effort="high")
-        for name in agent.models
-    }
-    agent.routes = agent.build_routes()
+    override_model(agent, "other", runtime=model("second"))
+    agent.providers.register_models(
+        agent.id,
+        {
+            name: ModelMeta("Test", efforts=("low", "high"), default_effort="high")
+            for name in agent.models
+        },
+        default=agent.default_model,
+    )
     octomate.invocations.register(agent)
     defaults = octomate.users.defaults["agents"][agent.id]
     assert defaults["model"] == RECEPTION_MODEL
@@ -2057,8 +2061,7 @@ async def test_first_directive_applies_effort_to_its_first_run(
     )
     await _register(octomate, agent)
     inkling = octomate.agents["inkling"]
-    inkling.model_meta = {RECEPTION_MODEL: ModelMeta("Test", efforts=("high",))}
-    inkling.routes = inkling.build_routes()
+    override_model(inkling, RECEPTION_MODEL, meta=ModelMeta("Test", efforts=("high",)))
     async with (
         listening(octomate),
         httpx2.AsyncClient(
@@ -2121,10 +2124,9 @@ async def test_an_effort_set_mid_thread_stays_on_the_row_until_cleared(
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
     inkling = octomate.agents["inkling"]
-    inkling.model_meta = {
-        RECEPTION_MODEL: ModelMeta(description="test", efforts=("high",))
-    }
-    inkling.routes = inkling.build_routes()
+    override_model(
+        inkling, RECEPTION_MODEL, meta=ModelMeta(description="test", efforts=("high",))
+    )
     route = f"inkling{ROUTE_SEP}{RECEPTION_MODEL}"
 
     transport = httpx2.ASGITransport(app=octomate)
@@ -2161,10 +2163,11 @@ async def test_an_effort_the_route_does_not_claim_is_refused(
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
     inkling = octomate.agents["inkling"]
-    inkling.model_meta = {
-        RECEPTION_MODEL: ModelMeta(description="test", efforts=("low", "medium"))
-    }
-    inkling.routes = inkling.build_routes()
+    override_model(
+        inkling,
+        RECEPTION_MODEL,
+        meta=ModelMeta(description="test", efforts=("low", "medium")),
+    )
     route = f"inkling{ROUTE_SEP}{RECEPTION_MODEL}"
 
     transport = httpx2.ASGITransport(app=octomate)
@@ -2683,8 +2686,8 @@ async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(
     tentacle.config = InklingConfig.model_validate(
         {"models": [{"name": RECEPTION_MODEL}], "icon_url": "/agent-icons/custom.svg"}
     )
-    tentacle.set_model_catalog(
-        dict(tentacle.models),
+    tentacle.providers.register_models(
+        tentacle.id,
         {RECEPTION_MODEL: ModelMeta("triage and reply", efforts=("low", "high"))},
         default=RECEPTION_MODEL,
     )

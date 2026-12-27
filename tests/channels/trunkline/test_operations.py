@@ -42,7 +42,7 @@ from octomate.types.deferred import DeferredResponseMode
 from tentacles.discord.base import DiscordTentacle
 from tentacles.discord.schema import DiscordAddress
 from tests.channels.trunkline.test_web_app import ConsoleSocket
-from tests.support.agents import FakeAgent
+from tests.support.agents import FakeAgent, override_model
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import a_conversation_manager, a_project
 from tests.support.nerve import listening, settled
@@ -362,7 +362,7 @@ async def test_teleport_creates_independent_owned_destination(
         ]
     )
     source = (await case.app.conversations.for_thread(case.thread.id))[0]
-    case.agent.models["opus"] = "picked-model"
+    override_model(case.agent, "opus", runtime="picked-model")
     await case.app.conversations.record_agent_run(
         source,
         str(uuid7()),

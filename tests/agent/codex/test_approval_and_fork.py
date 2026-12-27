@@ -32,6 +32,7 @@ from tentacles.codex import CodexTentacle
 from tests.agent.codex.test_command_execution import execution as execution
 from tests.agent.codex.test_command_execution import request_for
 from tests.agent.codex.test_tentacle import FakeCodex, failed_script, text_script
+from tests.support.agents import override_model
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_conversation_manager, a_project
 from tests.support.users import a_linked_profile
@@ -330,7 +331,7 @@ async def test_fork_copies_history_settings_and_preserves_source(
     tmp_path: Path,
 ) -> None:
     agent, context, _ = execution
-    reported_model = next(iter(agent.models.values()))
+    reported_model = agent.runtime_model(next(iter(agent.models)))
     assert isinstance(reported_model, str)
     FakeCodex.model_name = reported_model
     if trunkline:
@@ -391,8 +392,9 @@ async def test_fork_copies_history_settings_and_preserves_source(
     await agent.conversations.set_effort(original, "high")
     await agent.conversations.set_permission_mode(original, "user_review")
     model = next(iter(agent.models))
-    agent.model_meta = {model: ModelMeta(description="Test model", efforts=("high",))}
-    agent.routes = agent.build_routes()
+    override_model(
+        agent, model, meta=ModelMeta(description="Test model", efforts=("high",))
+    )
     context = replace(context, model=model, permission_mode="user_review")
     source_thread = await agent.threads.get(original.thread_id)
     assert source_thread is not None
