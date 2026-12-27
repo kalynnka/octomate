@@ -1,5 +1,6 @@
 """Model identifiers and capabilities shared by configured and detected providers."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Self, get_args
 
@@ -49,3 +50,24 @@ class ModelMeta:
             if isinstance(thinking, str) and thinking in efforts
             else None,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCatalog:
+    """Public routes for one provider selection, independent of its SDK client."""
+
+    models: Mapping[ModelName, ModelMeta]
+    default_model: ModelName | None
+    # Configured IDs are opaque, including any colons after the provider prefix.
+    namespace: str | None = None
+
+    def resolve(self, name: str) -> ModelName | None:
+        if name in self.models:
+            return name
+        if self.namespace is not None:
+            route = f"{self.namespace}:{name}"
+            return route if route in self.models else None
+        if not name or ":" in name:
+            return None
+        matches = [route for route in self.models if route.partition(":")[2] == name]
+        return matches[0] if len(matches) == 1 else None

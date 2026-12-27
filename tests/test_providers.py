@@ -147,8 +147,64 @@ def test_host_models_keep_the_sdk_default_optional() -> None:
         HostProvider("host", models=models, default_model="basic").default_model
         == "basic"
     )
-    with pytest.raises(ValueError, match="default_model"):
-        HostProvider("host", models=models, default_model="missing")
+    host = HostProvider("host", models=models, default_model="unlisted")
+    assert host.default_model == "unlisted"
+    assert "unlisted" not in host.models
+
+
+def test_registry_resolves_configured_models_without_building_clients() -> None:
+    registry = ProviderRegistry(
+        ProvidersConfig.model_validate(
+            {
+                "work": {
+                    "type": "openai",
+                    "models": {"basic": {}, "pro:v2": {"efforts": ["high"]}},
+                    "default_model": "pro:v2",
+                },
+                "lab": {"type": "openai", "models": {"basic": {}}},
+            }
+        )
+    )
+    work = registry.models("codex", provider="work")
+    assert work.default_model == "work:pro:v2"
+    assert work.resolve("pro:v2") == "work:pro:v2"
+    assert work.resolve("work:pro:v2") == "work:pro:v2"
+    assert work.models["work:pro:v2"].efforts == ("high",)
+    assert work.resolve("lab:basic") is None
+    assert work.resolve("missing") is None
+    assert not registry.providers
+
+
+def test_registry_scopes_discovery_to_the_agent_without_advertising_a_login() -> None:
+    registry = ProviderRegistry(
+        ProvidersConfig.model_validate({"work": {"type": "openai"}})
+    )
+    registry.register_models(
+        "local",
+        {"one:shared": ModelMeta(), "two:shared": ModelMeta(), "two:only": ModelMeta()},
+        default="two:only",
+    )
+    local = registry.models("local")
+    assert local == registry.models("local", provider="work")
+    assert local.models is registry.discovered["local"].models
+    assert registry.host_provider("local") is None
+    assert local.resolve("shared") is None
+    assert local.resolve("two:shared") == "two:shared"
+    assert local.resolve("only") == "two:only"
+    assert not registry.models("other").models
+    registry.register_models(
+        "other", {"independent": ModelMeta()}, default="independent"
+    )
+    assert not registry.host_providers
+    with pytest.raises(ValueError, match="Unknown provider"):
+        registry.models("local", provider="removed")
+    registry.register_models("local", {"one:shared": ModelMeta()}, default=None)
+    refreshed = registry.models("local")
+    assert refreshed.default_model is None
+    assert refreshed.resolve("shared") == "one:shared"
+    assert refreshed.resolve("only") is None
+    assert local.resolve("only") == "two:only"
+    assert registry.models("other").default_model == "independent"
 
 
 @pytest.mark.parametrize(
@@ -241,6 +297,9 @@ async def test_named_providers_can_share_an_api_type(
     assert isinstance(work, Model)
     assert glm.meta.description == "GLM direct"
     assert work.meta.description == "GLM via gateway"
+    catalog = registry.models("inkling")
+    assert catalog.default_model == "glm:glm-5"
+    assert catalog.models == {"glm:glm-5": glm.meta, "work:glm-5": work.meta}
     assert isinstance(naming, OpenAIChatModel)
     assert naming.client is glm.client
     assert work.client is not glm.client
@@ -373,6 +432,12 @@ async def test_host_provider_name_uses_the_connected_tentacle_id(
         )
     )
     agent = app.connect(FakeAgent(id="local-cli", octomate=app))
+    agent.config = CodexConfig(host_provider=False)
+    app.providers.register_models(agent.id, {"basic": ModelMeta()}, default="basic")
+    await app.providers.discover_host_providers(app.agents)
+    assert app.providers.discovered[agent.id].default_model == "basic"
+    assert not app.providers.host_providers
+    assert "agent_provider" not in app.invocations.options(agent)
     agent.config = CodexConfig(host_provider=True)
     monkeypatch.setattr(
         CodexConfig,
@@ -381,6 +446,8 @@ async def test_host_provider_name_uses_the_connected_tentacle_id(
     )
     await app.providers.discover_host_providers(app.agents)
     assert app.providers.host_providers == {"local-cli": "octomate-local-cli"}
+    assert app.providers.discovered[agent.id].available
+    assert app.providers.discovered[agent.id].default_model == "basic"
     assert app.invocations.options(agent)["agent_provider"] == "codex"
 
     monkeypatch.setattr(
@@ -388,6 +455,10 @@ async def test_host_provider_name_uses_the_connected_tentacle_id(
     )
     await app.providers.discover_host_providers(app.agents)
     assert not app.providers.host_providers
+    assert app.providers.models(agent.id).resolve("basic") == "basic"
+    assert app.providers.discovered[agent.id].name == "codex"
+    assert not app.providers.discovered[agent.id].available
+    assert app.providers.host_provider(agent.id) is None
     assert "agent_provider" not in app.invocations.options(agent)
 
     app.connect(FakeAgent(id="codex", octomate=app))

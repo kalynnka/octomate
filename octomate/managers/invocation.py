@@ -269,7 +269,7 @@ class InvocationManager(Manager):
             choices=choices,
             unavailable={item for item in unavailable if item.provider in offered},
         )
-        if detected := self.providers.discovered.get(agent.id):
+        if (detected := self.providers.host_provider(agent.id)) and detected.name:
             options["agent_provider"] = detected.name
         if (names := agent.config.model_providers) is not None:
             options["model_providers"] = list(

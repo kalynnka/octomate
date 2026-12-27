@@ -163,7 +163,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             ) as client:
                 identity = client.initialization.agent_info
                 if identity:
-                    self.providers.discovered[self.id] = HostProvider(identity.name)
+                    self.providers.discovered[self.id] = HostProvider(
+                        identity.name, available=True
+                    )
                 else:
                     self.providers.discovered.pop(self.id, None)
                 self.provider_routes = await client.provider_routes()

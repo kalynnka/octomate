@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
+from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
@@ -29,6 +31,7 @@ from octomate.config import (
 from octomate.config.agents import AgentConfig
 from octomate.config.providers import ProviderConfig
 from octomate.inference.base import Model, Provider
+from octomate.types.model import ModelCatalog, ModelMeta, ModelName
 from octomate.types.providers import (
     AgentProbeResult,
     ApiFormat,
@@ -97,6 +100,9 @@ def present(**pairs: SecretStr | str | object | None) -> dict[str, Any]:
     }
 
 
+EMPTY_CATALOG = ModelCatalog(MappingProxyType({}), None)
+
+
 class ProviderRegistry:
     """Builds pydantic-ai `Model`s from a `ModelConfig` using credentials in
     `ProvidersConfig`, falling back to each provider's native env vars for any
@@ -105,16 +111,62 @@ class ProviderRegistry:
 
     def __init__(self, config: ProvidersConfig) -> None:
         self.config = config
+        self.configured_models = {
+            entry.name: ModelCatalog(
+                models=MappingProxyType(
+                    {
+                        f"{entry.name}:{name}": meta
+                        for name, meta in entry.models.items()
+                    }
+                ),
+                default_model=f"{entry.name}:{entry.default_model}",
+                namespace=entry.name,
+            )
+            for entry in config
+            if entry.models
+        }
         self.discovered: dict[str, HostProvider] = {}
         self.providers: dict[str, Provider[Any]] = {}
         # Hosts of the built providers' base URLs, kept in step with `providers`;
         # the allowlist behind `ProviderHttpLogFilter` for httpx's LLM request logs.
         self.provider_hosts: set[str] = set()
 
+    def register_models(
+        self,
+        agent_id: str,
+        models: Mapping[ModelName, ModelMeta],
+        *,
+        default: ModelName | None,
+    ) -> HostProvider:
+        """Replace SDK discovery without implying the host login is shared."""
+        provider = self.discovered.setdefault(agent_id, HostProvider())
+        provider.models = MappingProxyType(dict(models))
+        provider.default_model = default
+        return provider
+
+    def models(self, agent_id: str, *, provider: str | None = None) -> ModelCatalog:
+        """Use the selected provider's explicit list or the agent's SDK discovery."""
+        if provider is not None:
+            self.resolve(provider, configured_only=True)
+            if provider in self.configured_models:
+                return self.configured_models[provider]
+        if detected := self.discovered.get(agent_id):
+            return ModelCatalog(detected.models, detected.default_model)
+        return EMPTY_CATALOG
+
+    def host_provider(self, agent_id: str) -> HostProvider | None:
+        """Return the host provider only when it is available to users."""
+        provider = self.discovered.get(agent_id)
+        return provider if provider and provider.available else None
+
     @property
     def host_providers(self) -> dict[str, str]:
         """Include both startup probes and later ACP handshakes."""
-        return {agent_id: f"octomate-{agent_id}" for agent_id in self.discovered}
+        return {
+            agent_id: f"octomate-{agent_id}"
+            for agent_id, provider in self.discovered.items()
+            if provider.available
+        }
 
     async def discover_host_providers(
         self, agents: dict[str, AgentTentacle[Any, Any]]
@@ -132,11 +184,19 @@ class ProviderRegistry:
                 if agent.config.host_provider
             }
         )
-        self.discovered = {
-            agent_id: result.provider
+        discovered = {
+            agent_id: replace(result.provider, available=True)
             for agent_id, result in results.items()
-            if result.provider is not None
+            if result.status == "credentials detected" and result.provider is not None
         }
+        # Inkling can register models before the startup credential probe.
+        for agent_id, previous in self.discovered.items():
+            if agent_id not in agents or not previous.models:
+                continue
+            provider = discovered.setdefault(agent_id, HostProvider(previous.name))
+            provider.models = previous.models
+            provider.default_model = previous.default_model
+        self.discovered = discovered
 
     def resolve(self, name: str, *, configured_only: bool = False) -> ProviderConfig:
         """Look up a configured name before interpreting a built-in model prefix."""

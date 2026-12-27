@@ -808,13 +808,13 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 )
         if not models:
             raise ValueError("DeepSeek Harness advertised no available models")
-        self.set_model_catalog(
+        detected = self.set_model_catalog(
             models,
             model_meta,
             default=f"{catalog.default.provider}:{catalog.default.model}",
         )
-        if detected := self.providers.discovered.get(self.id):
-            detected.name = catalog.default.provider
+        detected.name = catalog.default.provider
+        if detected.available:
             detected.base_url = connection.client.provider_urls.get(detected.name)
             match detected.name:
                 case "deepseek-official" | "deepseek-account":

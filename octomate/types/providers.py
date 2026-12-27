@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -16,19 +17,17 @@ type ApiFormat = APIFlavor | Literal["anthropic-messages", "gemini-generate-cont
 
 @dataclass
 class HostProvider:
-    """Public metadata from a successful CLI probe or adapter handshake."""
+    """SDK model discovery and any host identity available to this agent."""
 
-    name: str
+    name: str | None = None
+    # Model discovery can identify the provider even when its login isn't shared.
+    available: bool = field(default=False, kw_only=True)
     api_format: ApiFormat | None = None
     auth_type: ProviderAuthType | None = None
     base_url: HttpUrl | None = None
-    models: dict[ModelName, ModelMeta] = field(default_factory=dict)
-    # Leave the choice to the SDK when discovery reports no default.
+    models: Mapping[ModelName, ModelMeta] = field(default_factory=dict)
+    # An SDK can report a configured default outside its advertised models.
     default_model: ModelName | None = None
-
-    def __post_init__(self) -> None:
-        if self.default_model is not None and self.default_model not in self.models:
-            raise ValueError("default_model must be one of the provider's models")
 
 
 type ProbeStatus = Literal[

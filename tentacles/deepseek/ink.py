@@ -544,7 +544,7 @@ class DeepseekInk(AgentInk):
                 await connection.client.authenticate(process.launch_token)
             if not await connection.client.answering(
                 discover_providers=name == "core"
-                and self.tentacle.id in self.tentacle.providers.discovered
+                and self.tentacle.providers.host_provider(self.tentacle.id) is not None
             ):
                 raise RuntimeError(f"dsh reported {endpoint} but does not answer there")
 

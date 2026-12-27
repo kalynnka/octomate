@@ -1054,9 +1054,10 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 model.description or model.display_name,
                 efforts,
             )
-        self.set_model_catalog(models, model_meta, default=aliases.get("default"))
-        if detected := self.providers.discovered.get(self.id):
-            detected.name = provider
+        detected = self.set_model_catalog(
+            models, model_meta, default=aliases.get("default")
+        )
+        detected.name = provider
         self.model_aliases = aliases
 
     def served_model(self, name: str) -> str | None:

@@ -63,6 +63,7 @@ from rich.style import Style
 from octomate.config.agents import AgentRouteModelName, InklingConfig
 from octomate.config.habitat import HabitatMode
 from octomate.events import RunReadyEvent
+from octomate.inference.base import Model as RuntimeModel
 from octomate.managers.conversation import ConversationStore
 from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
@@ -393,11 +394,16 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         self.agent = agent
         self.deferred_resolver = deferred_resolver
         self.description = description or self.description
-        self.model_meta = {
-            name: ModelMeta.from_model(model)
-            for name, model in self.models.items()
-            if isinstance(model, Model)
-        }
+        metadata = {}
+        for route, model in self.models.items():
+            match model:
+                case RuntimeModel():
+                    metadata[route] = model.meta
+                case Model():
+                    metadata[route] = ModelMeta.from_model(model)
+        self.set_model_catalog(
+            self.models, metadata, default=next(iter(self.models), None)
+        )
         self.exit_stack = AsyncExitStack()
         self.toolsets = list(toolsets or [])
         self.warm_task = None

@@ -409,6 +409,9 @@ async def test_custom_harness_discovers_selects_and_reopens(
             {"default"} if catalog == "none" else {"fast", "careful"}
         )
         assert agent.default_model == (None if catalog == "none" else "fast")
+        registered = agent.providers.models(agent.id)
+        assert set(registered.models) == set(agent.models)
+        assert registered.default_model == agent.default_model
         assert not agent.hook_router.routes
         async with async_session() as session:
             assert not await session.list(Conversation)

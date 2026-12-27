@@ -124,6 +124,7 @@ if TYPE_CHECKING:
     from octomate.reflex.state import ReflexGraphResult
     from octomate.tentacles.channel import ChannelOutput
     from octomate.tentacles.deferred import DeferredSuspender
+    from octomate.types.providers import HostProvider
 
 type AgentSpecInput = JsonObject | AgentSpec
 
@@ -1048,11 +1049,20 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         model_meta: dict[str, ModelMeta],
         *,
         default: str | None,
-    ) -> None:
+    ) -> HostProvider:
+        provider = self.providers.register_models(
+            self.id,
+            {
+                name: model_meta.get(name) or ModelMeta(self.description)
+                for name in models
+            },
+            default=default,
+        )
         self.models = models
-        self.model_meta = model_meta
-        self.default_model = default
+        self.model_meta = provider.models
+        self.default_model = provider.default_model
         self.routes = self.build_routes()
+        return provider
 
     def set_permission_catalog(
         self, modes: tuple[PermissionMode, ...], default: str | None = None
