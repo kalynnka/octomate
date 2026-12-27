@@ -109,8 +109,8 @@ if TYPE_CHECKING:
     from octomate.types.model import ModelCatalog
 
 RECAP_HEADER = (
-    "Recent messages in this chat. They are context and have been answered "
-    "already — do not reply to them."
+    "Use this recap as background only. Address the current messages together, "
+    "taking later corrections into account."
 )
 
 

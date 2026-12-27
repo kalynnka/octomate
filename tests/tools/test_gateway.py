@@ -168,13 +168,12 @@ def test_summon_decision_rejects_empty_model() -> None:
 
 
 def test_gate_instruction_explains_each_spell_in_plain_words() -> None:
-    instructions = gateway_instructions(lambda name: name) + handoff_instructions()
+    instructions = gateway_instructions() + handoff_instructions()
 
-    assert "`inspect`" in instructions
-    assert "`summon`" in instructions
-    assert "`teleport`" in instructions
+    assert "`gateway_inspect`" in instructions
+    assert "`gateway_summon`" in instructions
+    assert "`gateway_teleport`" in instructions
     assert "route the conversation" in instructions
-    # Inkling's own handoff guidance: reference by handle rather than repeat.
     assert "### Writing a brief" in instructions
     assert "`#msg:<id>`" in instructions
     # No concrete route details leak into the shared instruction block.

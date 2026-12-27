@@ -459,6 +459,11 @@ SKIPPED_PLAN_TOOL_NAMES = frozenset(
     {
         ASK_QUESTIONS_TOOL_NAME,
         DEFAULT_OUTPUT_TOOL_NAME,
+        GatewayTool.SEND.mcp_name,
+        GatewayTool.COMMISSION.mcp_name,
+        GatewayTool.WHISPER.mcp_name,
+        GatewayTool.TELEPORT.mcp_name,
+        # Historical Inkling events and native deferrals carry short names.
         GatewayTool.SEND,
         # Subagent calls render as separate timelines instead of parent plan rows.
         GatewayTool.COMMISSION,
@@ -724,9 +729,9 @@ class TimelineState:
                             skipped_tools.discard(tool_call_id or "")
                         else:
                             await self.tool_end(event)
-                    case ResultSegmentEvent(segment=ReplySegment(data=reply_data)):
+                    case ResultSegmentEvent(segment=ReplySegment() as reply):
                         # The reply handle threads the message; it is not rendered.
-                        self.capture_reply(reply_data["id"])
+                        self.capture_reply(reply.platform_message_id)
                     case ResultSegmentEvent():
                         answered = True
                         await self.answer_segment(event.segment)
@@ -978,14 +983,14 @@ def split_reply(
     segments: Sequence[MessageSegment],
 ) -> tuple[str | None, list[MessageSegment]]:
     """Take the first `ReplySegment` anywhere in the list as the reply target (its
-    `data.id` is passed to the platform as `reply_to`); the body is the remaining
+    platform message ID is passed to the platform as `reply_to`); the body is the remaining
     segments with every reply stripped out, so none renders as `[reply: …]` text.
     No reply segment leaves the list untouched."""
     reply_to: str | None = None
     body: list[MessageSegment] = []
     for seg in segments:
         if isinstance(seg, ReplySegment):
-            reply_to = reply_to or seg.data["id"]
+            reply_to = reply_to or seg.platform_message_id
         else:
             body.append(seg)
     return reply_to, body
