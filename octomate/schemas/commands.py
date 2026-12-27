@@ -20,6 +20,7 @@ from octomate.schemas.segments import (
     MessageSegment,
 )
 from octomate.schemas.user import AgentPreferences
+from octomate.types.model import ModelCatalog
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,9 @@ class CommandContext:
     preferences: Annotated[AgentPreferences | None, Field(exclude=True)] = field(
         default=None, repr=False, compare=False
     )  # Filled by core after authorizing the command.
+    model_catalog: Annotated[ModelCatalog | None, Field(exclude=True)] = field(
+        default=None, repr=False, compare=False
+    )
 
     def matches(self, other: "CommandContext") -> bool:
         """Whether a resolved context can reuse this context's catalog."""

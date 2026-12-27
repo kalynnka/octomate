@@ -232,12 +232,14 @@ class OctomateSession:
         thread = await self.threads.get(self.thread_id, with_messages=False)
         if thread is None:
             raise ValueError(f"unknown thread {self.thread_id}")
-        if self.preferences is None:
-            preferences = await self.invocations.resolve(agent, self.owner_id)
-        else:
-            preferences = self.preferences.agents[agent.id]
-            if isinstance(preferences, str):
-                raise GatewayRefusal(preferences)
+        prepared = self.preferences or await self.invocations.prepare(
+            self.owner_id, {agent.id: agent}, {}
+        )
+        preferences = prepared.agents[agent.id]
+        if isinstance(preferences, str):
+            if self.preferences is None:
+                raise ValueError(preferences)
+            raise GatewayRefusal(preferences)
         conversation = await agent.resolve_conversation(
             self.thread_id,
             conversation_address=self.conversation_address,
@@ -250,6 +252,7 @@ class OctomateSession:
                 self.invocations.invoke(
                     agent,
                     preferences=preferences,
+                    catalog=prepared.catalogs[agent.id],
                     owner_id=self.owner_id,
                     model=model,
                     effort=effort,

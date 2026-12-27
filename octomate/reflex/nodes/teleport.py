@@ -181,6 +181,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             agent,
             thread=state.thread,
             preferences=preferences,
+            catalog=state.preferences.catalogs[agent.id],
             conversation=conversation,
             owner_id=state.owner_id,
             interruption=state.interruption,

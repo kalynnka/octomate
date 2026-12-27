@@ -128,11 +128,9 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         conversation = await agent.resolve_conversation(
             thread.id, conversation_address=target_address
         )
+        catalog = state.preferences.catalogs[agent.id]
         model = resolved.model
         if model is None:
-            catalog = agent.providers.models(
-                agent.id, provider=preferences.get("provider")
-            )
             model = catalog.select(
                 agent.id, conversation.model or preferences.get("model")
             )
@@ -168,6 +166,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     agent,
                     thread=thread,
                     preferences=preferences,
+                    catalog=catalog,
                     interruption=state.interruption,
                     owner_id=state.user_profile.user_id,
                     model=model,

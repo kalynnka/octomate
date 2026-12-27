@@ -288,6 +288,34 @@ async def test_turn_keeps_the_effort_selected_before_the_conversation_changes(
     assert FakeCodex.turn_calls[-1].effort is None
 
 
+async def test_status_and_reasoning_use_the_selected_provider_catalog(
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, context, _ = execution
+    monkeypatch.setattr(agent.ink, "account_status", AsyncMock(return_value=""))
+    catalog = ModelCatalog(
+        {"lab:pro": ModelMeta("Pro", efforts=("high",), default_effort="high")},
+        default_model="lab:pro",
+        requires_model=True,
+        namespace="lab",
+    )
+    context = replace(context, model_catalog=catalog, preferences={**catalog.defaults})
+    status = await agent.command_control(
+        context, CommandIntent(command_id="builtin:status"), invocation=None
+    )
+    assert isinstance(status, CommandResult)
+    assert "Model: lab:pro" in status.model_dump_json()
+    assert "Effort: high" in status.model_dump_json()
+
+    result = await agent.command_control(
+        replace(context, model="lab:pro"),
+        CommandIntent(command_id="builtin:reasoning", arguments="high"),
+        invocation=None,
+    )
+    assert isinstance(result, CommandResult)
+
+
 @pytest.mark.parametrize("preferred", [None, "high"])
 async def test_status_and_turn_use_only_supported_effort_defaults(
     execution: tuple[CodexTentacle, CommandContext, AsyncMock],
@@ -434,7 +462,7 @@ async def test_skill_turn_preserves_input_context_and_records_outcome(
         assert isinstance(validated, tuple)
         stream = await stack.enter_async_context(
             agent.octomate.commands.execute(
-                agent, context, intent, validated, delivery_id="command-1"
+                agent, intent, validated, delivery_id="command-1"
             )
         )
         assert isinstance(stream, AsyncGenerator)
@@ -530,7 +558,7 @@ async def test_detached_skill_stream_drains_before_releasing_the_command_guard(
             assert isinstance(validated, tuple)
             stream = await stack.enter_async_context(
                 agent.octomate.commands.execute(
-                    agent, context, intent, validated, delivery_id="detached"
+                    agent, intent, validated, delivery_id="detached"
                 )
             )
             assert isinstance(stream, AsyncGenerator)
@@ -1155,7 +1183,7 @@ async def test_native_controls_resume_saved_threads_without_an_agent_run(
     ) as validated:
         assert isinstance(validated, tuple)
         async with agent.commands.execute(
-            agent, context, intent, validated, delivery_id="resumed-control"
+            agent, intent, validated, delivery_id="resumed-control"
         ) as outcome:
             assert isinstance(outcome, CommandResult)
     [resumed] = FakeCodex.thread_calls
@@ -1574,7 +1602,6 @@ async def test_compact_waits_and_records_only_a_command_receipt(
             outcome = await stack.enter_async_context(
                 agent.commands.execute(
                     agent,
-                    context,
                     intent,
                     validated,
                     delivery_id="compact-1",

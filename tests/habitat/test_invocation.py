@@ -697,6 +697,9 @@ async def test_codex_uses_the_selected_catalog_before_acquiring_a_runtime(
     assert choice["model"] == "lab:pro:v2"
     assert choice["efforts"] == {"lab:pro:v2": "low"}
     assert not app.providers.providers
+    app.providers.configured_models["lab"] = ModelCatalog(
+        {"lab:basic": ModelMeta()}, "lab:basic", requires_model=True, namespace="lab"
+    )
     thread = await app.threads.ensure(
         ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id="room"),
         owner_id=owner.id,
@@ -705,6 +708,8 @@ async def test_codex_uses_the_selected_catalog_before_acquiring_a_runtime(
     async with app.invocations.invoke(
         agent,
         preferences=choice,
+        catalog=prepared.catalogs[agent.id],
+        effort="low",
         owner_id=owner.id,
         thread=thread,
         conversation=conversation,
@@ -719,9 +724,6 @@ async def test_codex_uses_the_selected_catalog_before_acquiring_a_runtime(
     assert "model" not in back
     assert back["efforts"] == {"host:other": "medium"}
     assert agent.catalog.default_model == "host:other"
-    app.providers.configured_models["lab"] = ModelCatalog(
-        {"lab:basic": ModelMeta()}, "lab:basic", requires_model=True, namespace="lab"
-    )
     switched = await app.invocations.resolve(
         agent, owner.id, overrides={agent.id: {"provider": "lab"}}
     )

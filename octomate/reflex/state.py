@@ -535,9 +535,7 @@ class ReflexDeps:
         choice = preferences.agents[agent_id] if preferences else None
         if isinstance(choice, str):
             raise ValueError(choice)
-        catalog = agent.providers.models(
-            agent_id, provider=choice.get("provider") if choice else None
-        )
+        catalog = preferences.catalogs[agent_id] if preferences else agent.catalog
         return AgentModelConfig(agent=agent_id, model=catalog.select(agent_id, model))
 
     async def report(self, state: ReflexState, error: Exception) -> None:

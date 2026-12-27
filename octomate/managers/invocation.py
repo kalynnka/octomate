@@ -363,6 +363,7 @@ class InvocationManager(Manager):
         model: AgentRouteModelName | None = None,
         effort: str | None = None,
         preferences: AgentPreferences | None = None,
+        catalog: ModelCatalog | None = None,
     ) -> str | None:
         """Use an explicit effort, then the conversation's, then the per-model default."""
         if effort is None and conversation is not None:
@@ -372,9 +373,10 @@ class InvocationManager(Manager):
             return None
         if model is None and conversation is not None:
             model = await self.conversations.latest_model(conversation.id)
-        catalog = agent.providers.models(
-            agent.id, provider=preferences.get("provider") if preferences else None
-        )
+        if catalog is None:
+            catalog = agent.providers.models(
+                agent.id, provider=preferences.get("provider") if preferences else None
+            )
         model = model or catalog.default_model
         if effort is None:
             return defaults.get(catalog.resolve(model) or model) if model else None
@@ -396,6 +398,7 @@ class InvocationManager(Manager):
         conversation: Conversation,
         owner_id: UUID7 | None,
         preferences: AgentPreferences,
+        catalog: ModelCatalog | None = None,
         model: AgentRouteModelName | None = None,
         effort: str | None = None,
         interruption: Interruption | None = None,
@@ -405,13 +408,19 @@ class InvocationManager(Manager):
         control.check()
         agent.check_permission_mode(conversation.permission_mode)
         selected = model or conversation.model or preferences.get("model")
-        if selected is not None:
+        if catalog is None:
             catalog = agent.providers.models(
                 agent.id, provider=preferences.get("provider")
             )
+        if selected is not None:
             model = catalog.select(agent.id, selected)
         effort = await self.resolve_effort(
-            agent, conversation, model=model, effort=effort, preferences=preferences
+            agent,
+            conversation,
+            model=model,
+            effort=effort,
+            preferences=preferences,
+            catalog=catalog,
         )
         runtime_model = agent.runtime_model(model) if model is not None else None
         selection = preferences["habitat"]

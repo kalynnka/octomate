@@ -479,9 +479,7 @@ async def test_direct_commands_persist_receipts_and_native_session_without_model
         )
         assert isinstance(validated, tuple)
         outcome = await stack.enter_async_context(
-            agent.commands.execute(
-                agent, context, intent, validated, delivery_id="direct"
-            )
+            agent.commands.execute(agent, intent, validated, delivery_id="direct")
         )
         assert isinstance(outcome, CommandResult)
     expected = streams[script][-1]["result"]
@@ -656,9 +654,7 @@ async def test_model_command_preserves_arguments_context_stream_and_history(
         )
         assert isinstance(validated, tuple)
         stream = await stack.enter_async_context(
-            agent.commands.execute(
-                agent, context, intent, validated, delivery_id="model"
-            )
+            agent.commands.execute(agent, intent, validated, delivery_id="model")
         )
         assert isinstance(stream, AsyncGenerator)
         events = [event async for event in stream]
@@ -733,9 +729,7 @@ async def test_unknown_or_changed_commands_never_reach_query(
         )
         if isinstance(validated, tuple):
             outcome = await stack.enter_async_context(
-                agent.commands.execute(
-                    agent, context, intent, validated, delivery_id="stale"
-                )
+                agent.commands.execute(agent, intent, validated, delivery_id="stale")
             )
         else:
             outcome = validated
@@ -767,9 +761,7 @@ async def test_abandoned_stream_closes_the_already_started_sdk_client(
         )
         assert isinstance(validated, tuple)
         stream = await stack.enter_async_context(
-            agent.commands.execute(
-                agent, context, intent, validated, delivery_id="abandoned"
-            )
+            agent.commands.execute(agent, intent, validated, delivery_id="abandoned")
         )
         assert isinstance(stream, AsyncGenerator)
         if consume:
@@ -810,7 +802,7 @@ async def test_cancelling_before_first_model_event_closes_client(
             assert isinstance(validated, tuple)
             await stack.enter_async_context(
                 agent.commands.execute(
-                    agent, context, intent, validated, delivery_id="cancelled"
+                    agent, intent, validated, delivery_id="cancelled"
                 )
             )
             pytest.fail("The command should remain pending")
@@ -849,9 +841,7 @@ async def test_native_error_results_fail_receipts_and_keep_actual_model_history(
         )
         assert isinstance(validated, tuple)
         outcome = await stack.enter_async_context(
-            agent.commands.execute(
-                agent, context, intent, validated, delivery_id="failed"
-            )
+            agent.commands.execute(agent, intent, validated, delivery_id="failed")
         )
         if model_run:
             assert isinstance(outcome, AsyncGenerator)
@@ -887,9 +877,7 @@ async def test_missing_terminal_result_never_reports_success(
         )
         assert isinstance(validated, tuple)
         outcome = await stack.enter_async_context(
-            agent.commands.execute(
-                agent, context, intent, validated, delivery_id="incomplete"
-            )
+            agent.commands.execute(agent, intent, validated, delivery_id="incomplete")
         )
         assert isinstance(outcome, CommandError)
         assert outcome.status == "failed"

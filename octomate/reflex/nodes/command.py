@@ -50,7 +50,7 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                         self.signal.intent,
                         delivery_id=self.signal.delivery_id,
                         session=session,
-                        preferences=state.preferences.agents[agent.id],
+                        prepared=state.preferences,
                     )
                 )
                 if isinstance(validated, CommandResult | CommandError):
@@ -67,7 +67,6 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 output = await stack.enter_async_context(
                     agent.commands.execute(
                         agent,
-                        context,
                         self.signal.intent,
                         validated,
                         delivery_id=self.signal.delivery_id,

@@ -48,7 +48,7 @@ async def deliver(
         if isinstance(validated, CommandResult | CommandError):
             return validated
         async with agent.commands.execute(
-            agent, context, intent, validated, delivery_id="control"
+            agent, intent, validated, delivery_id="control"
         ) as result:
             assert isinstance(result, CommandResult | CommandError)
             return result

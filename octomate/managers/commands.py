@@ -15,7 +15,11 @@ from octomate.config.channels import FastapiChannelConfig
 from octomate.managers.base import Manager
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
-from octomate.managers.invocation import Interruption, InvocationManager
+from octomate.managers.invocation import (
+    Interruption,
+    InvocationManager,
+    ResolvedPreferences,
+)
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -30,7 +34,7 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread, ThreadCommand, ThreadKey
-from octomate.schemas.user import AgentPreferences, UserProfile
+from octomate.schemas.user import UserProfile
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
@@ -54,7 +58,7 @@ class ValidatedCommand(NamedTuple):
     surface: Thread | None
     profile: UserProfile
     descriptor: CommandDescriptor
-    preferences: AgentPreferences | None
+    context: CommandContext
 
 
 class CommandManager(Manager):
@@ -204,7 +208,7 @@ class CommandManager(Manager):
         *,
         delivery_id: str,
         session: OctomateSession | None = None,
-        preferences: AgentPreferences | str | None = None,
+        prepared: ResolvedPreferences | None = None,
     ) -> AsyncGenerator[ValidatedCommand | CommandOutcome]:
         """Hold the turn guard while validating a delivery and its execution.
 
@@ -230,18 +234,17 @@ class CommandManager(Manager):
             )
             return
         async with self.gateway.driving(session, conversation_id=conversation_id):
-            if preferences is None:
-                try:
-                    preferences = await self.invocations.resolve(agent, context.user_id)
-                except ValueError as error:
-                    preferences = str(error)
-            catalog = await self.discover(
-                agent,
-                context
-                if isinstance(preferences, str)
-                else replace(context, preferences=preferences),
-                refresh=True,
-            )
+            if prepared is None:
+                prepared = await self.invocations.prepare(
+                    context.user_id, {agent.id: agent}, {}
+                )
+            preferences = prepared.agents[agent.id]
+            models = prepared.catalogs[agent.id]
+            if not isinstance(preferences, str):
+                context = replace(
+                    context, preferences=preferences, model_catalog=models
+                )
+            catalog = await self.discover(agent, context, refresh=True)
             channel = self.tentacles.get(context.address.channel_tentacle_id)
             if (
                 not isinstance(channel, ChannelTentacle)
@@ -329,10 +332,12 @@ class CommandManager(Manager):
                     or defaults.get("permission_mode"),
                 )
             try:
-                models = agent.providers.models(
-                    agent.id, provider=defaults.get("provider")
-                )
-                current = replace(current, model=models.select(agent.id, current.model))
+                # Rejected runtimes have no catalog. Only runtime commands need
+                # the rejection, once we know the descriptor and delivery.
+                if not isinstance(preferences, str):
+                    current = replace(
+                        current, model=models.select(agent.id, current.model)
+                    )
                 agent.check_permission_mode(current.permission_mode)
             except ValueError:
                 current = None
@@ -404,17 +409,21 @@ class CommandManager(Manager):
                     descriptor.requires_preferences
                     or agent.needs_invocation(descriptor)
                 ):
-                    yield ValidatedCommand(surface, profile, descriptor, None)
+                    yield ValidatedCommand(
+                        surface,
+                        profile,
+                        descriptor,
+                        replace(context, preferences=None, model_catalog=None),
+                    )
                 case _ if isinstance(preferences, str):
                     yield CommandError(status="failed", message=preferences)
                 case descriptor:
-                    yield ValidatedCommand(surface, profile, descriptor, preferences)
+                    yield ValidatedCommand(surface, profile, descriptor, context)
 
     @asynccontextmanager
     async def execute[OutputT, DepsT](
         self,
         agent: AgentTentacle[OutputT, DepsT],
-        context: CommandContext,
         intent: CommandIntent,
         validated: ValidatedCommand,
         *,
@@ -437,6 +446,7 @@ class CommandManager(Manager):
         Direct adapter failures become failed outcomes; stream errors and
         cancellation propagate to the caller.
         """
+        context = validated.context
         conversation = context.conversation
         surface = validated.surface
         profile = validated.profile
@@ -469,7 +479,6 @@ class CommandManager(Manager):
         try:
             async with self.dispatch(
                 agent,
-                context,
                 intent,
                 validated,
                 receipt_id=receipt.id if receipt is not None else None,
@@ -488,7 +497,6 @@ class CommandManager(Manager):
     async def dispatch[OutputT, DepsT](
         self,
         agent: AgentTentacle[OutputT, DepsT],
-        context: CommandContext,
         intent: CommandIntent,
         validated: ValidatedCommand,
         *,
@@ -500,6 +508,7 @@ class CommandManager(Manager):
         CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT], None]
     ]:
         """Own native dispatch through cleanup, then record its terminal outcome."""
+        context = validated.context
         interrupted = CommandError(
             status="failed",
             message="Command execution did not finish; its effects may already have occurred.",
@@ -524,7 +533,7 @@ class CommandManager(Manager):
         try:
             async with AsyncExitStack() as resources:
                 invocation = None
-                if validated.preferences is not None and agent.needs_invocation(
+                if context.preferences is not None and agent.needs_invocation(
                     validated.descriptor
                 ):
                     if validated.surface is None or context.conversation is None:
@@ -535,7 +544,8 @@ class CommandManager(Manager):
                             thread=validated.surface,
                             conversation=context.conversation,
                             owner_id=context.user_id,
-                            preferences=validated.preferences,
+                            preferences=context.preferences,
+                            catalog=context.model_catalog,
                             model=context.model,
                             interruption=interruption,
                         )
@@ -544,7 +554,7 @@ class CommandManager(Manager):
                         self.gateway.bind_invocation(invocation)
                     )
                 stream = agent.execute_command(
-                    replace(context, preferences=validated.preferences),
+                    context,
                     intent,
                     invocation=invocation,
                     deferred_suspender=deferred_suspender,

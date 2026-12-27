@@ -986,9 +986,14 @@ class CodexTentacle(AgentTentacle[str, None]):
             model = context.model
             if model is None and conversation is not None:
                 model = await self.conversations.latest_model(conversation.id)
-            model = model or self.catalog.default_model
+            catalog = context.model_catalog or self.catalog
+            model = model or catalog.default_model
             effort = await self.invocations.resolve_effort(
-                self, conversation, model=model, preferences=context.preferences
+                self,
+                conversation,
+                model=model,
+                preferences=context.preferences,
+                catalog=catalog,
             )
             text = (
                 f"Agent: {self.id}\nModel: {model or 'runtime default'}\n"
@@ -1059,6 +1064,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                         model=context.model,
                         effort=effort,
                         preferences=context.preferences,
+                        catalog=context.model_catalog,
                     )
                 except ValueError as error:
                     return CommandError(status="unsupported", message=str(error))
