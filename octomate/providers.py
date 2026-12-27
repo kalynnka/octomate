@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from httpx2 import URL
 from pydantic import BaseModel, Field, HttpUrl, SecretStr, field_validator
-from pydantic_ai.models import Model, parse_model_id
-from pydantic_ai.providers import Provider
+from pydantic_ai.models import parse_model_id
 from pydantic_ai.settings import merge_model_settings
 
 from octomate.config import (
@@ -28,6 +28,7 @@ from octomate.config import (
 )
 from octomate.config.agents import AgentConfig
 from octomate.config.providers import ProviderConfig
+from octomate.inference.base import Model, Provider
 from octomate.types.providers import (
     AgentProbeResult,
     ApiFormat,
@@ -37,6 +38,8 @@ from octomate.types.providers import (
 from octomate.utils import require_extra_deps
 
 if TYPE_CHECKING:
+    from pydantic_ai.models.test import TestModel
+
     from octomate.tentacles.agent import AgentTentacle
 
 
@@ -183,7 +186,7 @@ class ProviderRegistry:
                 return entry.api_format
         raise ValueError("Provider is not configured in this registry")
 
-    def build_model(self, model: ModelConfig) -> Model:
+    def build_model(self, model: ModelConfig) -> Model[Any] | TestModel:
         provider_name = model.provider
         if provider_name is None:
             if model.name == "test":
@@ -206,36 +209,36 @@ class ProviderRegistry:
             else None
         )
         merged = merge_model_settings(defaults, model.settings)
-        api_format = cfg.api_format
+        api_format = provider.api_format
         if provider_name == "openai-chat" and cfg.name != provider_name:
             # The legacy chat prefix can reuse the default OpenAI connection.
             api_format = "openai-chat"
         with require_extra_deps("inkling", f"Model provider {provider_name!r}"):
             match api_format:
                 case "openai-responses" | "responses":
-                    from pydantic_ai.models.openai import OpenAIResponsesModel
+                    from octomate.inference.openai import OpenAIResponsesModel
 
                     return OpenAIResponsesModel(
                         model_name, provider=provider, settings=merged
                     )
                 case "openai-chat" | "chat":
-                    from pydantic_ai.models.openai import OpenAIChatModel
+                    from octomate.inference.openai import OpenAIChatModel
 
                     return OpenAIChatModel(
                         model_name, provider=provider, settings=merged
                     )
                 case "gemini-generate-content":
-                    from pydantic_ai.models.google import GoogleModel
+                    from octomate.inference.google import GoogleModel
 
                     return GoogleModel(model_name, provider=provider, settings=merged)
                 case "anthropic-messages":
-                    from pydantic_ai.models.anthropic import AnthropicModel
+                    from octomate.inference.anthropic import AnthropicModel
 
                     return AnthropicModel(
                         model_name, provider=provider, settings=merged
                     )
                 case "converse":
-                    from pydantic_ai.models.bedrock import BedrockConverseModel
+                    from octomate.inference.bedrock import BedrockConverseModel
 
                     return BedrockConverseModel(
                         model_name, provider=provider, settings=merged
@@ -246,48 +249,46 @@ class ProviderRegistry:
         cfg = self.resolve(provider) if isinstance(provider, str) else provider
         if cfg.name in self.providers:
             return self.providers[cfg.name]
-        instance = self.create_provider(cfg)
-        self.providers[cfg.name] = instance
-        if host := urlsplit(instance.base_url).hostname:
-            self.provider_hosts.add(host)
-        return instance
 
-    def create_provider(self, cfg: ProviderConfig) -> Provider[Any]:
+        instance: Provider[Any]
         with require_extra_deps("inkling", f"Model provider {cfg.name!r}"):
             match cfg:
+                case OpenAIProviderConfig(auth=ApiKeyAuth() as auth):
+                    from octomate.inference.openai import (
+                        OpenAICompatibleProvider,
+                        OpenAIProvider,
+                    )
+
+                    instance = OpenAICompatibleProvider(
+                        name=cfg.name,
+                        base_url=str(
+                            HttpUrl(cfg.base_url or "https://api.openai.com/v1")
+                        ),
+                        api_key=auth.key.get_secret_value(),
+                        profile=OpenAIProvider.model_profile,
+                    )
                 case OpenAIProviderConfig():
-                    from pydantic_ai.providers.openai import OpenAIProvider
+                    from octomate.inference.openai import OpenAIProvider
 
-                    if isinstance(cfg.auth, ApiKeyAuth):
-                        from pydantic_ai.providers.openai_compatible import (
-                            OpenAICompatibleProvider,
-                        )
-
-                        return OpenAICompatibleProvider(
-                            name=cfg.name,
-                            base_url=str(
-                                HttpUrl(cfg.base_url or "https://api.openai.com/v1")
-                            ),
-                            api_key=cfg.auth.key.get_secret_value(),
-                            profile=OpenAIProvider.model_profile,
-                        )
-                    return OpenAIProvider(
+                    instance = OpenAIProvider(
                         **present(
                             api_key=provider_api_key(cfg.auth), base_url=cfg.base_url
                         )
                     )
                 case DeepSeekProviderConfig():
-                    from pydantic_ai.providers.deepseek import DeepSeekProvider
+                    from octomate.inference.openai import DeepSeekProvider
 
-                    return DeepSeekProvider(
+                    instance = DeepSeekProvider(
                         **present(api_key=provider_api_key(cfg.auth))
                     )
                 case GeminiProviderConfig():
-                    from pydantic_ai.providers.google import GoogleProvider
+                    from octomate.inference.google import GoogleProvider
 
-                    return GoogleProvider(**present(api_key=provider_api_key(cfg.auth)))
+                    instance = GoogleProvider(
+                        **present(api_key=provider_api_key(cfg.auth))
+                    )
                 case VertexProviderConfig():
-                    from pydantic_ai.providers.google_cloud import GoogleCloudProvider
+                    from octomate.inference.google import GoogleCloudProvider
 
                     credentials = None
                     if cfg.credentials_file is not None:
@@ -299,27 +300,29 @@ class ProviderRegistry:
                                 cfg.credentials_file
                             )
                         )
-                    return GoogleCloudProvider(
+                    instance = GoogleCloudProvider(
                         **present(
                             project=cfg.project,
                             location=cfg.location,
                             credentials=credentials,
                         ),
                     )
+                case AnthropicProviderConfig(auth=ApiKeyAuth() as auth):
+                    from octomate.inference.anthropic import AnthropicProvider
+
+                    # Never send a named key to the host CLI's ANTHROPIC_BASE_URL.
+                    instance = AnthropicProvider(
+                        api_key=auth.key,
+                        base_url=cfg.base_url or "https://api.anthropic.com",
+                    )
                 case AnthropicProviderConfig():
-                    from pydantic_ai.providers.anthropic import AnthropicProvider
+                    from octomate.inference.anthropic import AnthropicProvider
 
-                    if isinstance(cfg.auth, ApiKeyAuth):
-                        # Never send a named key to the host CLI's ANTHROPIC_BASE_URL.
-                        return AnthropicProvider(
-                            api_key=cfg.auth.key,
-                            base_url=cfg.base_url or "https://api.anthropic.com",
-                        )
-                    return AnthropicProvider(**present(base_url=cfg.base_url))
+                    instance = AnthropicProvider(**present(base_url=cfg.base_url))
                 case BedrockProviderConfig():
-                    from pydantic_ai.providers.bedrock import BedrockProvider
+                    from octomate.inference.bedrock import BedrockProvider
 
-                    return BedrockProvider(
+                    instance = BedrockProvider(
                         **present(
                             region_name=cfg.region_name,
                             aws_access_key_id=cfg.aws_access_key_id,
@@ -329,7 +332,14 @@ class ProviderRegistry:
                             api_key=provider_api_key(cfg.auth),
                         )
                     )
-        raise ValueError(f"unsupported model provider {cfg.name!r}")
+
+        instance.api_format = cfg.api_format
+        instance.models = MappingProxyType(cfg.models.copy())
+        instance.default_model = cfg.default_model
+        self.providers[cfg.name] = instance
+        if host := urlsplit(instance.base_url).hostname:
+            self.provider_hosts.add(host)
+        return instance
 
 
 class ProviderHttpLogFilter(logging.Filter):

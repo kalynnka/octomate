@@ -49,6 +49,7 @@ from octomate.config import (
     VertexProviderConfig,
 )
 from octomate.config.agents import CodexConfig, InklingConfig
+from octomate.inference.base import Model
 from octomate.providers import ProviderHttpLogFilter, ProviderRegistry
 from octomate.types.model import ModelMeta
 from octomate.types.providers import AgentProbeResult, HostProvider
@@ -200,6 +201,7 @@ async def test_named_providers_can_share_an_api_type(
                     "type": "openai-chat",
                     "base_url": "https://glm.example/v1",
                     "auth": {"type": "api_key", "key": "glm-key"},
+                    "models": {"glm-5": {"description": "GLM direct"}},
                     "settings": {"temperature": 0.3},
                 },
                 {
@@ -207,6 +209,7 @@ async def test_named_providers_can_share_an_api_type(
                     "type": "openai-chat",
                     "base_url": "https://gateway.example/v1",
                     "auth": {"type": "api_key", "key": "work-key"},
+                    "models": {"glm-5": {"description": "GLM via gateway"}},
                 },
             ],
             "tentacles": {
@@ -234,6 +237,10 @@ async def test_named_providers_can_share_an_api_type(
     naming = inkling.naming_model
     assert isinstance(glm, OpenAIChatModel)
     assert isinstance(work, OpenAIChatModel)
+    assert isinstance(glm, Model)
+    assert isinstance(work, Model)
+    assert glm.meta.description == "GLM direct"
+    assert work.meta.description == "GLM via gateway"
     assert isinstance(naming, OpenAIChatModel)
     assert naming.client is glm.client
     assert work.client is not glm.client
@@ -544,7 +551,8 @@ def test_model_metadata_matches_adapter_thinking_support(
     model = make_registry().build_model(
         ModelConfig(name=name, settings=ModelSettings(thinking="high"))
     )
-    meta = ModelMeta.from_model(model)
+    assert isinstance(model, Model)
+    meta = model.meta
     assert bool(meta.efforts) is supports_thinking
     assert meta.default_effort == ("high" if supports_thinking else None)
     assert meta.description == model.model_name
@@ -851,6 +859,40 @@ def test_providers_are_built_once_and_cached() -> None:
     assert registry.providers["openai"] is provider
 
 
+def test_runtime_model_uses_provider_metadata_by_exact_id() -> None:
+    registry = ProviderRegistry(
+        ProvidersConfig.model_validate(
+            [
+                {
+                    "name": "work",
+                    "type": "openai",
+                    "api_key": "work-key",
+                    "models": {
+                        "basic": {},
+                        "pro:v2": {
+                            "efforts": ["low", "high"],
+                            "default_effort": "high",
+                        },
+                    },
+                    "default_model": "pro:v2",
+                }
+            ]
+        )
+    )
+    model = registry.build_model(ModelConfig(name="work:pro:v2"))
+    provider = registry.get("work")
+    assert provider is not None
+    assert isinstance(model, Model)
+    assert model.provider is provider
+    assert provider.api_format == "openai-responses"
+    assert provider.default_model == model.model_name == "pro:v2"
+    assert model.meta == ModelMeta(efforts=("low", "high"), default_effort="high")
+    assert model.meta is provider.models["pro:v2"]
+    basic = registry.build_model(ModelConfig(name="work:basic"))
+    assert isinstance(basic, Model)
+    assert basic.meta == ModelMeta()
+
+
 @pytest.mark.parametrize("codex_first", [False, True])
 def test_codex_and_inkling_share_the_named_responses_provider(
     codex_first: bool,
@@ -893,7 +935,7 @@ def test_api_format_follows_the_configured_provider_instance() -> None:
     for entry in config:
         provider = registry.get(entry.name)
         assert provider is not None
-        assert registry.api_format(provider) == entry.api_format
+        assert registry.api_format(provider) == provider.api_format == entry.api_format
 
     other = ProviderRegistry(config).get("work")
     assert other is not None
