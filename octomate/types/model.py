@@ -29,6 +29,13 @@ class ModelMeta:
     def __str__(self) -> str:
         return f"[effort {'/'.join(self.efforts) or 'default'}] {self.description}"
 
+    def check_effort(self, agent_id: str, model: ModelName, effort: str) -> None:
+        if effort not in self.efforts:
+            raise ValueError(
+                f"{agent_id} ({model}) does not take effort {effort!r}; it supports "
+                f"{'/'.join(self.efforts) or 'none'}"
+            )
+
     @classmethod
     def from_model(cls, model: Model) -> Self:
         """Expose Pydantic AI's unified effort scale when the adapter supports it.

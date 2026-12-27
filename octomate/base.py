@@ -274,7 +274,10 @@ class Octomate(FastAPI):
             for name, config in self.config.habitats.items()
         }
         self.invocations = InvocationManager(
-            users=self.users, habitats=self.habitats, providers=self.providers
+            users=self.users,
+            conversations=self.conversations,
+            habitats=self.habitats,
+            providers=self.providers,
         )
         self.deferred_actions = DeferredActionManager(nerve=self.nerves.events)
         self.commands = CommandManager(

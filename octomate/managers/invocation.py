@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
     from octomate.inference.base import Provider
+    from octomate.managers.conversation import ConversationManager
     from octomate.tentacles.agent import AgentTentacle
 
 
@@ -205,6 +206,7 @@ class InvocationManager(Manager):
     """Prepare execution choices before dispatch and reject stale selections per agent."""
 
     users: UserManager
+    conversations: ConversationManager
     habitats: dict[str, HabitatManager]
     providers: ProviderRegistry
     interruptions: dict[tuple[str, UUID7], Interruption] = field(
@@ -324,6 +326,35 @@ class InvocationManager(Manager):
             for agent in agents
         }
 
+    async def resolve_effort(
+        self,
+        agent: AgentTentacle[Any, Any],
+        conversation: Conversation | None,
+        *,
+        model: AgentRouteModelName | None = None,
+        effort: str | None = None,
+        preferences: AgentPreferences | None = None,
+    ) -> str | None:
+        """Use an explicit effort, then the conversation's, then the per-model default."""
+        if effort is None and conversation is not None:
+            effort = conversation.effort
+        defaults = preferences.get("efforts", {}) if preferences else {}
+        if effort is None and not defaults:
+            return None
+        if model is None and conversation is not None:
+            model = await self.conversations.latest_model(conversation.id)
+        model = model or agent.default_model
+        if effort is None:
+            return defaults.get(agent.served_model(model) or model) if model else None
+
+        route = agent.resolve_model(model)
+        if route is None:
+            raise ValueError(
+                "The runtime's model is unknown; select a model to set effort"
+            )
+        agent.models[route].check_effort(agent.id, route, effort)
+        return effort
+
     @asynccontextmanager
     async def invoke(
         self,
@@ -343,8 +374,8 @@ class InvocationManager(Manager):
         agent.check_permission_mode(conversation.permission_mode)
         selected = model or conversation.model or preferences.get("model")
         model = agent.resolve_model(selected) if selected is not None else None
-        effort = await agent.resolve_effort(
-            conversation, model=model, effort=effort, preferences=preferences
+        effort = await self.resolve_effort(
+            agent, conversation, model=model, effort=effort, preferences=preferences
         )
         runtime_model = agent.runtime_model(model) if model is not None else None
         selection = preferences["habitat"]
@@ -397,9 +428,9 @@ class InvocationManager(Manager):
                 raise ValueError(f"{agent.id} no longer serves model {model!r}.")
             agent.check_permission_mode(preferences.get("permission_mode"))
             for route, effort in preferences.get("efforts", {}).items():
-                if route not in agent.models:
+                if (meta := agent.models.get(route)) is None:
                     raise ValueError(f"{agent.id} no longer serves model {route!r}.")
-                agent.check_effort(route, effort)
+                meta.check_effort(agent.id, route, effort)
             if (provider := preferences.get("provider")) is not None:
                 agent.check_provider(provider, mode)
         except ValueError as error:

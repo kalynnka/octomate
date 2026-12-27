@@ -361,10 +361,19 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
     await agent.conversations.record_agent_run(
         conversation, str(uuid7()), [ModelRequest(parts=[UserPromptPart("unknown")])]
     )
-    await agent.conversations.set_effort(conversation, "high")
-    assert await agent.resolve_effort(conversation, model=None) == "high"
+    result = await agent.command_control(
+        context,
+        CommandIntent(command_id="builtin:reasoning", arguments="high"),
+        invocation=None,
+    )
+    assert isinstance(result, CommandResult)
+    conversation = await agent.conversations.get(conversation.id)
+    assert conversation.effort == "high"
+    assert await agent.invocations.resolve_effort(agent, conversation) == "high"
     with pytest.raises(ValueError, match="does not take effort 'high'"):
-        await agent.resolve_effort(conversation, model="openai:test-model")
+        await agent.invocations.resolve_effort(
+            agent, conversation, model="openai:test-model"
+        )
 
 
 async def test_command_rejects_effort_unsupported_by_current_model(

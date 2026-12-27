@@ -65,6 +65,7 @@ from octomate.types.permissions import AgentPermissionMode
 if TYPE_CHECKING:
     from octomate.base import Octomate
     from octomate.managers.conversation import ConversationManager
+    from octomate.managers.invocation import InvocationManager
     from octomate.managers.project import ProjectManager
     from octomate.managers.thread import ThreadManager
     from octomate.tentacles.base import Tentacle
@@ -287,6 +288,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
     projects: ProjectManager
     threads: ThreadManager
     conversations: ConversationManager
+    invocations: InvocationManager
     config: FastapiChannelConfig  # ty: ignore[incompatible-mutable-override]
 
     def __init__(
@@ -306,6 +308,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         self.projects = octomate.projects
         self.threads = octomate.threads
         self.conversations = octomate.conversations
+        self.invocations = octomate.invocations
         self.siphon = FastapiSiphon(self)
 
     def routers(self) -> tuple[APIRouter]:
@@ -521,8 +524,8 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
                 saved = await self.users.saved_preferences(directive.user.id)
                 preferences = self.users.preference(saved, {"agents": directive.agents})
                 model = preferences["agents"][agent_id].get("model")
-            effort = await agent.resolve_effort(
-                conversation, model=model, effort=directive.effort
+            effort = await self.invocations.resolve_effort(
+                agent, conversation, model=model, effort=directive.effort
             )
             await self.conversations.set_effort(conversation, effort)
         event.sender = await self.users.link_verified_profile(

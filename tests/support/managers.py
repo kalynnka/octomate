@@ -87,6 +87,7 @@ def an_invocation_manager(
 ) -> InvocationManager:
     return InvocationManager(
         users=users,
+        conversations=FakeConversationManager(),
         habitats={
             "native": HabitatManager(
                 NativeHabitatConfig(),

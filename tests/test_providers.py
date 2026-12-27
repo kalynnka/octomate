@@ -615,9 +615,10 @@ def test_inkling_derives_metadata_without_configured_claims() -> None:
         "max",
     )
     assert tentacle.routes[0].meta == tentacle.models["openai:gpt-5.2"]
-    tentacle.check_effort("openai:gpt-5.2", "high")
+    meta = tentacle.models["openai:gpt-5.2"]
+    meta.check_effort(tentacle.id, "openai:gpt-5.2", "high")
     with pytest.raises(ValueError, match="does not take effort"):
-        tentacle.check_effort("openai:gpt-5.2", "ultra")
+        meta.check_effort(tentacle.id, "openai:gpt-5.2", "ultra")
 
 
 @pytest.mark.parametrize(

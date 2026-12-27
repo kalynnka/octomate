@@ -653,21 +653,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         if mode is not None and not any(option.value == mode for option in modes):
             raise ValueError(f"{mode!r} is not one of {self.id}'s modes")
 
-    def check_effort(self, model: AgentRouteModelName | None, effort: str) -> None:
-        """Reject a level the route for `model` does not support."""
-        model = self.resolve_model(model or self.default_model)
-        if model is None:
-            raise ValueError(
-                "The runtime's model is unknown; select a model to set effort"
-            )
-        meta = self.models.get(model)
-        efforts = meta.efforts if meta is not None else ()
-        if effort not in efforts:
-            raise ValueError(
-                f"{self.id} ({model}) does not take effort {effort!r}; it supports "
-                f"{'/'.join(efforts) or 'none'}"
-            )
-
     def check_conversation(
         self, conversation: Conversation, *, thread_id: UUID7 | None = None
     ) -> None:
@@ -702,34 +687,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         conversation = await self.conversations.get(conversation_id, with_runs=False)
         self.check_conversation(conversation, thread_id=thread_id)
         return conversation
-
-    async def resolve_effort(
-        self,
-        conversation: Conversation | None,
-        *,
-        model: AgentRouteModelName | None,
-        effort: str | None = None,
-        preferences: AgentPreferences | None = None,
-    ) -> str | None:
-        """Prefer an explicit effort, then the conversation's, then the user's per-model default.
-
-        With no explicit model, use the conversation's last reported model, then
-        the harness's catalog default for a conversation that has not run yet.
-        """
-        if effort is None and conversation is not None:
-            effort = conversation.effort
-        defaults = preferences.get("efforts") if preferences else None
-        if effort is None and not defaults:
-            return None
-        if model is None and conversation is not None:
-            model = await self.conversations.latest_model(conversation.id)
-        effective_model = model or self.default_model
-        if effort is not None:
-            self.check_effort(effective_model, effort)
-            return effort
-        if defaults and effective_model:
-            return defaults.get(self.served_model(effective_model) or effective_model)
-        return None
 
     async def set_permission_mode(
         self,
