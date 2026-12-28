@@ -223,7 +223,7 @@ async def test_run_stream_events_proxies_events_and_persists(
         "https://logfire.example/v1/traces", SecretStr("test-token")
     )
     trace_config = Mock(return_value=trace_environment)
-    monkeypatch.setattr(claude_base, "octomate_trace_environment", trace_config)
+    monkeypatch.setattr(claude_ink, "octomate_trace_environment", trace_config)
     conversations = FakeConversationManager()
     tentacle = _tentacle(conversations, config=ClaudeCodeConfig(instrument=instrument))
     # A driven turn must use the managers supplied at construction.

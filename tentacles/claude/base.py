@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
@@ -26,7 +25,6 @@ from typing import (
 import anyio
 from anyio.abc import ObjectSendStream
 from claude_agent_sdk import (
-    ClaudeAgentOptions,
     HookContext,
     HookInput,
     HookJSONOutput,
@@ -40,7 +38,7 @@ from claude_agent_sdk import (
     ToolPermissionContext,
     project_key_for_directory,
 )
-from claude_agent_sdk.types import Message, SystemPromptPreset
+from claude_agent_sdk.types import Message
 from fastapi import (
     APIRouter,
     Depends,
@@ -120,7 +118,6 @@ from octomate.schemas.user import UserProfile
 from octomate.telemetry import (
     agent_input_message_attributes,
     claude_logfire,
-    octomate_trace_environment,
 )
 from octomate.tentacles.agent import (
     AgentTentacle,
@@ -144,7 +141,6 @@ from tentacles.claude.catalog import (
     ClaudeCommandDescriptor,
     ClaudeModelCatalog,
     ClaudeServerInfo,
-    claude_effort_adapter,
     claude_permission_adapter,
 )
 from tentacles.claude.hooks import ClaudeHookInput
@@ -745,14 +741,7 @@ class ClaudeTentacle(
                 anyio.TemporaryDirectory(prefix="octomate-claude-") as cwd,
                 self.driving(session_id),
             ):
-                info = await self.ink.inspect(
-                    ClaudeAgentOptions(
-                        cwd=cwd,
-                        session_id=session_id,
-                        extra_args={"safe-mode": None, "no-session-persistence": None},
-                        strict_mcp_config=True,
-                    )
-                )
+                info = await self.ink.inspect(cwd=cwd, session_id=session_id)
             self.server_info = info
             if refresh:
                 self.commands.invalidate(agent_id=self.id)
@@ -1053,11 +1042,6 @@ class ClaudeTentacle(
         else:
             output_adapter = None
             output_schema = None
-        output_format = (
-            {"type": "json_schema", "schema": output_schema}
-            if output_schema is not None
-            else None
-        )
 
         async def can_use_tool(
             tool_name: str,
@@ -1246,54 +1230,15 @@ class ClaudeTentacle(
             )
             if part
         )
-        env = {
-            **invocation.habitat.environment,
-            "CLAUDE_CODE_ENTRYPOINT": "cli",
-            "CLAUDE_CODE_ENABLE_TASKS": "true",
-            "CLAUDE_CODE_ENABLE_TODO_TOOLS": "true",
-            # The CLI ends with the turn, killing any background task it started;
-            # the stopped task's notice then opens the next turn ahead of its prompt.
-            # TODO: reconsider enabling background tasks once Octomate can track
-            # them past the turn that started them.
-            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
-        }
-        settings = None
-        if invocation.home is not None:
-            env["CLAUDE_CONFIG_DIR"] = str(invocation.home / ".claude")
-        if managed:
-            if invocation.home is None:
-                raise HabitatError("Managed Claude requires an owner home")
-            settings = json.dumps(
-                {
-                    "autoMemoryDirectory": str(
-                        PurePosixPath(env["CLAUDE_CONFIG_DIR"]) / "memory"
-                    ),
-                    "autoMemoryEnabled": True,
-                }
-            )
-        if self.config.instrument:
-            trace_environment = octomate_trace_environment()
-            if trace_environment is not None:
-                env.update(trace_environment.as_env())
-                env.update(
-                    CLAUDE_CODE_ENABLE_TELEMETRY="1",
-                    CLAUDE_CODE_ENHANCED_TELEMETRY_BETA="1",
-                )
         permission_mode = conversation.permission_mode or invocation.permission_mode
-        options = ClaudeAgentOptions(
-            cwd=run_cwd,
-            settings=settings,
-            add_dirs=list(map(str, invocation.writable_dirs)),
-            model=cli_model,
-            effort=claude_effort_adapter.validate_python(invocation.effort)
-            if invocation.effort is not None
-            else None,
-            permission_mode=claude_permission_adapter.validate_python(permission_mode)
-            if permission_mode is not None
-            else None,
-            max_turns=self.config.max_turns,
+        options = self.ink.build_options(
+            config=self.config,
+            invocation=invocation,
+            session_id=session_id,
             resume=conversation.external_id,
-            session_id=None if conversation.external_id else session_id,
+            model=cli_model,
+            permission_mode=permission_mode,
+            memory_dir=memory_dir,
             can_use_tool=can_use_tool,
             hooks={
                 "UserPromptSubmit": [HookMatcher(hooks=[remember_prompt])],
@@ -1304,32 +1249,8 @@ class ClaudeTentacle(
                 ],
             },
             mcp_servers=mcp_servers,
-            extra_args={
-                **({} if managed or memory_dir is not None else {"safe-mode": None}),
-                "thinking-display": "summarized",
-            },
-            strict_mcp_config=not managed,
-            output_format=output_format,
-            # Stream partial assistant messages so the accumulator can emit token
-            # deltas (typewriter) instead of whole blocks; see ClaudeRunAccumulator.
-            include_partial_messages=True,
-            # Run-level instructions are real instructions, not prompt text:
-            # appended to the Claude Code system-prompt preset so the SDK weighs
-            # them as such (an accomplice's framing included), the gateway's
-            # routing contract riding along when the turn mounts it.
-            system_prompt=(
-                SystemPromptPreset(type="preset", preset="claude_code", append=appended)
-                if appended or memory_dir is not None
-                else None
-            ),
-            # Native Claude clients hide sdk-py transcripts from history. Tag these
-            # user-routed sessions like CLI runs so they stay visible there too.
-            env=env,
-            # The CLI's stderr is the only place it says why it exited: the SDK's
-            # `ProcessError` carries the exit code and "check stderr", nothing else.
-            stderr=lambda line: logger.warning(
-                "session %s: claude stderr: %s", session_id, line.rstrip()
-            ),
+            output_schema=output_schema,
+            system_prompt_append=appended,
         )
         if not user_prompt:
             raise ValueError("ClaudeTentacle requires a non-empty prompt")
