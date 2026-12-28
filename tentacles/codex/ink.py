@@ -9,12 +9,13 @@ import logging
 import os
 import uuid
 from base64 import b64decode, b64encode
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from types import TracebackType
+from typing import TYPE_CHECKING, Self
 
 import anyio
 from fastmcp.apps.config import UI_MIME_TYPE
@@ -84,6 +85,7 @@ from octomate.habitat import (
     ManagedHabitat,
 )
 from octomate.habitat.base import Habitat
+from octomate.managers.commands import CommandManager
 from octomate.managers.invocation import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.schemas.mcp import McpAppResource
@@ -196,8 +198,8 @@ class ThreadBinding:
 class CodexInk(AgentInk):
     """Own reusable app-server clients and isolate SDK operations from the tentacle.
 
-    The tentacle supplies approval handling and a catalog invalidation callback;
-    the ink owns their processes, notification readers and native thread operations.
+    The tentacle supplies approval handling and command invalidation; the ink
+    owns their processes, notification readers and native thread operations.
     Conversation lookup and persistence remain with the tentacle.
     """
 
@@ -205,6 +207,7 @@ class CodexInk(AgentInk):
     agent_id: str
     mcp_url: URL
     handler: RequestHandler
+    commands: CommandManager | None
     # TODO: Read applied MCP identity from the SDK when thread configuration is exposed.
     thread_bindings: dict[str, ThreadBinding]
     releasing: dict[str, anyio.Event]  # The writer is free only after thread/closed.
@@ -232,10 +235,12 @@ class CodexInk(AgentInk):
         mcp_url: URL,
         handler: RequestHandler,
         provider: Provider[AsyncOpenAI] | None = None,
+        commands: CommandManager | None = None,
     ) -> None:
         self.handler = handler
         self.agent_id = agent_id
         self.mcp_url = mcp_url
+        self.commands = commands
         self.thread_bindings = {}
         self.releasing = {}
         env = dict(config.runtime.env or {})
@@ -293,12 +298,20 @@ class CodexInk(AgentInk):
             raise ValueError("Codex request belongs to no thread in this habitat")
         return await self.handler(method, params)
 
-    async def start(self, *, invalidate_commands: Callable[[str], None]) -> None:
-        await self.pool.start(
-            watch_notifications=partial(
-                self.watch_runtime, invalidate_commands=invalidate_commands
-            )
-        )
+    async def __aenter__(self) -> Self:
+        await self.start()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        await self.close()
+
+    async def start(self) -> None:
+        await self.pool.start(watch_notifications=self.watch_runtime)
 
     async def close(self) -> None:
         await self.pool.close()
@@ -403,15 +416,16 @@ class CodexInk(AgentInk):
             pending = None
         return []
 
-    async def watch_runtime(
-        self, client: SharedCodex, invalidate_commands: Callable[[str], None]
-    ) -> None:
+    async def watch_runtime(self, client: SharedCodex) -> None:
         """Invalidate catalogs and forget bindings for closed native threads."""
         try:
             while True:
                 notification = await client._client.next_notification()
-                if notification.method == "skills/changed":
-                    invalidate_commands(self.agent_id)
+                if (
+                    notification.method == "skills/changed"
+                    and self.commands is not None
+                ):
+                    self.commands.invalidate(agent_id=self.agent_id)
                 if (
                     isinstance(notification.payload, ThreadClosedNotification)
                     and await self.pool.acquire(
@@ -422,7 +436,8 @@ class CodexInk(AgentInk):
                     self.thread_bindings.pop(notification.payload.thread_id, None)
                     if closed := self.releasing.get(notification.payload.thread_id):
                         closed.set()
-                    invalidate_commands(self.agent_id)
+                    if self.commands is not None:
+                        self.commands.invalidate(agent_id=self.agent_id)
         except CodexError:
             if self.running and not client.transport.closing:
                 logger.warning("Codex runtime disconnected", exc_info=True)
@@ -430,7 +445,8 @@ class CodexInk(AgentInk):
             for thread_id in list(self.thread_bindings):
                 if await self.pool.acquire(thread_id=thread_id) is client:
                     self.thread_bindings.pop(thread_id, None)
-            invalidate_commands(self.agent_id)
+            if self.commands is not None:
+                self.commands.invalidate(agent_id=self.agent_id)
 
     async def skills(self, cwd: Path) -> SkillsListEntry:
         """Rescan native skills for one existing workspace."""

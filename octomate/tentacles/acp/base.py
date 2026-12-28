@@ -12,7 +12,7 @@ from contextlib import (
 )
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, ClassVar, Self, Unpack
+from typing import TYPE_CHECKING, ClassVar, Unpack
 
 import acp
 from acp import schema
@@ -137,7 +137,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
         self.provider_routes = {}
         self.ink = AcpInk()
 
-    async def __aenter__(self) -> Self:
+    async def discover_models(self) -> None:
         """Discover a harness catalog without prompting or creating Octomate history."""
 
         async def handle(
@@ -211,7 +211,6 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
                         schema.CloseSessionRequest(session_id=session.session_id),
                         schema.CloseSessionResponse,
                     )
-        return await super().__aenter__()
 
     def provider_route(self, api_format: ApiFormat) -> AcpProviderRoute:
         if api_format not in self.provider_routes:

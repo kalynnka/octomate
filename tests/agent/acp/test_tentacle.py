@@ -1,5 +1,6 @@
 """Outbound ACP runs use ordinary threads, reflex dispatch, and deferred actions."""
 
+import asyncio
 import json
 import sys
 from collections.abc import AsyncGenerator
@@ -1279,3 +1280,18 @@ async def test_provider_failure_preserves_partial_run_and_reusable_key(
         [key] = await session.list(RuntimeApiKey)
         assert key.revoked_at is None
         assert key.scopes == ["mcp"]
+
+
+async def test_shutdown_cancels_pending_live_waiters(
+    agent: tuple[AcpAgentTentacle, UserProfile, Thread],
+) -> None:
+    tentacle, _sender, _thread = agent
+    future: asyncio.Future[DeferredActionBatchResponse] = (
+        asyncio.get_running_loop().create_future()
+    )
+    tentacle.pendings[uuid7()] = future
+
+    await tentacle.__aexit__()
+
+    assert future.cancelled()
+    assert not tentacle.pendings

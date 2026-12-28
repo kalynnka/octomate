@@ -15,8 +15,7 @@ from dataclasses import dataclass, field, replace
 from glob import escape
 from os.path import commonpath
 from pathlib import Path
-from types import TracebackType
-from typing import TYPE_CHECKING, ClassVar, Self, Unpack, get_args, overload
+from typing import TYPE_CHECKING, ClassVar, Unpack, get_args, overload
 
 from httpx2 import URL
 from opentelemetry.trace import get_tracer
@@ -505,7 +504,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             ),
         ]
 
-    async def __aenter__(self) -> Self:
+    async def prepare(self) -> None:
         # A capability holding warm resources of its own (the per-user GitHub MCP
         # sessions) opens for the tentacle's lifetime, so the copies serving individual
         # runs find them warm.
@@ -518,7 +517,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         # enters the cold toolsets inside its own run (reference-counted) and pays
         # the listing latency once.
         self.warm_task = asyncio.create_task(self.warm())
-        return await super().__aenter__()
 
     async def warm(self) -> None:
         # Warm the operator MCP toolsets, all concurrently — cost is the slowest
@@ -587,25 +585,17 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 exc_info=True,
             )
 
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None = None,
-        exc_value: BaseException | None = None,
-        traceback: TracebackType | None = None,
-    ) -> None:
-        try:
-            await super().__aexit__(exc_type, exc_value, traceback)
-        finally:
-            # Settle warming before the stack unwinds: an exit racing a half-opened
-            # toolset would close sessions the warm task is still entering.
-            if self.warm_task is not None:
-                self.warm_task.cancel()
-                try:
-                    await self.warm_task
-                except asyncio.CancelledError:
-                    pass
-                self.warm_task = None
-            await self.exit_stack.aclose()
+    async def teardown(self) -> None:
+        # Settle warming before the stack unwinds: an exit racing a half-opened
+        # toolset would close sessions the warm task is still entering.
+        if self.warm_task is not None:
+            self.warm_task.cancel()
+            try:
+                await self.warm_task
+            except asyncio.CancelledError:
+                pass
+            self.warm_task = None
+        await self.exit_stack.aclose()
 
     async def resolve_conversation(
         self,

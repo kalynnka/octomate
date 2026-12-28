@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Literal
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
@@ -144,7 +144,7 @@ async def scenario(
                 side_effect=AssertionError("Unexpected approval request")
             ),
         )
-        await ink.start(invalidate_commands=Mock())
+        await ink.start()
         try:
             async with invocation.workspace():
                 await habitat.prepare(*invocation.workspace.volumes)

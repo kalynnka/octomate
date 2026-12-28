@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from types import TracebackType
 from typing import Literal
 from unittest.mock import AsyncMock
 
@@ -1380,3 +1381,39 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
         await asyncio.gather(*agent.siphon.reflexes.get(first, set()))
     assert not agent.siphon.reflexes
     assert not host.invocations.interruptions
+
+
+async def test_prepare_failure_rolls_back_ink_and_teardown(
+    host: Octomate,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = host.agents["second"]
+    events: list[str] = []
+
+    async def ink_enter() -> None:
+        events.append("ink_enter")
+
+    async def ink_exit(
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        events.append("ink_exit")
+
+    async def prepare() -> None:
+        events.append("prepare")
+        raise RuntimeError("prepare failed")
+
+    async def teardown() -> None:
+        events.append("teardown")
+
+    monkeypatch.setattr(agent.ink, "__aenter__", ink_enter)
+    monkeypatch.setattr(agent.ink, "__aexit__", ink_exit)
+    monkeypatch.setattr(agent, "prepare", prepare)
+    monkeypatch.setattr(agent, "teardown", teardown)
+
+    with pytest.raises(RuntimeError, match="prepare failed"):
+        await agent.__aenter__()
+
+    assert events == ["ink_enter", "prepare", "teardown", "ink_exit"]
+    assert not host.nerves.signals.subscribers

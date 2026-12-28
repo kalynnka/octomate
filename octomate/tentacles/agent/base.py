@@ -124,9 +124,25 @@ class RunOptions[AgentDepsT](TypedDict):
 
 
 class AgentInk:
-    """Runtime session operations, independent of conversation persistence."""
+    """Runtime session operations, independent of conversation persistence.
+
+    An ink is an async context manager: the owning tentacle opens it before
+    preparing models and closes it after draining active runs. The default
+    implementation holds no long-lived resources.
+    """
 
     supports_session_fork: ClassVar[bool] = True  # Independent history forks.
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        return None
 
     async def fork_session(
         self,
@@ -309,9 +325,22 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             for name, meta in catalog.models.items()
         ]
 
+    async def prepare(self) -> None:
+        """Prepare models, permissions, or warm resources before the siphon starts."""
+        await self.discover_models()
+
+    async def teardown(self) -> None:
+        """Release agent-specific state after active runs drain and before ink closes."""
+
     async def __aenter__(self) -> Self:
-        """Enter after the subclass has prepared its models and metadata."""
-        await self.resources.enter_async_context(self.siphon)
+        """Open the runtime ink, prepare models and metadata, then start the siphon."""
+        await self.ink.__aenter__()
+        try:
+            await self.prepare()
+            await self.resources.enter_async_context(self.siphon)
+        except BaseException:
+            await complete_on_cancel(self.__aexit__())
+            raise
         return self
 
     async def __aexit__(
@@ -320,7 +349,21 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         exc_value: BaseException | None = None,
         traceback: TracebackType | None = None,
     ) -> None:
-        await self.resources.__aexit__(exc_type, exc_value, traceback)
+        async def shutdown() -> None:
+            if isinstance(self, DrivingTrait):
+                await asyncio.gather(*self.run_tasks)
+            await self.teardown()
+            await self.ink.__aexit__(exc_type, exc_value, traceback)
+            if isinstance(self, DrivingTrait):
+                for future in list(self.pendings.values()):
+                    future.cancel()
+                self.pendings.clear()
+            self.commands.invalidate(agent_id=self.id)
+
+        try:
+            await self.resources.__aexit__(exc_type, exc_value, traceback)
+        finally:
+            await complete_on_cancel(shutdown())
 
     def check_provider(self, name: str, mode: HabitatMode) -> ProviderConfig:
         provider = self.providers.resolve(name, configured_only=True)

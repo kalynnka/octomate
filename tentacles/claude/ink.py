@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory, gettempdir
+from types import TracebackType
 
 import anyio
 from anthropic import AsyncAnthropic
@@ -390,6 +391,14 @@ class ClaudeInk(AgentInk):
         client = self.live_clients.get(conversation_id)
         if client is not None:
             await client.set_permission_mode(mode)
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        await self.close()
 
     async def close(self) -> None:
         """Interrupt active turns so their client contexts can close."""

@@ -20,7 +20,6 @@ from functools import cached_property
 from io import BytesIO
 from itertools import chain
 from pathlib import Path
-from types import TracebackType
 from typing import (
     TYPE_CHECKING,
     ClassVar,
@@ -353,6 +352,7 @@ class CodexTentacle(
                 path=OCTOMATE_MCP_PATH,
             ),
             handler=self.handle_sdk_request,
+            commands=self.commands,
         )
 
     @cached_property
@@ -1302,39 +1302,9 @@ class CodexTentacle(
             if catalog.namespace != "openai":
                 detected.auth_type = None
 
-    async def __aenter__(self) -> CodexTentacle:
-        await self.ink.start(
-            invalidate_commands=lambda agent_id: self.commands.invalidate(
-                agent_id=agent_id
-            )
-        )
-        try:
-            await self.discover_models()
-            return await super().__aenter__()
-        except BaseException:
-            with anyio.CancelScope(shield=True):
-                await self.__aexit__()
-            raise
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None = None,
-        exc_value: BaseException | None = None,
-        traceback: TracebackType | None = None,
-    ) -> None:
-        async def shutdown() -> None:
-            await asyncio.gather(*self.run_tasks)
-            await self.session_tailer.shutdown()
-            await self.ink.close()
-            self.bridge_contexts.clear()
-            for future in list(self.pendings.values()):
-                future.cancel()
-            self.pendings.clear()
-
-        try:
-            await super().__aexit__(exc_type, exc_value, traceback)
-        finally:
-            await complete_on_cancel(shutdown())
+    async def teardown(self) -> None:
+        await self.session_tailer.shutdown()
+        self.bridge_contexts.clear()
 
     async def _await_human(
         self,

@@ -6,7 +6,6 @@ import os
 import sys
 from copy import copy
 from dataclasses import replace
-from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
@@ -38,6 +37,7 @@ from octomate.habitat import (
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.inference.openai import OpenAIProvider
+from octomate.managers.commands import CommandManager
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.providers import ProviderRegistry
@@ -112,9 +112,7 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
         mcp_url=URL("http://127.0.0.1:9000/mcp"),
         handler=AsyncMock(return_value={}),
     )
-    ink.pool.watch_notifications = partial(
-        ink.watch_runtime, invalidate_commands=Mock()
-    )
+    ink.pool.watch_notifications = ink.watch_runtime
     homes = [tmp_path / str(uuid7()) / "config/.codex" for _ in range(2)]
     for home in homes:
         home.mkdir(parents=True)
@@ -355,17 +353,17 @@ async def test_ink_reuses_and_isolates_habitat_clients(
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
     handler = AsyncMock(return_value={})
+    invalidated = asyncio.Event()
+    commands = Mock(spec=CommandManager)
+    commands.invalidate.side_effect = lambda **_: invalidated.set()
     ink = CodexInk(
         AgentCodexConfig(runtime=config),
         agent_id="codex",
         mcp_url=URL("http://127.0.0.1:9000/mcp"),
         handler=handler,
+        commands=commands,
     )
-    invalidated = asyncio.Event()
-    ink.pool.watch_notifications = partial(
-        ink.watch_runtime,
-        invalidate_commands=Mock(side_effect=lambda _: invalidated.set()),
-    )
+    ink.pool.watch_notifications = ink.watch_runtime
     first = tmp_path / "first"
     second = tmp_path / "second"
     first.mkdir()

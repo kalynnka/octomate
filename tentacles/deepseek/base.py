@@ -15,7 +15,6 @@ from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar, Unpack
 from uuid import uuid4
 
@@ -831,38 +830,15 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
         )
         self.set_permission_catalog(catalog.options, catalog.default_preset)
 
-    async def __aenter__(self) -> DeepseekTentacle:
-        await self.ink.__aenter__()
-        try:
-            await self.discover_models()
-            await self.discover_permissions()
-            self.commands.invalidate(agent_id=self.id)
-            return await super().__aenter__()
-        except BaseException:
-            await self.ink.__aexit__()
-            raise
+    async def prepare(self) -> None:
+        await self.discover_models()
+        await self.discover_permissions()
+        self.commands.invalidate(agent_id=self.id)
 
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None = None,
-        exc_value: BaseException | None = None,
-        traceback: TracebackType | None = None,
-    ) -> None:
-        async def shutdown() -> None:
-            await asyncio.gather(*self.run_tasks)
-            self.session_ingest.shutdown()
-            await self.session_tailer.shutdown()
-            await self.ink.__aexit__(exc_type, exc_value, traceback)
-            for future in list(self.pendings.values()):
-                future.cancel()
-            self.pendings.clear()
-            self.bridge_contexts.clear()
-
-        try:
-            await super().__aexit__(exc_type, exc_value, traceback)
-        finally:
-            self.commands.invalidate(agent_id=self.id)
-            await complete_on_cancel(shutdown())
+    async def teardown(self) -> None:
+        self.session_ingest.shutdown()
+        await self.session_tailer.shutdown()
+        self.bridge_contexts.clear()
 
     async def answer_interaction(
         self, frame: ApprovalRequestedFrame | QuestionRequestedFrame

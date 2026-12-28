@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType, TracebackType
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     ClassVar,
@@ -1045,31 +1045,9 @@ class ClaudeTentacle(
         )
         detected.name = provider
 
-    async def __aenter__(self) -> ClaudeTentacle:
-        await self.discover_models()
-        return await super().__aenter__()
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None = None,
-        exc_value: BaseException | None = None,
-        traceback: TracebackType | None = None,
-    ) -> None:
-        """Cancel any approvals/questions still awaiting a human so their parked
-        runs unblock instead of hanging shutdown. The pending tools are denied as
-        the cancellation unwinds; the live sessions are not durable across this."""
-        try:
-            await super().__aexit__(exc_type, exc_value, traceback)
-        finally:
-            self.server_info = None
-            self.commands.invalidate(agent_id=self.id)
-            for future in list(self.pendings.values()):
-                if not future.done():
-                    future.cancel()
-            self.pendings.clear()
-            await self.ink.close()
-            # Cancel any live transcript follow loops.
-            await self.session_tailer.shutdown()
+    async def teardown(self) -> None:
+        self.server_info = None
+        await self.session_tailer.shutdown()
 
     async def _iter_events(
         self,
