@@ -21,27 +21,19 @@ from acp.utils import notify_model, request_model
 from anyio import CancelScope
 from pydantic import UUID7, JsonValue
 from pydantic_ai import (
-    AgentCapability,
-    AgentModelSettings,
-    AgentNativeTool,
     AgentRunResult,
     AgentRunResultEvent,
     RunUsage,
-    UsageLimits,
 )
 
 # External runtimes build the same result state as the existing native harnesses.
 from pydantic_ai._agent_graph import GraphAgentState
 from pydantic_ai.agent.abstract import (
-    AgentInstructions,
-    AgentMetadata,
-    EventStreamHandler,
     RunOutputDataT,
 )
 from pydantic_ai.messages import ToolCallPart, UserContent
 from pydantic_ai.output import OutputSpec
-from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
-from pydantic_ai.toolsets import AbstractToolset
+from pydantic_ai.tools import DeferredToolRequests
 from uuid_utils.compat import uuid7
 
 from octomate.config.acp import AcpAgentConfig
@@ -74,9 +66,13 @@ from octomate.tentacles.acp.elicitation import AcpForm, AcpFormValidationError
 from octomate.tentacles.acp.history import AcpHistory
 from octomate.tentacles.acp.ink import AcpInk
 from octomate.tentacles.acp.workspace import workspace
-from octomate.tentacles.agent import AgentSpecInput, AgentTentacle, DrivingTrait
+from octomate.tentacles.agent import (
+    AgentTentacle,
+    DrivingTrait,
+    RunOptions,
+)
 from octomate.tentacles.deferred import DeferredSuspender
-from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.providers import ApiFormat, HostProvider
 from octomate.utils import complete_on_cancel
@@ -87,6 +83,17 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+SUPPORTED_OPTIONS: frozenset[str] = frozenset(
+    {
+        "conversation_address",
+        "invocation",
+        "source_thread_message_ids",
+        "run_name",
+        "deferred_suspender",
+        "interactive",
+    }
+)
 
 
 class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
@@ -221,123 +228,38 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
         self.provider_route(provider.api_format)
         return provider
 
-    async def run(
+    def stream_turn(
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        event_stream_handler: EventStreamHandler[None] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> AgentRunResult[str | RunOutputDataT]:
-        """Collect the same agent stream used by the reflex."""
-        if event_stream_handler is not None:
-            raise ValueError("Use run_stream_events to observe outbound ACP events")
-        result: AgentRunResult[str | RunOutputDataT] | None = None
-        stream: ReactEventStream[str | RunOutputDataT] = self.run_stream_events(
-            user_prompt,
-            conversation_address=conversation_address,
-            invocation=invocation,
-            source_thread_message_ids=source_thread_message_ids,
-            run_name=run_name,
-            output_type=output_type,
-            deferred_tool_results=deferred_tool_results,
-            deferred_suspender=deferred_suspender,
-            interactive=interactive,
-            instructions=instructions,
-            deps=deps,
-            model_settings=model_settings,
-            usage_limits=usage_limits,
-            metadata=metadata,
-            output_retries=output_retries,
-            infer_name=infer_name,
-            toolsets=toolsets,
-            builtin_tools=builtin_tools,
-            capabilities=capabilities,
-            spec=spec,
-        )
-        async with stream as events:
-            async for event in events:
-                if isinstance(event, AgentRunResultEvent):
-                    result = event.result
-        if result is None:
-            raise RuntimeError("The ACP stream ended without a result")
-        # ty loses the stream's output type when narrowing with isinstance.
-        return result  # ty: ignore[unsound-return]
-
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[RunOutputDataT] | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> ReactEventStream[str | RunOutputDataT]:
+        **options: Unpack[RunOptions[None]],
+    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
         """Run the supplied prompt in this agent's conversation and workspace."""
-        if (
-            any(
-                value is not None
-                for value in (
-                    output_type,
-                    deferred_tool_results,
-                    instructions,
-                    model_settings,
-                    usage_limits,
-                    metadata,
-                    output_retries,
-                    toolsets,
-                    builtin_tools,
-                    spec,
-                )
-            )
-            or capabilities
-        ):
-            raise ValueError(
-                "Outbound ACP accepts text prompts, model and effort selection"
-            )
+        if output_type is not None:
+            raise ValueError("Outbound ACP does not support structured output")
+        invocation = options["invocation"]
         if invocation.model is not None and not isinstance(invocation.model, str):
             raise ValueError("Outbound ACP requires a model identifier")
-        return ReactEventStream(
-            self.stream(
-                user_prompt,
-                conversation_address,
-                invocation,
-                source_thread_message_ids,
-                run_name,
-                deferred_suspender if interactive else None,
+        ignored = sorted(
+            key
+            for key, value in options.items()
+            if key not in SUPPORTED_OPTIONS and value not in (None, [], ())
+        )
+        if ignored:
+            logger.warning(
+                "ACP agent %s ignored unsupported run options: %s",
+                self.id,
+                ", ".join(ignored),
             )
+        interactive = options.get("interactive", True)
+        return self.stream(
+            user_prompt,
+            options["conversation_address"],
+            invocation,
+            options.get("source_thread_message_ids"),
+            options.get("run_name"),
+            options.get("deferred_suspender") if interactive else None,
         )
 
     async def stream(

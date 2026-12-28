@@ -17,7 +17,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import InitVar, asdict, dataclass, field, replace
-from typing import ClassVar, Never, NotRequired, Unpack, cast, overload
+from typing import ClassVar, Unpack, cast
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
 from claude_agent_sdk.types import Message as ClaudeMessage
@@ -25,17 +25,12 @@ from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
 from pydantic_ai import (
     AgentCapability,
-    AgentModelSettings,
-    AgentNativeTool,
     AgentRunResult,
     AgentRunResultEvent,
     RunContext,
-    UsageLimits,
 )
 from pydantic_ai.agent.abstract import (
     AgentInstructions,
-    AgentMetadata,
-    EventStreamHandler,
     RunOutputDataT,
 )
 from pydantic_ai.messages import (
@@ -54,8 +49,6 @@ from pydantic_ai.models.function import (
 )
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
-from pydantic_ai.toolsets import AbstractToolset
-from typing_extensions import TypedDict
 
 from octomate import Octomate
 from octomate.config.agents import (
@@ -82,14 +75,14 @@ from octomate.schemas.triage import (
 )
 from octomate.tentacles.agent import (
     AgentInk,
-    AgentSpecInput,
     AgentTentacle,
     DrivingTrait,
     NativeTrait,
+    RunOptions,
 )
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
-from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject
 from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.permissions import InklingPermissionMode
@@ -213,28 +206,6 @@ class RecordedRun:
     session: OctomateSession | None = None
 
 
-class FakeRunOptions(TypedDict):
-    conversation_address: ChannelAddress
-    invocation: Invocation
-    source_thread_message_ids: NotRequired[Sequence[UUID7] | None]
-    run_name: NotRequired[str | None]
-    interactive: NotRequired[bool]
-    deferred_tool_results: NotRequired[DeferredToolResults | None]
-    deferred_suspender: NotRequired[DeferredSuspender | None]
-    instructions: NotRequired[AgentInstructions[None]]
-    capabilities: NotRequired[Sequence[AgentCapability[None]] | None]
-    deps: NotRequired[None]
-    model_settings: NotRequired[AgentModelSettings[None] | None]
-    usage_limits: NotRequired[UsageLimits | None]
-    metadata: NotRequired[AgentMetadata[None] | None]
-    output_retries: NotRequired[int | None]
-    infer_name: NotRequired[bool]
-    toolsets: NotRequired[Sequence[AbstractToolset[None]] | None]
-    builtin_tools: NotRequired[Sequence[AgentNativeTool[None]] | None]
-    event_stream_handler: NotRequired[EventStreamHandler[None] | None]
-    spec: NotRequired[AgentSpecInput | None]
-
-
 @dataclass
 class FakeAgent(AgentTentacle[FakeRunOutput, None], DrivingTrait, NativeTrait):
     """Stands in for an AgentTentacle. Because the react graph is short-circuited
@@ -323,31 +294,13 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None], DrivingTrait, NativeTrait):
         self.invocations = self.octomate.invocations
         self.habitats["native"].workspaces = workspaces
 
-    @overload
-    async def run(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        output_type: OutputSpec[RunOutputDataT],
-        **options: Unpack[FakeRunOptions],
-    ) -> Never: ...
-
-    @overload
-    async def run(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        output_type: None = None,
-        **options: Unpack[FakeRunOptions],
-    ) -> AgentRunResult[FakeRunOutput]: ...
-
-    async def run(
+    def stream_turn(
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        **options: Unpack[FakeRunOptions],
-    ) -> AgentRunResult[FakeRunOutput]:
+        **options: Unpack[RunOptions[None]],
+    ) -> AsyncGenerator[ReactStreamEvent[FakeRunOutput | RunOutputDataT], None]:
         if output_type is not None:
             raise NotImplementedError("FakeAgent only supports scripted channel output")
         invocation = options["invocation"]
@@ -377,78 +330,11 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None], DrivingTrait, NativeTrait):
                 session=session,
             )
         )
-        results = [
-            event.result
-            async for event in self.reception(
-                conversation_address,
-                deferred_tool_results=deferred_tool_results,
-                deferred_suspender=deferred_suspender,
-                session=session,
-            )
-            if isinstance(event, AgentRunResultEvent)
-        ]
-        # ty loses the stream's output type when narrowing with isinstance.
-        return results[-1]  # ty: ignore[unsound-return]
-
-    @overload
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        output_type: OutputSpec[RunOutputDataT],
-        **options: Unpack[FakeRunOptions],
-    ) -> Never: ...
-
-    @overload
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        output_type: None = None,
-        **options: Unpack[FakeRunOptions],
-    ) -> ReactEventStream[FakeRunOutput]: ...
-
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        output_type: OutputSpec[RunOutputDataT] | None = None,
-        **options: Unpack[FakeRunOptions],
-    ) -> ReactEventStream[FakeRunOutput]:
-        if output_type is not None:
-            raise NotImplementedError("FakeAgent only supports scripted channel output")
-        invocation = options["invocation"]
-        conversation_address = options["conversation_address"]
-        deferred_tool_results = options.get("deferred_tool_results")
-        deferred_suspender = options.get("deferred_suspender")
-        conversation = invocation.conversation
-        session = self.octomate.gateway.get(conversation.id)
-        self.turns.append(
-            RecordedRun(
-                invocation=invocation,
-                prompt=user_prompt,
-                history=list(conversation.messages),
-                address=conversation_address,
-                thread_id=conversation.thread_id,
-                conversation_id=conversation.id,
-                source_thread_message_ids=list(
-                    options.get("source_thread_message_ids") or []
-                ),
-                run_name=options.get("run_name"),
-                deferred_results=deferred_tool_results,
-                model=invocation.model,
-                effort=invocation.effort,
-                capabilities=list(options.get("capabilities") or []),
-                session=session,
-            )
-        )
-        return ReactEventStream(
-            self.reception(
-                conversation_address,
-                deferred_tool_results=deferred_tool_results,
-                deferred_suspender=deferred_suspender,
-                session=session,
-            )
+        return self.reception(
+            conversation_address,
+            deferred_tool_results=deferred_tool_results,
+            deferred_suspender=deferred_suspender,
+            session=session,
         )
 
     async def reception(

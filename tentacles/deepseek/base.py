@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, ClassVar, Unpack, overload
+from typing import TYPE_CHECKING, ClassVar, Unpack
 from uuid import uuid4
 
 from anyio.abc import ObjectSendStream
@@ -48,23 +48,16 @@ from octomate_protocol.stream import (
 from pydantic import UUID7, ValidationError
 from pydantic_ai import (
     AgentCapability,
-    AgentModelSettings,
-    AgentNativeTool,
-    AgentRunResult,
     AgentRunResultEvent,
-    UsageLimits,
 )
 from pydantic_ai.agent.abstract import (
     AgentInstructions,
-    AgentMetadata,
-    EventStreamHandler,
     RunOutputDataT,
 )
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import BinaryContent, TextContent, ToolCallPart, UserContent
 from pydantic_ai.output import OutputSpec
-from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
-from pydantic_ai.toolsets import AbstractToolset
+from pydantic_ai.tools import DeferredToolRequests
 from rich.style import Style
 from uuid_utils.compat import uuid7
 from yarl import URL
@@ -100,15 +93,15 @@ from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import agent_input_message_attributes, deepseek_logfire
 from octomate.tentacles.agent import (
-    AgentSpecInput,
     AgentTentacle,
     DrivingTrait,
     NativeTrait,
+    RunOptions,
 )
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
-from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject, JsonValue
 from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.utils import complete_on_cancel
@@ -1358,196 +1351,24 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
             )
         )
 
-    @overload
-    async def run(
+    def stream_turn(
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        event_stream_handler: EventStreamHandler[None] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> AgentRunResult[str]: ...
-
-    @overload
-    async def run(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[RunOutputDataT],
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        event_stream_handler: EventStreamHandler[None] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> AgentRunResult[RunOutputDataT]: ...
-
-    async def run(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        event_stream_handler: EventStreamHandler[None] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> AgentRunResult[str | RunOutputDataT]:
-        result: AgentRunResult[str] | None = None
-        async for event in self.observe_run(
+        **options: Unpack[RunOptions[None]],
+    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
+        return self.observe_run(
             self._iter_events(
                 user_prompt,
-                conversation_address=conversation_address,
-                invocation=invocation,
-                source_thread_message_ids=source_thread_message_ids,
-                run_name=run_name,
+                conversation_address=options["conversation_address"],
+                invocation=options["invocation"],
+                source_thread_message_ids=options.get("source_thread_message_ids"),
+                run_name=options.get("run_name"),
                 output_type=output_type,
-                interactive=interactive,
-                instructions=instructions,
-                capabilities=capabilities,
-                deferred_suspender=deferred_suspender,
-            )
-        ):
-            if isinstance(event, AgentRunResultEvent):
-                result = event.result
-        if result is None:
-            raise RuntimeError("dsh run completed without a result")
-        # ty loses the stream's output type when narrowing with isinstance.
-        return result  # ty: ignore[unsound-return]
-
-    @overload
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> ReactEventStream[str]: ...
-
-    @overload
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[RunOutputDataT],
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> ReactEventStream[RunOutputDataT]: ...
-
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[RunOutputDataT] | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> ReactEventStream[str | RunOutputDataT]:
-        return ReactEventStream(
-            self.observe_run(
-                self._iter_events(
-                    user_prompt,
-                    conversation_address=conversation_address,
-                    invocation=invocation,
-                    source_thread_message_ids=source_thread_message_ids,
-                    run_name=run_name,
-                    output_type=output_type,
-                    interactive=interactive,
-                    instructions=instructions,
-                    capabilities=capabilities,
-                    deferred_suspender=deferred_suspender,
-                )
+                interactive=options.get("interactive", True),
+                instructions=options.get("instructions"),
+                capabilities=options.get("capabilities"),
+                deferred_suspender=options.get("deferred_suspender"),
             )
         )

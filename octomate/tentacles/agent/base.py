@@ -9,7 +9,15 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path, PurePosixPath
 from types import TracebackType
-from typing import TYPE_CHECKING, ClassVar, Self, Unpack, overload
+from typing import (
+    TYPE_CHECKING,
+    ClassVar,
+    NotRequired,
+    Self,
+    TypedDict,
+    Unpack,
+    overload,
+)
 
 from pydantic import UUID7
 from pydantic_ai import (
@@ -17,6 +25,7 @@ from pydantic_ai import (
     AgentModelSettings,
     AgentNativeTool,
     AgentRunResult,
+    AgentRunResultEvent,
     AgentSpec,
     ToolDenied,
     UsageLimits,
@@ -89,6 +98,29 @@ if TYPE_CHECKING:
     from octomate.tentacles.deferred import DeferredSuspender
 
 type AgentSpecInput = JsonObject | AgentSpec
+
+
+class RunOptions[AgentDepsT](TypedDict):
+    """Keyword options shared by `run()`, `run_stream_events()`, and `stream_turn()`."""
+
+    conversation_address: ChannelAddress
+    invocation: Invocation
+    source_thread_message_ids: NotRequired[Sequence[UUID7] | None]
+    run_name: NotRequired[str | None]
+    deferred_tool_results: NotRequired[DeferredToolResults | None]
+    deferred_suspender: NotRequired[DeferredSuspender | None]
+    interactive: NotRequired[bool]
+    instructions: NotRequired[AgentInstructions[AgentDepsT]]
+    deps: NotRequired[AgentDepsT | None]
+    model_settings: NotRequired[AgentModelSettings[AgentDepsT] | None]
+    usage_limits: NotRequired[UsageLimits | None]
+    metadata: NotRequired[AgentMetadata[AgentDepsT] | None]
+    output_retries: NotRequired[int | None]
+    infer_name: NotRequired[bool]
+    toolsets: NotRequired[Sequence[AbstractToolset[AgentDepsT]] | None]
+    builtin_tools: NotRequired[Sequence[AgentNativeTool[AgentDepsT]] | None]
+    capabilities: NotRequired[Sequence[AgentCapability[AgentDepsT]] | None]
+    spec: NotRequired[AgentSpecInput | None]
 
 
 class AgentInk:
@@ -515,26 +547,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
         output_type: None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT | None = None,
-        model_settings: AgentModelSettings[AgentDepsT] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[AgentDepsT] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[AgentDepsT]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[AgentDepsT]] | None = None,
         event_stream_handler: EventStreamHandler[AgentDepsT] | None = None,
-        capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-        spec: AgentSpecInput | None = None,
+        **options: Unpack[RunOptions[AgentDepsT]],
     ) -> AgentRunResult[AgentOutputT]: ...
 
     @overload
@@ -542,55 +557,36 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT],
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT | None = None,
-        model_settings: AgentModelSettings[AgentDepsT] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[AgentDepsT] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[AgentDepsT]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[AgentDepsT]] | None = None,
         event_stream_handler: EventStreamHandler[AgentDepsT] | None = None,
-        capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-        spec: AgentSpecInput | None = None,
+        **options: Unpack[RunOptions[AgentDepsT]],
     ) -> AgentRunResult[RunOutputDataT]: ...
 
-    @abstractmethod
     async def run(
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT | None = None,
-        model_settings: AgentModelSettings[AgentDepsT] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[AgentDepsT] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[AgentDepsT]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[AgentDepsT]] | None = None,
         event_stream_handler: EventStreamHandler[AgentDepsT] | None = None,
-        capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-        spec: AgentSpecInput | None = None,
+        **options: Unpack[RunOptions[AgentDepsT]],
     ) -> AgentRunResult[AgentOutputT | RunOutputDataT]:
         """Run the agent for an Octomate conversation."""
+        if event_stream_handler is not None:
+            raise ValueError("Use run_stream_events to observe agent events")
+        stream: ReactEventStream[AgentOutputT | RunOutputDataT] = (
+            self.run_stream_events(user_prompt, **options)
+            if output_type is None
+            else self.run_stream_events(user_prompt, output_type=output_type, **options)
+        )
+        result: AgentRunResult[AgentOutputT | RunOutputDataT] | None = None
+        async with stream as events:
+            async for event in events:
+                if isinstance(event, AgentRunResultEvent):
+                    result = event.result
+        if result is None:
+            raise RuntimeError(f"{self.id} run completed without a result")
+        # ty loses the stream's output type when narrowing with isinstance.
+        return result  # ty: ignore[unsound-return]
 
     async def subagent_run(
         self: AgentTentacle[AgentOutputT, None],
@@ -655,25 +651,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
         output_type: None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT | None = None,
-        model_settings: AgentModelSettings[AgentDepsT] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[AgentDepsT] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[AgentDepsT]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[AgentDepsT]] | None = None,
-        capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-        spec: AgentSpecInput | None = None,
+        **options: Unpack[RunOptions[AgentDepsT]],
     ) -> ReactEventStream[AgentOutputT]: ...
 
     @overload
@@ -681,50 +660,28 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT],
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT | None = None,
-        model_settings: AgentModelSettings[AgentDepsT] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[AgentDepsT] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[AgentDepsT]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[AgentDepsT]] | None = None,
-        capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-        spec: AgentSpecInput | None = None,
+        **options: Unpack[RunOptions[AgentDepsT]],
     ) -> ReactEventStream[RunOutputDataT]: ...
 
-    @abstractmethod
     def run_stream_events(
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT | None = None,
-        model_settings: AgentModelSettings[AgentDepsT] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[AgentDepsT] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[AgentDepsT]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[AgentDepsT]] | None = None,
-        capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-        spec: AgentSpecInput | None = None,
+        **options: Unpack[RunOptions[AgentDepsT]],
     ) -> ReactEventStream[AgentOutputT | RunOutputDataT]:
         """Stream raw agent events for an Octomate conversation."""
+        return ReactEventStream(
+            self.stream_turn(user_prompt, output_type=output_type, **options)
+        )
+
+    @abstractmethod
+    def stream_turn(
+        self,
+        user_prompt: str | Sequence[UserContent] | None = None,
+        *,
+        output_type: OutputSpec[RunOutputDataT] | None = None,
+        **options: Unpack[RunOptions[AgentDepsT]],
+    ) -> AsyncGenerator[ReactStreamEvent[AgentOutputT | RunOutputDataT], None]:
+        """Yield stream events for one turn, ending with an AgentRunResultEvent."""
