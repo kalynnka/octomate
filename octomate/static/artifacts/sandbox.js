@@ -110,7 +110,7 @@ function initializeHtml(sandboxOrigin) {
         const bounds = body.getBoundingClientRect()
         const border = body.offsetHeight - body.clientHeight
         const height = bounds.top + Math.max(bounds.height, body.scrollHeight + border) + parseFloat(getComputedStyle(body).marginBottom)
-        send('ui/notifications/size-changed', { height })
+        if (Number.isFinite(height)) send('ui/notifications/size-changed', { height })
       }
       // A collapsed frame can be throttled before the first resize callback.
       reportSize()

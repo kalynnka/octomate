@@ -15,6 +15,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR
 async function scenario(page: Page, options: {
   fail?: boolean
   hold?: Promise<void>
+  holdLimits?: Promise<void>
+  deferOpen?: boolean
   sandboxOrigin?: string | null
   viewerPath?: string
   limits?: { max_files_per_message: number; max_file_size: number }
@@ -33,7 +35,10 @@ async function scenario(page: Page, options: {
   await page.context().route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
-    if (path === '/api/files/limits') return route.fulfill({ json: options.limits ?? { max_files_per_message: 16, max_file_size: 100_000_000 } })
+    if (path === '/api/files/limits') {
+      await options.holdLimits
+      return route.fulfill({ json: options.limits ?? { max_files_per_message: 16, max_file_size: 100_000_000 } })
+    }
     if (path === '/api/files' && request.method() === 'POST') {
       expect(request.headers()['x-octomate-request']).toBe('1')
       const body = request.postDataBuffer()!.toString()
@@ -84,11 +89,26 @@ async function scenario(page: Page, options: {
     if (path.endsWith('/operations')) return route.fulfill({ json: { source: null, barred: {}, teleport: { destinations: [], here: null, routes: {}, reason: 'Unavailable' }, summon: { destinations: [], here: null, routes: {}, reason: 'Unavailable' } } })
     return route.fulfill({ json: [] })
   })
-  await page.goto('/threads/thread-a')
-  await expect(page).toHaveTitle('Octomate')
-  await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toBeEnabled()
-  return { sent, uploaded, files, thumbnails, downloads, errors, messages }
+  const open = async () => {
+    await page.goto('/threads/thread-a')
+    await expect(page).toHaveTitle('Octomate')
+    await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toBeEnabled()
+  }
+  if (!options.deferOpen) await open()
+  return { sent, uploaded, files, thumbnails, downloads, errors, messages, open }
 }
+
+test('a file selected while upload limits load is checked and uploaded once', async ({ page }) => {
+  let release!: () => void
+  const holdLimits = new Promise<void>(resolve => { release = resolve })
+  const state = await scenario(page, { holdLimits })
+  await page.getByLabel('Upload attachments').setInputFiles({ name: 'early.txt', mimeType: 'text/plain', buffer: Buffer.from('early') })
+  expect(state.uploaded).toHaveLength(0)
+  release()
+  await expect(page.getByRole('button', { name: 'Send ↵', exact: true })).toBeEnabled()
+  expect(state.uploaded).toHaveLength(1)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
 
 test('the composer checks the whole selection before starting uploads', async ({ page }) => {
   const state = await scenario(page, { limits: { max_files_per_message: 2, max_file_size: 4 } })
@@ -314,7 +334,7 @@ test('attachment tabs are read-only, replaceable and close when the draft is rem
 })
 
 test('an agent file opens from the message in a temporary Markdown tab', async ({ page }) => {
-  const state = await scenario(page)
+  const state = await scenario(page, { deferOpen: true })
   state.messages.push({
     kind: 'message', id: 'report', thread_id: thread.id, platform_message_id: null, reply_id: '',
     happened_at: timestamp, created_at: timestamp, direction: 'outbound', actor_kind: 'agent',
@@ -327,7 +347,7 @@ test('an agent file opens from the message in a temporary Markdown tab', async (
     await ready
     await route.fulfill({ contentType: 'text/markdown', body: '# Report' })
   })
-  await page.reload()
+  await state.open()
   await page.getByRole('button', { name: 'Preview README.md' }).click()
   const panel = page.getByRole('tabpanel', { name: 'README.md' })
   await expect(panel.getByRole('status', { name: 'Loading file' })).toBeVisible()
@@ -347,7 +367,7 @@ test('an agent file opens from the message in a temporary Markdown tab', async (
 })
 
 test('live cards show names on hover and focus without fetching workspace files', async ({ page }) => {
-  const state = await scenario(page)
+  const state = await scenario(page, { deferOpen: true })
   state.messages.push({
     kind: 'message', id: 'site', thread_id: thread.id, platform_message_id: null, reply_id: '',
     happened_at: timestamp, created_at: timestamp, direction: 'outbound', actor_kind: 'agent',
@@ -362,7 +382,7 @@ test('live cards show names on hover and focus without fetching workspace files'
     if (route.request().url().endsWith('/0/content')) return route.fulfill({ contentType: 'image/png', body: png })
     return route.fulfill({ contentType: 'text/html', body: '<h1>Project overview</h1>' })
   })
-  await page.reload()
+  await state.open()
   const cards = page.locator('#trk-chatlog .trk-attachment')
   const button = cards.getByRole('button', { name: 'Preview index.html' })
   const name = button.getByText('index.html', { exact: true })
@@ -375,7 +395,9 @@ test('live cards show names on hover and focus without fetching workspace files'
   const { width, height } = (await button.boundingBox())!
   await button.hover()
   await expect(name).toBeVisible()
-  expect(await button.boundingBox()).toMatchObject({ width, height })
+  const hovered = (await button.boundingBox())!
+  expect(hovered.width).toBeCloseTo(width, 2)
+  expect(hovered.height).toBeCloseTo(height, 2)
   await page.mouse.move(0, 0)
   await expect(name).toBeHidden()
   await button.press('ArrowRight')
@@ -417,7 +439,7 @@ test('an image without a thumbnail downloads only when opened', async ({ page })
 
 test('offscreen attachments wait for scrolling and never substitute an original for a broken thumbnail', async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 540 })
-  const state = await scenario(page)
+  const state = await scenario(page, { deferOpen: true })
   const segments = Array.from({ length: 40 }, (_, index) => {
     const id = `image-${index}`
     const thumbnail_id = `thumb-${id}`
@@ -430,7 +452,7 @@ test('offscreen attachments wait for scrolling and never substitute an original 
     happened_at: timestamp, created_at: timestamp, direction: 'outbound', actor_kind: 'agent',
     agent_tentacle_id: 'codex', sender: null, message_text: '', segments,
   })
-  await page.reload()
+  await state.open()
   const cards = page.locator('#trk-chatlog')
   const middle = cards.getByRole('button', { name: 'Preview image-20.png' })
   await expect(middle).toBeAttached()
@@ -770,7 +792,10 @@ test('HTML attachments reuse the sandbox in a workbench tab and a standalone tab
     `Fetch API cannot load https://outside.invalid/private. Refused to connect because it violates the document's Content Security Policy.`,
     'Refused to connect to https://outside.invalid/private because it does not appear in the connect-src directive of the Content Security Policy.',
   ]
-  for (const error of state.errors) expect(blockedFetchErrors).toContain(error)
+  for (const error of state.errors) {
+    if (browserName === 'firefox') expect(error).toMatch(/Content-Security-Policy: .*\(connect-src\) at https:\/\/outside\.invalid\/private .*“connect-src 'none'”/)
+    else expect(blockedFetchErrors).toContain(error)
+  }
 })
 
 for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {

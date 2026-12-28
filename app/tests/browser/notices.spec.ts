@@ -76,8 +76,10 @@ for (const width of [1280, 390]) {
     await page.evaluate(async ledger => {
       const path = '/src/state/console.ts'
       const { useConsole } = await import(path)
-      useConsole.setState({ detail: { ...useConsole.getState().detail, ledger }, live: [], ledgerN: 1 })
-    }, [earlier, { ...reply, uid: 'saved-reply' }, later])
+      useConsole.setState({ detail: { ...useConsole.getState().detail, ledger }, live: [], ledgerN: ledger.length - 2 })
+    }, [earlier, { ...reply, uid: 'saved-reply' }, later,
+      ...Array.from({ length: 40 }, (_, i) => ({ ...later, uid: `followup-${i}`, text: `Follow-up ${i}` }))])
+    await expect.poll(() => log.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
     await expect(log.getByText(error)).toBeVisible()
     await expect(log.getByText(reply.text, { exact: true })).toHaveCount(0)
     await page.evaluate(async () => {
@@ -116,6 +118,7 @@ for (const width of [1280, 390]) {
     expect(await log.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
     await page.screenshot({ path: `/private/tmp/trunkline-live-failure-${width}.png`, animations: 'disabled' })
     socket!.send(JSON.stringify({ event_kind: 'reflex_asleep' } satisfies WireEvent))
+    await expect(log.locator('.trk-md').getByText(failure, { exact: true })).toHaveCount(0)
     await expect(copy).toBeVisible()
     socket!.send(JSON.stringify({ event_kind: 'reflex_awake' } satisfies WireEvent))
     socket!.send(JSON.stringify(started))

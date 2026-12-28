@@ -53,14 +53,16 @@ export function ChatMain() {
 
   useEffect(() => setUploadError(''), [selThreadId, ntOn, canMessage])
 
-  const addFiles = (files: File[]) => {
+  const addFiles = async (files: File[]) => {
     if (!files.length) return
-    if (!limits.data) {
-      if (limits.isError) void limits.refetch()
+    const data = limits.data ?? (await limits.refetch()).data
+    const current = useConsole.getState()
+    if (current.selThreadId !== selThreadId || current.selConversationId || current.ntOn !== ntOn) return
+    if (!data) {
       setUploadError('Upload limits are unavailable. Try adding the files again in a moment.')
       return
     }
-    const { max_files_per_message: maxFiles, max_file_size: maxSize } = limits.data
+    const { max_files_per_message: maxFiles, max_file_size: maxSize } = data
     const composer = runtime.thread.composer
     const attached = composer.getState().attachments.filter(item => item.type === 'stored-file').length
     if (attached + files.length > maxFiles) {

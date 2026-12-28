@@ -270,12 +270,18 @@ export function ChatLog() {
         const first = rows.indexOf(joining[0])
         if (removed > 1 || removed > fresh.length || joining.length > 8 || (joining.length && (first < 1 || rows.length - first !== joining.length))) continue
         swapped.push(...fresh.slice(0, removed))
+        // Shrinking a scrolling trace clamps its bottom pin like a manual scroll up.
+        const pane = list === column ? null : list.parentElement
+        const scrolling = pane && pane.scrollHeight > pane.clientHeight
         const gap = parseFloat(getComputedStyle(list).rowGap)
         for (const row of joining) {
           // The row keeps its own height while a shrinking margin and clip reveal it,
           // so text that streams in, or a fold that starts meanwhile, is never fought.
           row.animate([
-            { offset: 0, marginTop: `${parseFloat(getComputedStyle(row).marginTop) - gap}px`, marginBottom: `${parseFloat(getComputedStyle(row).marginBottom) - row.offsetHeight}px`, opacity: 0, clipPath: 'inset(0 0 100% 0)' },
+            { offset: 0, opacity: 0, clipPath: 'inset(0 0 100% 0)', ...(!scrolling && {
+              marginTop: `${parseFloat(getComputedStyle(row).marginTop) - gap}px`,
+              marginBottom: `${parseFloat(getComputedStyle(row).marginBottom) - row.offsetHeight}px`,
+            }) },
             { offset: 1, clipPath: 'inset(0)' },
           ], timing)
         }

@@ -137,6 +137,8 @@ for (const width of [1280, 390]) {
       useConsole.setState({ detail: { ...useConsole.getState().detail, ledger } })
     }, history)
     const scrollMetrics = () => page.locator('#trk-chatlog').evaluate(log => [log.clientHeight, log.scrollHeight])
+    await expect.poll(lastRow).toBe('Session ready')
+    await page.evaluate(() => document.fonts.ready)
     const idleMetrics = await scrollMetrics()
     send(first, { event_kind: 'run_activity_changed', activity: 'working' })
     await expect(status).toHaveText('Working')

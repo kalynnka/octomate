@@ -16,7 +16,6 @@ from alembic import command
 from alembic.config import Config
 from fastapi import Response
 from octomate_protocol.config import config_home, data_root
-from pydantic import JsonValue
 from sqlalchemy.engine import make_url
 from starlette.datastructures import URL
 
@@ -30,6 +29,7 @@ from octomate.config import (
 )
 from octomate.config.database import database_settings
 from octomate.config.habitat import NativeHabitatConfig
+from octomate.config.trunkline import TrunklineConfig
 from octomate.habitat import NativeHabitat
 from octomate.managers.auth import AuthManager
 from octomate.providers import probe_host_agents
@@ -68,12 +68,10 @@ def prepare_installation(static_dir: Path) -> None:
             for key in ("ACCESS_TOKEN_SALT", "REFRESH_TOKEN_SALT", "API_KEY_SALT")
         )
     )
-    agents = asyncio.run(discover_agents(OctomateConfig()))
     (home / "tentacles.yaml").write_text(
         yaml.safe_dump(
             {
                 "tentacles": {
-                    **agents,
                     "trunkline": {"type": "fastapi", "agents": []},
                     "ui": {"type": "web", "static_dir": str(static_dir)},
                 }
@@ -86,27 +84,37 @@ def prepare_installation(static_dir: Path) -> None:
     command.upgrade(Config(str(ini)), "head")
 
 
-async def discover_agents(config: OctomateConfig) -> dict[str, dict[str, JsonValue]]:
-    """Build native agent entries for the initial desktop configuration."""
+async def discover_agents(config: OctomateConfig, static_dir: Path) -> None:
+    """Fill missing Desktop defaults for this launch without rewriting user settings."""
     if (
-        config.auth is None
+        config_home() != data_root() / "config"
+        or config.tentacles.get("ui") != TrunklineConfig(static_dir=static_dir)
+        or config.auth is None
         or not config.auth.local.enabled
         or not isinstance(config.habitats.get("native"), NativeHabitatConfig)
     ):
-        return {}
-    results = await probe_host_agents(
-        {
-            agent.type: agent
-            for agent in (CodexConfig(), ClaudeCodeConfig(), DeepseekConfig())
-            if agent.type not in config.tentacles
-        }
-    )
-    agents: dict[str, dict[str, JsonValue]] = {}
-    for name, result in results.items():
+        return
+    candidates = [
+        agent
+        for agent in (
+            CodexConfig(host_provider=True),
+            ClaudeCodeConfig(host_provider=True),
+            DeepseekConfig(host_provider=True),
+        )
+        if agent.type not in config.tentacles
+    ]
+    results = await probe_host_agents({agent.type: agent for agent in candidates})
+    for agent in candidates:
+        result = results[agent.type]
         if result.provider is not None:
-            agents[name] = {"type": name, "host_provider": True}
-        print(f"Desktop discovery [{name}] {result.status}", file=sys.stderr)
-    return agents
+            config.tentacles[agent.type] = agent
+        print(f"Desktop discovery [{agent.type}] {result.status}", file=sys.stderr)
+    deepseek = config.tentacles.get("deepseek")
+    if (
+        isinstance(deepseek, DeepseekConfig)
+        and "port" not in deepseek.native.model_fields_set
+    ):
+        deepseek.native.port = 0
 
 
 class DesktopServer(Server):
@@ -193,10 +201,12 @@ if __name__ == "__main__":
     pipe.set_inheritable(False)
     try:
         with single_replica():
-            prepare_installation(Path(__file__).resolve().parents[1] / "app" / "dist")
+            static_dir = Path(__file__).resolve().parents[1] / "app" / "dist"
+            prepare_installation(static_dir)
             # Importing the factory reads the configuration created during setup.
-            from octomate.app import create_app
+            from octomate.app import config, create_app
 
+            asyncio.run(discover_agents(config, static_dir))
             username = sys.argv[1] if len(sys.argv) > 1 else None
             DesktopServer(create_app(), pipe, username).run()
     except ReplicaAlreadyRunning as error:

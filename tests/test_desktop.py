@@ -14,7 +14,7 @@ from pydantic import HttpUrl, SecretStr
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from desktop.host import DesktopServer, prepare_installation
+from desktop.host import DesktopServer, discover_agents, prepare_installation
 from octomate import Octomate
 from octomate.app import build_tentacle
 from octomate.config import (
@@ -85,6 +85,7 @@ def test_prepare_fresh_installation_once(
     monkeypatch.delenv("OCTOMATE_DB_URL")
     monkeypatch.delenv("DSH_HOME", raising=False)
     deepseek = DeepseekConfig(host_provider=True)
+    deepseek.native.port = 0
     if agents == ("deepseek",):
         monkeypatch.setenv("DSH_HOME", str(tmp_path / "custom-dsh"))
     monkeypatch.setattr(
@@ -105,11 +106,12 @@ def test_prepare_fresh_installation_once(
         else AgentProbeResult("signed out")
         for name in ("codex", "claude", "deepseek")
     }
+    prepare_installation(static_dir)
+    config = OctomateConfig()
     with patch("desktop.host.probe_host_agents", return_value=results) as probe:
-        prepare_installation(static_dir)
+        asyncio.run(discover_agents(config, static_dir))
         probe.assert_awaited_once()
         assert set(probe.call_args.args[0]) == set(results)
-    config = OctomateConfig()
     assert config.auth is not None
     assert config.auth.local.enabled
     assert isinstance(config.habitats["native"], NativeHabitatConfig)
@@ -145,10 +147,53 @@ def test_prepare_fresh_installation_once(
     tentacles.write_text(manual)
     with patch("desktop.host.probe_host_agents") as probe:
         prepare_installation(static_dir)
+        asyncio.run(discover_agents(OctomateConfig(), static_dir))
         probe.assert_not_called()
     assert tentacles.read_text() == manual
     assert (root / ".env").read_bytes() == original
     assert OctomateConfig().port == 9001
+
+
+@pytest.mark.parametrize("port", [None, 3081, 9012])
+async def test_desktop_rediscovers_missing_agents_without_overriding_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, port: int | None
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    home = tmp_path / "config"
+    home.mkdir()
+    tentacles = home / "tentacles.yaml"
+    original = (
+        "tentacles:\n"
+        f"  ui: {{type: web, static_dir: '{tmp_path}'}}\n"
+        "  codex: {type: codex, enabled: false}\n"
+        "  deepseek:\n"
+        "    type: deepseek\n"
+        "    host_provider: true\n"
+    )
+    if port is not None:
+        original += f"    native: {{port: {port}}}\n"
+    tentacles.write_text(original)
+    auth = auth_config()
+    auth.local.enabled = True
+    for ready in (False, True):
+        config = OctomateConfig(auth=auth)
+        result = (
+            AgentProbeResult("credentials detected", HostProvider("claude"))
+            if ready
+            else AgentProbeResult("signed out")
+        )
+        with patch(
+            "desktop.host.probe_host_agents", return_value={"claude": result}
+        ) as probe:
+            await discover_agents(config, tmp_path)
+            assert set(probe.call_args.args[0]) == {"claude"}
+        assert ("claude" in config.tentacles) is ready
+        assert not config.tentacles["codex"].enabled
+        deepseek = config.tentacles["deepseek"]
+        assert isinstance(deepseek, DeepseekConfig)
+        assert deepseek.native.port == (port or 0)
+        assert tentacles.read_text() == original
 
 
 def test_setup_does_not_adopt_an_existing_database(
