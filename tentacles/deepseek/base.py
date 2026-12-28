@@ -15,15 +15,12 @@ from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from types import TracebackType
-from typing import TYPE_CHECKING, ClassVar, Unpack, overload
-from uuid import uuid4
+from typing import TYPE_CHECKING, ClassVar, Unpack
 
 from anyio.abc import ObjectSendStream
 from fastapi import (
     APIRouter,
     Depends,
-    HTTPException,
     WebSocket,
     WebSocketDisconnect,
     WebSocketException,
@@ -37,7 +34,6 @@ from octomate_protocol.deepseek import (
     RpcResult,
 )
 from octomate_protocol.stream import (
-    STREAM_PROTOCOL,
     StreamEof,
     StreamFinalize,
     StreamHello,
@@ -48,23 +44,16 @@ from octomate_protocol.stream import (
 from pydantic import UUID7, ValidationError
 from pydantic_ai import (
     AgentCapability,
-    AgentModelSettings,
-    AgentNativeTool,
-    AgentRunResult,
     AgentRunResultEvent,
-    UsageLimits,
 )
 from pydantic_ai.agent.abstract import (
     AgentInstructions,
-    AgentMetadata,
-    EventStreamHandler,
     RunOutputDataT,
 )
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import BinaryContent, TextContent, ToolCallPart, UserContent
 from pydantic_ai.output import OutputSpec
-from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
-from pydantic_ai.toolsets import AbstractToolset
+from pydantic_ai.tools import DeferredToolRequests
 from rich.style import Style
 from uuid_utils.compat import uuid7
 from yarl import URL
@@ -74,7 +63,6 @@ from octomate.config.habitat import HabitatMode
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
-    MessageSentEvent,
     RunReadyEvent,
 )
 from octomate.managers.invocation import Invocation
@@ -87,31 +75,31 @@ from octomate.schemas.commands import (
     CommandCatalog,
     CommandContext,
     CommandDescriptor,
-    CommandError,
     CommandIntent,
     CommandOutcome,
-    CommandResult,
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
-from octomate.schemas.habitat import HabitatScope
-from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
-from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import agent_input_message_attributes, deepseek_logfire
-from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
+from octomate.tentacles.agent import (
+    AgentDeps,
+    AgentTentacle,
+    DrivingTrait,
+    NativeTrait,
+    RunOptions,
+)
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
-from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject, JsonValue
 from octomate.types.model import ModelCatalog, ModelMeta
-from octomate.utils import complete_on_cancel
 from tentacles.deepseek.adapter import (
     DEEPSEEK_PROVIDER_NAME,
     DeepseekRunAccumulator,
 )
-from tentacles.deepseek.catalog import FORK_COMMAND, DeepseekCommandDescriptor
+from tentacles.deepseek.commands import DeepseekCommands
 from tentacles.deepseek.compactions import DeepseekCompactions
 from tentacles.deepseek.hooks import DeepseekHookInput
 from tentacles.deepseek.ingest import DeepseekHookIngest
@@ -120,25 +108,14 @@ from tentacles.deepseek.schema import DeepseekMcpConnection
 from tentacles.deepseek.tailer import DeepseekEventTailer
 from tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
-    CommandExecutionValue,
-    PermissionCatalog,
-    PermissionPresetData,
     QuestionRequestedFrame,
     SessionAssistantFrame,
-    SessionCreateValue,
-    SessionProjectionsValue,
-    SessionPromptValue,
     StreamErrorFrame,
     history_entry_adapter,
-    text_of,
-    user_message_of,
-)
-from tentacles.deepseek.wire import (
-    ModelCatalog as DeepseekModelCatalog,
 )
 
 if TYPE_CHECKING:
-    from octomate.base import Managers, Octomate
+    from octomate.base import Octomate
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +138,7 @@ class DeepseekBridgeContext:
 
 
 @dataclass
-class DeepseekTentacle(AgentTentacle[str, None]):
+class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait):
     """WIP DeepSeek Harness (dsh) exposed as an Octomate agent tentacle.
 
     Owns a `dsh web` child with private extension configuration and shared
@@ -190,9 +167,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
     type: ClassVar[str] = "deepseek"
     requires_publishing: ClassVar[bool] = True
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
-    # dsh approvals/questions are answered in-process through mux frames while
-    # the turn stays live. `pending` parks the card response futures.
-    in_process: ClassVar[bool] = True
     # DeepSeek's own blue, so dsh's lines read as dsh's in a shared console.
     brand_color: ClassVar[Style | None] = Style(color="#4D6BFE", bold=True)
     default_icon_url: ClassVar[URL | None] = URL("/agent-icons/deepseek.svg")
@@ -200,6 +174,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
     id: str = field(default=type, init=False)
     config: DeepseekConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     ink: DeepseekInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
+    commands: DeepseekCommands = field(init=False, repr=False)
     bridge_contexts: dict[str, DeepseekBridgeContext] = field(
         default_factory=dict, init=False
     )
@@ -219,34 +194,40 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         octomate: Octomate,
         *,
         config: DeepseekConfig,
+        deps: AgentDeps,
         description: str | None = None,
-        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=self.id,
             octomate=octomate,
             config=config,
-            **managers,
+            deps=deps,
         )
         self.description = description or self.description
-        self.ink = DeepseekInk(tentacle=self, commands=self.commands)
+        self.ink = DeepseekInk(
+            agent_id=self.id,
+            config=config,
+            providers=self.deps.providers,
+            commands=self.deps.commands,
+            handler=self.answer_interaction,
+        )
+        self.commands = DeepseekCommands(self)
         self.bridge_contexts = {}
-        self.pendings = {}
         # Serializes turns per conversation: dsh queues a second prompt into a
         # live turn as steering, which would interleave two runs' frames.
         self.conversation_locks = SessionLocks()
         self.session_locks = SessionLocks()
         self.session_tailer = DeepseekEventTailer(
-            self.conversations,
-            self.threads,
+            self.deps.conversations,
+            self.deps.threads,
             self.session_locks,
             agent_tentacle_id=self.id,
         )
         self.session_ingest = DeepseekHookIngest(
             self.session_tailer,
             self.session_locks,
-            conversations=self.conversations,
-            threads=self.threads,
+            conversations=self.deps.conversations,
+            threads=self.deps.threads,
         )
 
     @cached_property
@@ -259,8 +240,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         The guard covers the websocket too: FastAPI runs router dependencies
         at the handshake, so a bad bearer is denied with the same 401 before
         any socket opens."""
-        verifier = hook_guard(self.bearers)
-        resolve_sender = hook_sender(self.users, self.id, verifier)
+        verifier = hook_guard(self.deps.bearers)
+        resolve_sender = hook_sender(self.deps.users, self.id, verifier)
         router = APIRouter(tags=[self.type], dependencies=[Depends(verifier)])
 
         @router.post("/hooks/deepseek", summary="dsh native-session hook pipe")
@@ -284,53 +265,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             await self.stream_session(websocket, sender)
 
         return router
-
-    async def stream_session(self, websocket: WebSocket, sender: UserProfile) -> None:
-        """Validate the remote tail's protocol and attach it as an external session.
-
-        `sender` is the verified bearer's profile, resolved at the handshake,
-        whose ledger this stream writes.
-        """
-        await websocket.accept()
-        try:
-            hello = client_message_adapter.validate_json(await websocket.receive_text())
-        except ValidationError:
-            await websocket.close(code=1008, reason="expected a hello message")
-            return
-        except WebSocketDisconnect:
-            return
-        if not isinstance(hello, StreamHello):
-            await websocket.close(code=1008, reason="expected a hello message")
-            return
-        if hello.protocol != STREAM_PROTOCOL:
-            await websocket.close(
-                code=1008,
-                reason=f"protocol {hello.protocol} unsupported; server speaks "
-                f"{STREAM_PROTOCOL}",
-            )
-            return
-        address = ChannelAddress(
-            channel_tentacle_id=self.id,
-            chat_type="thread",
-            chat_id=hello.session_id,
-            user_id=sender.channel_user_id,
-        )
-        try:
-            await self.authorize_native_session(hello.session_id, sender, cwd=hello.cwd)
-        except HTTPException as error:
-            await websocket.close(code=1008, reason=str(error.detail))
-            return
-        try:
-            async with (
-                self.driving(hello.session_id, native=True),
-                self.nerve.publish(address) as impulses,
-            ):
-                await self.stream_attached(websocket, hello, sender, address, impulses)
-        except WebSocketDisconnect:
-            pass
-        except Exception:
-            logger.exception("session %s: transcript sync failed", hello.session_id)
-            await websocket.close(code=1011, reason="transcript sync failed")
 
     async def stream_attached(
         self,
@@ -369,8 +303,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             StreamWelcome(
                 conversation_id=conversation_id,
                 offsets=offsets,
-                max_file_size=self.files.config.max_file_size,
-                max_files_per_message=self.files.config.max_files_per_message,
+                max_file_size=self.deps.files.config.max_file_size,
+                max_files_per_message=self.deps.files.config.max_files_per_message,
             ).model_dump_json()
         )
 
@@ -430,7 +364,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     isinstance(ref, InlineMedia)
                     for ref in entry.event.prompt_attachments
                 )
-                over_limit = count > self.files.config.max_files_per_message
+                over_limit = count > self.deps.files.config.max_files_per_message
                 files: dict[str, bytes] = {}
                 for key, size in sizes.items():
                     data = await self.receive_attachment(
@@ -450,7 +384,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         try:
             async with contextlib.aclosing(events()) as source:
                 while not self.closing and (turn := await state.next_turn(source)):
-                    await self.sense(state.awake_signal, source=turn)
+                    await self.siphon.sense(state.awake_signal, source=turn)
         except WebSocketDisconnect:
             pass
         except WebSocketException as error:
@@ -469,7 +403,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self, websocket: WebSocket, key: str, size: int, *, discard: bool
     ) -> bytes | None:
         """Drain skipped files without buffering them so the next frame stays aligned."""
-        discard = discard or size > self.files.config.max_file_size
+        discard = discard or size > self.deps.files.config.max_file_size
         data = None if discard else bytearray()
         digest = hashlib.sha256()
         remaining = size
@@ -493,298 +427,31 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         return bytes(data) if data is not None else None
 
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
-        """Read the live session's registry without creating a session or turn."""
-        conversation = context.conversation
-        if conversation is None or not conversation.external_id:
-            return CommandCatalog(
-                context=context,
-                status="unavailable",
-                message="DSH command discovery requires an existing native session.",
-            )
-        async with contextlib.AsyncExitStack() as resources:
-            if context.profile is None:
-                try:
-                    connection = await self.ink.acquire(
-                        session_id=conversation.external_id
-                    )
-                except AgentRunError, RuntimeError:
-                    return CommandCatalog(
-                        context=context,
-                        status="unavailable",
-                        message="The DSH Remote connection is not running.",
-                    )
-            else:
-                name, mode = context.profile
-                manager = self.habitats[name]
-                scope = HabitatScope(
-                    user_id=context.user_id, thread_id=conversation.thread_id
-                )
-                habitat = await resources.enter_async_context(
-                    manager.connect_profile(scope, mode)
-                )
-                if habitat is None or habitat.mounts["home"] is None:
-                    return CommandCatalog(
-                        context=context,
-                        status="unavailable",
-                        message="No DSH profile exists in the selected habitat.",
-                    )
-                connection = await self.ink.acquire(
-                    habitat,
-                    provider=self.providers.get(context.provider),
-                    home=habitat.mounts["home"],
-                    env=habitat.environment,
-                    conversation_id=conversation.id,
-                )
-            entries = await connection.list_commands(conversation.external_id)
-        descriptors = {entry.id: entry for entry in entries}
-        descriptors["fork"] = descriptors.get("fork", FORK_COMMAND).model_copy(
-            update={
-                "unavailable_reason": FORK_COMMAND.unavailable_reason,
-                "unavailable_kind": "unsupported",
-            }
-        )
-        return CommandCatalog(
-            context=context,
-            status="ready",
-            descriptors={
-                entry.model_copy(
-                    update={
-                        "accepts_attachments": False,
-                        "unavailable_reason": "Download session logs in the DSH web UI."
-                        if entry.definition_id == "@deepseek-ai/dsh-session-log-export"
-                        else entry.unavailable_reason,
-                        "unavailable_kind": "unsupported"
-                        if entry.definition_id == "@deepseek-ai/dsh-session-log-export"
-                        else entry.unavailable_kind,
-                    }
-                )
-                for entry in descriptors.values()
-            },
-        )
+        return await self.commands.probe(context)
 
     def needs_invocation(self, descriptor: CommandDescriptor) -> bool:
-        return isinstance(descriptor, DeepseekCommandDescriptor)
+        return self.commands.needs_invocation(descriptor)
 
-    async def execute_command(
+    def execute_command(
         self,
         context: CommandContext,
         intent: CommandIntent,
         *,
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
-        """Own direct feedback and any immediate native turn in one command."""
-        conversation = context.conversation
-        if conversation is None or not conversation.external_id:
-            yield CommandError(
-                status="unavailable",
-                message="Start a DSH session before running commands.",
-            )
-            return
-        if intent.attachments:
-            yield CommandError(
-                status="unsupported",
-                message="DSH command attachments are not supported yet.",
-            )
-            return
-        catalog = await self.discover_commands(context)
-        descriptor = {entry.id: entry for entry in catalog.descriptors}.get(
-            intent.command_id
-        )
-        if not isinstance(descriptor, DeepseekCommandDescriptor):
-            yield CommandError(
-                status="stale", message="This command changed; refresh commands."
-            )
-            return
-        session_id = conversation.external_id
-        line = f"/{descriptor.name}"
-        if intent.arguments:
-            line += f" {intent.arguments}"
-        if invocation is None:
-            raise ValueError("This command requires a prepared invocation")
-        model = invocation.model_name
-        connection = await self.ink.acquire(
-            invocation.habitat,
-            provider=invocation.provider,
-            home=invocation.home,
-            env=invocation.environment,
-            cwd=str(invocation.cwd),
-            additional_dirs=tuple(map(str, invocation.additional_dirs)),
-            conversation_id=conversation.id,
-            session_id=session_id,
-        )
-        async with (
-            self.conversation_locks.hold(str(conversation.id)),
-            self.driving(session_id),
-            contextlib.AsyncExitStack() as resources,
-        ):
-            conversation = await self.conversations.get(
-                conversation.id, with_runs=False
-            )
-            if await self.conversations.latest_cwd(conversation.id) != Path(
-                invocation.cwd
-            ):
-                raise ValueError(
-                    "DeepSeek cannot resume a session in a different or unverified workspace"
-                )
-            permission_mode = conversation.permission_mode or invocation.permission_mode
-            if model is not None:
-                await connection.select_model(
-                    session_id,
-                    model,
-                    reasoning_effort=invocation.effort,
-                )
-            if permission_mode is not None:
-                await connection.set_permission_mode(session_id, permission_mode)
-            queue = await connection.subscribe(session_id)
-            resources.push_async_callback(connection.unsubscribe, session_id)
-            self.bridge_contexts[session_id] = DeepseekBridgeContext(
-                conversation=conversation,
-                session_allowed=set(conversation.allowed_tools),
-                interactive=True,
-                suspender=deferred_suspender,
-                frames=queue,
-            )
-            resources.callback(self.bridge_contexts.pop, session_id, None)
-            execution = await connection.execute_command(session_id, line)
-            if execution is None:
-                yield CommandError(
-                    status="stale",
-                    message="DSH no longer recognizes this command; refresh commands.",
-                )
-                return
-            async with contextlib.aclosing(
-                self.command_events(context, execution, queue)
-            ) as events:
-                async for event in events:
-                    yield event
-
-    async def command_events(
-        self,
-        context: CommandContext,
-        execution: CommandExecutionValue,
-        queue: asyncio.Queue[TurnFrame],
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
-        """Fence direct results by command ID, and record only an actual native turn.
-
-        Immediate producers such as plan open their turn before command/done.
-        Waiting for that record also drains events buffered behind the HTTP reply.
-        Goal continuations need a longer lifecycle and are excluded from discovery.
-        """
-        conversation = context.conversation
-        assert conversation is not None
-        accumulator = DeepseekRunAccumulator(
-            conversation_id=conversation.id,
-            context_window=await self.conversations.latest_context_window(
-                conversation.id
-            ),
-        )
-        assert conversation.external_id is not None
-        compactions = DeepseekCompactions(
-            self.conversations, conversation, conversation.external_id
-        )
-        entered = False
-        settled = False
-        run_id = str(uuid7())
-        while not settled or (accumulator.turn_started and not accumulator.turn_ended):
-            frame = await queue.get()
-            if isinstance(frame, ActionBatchEvent | ActionBatchAnsweredEvent):
-                yield frame
-                continue
-            if isinstance(frame, StreamErrorFrame):
-                accumulator.turn_error = frame.error.message
-                break
-            if isinstance(frame, SessionAssistantFrame):
-                events = accumulator.consume_assistant_stream(frame)
-            else:
-                await compactions.consume(frame.event)
-                data = frame.event.data
-                if (
-                    isinstance(data, dict)
-                    and data.get("commandId") == execution.command_id
-                ):
-                    entered = entered or frame.event.type == "command/run"
-                    settled = settled or frame.event.type == "command/done"
-                if not entered:
-                    continue
-                if frame.event.type == "permission/preset":
-                    await self.conversations.set_permission_mode(
-                        conversation,
-                        PermissionPresetData.model_validate(frame.event.data).preset,
-                    )
-                if (
-                    frame.event.type == "user/message"
-                    and (message := user_message_of(frame.event)) is not None
-                    and message.source.kind in {"user", "user-question-reply"}
-                ):
-                    accumulator.begin(text_of(message.content))
-                if (
-                    frame.event.type == "turn/start"
-                    and execution.result.text is not None
-                ):
-                    yield MessageSentEvent(
-                        segments=[TextSegment(data={"text": execution.result.text})]
-                    )
-                events = accumulator.consume(frame)
-            for event in events:
-                yield event
-        if accumulator.turn_started:
-            await self.conversations.record_agent_run(
-                conversation,
-                run_id=run_id,
-                messages=accumulator.messages,
-                name="command",
-                model_name=accumulator.route.model
-                if accumulator.route is not None
-                else None,
-                context_window=accumulator.context_window,
-                context_used=accumulator.context_used,
-                permission_mode=conversation.permission_mode or context.permission_mode,
-                cwd=context.cwd,
-                external_id=conversation.external_id,
-                native_turn_id=(
-                    f"{conversation.external_id}:{accumulator.turn_number}"
-                    if accumulator.turn_number is not None
-                    else None
-                ),
-            )
-            await compactions.record_memberships()
-            if accumulator.turn_error or execution.result.kind == "error":
-                raise AgentRunError(
-                    accumulator.turn_error
-                    or execution.result.text
-                    or "DSH command failed."
-                )
-            yield AgentRunResultEvent(
-                accumulator.build_result(
-                    run_id=run_id, conversation_id=str(conversation.id)
-                )
-            )
-            return
-        await compactions.record_memberships()
-        if accumulator.turn_error or execution.result.kind == "error":
-            yield CommandError(
-                status="failed",
-                message=accumulator.turn_error
-                or execution.result.text
-                or "DSH command failed.",
-            )
-            return
-        yield CommandResult(
-            segments=[TextSegment(data={"text": execution.result.text})]
-            if execution.result.text is not None
-            else []
+        return self.commands.execute(
+            context,
+            intent,
+            invocation=invocation,
+            deferred_suspender=deferred_suspender,
+            capabilities=capabilities,
         )
 
     async def discover_models(self) -> None:
         connection = await self.ink.acquire()
-        catalog = DeepseekModelCatalog.model_validate(
-            self.unwrap(
-                await connection.client.remote("models/catalog", {}),
-                "models/catalog",
-            )
-        )
+        catalog = await connection.models_catalog()
         for failure in catalog.failures:
             logger.warning(
                 "dsh provider %s model discovery failed: %s",
@@ -806,7 +473,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 )
         if not models:
             raise ValueError("DeepSeek Harness advertised no available models")
-        detected = self.providers.register_models(
+        detected = self.deps.providers.register_models(
             self.id,
             ModelCatalog(
                 models,
@@ -829,46 +496,18 @@ class DeepseekTentacle(AgentTentacle[str, None]):
 
     async def discover_permissions(self) -> None:
         connection = await self.ink.acquire()
-        catalog = PermissionCatalog.model_validate(
-            self.unwrap(
-                await connection.client.remote("permissionPresets/catalog", {}),
-                "permissionPresets/catalog",
-            )
-        )
+        catalog = await connection.permission_catalog()
         self.set_permission_catalog(catalog.options, catalog.default_preset)
 
-    async def __aenter__(self) -> DeepseekTentacle:
-        await self.ink.__aenter__()
-        try:
-            await self.discover_models()
-            await self.discover_permissions()
-            self.commands.invalidate(agent_id=self.id)
-            return await super().__aenter__()
-        except BaseException:
-            await self.ink.__aexit__()
-            raise
+    async def prepare(self) -> None:
+        await self.discover_models()
+        await self.discover_permissions()
+        self.deps.commands.invalidate(agent_id=self.id)
 
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None = None,
-        exc_value: BaseException | None = None,
-        traceback: TracebackType | None = None,
-    ) -> None:
-        async def shutdown() -> None:
-            await asyncio.gather(*self.run_tasks)
-            self.session_ingest.shutdown()
-            await self.session_tailer.shutdown()
-            await self.ink.__aexit__(exc_type, exc_value, traceback)
-            for future in list(self.pendings.values()):
-                future.cancel()
-            self.pendings.clear()
-            self.bridge_contexts.clear()
-
-        try:
-            await super().__aexit__(exc_type, exc_value, traceback)
-        finally:
-            self.commands.invalidate(agent_id=self.id)
-            await complete_on_cancel(shutdown())
+    async def teardown(self) -> None:
+        self.session_ingest.shutdown()
+        await self.session_tailer.shutdown()
+        self.bridge_contexts.clear()
 
     async def answer_interaction(
         self, frame: ApprovalRequestedFrame | QuestionRequestedFrame
@@ -911,14 +550,19 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 )
             ]
         )
-        batch, response = await self._await_human(context=context, requests=requests)
+        batch, response = await self.await_human(
+            requests,
+            suspender=context.suspender,
+            sink=context.frames,
+            approval_timeout=self.config.approval_timeout,
+        )
         action = next(iter(batch.approvals))
         approved = response is not None and bool(
             response.approvals.get(action.id, False)
         )
         if approved and response is not None and response.allow_session:
             context.session_allowed.add(frame.tool_name)
-            await self.conversations.grant_session_tool(
+            await self.deps.conversations.grant_session_tool(
                 context.conversation,
                 frame.tool_name,
             )
@@ -967,7 +611,12 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 )
             ]
         )
-        batch, response = await self._await_human(context=context, requests=requests)
+        batch, response = await self.await_human(
+            requests,
+            suspender=context.suspender,
+            sink=context.frames,
+            approval_timeout=self.config.approval_timeout,
+        )
         if response is None:
             return ErrResult(
                 error=RpcError(code="cancelled", message="The user did not answer.")
@@ -992,65 +641,12 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             answers.append(payload)
         return OkResult(value={"answers": answers})
 
-    async def _await_human(
-        self,
-        *,
-        context: DeepseekBridgeContext,
-        requests: DeferredToolRequests,
-    ) -> tuple[ActionBatchEvent, DeferredActionBatchResponse | None]:
-        if context.suspender is None:
-            raise RuntimeError("a dsh approval mid-turn needs a suspender to pause on")
-        # Waiting before the cards go up, so a quick answer cannot miss it.
-        batch_id: UUID7 = uuid7()
-        future: asyncio.Future[DeferredActionBatchResponse] = (
-            asyncio.get_running_loop().create_future()
-        )
-        self.pendings[batch_id] = future
-        try:
-            batch = await context.suspender.pause(requests, batch_id=batch_id)
-            context.frames.put_nowait(batch)
-            try:
-                response = await asyncio.wait_for(
-                    asyncio.shield(future), self.config.approval_timeout
-                )
-            except (TimeoutError, asyncio.CancelledError) as error:
-                await complete_on_cancel(
-                    self.deferred_actions.mark_batch(batch_id, "expired")
-                )
-                if isinstance(error, asyncio.CancelledError):
-                    raise
-                return batch, None
-        finally:
-            self.pendings.pop(batch_id, None)
-        await self.deferred_actions.resolve_batch(response)
-        context.frames.put_nowait(ActionBatchAnsweredEvent.of(response))
-        return batch, response
-
-    @staticmethod
-    def unwrap(result: RpcResult, method: str) -> JsonValue:
-        """The business value, or the business failure as the run's failure —
-        exactly as dsh reported it. Carrier failures arrive here too, already
-        folded into the error branch by the client."""
-        if isinstance(result, ErrResult):
-            raise AgentRunError(
-                f"dsh {method} failed: {result.error.message} ({result.error.code})"
-            )
-        return result.value
-
     async def sync_session_name(
         self, conversation: Conversation, session_id: str
     ) -> None:
         try:
             connection = await self.ink.acquire(session_id=session_id)
-            value = self.unwrap(
-                await connection.client.remote(
-                    "session/projections", {"request": {"sessionId": session_id}}
-                ),
-                "session/projections",
-            )
-            if value is None:
-                return
-            name = SessionProjectionsValue.model_validate(value).values.title
+            name = await connection.session_title(session_id)
         except AgentRunError, OSError, ValidationError:
             logger.warning(
                 "dsh session name lookup failed for %s", session_id, exc_info=True
@@ -1058,13 +654,15 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             return
         if not name or not name.strip():
             return
-        await self.conversations.set_name(conversation, name)
+        await self.deps.conversations.set_name(conversation, name)
         if conversation.parent_conversation_id is not None:
             return
-        thread = await self.threads.get(conversation.thread_id, with_messages=False)
+        thread = await self.deps.threads.get(
+            conversation.thread_id, with_messages=False
+        )
         if thread is None:
             raise ValueError(f"unknown thread {conversation.thread_id}")
-        await self.threads.rename(thread, name)
+        await self.deps.threads.rename(thread, name)
 
     async def _iter_events(
         self,
@@ -1076,8 +674,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         run_name: str | None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        instructions: AgentInstructions[AgentDeps] = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         deferred_suspender: DeferredSuspender | None = None,
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
         conversation = invocation.conversation
@@ -1110,7 +708,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             session_id=conversation.external_id,
             mcp=mcp,
         )
-        client = connection.client
         if output_type is not None:
             raise ValueError(
                 "DeepseekTentacle does not support structured output: dsh's "
@@ -1119,7 +716,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
 
         accumulator = DeepseekRunAccumulator(
             conversation_id=conversation.id,
-            context_window=await self.conversations.latest_context_window(
+            context_window=await self.deps.conversations.latest_context_window(
                 conversation.id
             ),
         )
@@ -1171,14 +768,14 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 self.conversation_locks.hold(str(conversation.id)),
                 contextlib.AsyncExitStack() as resources,
             ):
-                conversation = await self.conversations.get(
+                conversation = await self.deps.conversations.get(
                     conversation.id, with_runs=False
                 )
                 permission_mode = (
                     conversation.permission_mode or invocation.permission_mode
                 )
                 session_id = conversation.external_id
-                if session_id and await self.conversations.latest_cwd(
+                if session_id and await self.deps.conversations.latest_cwd(
                     conversation.id
                 ) != Path(invocation.cwd):
                     raise ValueError(
@@ -1186,21 +783,13 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     )
                 if not session_id:
                     # DSH creates the directory locally before resolving it through the FS plugin.
-                    create_payload: JsonObject = {
-                        "cwd": str(invocation.host_profile or run_cwd)
-                    }
-                    if self.config.agent_preset is not None:
-                        create_payload["agentPreset"] = self.config.agent_preset
-                    created = SessionCreateValue.model_validate(
-                        self.unwrap(
-                            await client.remote(
-                                "session/create", {"request": create_payload}
-                            ),
-                            "session/create",
-                        )
+                    session_id = await connection.create_session(
+                        cwd=str(invocation.host_profile or run_cwd),
+                        agent_preset=self.config.agent_preset,
                     )
-                    session_id = created.session_id
-                    await self.conversations.set_external_id(conversation, session_id)
+                    await self.deps.conversations.set_external_id(
+                        conversation, session_id
+                    )
                     await self.ink.acquire(
                         invocation.habitat,
                         provider=invocation.provider,
@@ -1233,41 +822,20 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         frames=queue,
                     )
                     compactions = DeepseekCompactions(
-                        self.conversations, conversation, session_id
+                        self.deps.conversations, conversation, session_id
                     )
                     prompted = False
                     try:
-                        SessionPromptValue.model_validate(
-                            self.unwrap(
-                                await client.remote(
-                                    "session/prompt",
-                                    {
-                                        "request": {
-                                            "sessionId": session_id,
-                                            "requestId": str(uuid4()),
-                                            "mode": "queue",
-                                            "content": await self.ink.prepare_prompt(
-                                                client,
-                                                session_id,
-                                                prompt_text,
-                                                images,
-                                            ),
-                                        }
-                                    },
-                                ),
-                                "session/prompt",
-                            )
+                        await connection.prompt_session(
+                            session_id,
+                            await self.ink.prepare_prompt(
+                                connection.client, session_id, prompt_text, images
+                            ),
                         )
                         prompted = True
 
                         async def interrupt() -> None:
-                            self.unwrap(
-                                await client.remote(
-                                    "session/cancel",
-                                    {"request": {"sessionId": session_id}},
-                                ),
-                                "session/cancel",
-                            )
+                            await connection.cancel_session(session_id)
 
                         await resources.enter_async_context(
                             invocation.interruption.handling(interrupt)
@@ -1311,15 +879,12 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         self.bridge_contexts.pop(session_id, None)
                         if prompted and not accumulator.turn_ended:
                             with contextlib.suppress(Exception):
-                                await client.remote(
-                                    "session/cancel",
-                                    {"request": {"sessionId": session_id}},
-                                )
+                                await connection.cancel_session(session_id)
                         with contextlib.suppress(Exception):
                             await connection.unsubscribe(session_id)
 
                 run_id = str(uuid7())
-                recorded_run = await self.conversations.record_agent_run(
+                recorded_run = await self.deps.conversations.record_agent_run(
                     conversation,
                     run_id=run_id,
                     messages=accumulator.messages,
@@ -1342,7 +907,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 )
                 await compactions.record_memberships()
                 await self.sync_session_name(conversation, session_id)
-        await self.threads.bind_prompt_sources(
+        await self.deps.threads.bind_prompt_sources(
             source_thread_message_ids,
             run_id=run_id,
             messages=recorded_run.messages if recorded_run is not None else None,
@@ -1357,196 +922,24 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             )
         )
 
-    @overload
-    async def run(
+    def stream_turn(
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        event_stream_handler: EventStreamHandler[None] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> AgentRunResult[str]: ...
-
-    @overload
-    async def run(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[RunOutputDataT],
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        event_stream_handler: EventStreamHandler[None] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> AgentRunResult[RunOutputDataT]: ...
-
-    async def run(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        event_stream_handler: EventStreamHandler[None] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> AgentRunResult[str | RunOutputDataT]:
-        result: AgentRunResult[str] | None = None
-        async for event in self.observe_run(
+        **options: Unpack[RunOptions[AgentDeps]],
+    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT]]:
+        return self.observe_run(
             self._iter_events(
                 user_prompt,
-                conversation_address=conversation_address,
-                invocation=invocation,
-                source_thread_message_ids=source_thread_message_ids,
-                run_name=run_name,
+                conversation_address=options["conversation_address"],
+                invocation=options["invocation"],
+                source_thread_message_ids=options.get("source_thread_message_ids"),
+                run_name=options.get("run_name"),
                 output_type=output_type,
-                interactive=interactive,
-                instructions=instructions,
-                capabilities=capabilities,
-                deferred_suspender=deferred_suspender,
-            )
-        ):
-            if isinstance(event, AgentRunResultEvent):
-                result = event.result
-        if result is None:
-            raise RuntimeError("dsh run completed without a result")
-        # ty loses the stream's output type when narrowing with isinstance.
-        return result  # ty: ignore[unsound-return]
-
-    @overload
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> ReactEventStream[str]: ...
-
-    @overload
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[RunOutputDataT],
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> ReactEventStream[RunOutputDataT]: ...
-
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[RunOutputDataT] | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> ReactEventStream[str | RunOutputDataT]:
-        return ReactEventStream(
-            self.observe_run(
-                self._iter_events(
-                    user_prompt,
-                    conversation_address=conversation_address,
-                    invocation=invocation,
-                    source_thread_message_ids=source_thread_message_ids,
-                    run_name=run_name,
-                    output_type=output_type,
-                    interactive=interactive,
-                    instructions=instructions,
-                    capabilities=capabilities,
-                    deferred_suspender=deferred_suspender,
-                )
+                interactive=options.get("interactive", True),
+                instructions=options.get("instructions"),
+                capabilities=options.get("capabilities"),
+                deferred_suspender=options.get("deferred_suspender"),
             )
         )

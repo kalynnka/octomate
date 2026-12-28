@@ -128,7 +128,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 "extra_args": ["--patch", str(patch)],
             }
         ),
-        **host.managers,
+        deps=host.managers,
     )
     approval = AsyncMock(return_value=OkResult(value="allowed-once"))
     question = AsyncMock(

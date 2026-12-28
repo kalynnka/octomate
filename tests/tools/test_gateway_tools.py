@@ -217,7 +217,7 @@ async def test_accomplices_run_and_resume_without_harness_specific_metadata(
         conversations=conversations,
     )
     agent.adopt(RecordingWorkspaceManager())
-    invocations = an_invocation_manager(session.users, agent.workspaces)
+    invocations = an_invocation_manager(session.users, agent.deps.workspaces)
     invocations.register(agent)
     agent.reception_output = "Three findings"
     session = replace(

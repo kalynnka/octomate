@@ -7,16 +7,16 @@ description: 管理 Agent Session 生命周期：AsleepSignal 协作式中断、
 
 ## 1. 协作式中断（`AsleepSignal` 与 `Interruption`）
 
-由于 `AgentTentacle.sensing` 独立于 `Reflex` 任务持续运行，即使任务正在执行中，`AgentTentacle.sense` 仍能即时收到 `AsleepSignal`（按 `ThreadKey` 或 `invocation_id` 寻址）：
+由于 `AgentSiphon.sensing` 独立于 `Reflex` 任务持续运行，即使任务正在执行中，`AgentSiphon.sense` 仍能即时收到 `AsleepSignal`（按 `ThreadKey` 或 `invocation_id` 寻址）：
 
-- **通过 `self.inhabit(...)` 获取调用上下文**：自动把当前调用的 `Interruption` 控制器注册到 `self.invocations`，并与 `HabitatManager` 的调用生命周期绑定。
+- **通过 `InvocationManager`（`self.deps.invocations`）获取调用上下文**：自动把当前调用的 `Interruption` 控制器注册并与 `HabitatManager` 的调用生命周期绑定。
 - **协作式响应 `Interruption`**：把运行时的原生停止钩子（例如 SDK 取消/中断调用或协作式取消令牌）挂载到 `Interruption` 上，使 `await control.request()` 能平滑终止远端执行。
 - **退出前落盘终态**：用户触发中断后，仍应继续收集并落盘当前轮次的终态记录（`record_agent_run`），再向上报告 `RunInterrupted`，保证同一条 `Conversation` 下一轮可无缝续跑。
-- **区分服务关闭与用户中断**：`AgentTentacle.__aexit__` 会置位 `self.closing = True`、取消并排空剩余 `Reflex` 任务，然后再关闭 `self.resources`。子类覆写 `__aexit__` 时务必确保调用 `await super().__aexit__(...)` 期间原生 SDK 客户端仍然可用，让正在排空的 `Reflex` 能够完成收尾。
+- **区分服务关闭与用户中断**：`AgentTentacle.__aexit__` 会先退出 `AgentSiphon`（置位 `self.closing = True` 并取消、排空活跃 `Reflex` 任务），再等待脱离观察者的 `DrivingTrait.run_tasks`、调用 `teardown()`、退出 `self.ink`、取消剩余 `DrivingTrait.pendings` 并失效命令缓存，确保正在排空的 `Reflex` 在 SDK 客户端关闭前完成收尾。
 
-### 观察者提前脱离（`observe_run`）
+### 观察者提前脱离（`DrivingTrait.observe_run`）
 
-如果底层 Harness 在调用方停止读取事件流后仍需短暂完成终态通知或状态写入，可用 `self.observe_run(events)` 包装事件生成器，并在关闭时排空 `self.run_tasks`。这样外层的 `Gateway` 与 `Habitat` 资源会保持存活直到收集器退出。
+如果底层 Harness 在调用方停止读取事件流后仍需短暂完成终态通知或状态写入，组合 `DrivingTrait` 并用 `self.observe_run(events)` 包装事件生成器；`AgentTentacle.__aexit__` 会在关闭阶段自动等待 `self.run_tasks`，使外层的 `Gateway` 与 `Habitat` 资源保持存活直到收集器退出。
 
 ## 2. Session 分叉与迁移（`AgentInk`）
 

@@ -18,7 +18,6 @@ Compose gateway, history and installed integrations on one MCP server.
 | `LIST_MCPS` | — | `'mcp_list_servers'` | — |
 | `LIST_MCP_TENTACLES` | — | `'mcp_list_tentacles'` | — |
 | `INSTALL_MCP` | — | `'mcp_install'` | — |
-| `REFRESH_MCP_CATALOG` | — | `'mcp_refresh_catalog'` | — |
 | `UNINSTALL_MCP` | — | `'mcp_uninstall'` | — |
 | `ENABLE_MCP` | — | `'mcp_enable'` | — |
 | `DISABLE_MCP` | — | `'mcp_disable'` | — |
@@ -29,7 +28,7 @@ Compose gateway, history and installed integrations on one MCP server.
 def history_tool(name: str) -> str
 ```
 
-A history tool's served name, from Inkling's established name.
+A history tool's namespaced MCP name.
 
 ### `notify_tools_changed`
 
@@ -240,9 +239,9 @@ Inkling, so every runtime corrects from one wording.
 | `CONVERSATION_HEADER` | — | `'X-Octomate-Conversation'` | — |
 | `CLIENT_HEADER` | — | `'X-Octomate-Client'` | — |
 | `GATEWAY_INSTRUCTION_TEMPLATE` | — | `'## Gateway — decide where this conversation goes and who handles it\n\nThese tools route the...` | — |
-| `HANDOFF_INSTRUCTION` | — | `"\n\n### Writing a brief\nA handoff brief is the receiver's whole opening prompt, and it is b...` | — |
-| `SEND_INSTRUCTION_TEMPLATE` | — | `` '\n### `{send}` — deliver something now, without ending your turn\nFor a progress update, an ... `` | — |
-| `COMMISSION_INSTRUCTION_TEMPLATE` | — | `` '\n### `{commission}` — put another agent to work in the background (you keep the conversatio... `` | — |
+| `HANDOFF_INSTRUCTION` | — | `"\n\n### Writing a brief\nFollow any applicable handoff skill or runtime instructions. A hand...` | — |
+| `SEND_INSTRUCTION_TEMPLATE` | — | `` '\n### `{send}` — deliver something now, without ending your turn\nUse this for a separate up... `` | — |
+| `COMMISSION_INSTRUCTION_TEMPLATE` | — | `` "\n### `{commission}` — get a report for your reply\nGive each subagent a short, distinct `na... `` | — |
 
 ### `handoff_instructions`
 
@@ -253,12 +252,10 @@ def handoff_instructions() -> str
 ### `gateway_instructions`
 
 ```python
-def gateway_instructions(tool_name: Callable[[GatewayTool], str]) -> str
+def gateway_instructions() -> str
 ```
 
-The gateway's routing instruction, each spell rendered by the caller's own tool
-naming — the identity for Inkling, `gateway_…` on the served server — so every
-agent reads one contract under the names its runtime lists the tools by.
+Render routing instructions with the names exposed by the MCP server.
 
 ### `spoken`
 
@@ -633,7 +630,7 @@ async def on_get_prompt(
 ```python
 def artifact_upload(
     payload: ArtifactUpload,
-    limits: AttachmentConfig,
+    limits: FileConfig,
 ) -> Generator[UploadFile]
 ```
 
@@ -819,6 +816,7 @@ Shared MCP endpoint names and API-key/OAuth bearer verification.
 |---|---|---|---|
 | `OCTOMATE_SERVER_NAME` | — | `'octomate'` | — |
 | `OCTOMATE_MCP_PATH` | — | `'/mcp'` | — |
+| `REFRESH_MCP_CATALOG` | — | `'mcp_refresh_catalog'` | — |
 
 ### `KnownBearers`
 
@@ -1099,6 +1097,8 @@ A client has not named a driven conversation or native agent.
 ```python
 async def resolve_session(
     gateway: GatewayManager,
+    invocations: InvocationManager,
+    users: UserManager,
     tentacles: dict[str, Tentacle],
     threads: ThreadManager,
     workspaces: WorkspaceManager,
@@ -1123,6 +1123,8 @@ async def driven_session(
 ```python
 async def native_session(
     tentacles: dict[str, Tentacle],
+    invocations: InvocationManager,
+    users: UserManager,
     threads: ThreadManager,
     workspaces: WorkspaceManager,
     agent_tentacle_id: str,

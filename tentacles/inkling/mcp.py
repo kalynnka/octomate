@@ -1,5 +1,7 @@
 """Inkling's core tools over the authenticated MCP endpoint."""
 
+from __future__ import annotations
+
 import asyncio
 from collections.abc import AsyncIterable, AsyncIterator
 from dataclasses import dataclass, field
@@ -109,12 +111,12 @@ class Accomplices:
         return settled
 
 
-class OctomateTools(Toolset[None]):
+class OctomateTools[DepsT](Toolset[DepsT]):
     """Preserve Inkling's approval, deferral and subagent display behavior over MCP."""
 
     async def wrap_run_event_stream(
         self,
-        ctx: RunContext[None],
+        ctx: RunContext[DepsT],
         *,
         stream: AsyncIterable[AgentStreamEvent],
     ) -> AsyncIterable[AgentStreamEvent]:
@@ -122,8 +124,8 @@ class OctomateTools(Toolset[None]):
             yield event
 
     @staticmethod
-    async def call(
-        ctx: RunContext[None],
+    async def call[CallDepsT](
+        ctx: RunContext[CallDepsT],
         call_tool: CallToolFunc,
         name: str,
         arguments: dict[str, JsonValue],
@@ -144,7 +146,9 @@ class OctomateTools(Toolset[None]):
         return result
 
     @classmethod
-    def capabilities(cls, client: MCPToolset[None]) -> list[AgentCapability[None]]:
+    def capabilities(
+        cls: type[OctomateTools[DepsT]], client: MCPToolset[DepsT]
+    ) -> list[AgentCapability[DepsT]]:
         """Expose the gateway immediately and defer the other MCP groups."""
         gateway = client.filtered(lambda ctx, tool: tool.name in GATEWAY_TOOLS)
         return [

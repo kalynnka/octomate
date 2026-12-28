@@ -87,7 +87,7 @@ async def test_resident_attachment_edit_and_reentry(
             tentacle = CodexTentacle(
                 host,
                 config=CodexConfig(runtime=runtime, permission_mode="user_review"),
-                **host.managers,
+                deps=host.managers,
             )
             await resources.enter_async_context(tentacle)
         else:
@@ -99,7 +99,7 @@ async def test_resident_attachment_edit_and_reentry(
             tentacle = ClaudeTentacle(
                 host,
                 config=ClaudeCodeConfig(permission_mode="acceptEdits"),
-                **host.managers,
+                deps=host.managers,
             )
             resources.push_async_callback(tentacle.session_tailer.shutdown)
             resources.push_async_callback(tentacle.ink.close)

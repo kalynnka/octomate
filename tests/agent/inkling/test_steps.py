@@ -40,6 +40,7 @@ from octomate.schemas.conversation import ChannelAddress, Conversation, Conversa
 from octomate.schemas.messages import ModelResponse as StoredModelResponse
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import TextSegment
+from octomate.tentacles.agent import AgentDeps
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.build import build_inkling
@@ -67,15 +68,17 @@ def inkling() -> InklingTentacle:
         "inkling",
         InklingConfig(models=[ModelConfig(name="test")], gateway=False),
         host,
-        **host.managers,
+        deps=host.managers,
     )
 
 
 @pytest.fixture
 async def conversation(inkling: InklingTentacle) -> Conversation:
     owner = await a_user(profiles={"test": "user"})
-    thread = await inkling.threads.ensure(ADDRESS, owner_id=owner.id)
-    return await inkling.conversations.ensure(thread.id, agent_tentacle_id=inkling.id)
+    thread = await inkling.deps.threads.ensure(ADDRESS, owner_id=owner.id)
+    return await inkling.deps.conversations.ensure(
+        thread.id, agent_tentacle_id=inkling.id
+    )
 
 
 async def assert_completed_run(
@@ -135,7 +138,7 @@ async def assert_completed_run(
 async def test_supplied_conversation_must_belong_to_the_agent(
     inkling: InklingTentacle, conversation: Conversation, streaming: bool
 ) -> None:
-    foreign = await inkling.conversations.ensure(
+    foreign = await inkling.deps.conversations.ensure(
         conversation.thread_id, agent_tentacle_id="other"
     )
     if streaming:
@@ -180,11 +183,11 @@ async def test_configured_turns_register_before_tools_and_archive_once(
     context = await inkling.resolve_conversation(
         conversation.thread_id, conversation_address=ADDRESS
     )
-    load = AsyncMock(wraps=inkling.conversations.get)
-    monkeypatch.setattr(inkling.conversations, "get", load)
+    load = AsyncMock(wraps=inkling.deps.conversations.get)
+    monkeypatch.setattr(inkling.deps.conversations, "get", load)
     called: list[str] = []
 
-    async def lookup(ctx: RunContext[None]) -> str:
+    async def lookup(ctx: RunContext[AgentDeps]) -> str:
         assert ctx.run_id is not None
         assert await StepStore().get_run(run_id=ctx.run_id) is not None
         called.append(ctx.run_id)
@@ -267,7 +270,7 @@ async def test_nonstreaming_graph_uses_the_same_store(
             raise RuntimeError("model failed")
         return ModelResponse(parts=[TextPart("done")])
 
-    start = StartTurn[InklingOutput, None](user_prompt="hello")
+    start = StartTurn[InklingOutput, AgentDeps](user_prompt="hello")
     operation = build_react_graph(start).run(
         inputs=start,
         state=ReactState(
@@ -280,8 +283,8 @@ async def test_nonstreaming_graph_uses_the_same_store(
         ),
         deps=ReactDeps(
             agent=inkling.agent,
-            conversation_manager=inkling.conversations,
-            agent_deps=None,
+            conversation_manager=inkling.deps.conversations,
+            agent_deps=inkling.deps,
             capabilities=inkling.capabilities,
             model=FunctionModel(respond),
             output_type=str,
@@ -454,7 +457,7 @@ async def test_failed_continuation_saves_usage_without_rearchiving_prior_turns(
             invocation=replace(invocation, model=TestModel(call_tools=[])),
             output_type=str,
         )
-    prior = await inkling.conversations.history(conversation.id)
+    prior = await inkling.deps.conversations.history(conversation.id)
     requests = 0
 
     def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -473,7 +476,7 @@ async def test_failed_continuation_saves_usage_without_rearchiving_prior_turns(
     def lookup() -> str:
         return "retained tool result"
 
-    start = StartTurn[InklingOutput, None](user_prompt="continue")
+    start = StartTurn[InklingOutput, AgentDeps](user_prompt="continue")
     state = ReactState(
         conversation_address=ADDRESS,
         conversation=await inkling.resolve_conversation(
@@ -484,11 +487,11 @@ async def test_failed_continuation_saves_usage_without_rearchiving_prior_turns(
     )
     deps = ReactDeps(
         agent=inkling.agent,
-        conversation_manager=inkling.conversations,
-        agent_deps=None,
+        conversation_manager=inkling.deps.conversations,
+        agent_deps=inkling.deps,
         capabilities=inkling.capabilities,
         model=FunctionModel(function=reply, stream_function=stream),
-        toolsets=[FunctionToolset([lookup])],
+        toolsets=[FunctionToolset[AgentDeps]([lookup])],
         output_type=str,
     )
     if streaming:
@@ -498,7 +501,7 @@ async def test_failed_continuation_saves_usage_without_rearchiving_prior_turns(
         with pytest.raises(RuntimeError, match="continuation failed"):
             await build_react_graph(start).run(inputs=start, state=state, deps=deps)
 
-    restored = await inkling.conversations.get(
+    restored = await inkling.deps.conversations.get(
         conversation.id, with_runs=False, with_messages=True
     )
     assert restored.revision != first.conversation.revision
@@ -519,13 +522,13 @@ async def test_graph_rejects_a_result_from_a_stale_conversation(
     inkling: InklingTentacle, conversation: Conversation
 ) -> None:
     async def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        current = await inkling.conversations.get(
+        current = await inkling.deps.conversations.get(
             conversation.id, with_runs=False, with_messages=True
         )
-        await ConversationStore(inkling.conversations).record_conversation(current)
+        await ConversationStore(inkling.deps.conversations).record_conversation(current)
         return ModelResponse(parts=[TextPart("stale reply")])
 
-    start = StartTurn[InklingOutput, None](user_prompt="stale prompt")
+    start = StartTurn[InklingOutput, AgentDeps](user_prompt="stale prompt")
     with pytest.raises(ConversationConflict):
         await build_react_graph(start).run(
             inputs=start,
@@ -539,20 +542,20 @@ async def test_graph_rejects_a_result_from_a_stale_conversation(
             ),
             deps=ReactDeps(
                 agent=inkling.agent,
-                conversation_manager=inkling.conversations,
-                agent_deps=None,
+                conversation_manager=inkling.deps.conversations,
+                agent_deps=inkling.deps,
                 capabilities=inkling.capabilities,
                 model=FunctionModel(reply),
                 output_type=str,
             ),
         )
-    assert await inkling.conversations.history(conversation.id) == []
+    assert await inkling.deps.conversations.history(conversation.id) == []
 
 
 async def test_subagent_inherits_persistence_and_records_parent_lineage(
     inkling: InklingTentacle, conversation: Conversation
 ) -> None:
-    child = await inkling.conversations.ensure(
+    child = await inkling.deps.conversations.ensure(
         conversation.thread_id,
         agent_tentacle_id=inkling.id,
         subagent_id="helper",
@@ -607,13 +610,13 @@ def threshold(inkling: InklingTentacle) -> CompactionThreshold:
 @pytest.fixture
 def summarizing(
     inkling: InklingTentacle, threshold: CompactionThreshold
-) -> SummarizingCompaction[None]:
+) -> SummarizingCompaction[AgentDeps]:
     threshold.fraction = None
     threshold.tokens = 1
     capability = next(
         cap for cap in inkling.capabilities if isinstance(cap, SummarizingCompaction)
     )
-    strategy = SummarizingCompaction[None](
+    strategy = SummarizingCompaction[AgentDeps](
         model=TestModel(custom_output_text="The earlier work is summarized."),
         keep_messages=1,
     )
@@ -625,7 +628,7 @@ async def test_compact_command_persists_context_and_usage_without_a_run(
     inkling: InklingTentacle,
     conversation: Conversation,
     threshold: CompactionThreshold,
-    summarizing: SummarizingCompaction[None],
+    summarizing: SummarizingCompaction[AgentDeps],
 ) -> None:
     async with invocation_for(
         inkling,
@@ -694,7 +697,7 @@ async def test_compact_command_persists_context_and_usage_without_a_run(
     assert restored.usage.requests == usage.requests + 1
     assert restored.new_message_index == len(restored.messages)
     assert [
-        m.id for m in await inkling.conversations.history(conversation.id)
+        m.id for m in await inkling.deps.conversations.history(conversation.id)
     ] == original_ids
     async with async_session() as session:
         [compaction] = await session.list(Compaction)
@@ -774,7 +777,7 @@ async def test_requested_compaction_persists_once_and_keeps_tool_pairs(
     inkling: InklingTentacle,
     conversation: Conversation,
     threshold: CompactionThreshold,
-    summarizing: SummarizingCompaction[None],
+    summarizing: SummarizingCompaction[AgentDeps],
     streaming: bool,
     automatic: bool,
 ) -> None:
@@ -897,7 +900,7 @@ async def test_compaction_archives_originals_and_continues_from_summary(
     inkling: InklingTentacle,
     conversation: Conversation,
     threshold: CompactionThreshold,
-    summarizing: SummarizingCompaction[None],
+    summarizing: SummarizingCompaction[AgentDeps],
     streaming: bool,
 ) -> None:
     async with invocation_for(
@@ -979,7 +982,7 @@ async def test_compaction_archives_originals_and_continues_from_summary(
     ]
     assert restored.ledger_messages[0].run_id is None
     assert restored.ledger_messages[0].compaction_id is not None
-    archive = await inkling.conversations.history(conversation.id)
+    archive = await inkling.deps.conversations.history(conversation.id)
     assert [m.id for m in archive[:2]] == original_ids
     assert len(archive) == 4
     assert not any(isinstance(p, CompactionPart) for m in archive for p in m.parts)
@@ -1018,7 +1021,7 @@ async def test_compaction_archives_originals_and_continues_from_summary(
 async def test_multiple_compactions_keep_independent_membership_and_tool_pairs(
     inkling: InklingTentacle,
     conversation: Conversation,
-    summarizing: SummarizingCompaction[None],
+    summarizing: SummarizingCompaction[AgentDeps],
 ) -> None:
     calls = 0
     observed: list[list[ModelMessage]] = []
@@ -1103,7 +1106,7 @@ async def test_multiple_compactions_keep_independent_membership_and_tool_pairs(
 async def test_compacted_run_preserves_failures_and_revision_checks(
     inkling: InklingTentacle,
     conversation: Conversation,
-    summarizing: SummarizingCompaction[None],
+    summarizing: SummarizingCompaction[AgentDeps],
     outcome: str,
     streaming: bool,
 ) -> None:
@@ -1134,7 +1137,9 @@ async def test_compacted_run_preserves_failures_and_revision_checks(
             current = await inkling.resolve_conversation(
                 conversation.thread_id, conversation_address=ADDRESS
             )
-            await ConversationStore(inkling.conversations).record_conversation(current)
+            await ConversationStore(inkling.deps.conversations).record_conversation(
+                current
+            )
         return ModelResponse(parts=[TextPart("continued")])
 
     async def stream_reply(
@@ -1143,12 +1148,12 @@ async def test_compacted_run_preserves_failures_and_revision_checks(
         await reply(messages, info)
         yield "continued"
 
-    start = StartTurn[InklingOutput, None](user_prompt="continue")
+    start = StartTurn[InklingOutput, AgentDeps](user_prompt="continue")
     state = ReactState(conversation_address=ADDRESS, conversation=loaded)
     deps = ReactDeps(
         agent=inkling.agent,
-        conversation_manager=inkling.conversations,
-        agent_deps=None,
+        conversation_manager=inkling.deps.conversations,
+        agent_deps=inkling.deps,
         capabilities=inkling.capabilities,
         model=FunctionModel(reply, stream_function=stream_reply),
         output_type=str,
@@ -1172,7 +1177,7 @@ async def test_compacted_run_preserves_failures_and_revision_checks(
     assert any(
         isinstance(p, CompactionPart) for m in restored.messages for p in m.parts
     )
-    archive = await inkling.conversations.history(conversation.id)
+    archive = await inkling.deps.conversations.history(conversation.id)
     assert len(archive) == (4 if outcome == "success" else 3)
     assert restored.usage.requests >= first.usage.requests + 1
     async with async_session() as session:
@@ -1182,7 +1187,7 @@ async def test_compacted_run_preserves_failures_and_revision_checks(
 async def test_rejected_summary_does_not_record_a_compaction(
     inkling: InklingTentacle,
     conversation: Conversation,
-    summarizing: SummarizingCompaction[None],
+    summarizing: SummarizingCompaction[AgentDeps],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with invocation_for(
@@ -1227,7 +1232,7 @@ async def test_rejected_summary_does_not_record_a_compaction(
 async def test_compaction_archives_unsaved_input_before_replacing_it(
     inkling: InklingTentacle,
     conversation: Conversation,
-    summarizing: SummarizingCompaction[None],
+    summarizing: SummarizingCompaction[AgentDeps],
 ) -> None:
     async with invocation_for(
         inkling,
@@ -1266,7 +1271,7 @@ async def test_compaction_archives_unsaved_input_before_replacing_it(
             conversation_address=ADDRESS,
             output_type=str,
         )
-    archive = await inkling.conversations.history(conversation.id)
+    archive = await inkling.deps.conversations.history(conversation.id)
     assert [m.parts for m in archive[:3]] == [m.parts for m in loaded.messages]
     assert len(archive) == 5
     restored = await inkling.resolve_conversation(

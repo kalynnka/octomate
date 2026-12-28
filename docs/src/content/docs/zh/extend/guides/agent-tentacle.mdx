@@ -10,8 +10,8 @@ import { Steps } from '@astrojs/starlight/components';
 ## 你将完成
 
 1. 用于 `tentacles.yaml` 的强类型 `AgentConfig` 子类。
-2. 封装上游 SDK / 协议 I/O 的 `AgentInk`。
-3. 实现 `discover_models`、`run` 与 `run_stream_events` 的 `AgentTentacle`。
+2. 封装上游 SDK / 协议 I/O 与参数预设的 `AgentInk`。
+3. 实现 `discover_models` 与 `stream_turn` 的 `AgentTentacle`（直接复用基类具象 `run` 与 `run_stream_events`）。
 4. 注册配置并使用 `tests/support/agents.py` 完成冒烟测试。
 
 ## 最小骨架
@@ -44,63 +44,56 @@ import { Steps } from '@astrojs/starlight/components';
 
 3. **实现 `AgentTentacle`**
 
-   生命周期必须调用 `super().__aenter__` / `super().__aexit__`，确保基类的 Signal Receiver、Sensing Task 与活跃 Reflex 正常启停和排空：
+   `AgentTentacle` 基类已经封装好 `__aenter__` / `__aexit__` 生命周期模板（进入 `ink`、执行 `prepare()`、启动 `AgentSiphon`，并在退出时逆序排空），同时提供具象 `run()` 与 `run_stream_events()` 入口。子类只需实现 `discover_models()` 与 `stream_turn()`：
 
    ```python
-   from dataclasses import dataclass
-   from typing import ClassVar, Self
+   from collections.abc import AsyncGenerator, Sequence
+   from dataclasses import dataclass, field
+   from typing import ClassVar, Unpack
+   from pydantic_ai.agent.abstract import RunOutputDataT
+   from pydantic_ai.messages import UserContent
+   from pydantic_ai.output import OutputSpec
    from rich.style import Style
-   from pydantic_ai import AgentRunResultEvent
    from octomate.base import Octomate
-   from octomate.tentacles.agent import AgentTentacle
-   from octomate.tentacles.stream import ReactEventStream
+   from octomate.tentacles.agent import AgentDeps, AgentTentacle, RunOptions
+   from octomate.tentacles.stream import ReactStreamEvent
 
    @dataclass
-   class MyAgentTentacle(AgentTentacle[str, None]):
+   class MyAgentTentacle(AgentTentacle[str, AgentDeps]):
+       type: ClassVar[str] = "myagent"
        brand_color: ClassVar[Style | None] = Style(color="#D4621A", bold=True)
        description: str = "My custom agent runtime."
+       id: str = field(default=type, init=False)
 
-       def __init__(self, id: str, octomate: Octomate, *, config: MyAgentConfig) -> None:
-           super().__init__(id=id, octomate=octomate, ink=MyAgentInk())
-           self.gateway = config.gateway
+       def __init__(
+           self,
+           octomate: Octomate,
+           *,
+           config: MyAgentConfig,
+           deps: AgentDeps,
+       ) -> None:
+           super().__init__(id=self.id, octomate=octomate, config=config, deps=deps)
+           self.ink = MyAgentInk()
 
        async def discover_models(self) -> None:
-           models, model_meta = await self.probe_catalog()
-           self.set_model_catalog(models, model_meta)
+           catalog = await self.probe_catalog()
+           self.deps.providers.register_models(self.id, catalog)
 
-       async def __aenter__(self) -> Self:
-           await self.discover_models()
-           return await super().__aenter__()
-
-       async def run(self, user_prompt=None, *, conversation_address, invocation, **kwargs):
-           result = None
-           async with self.run_stream_events(
-               user_prompt,
-               conversation_address=conversation_address,
-               invocation=invocation,
-               **kwargs,
-           ) as events:
-               async for event in events:
-                   if isinstance(event, AgentRunResultEvent):
-                       result = event.result
-           if result is None:
-               raise RuntimeError("Run completed without a result")
-           return result
-
-       def run_stream_events(self, user_prompt=None, *, conversation_address, invocation, **kwargs):
-           return ReactEventStream(
-               self.iter_events(
-                   user_prompt,
-                   conversation_address=conversation_address,
-                   invocation=invocation,
-                   **kwargs,
-               )
+       def stream_turn(
+           self,
+           user_prompt: str | Sequence[UserContent] | None = None,
+           *,
+           output_type: OutputSpec[RunOutputDataT] | None = None,
+           **options: Unpack[RunOptions[AgentDeps]],
+       ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
+           return self.iter_events(
+               user_prompt, output_type=output_type, **options
            )
    ```
 
 4. **注册与测试**
 
-   将 `MyAgentConfig` 加入 `TentacleConfigVariant`（`octomate/config/tentacles.py`），并在工厂 `match`（`octomate/app.py`）中按需延迟导入注册。使用 Fake `MyAgentInk` 验证事件流、中断与 Run 持久化。
+   将 `MyAgentConfig` 加入 `TentacleConfigVariant`（`octomate/config/tentacles.py`），并在工厂 `match`（`octomate/app.py`，传入 `deps=octomate.managers`）中按需延迟导入注册。使用 Fake `MyAgentInk` 验证事件流、中断与 Run 持久化。
 
 </Steps>
 

@@ -138,7 +138,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 runtime=runtime,
                 permission_mode="user_review",
             ),
-            **host.managers,
+            deps=host.managers,
         )
         host.connect(tentacle)
         if live:
@@ -406,7 +406,7 @@ async def exercise_uploaded_history(
             break
     else:
         pytest.fail("Native rollout has no completed first turn")
-    native_thread = await tentacle.threads.ensure(
+    native_thread = await tentacle.deps.threads.ensure(
         ThreadKey(
             channel_tentacle_id="codex",
             chat_type="thread",
@@ -415,10 +415,10 @@ async def exercise_uploaded_history(
         ),
         native=True,
     )
-    native = await tentacle.conversations.ensure(
+    native = await tentacle.deps.conversations.ensure(
         native_thread.id, agent_tentacle_id=tentacle.id
     )
-    await tentacle.conversations.record_external_run(
+    await tentacle.deps.conversations.record_external_run(
         native,
         completed_id,
         [ModelRequest(parts=[UserPromptPart("Execute the synthetic probe once.")])],
@@ -427,13 +427,13 @@ async def exercise_uploaded_history(
         permission_mode="full_access",
         end_offset=end,
     )
-    await tentacle.conversations.store_transcript(
+    await tentacle.deps.conversations.store_transcript(
         UploadFile(BytesIO(uploaded), filename="rollout.jsonl"),
         0,
         conversation=native,
         owner_id=owner_id,
     )
-    native = await tentacle.conversations.get(native.id)
+    native = await tentacle.deps.conversations.get(native.id)
     address = ChannelAddress(
         "im",
         "thread",
@@ -441,7 +441,7 @@ async def exercise_uploaded_history(
         user_id="codex-owner",
         channel_thread_id="imported",
     )
-    target_thread = await tentacle.threads.ensure(
+    target_thread = await tentacle.deps.threads.ensure(
         ThreadKey(
             channel_tentacle_id="im",
             chat_type="thread",
@@ -451,15 +451,15 @@ async def exercise_uploaded_history(
         project=invocation.project,
         owner_id=invocation.owner_id,
     )
-    target = await tentacle.conversations.ensure(
+    target = await tentacle.deps.conversations.ensure(
         target_thread.id, agent_tentacle_id=tentacle.id
     )
-    async with tentacle.invocations.invoke(
+    async with tentacle.deps.invocations.invoke(
         tentacle,
         thread=target_thread,
         conversation=target,
         owner_id=owner_id,
-        preferences=await tentacle.invocations.resolve(tentacle, owner_id),
+        preferences=await tentacle.deps.invocations.resolve(tentacle, owner_id),
     ) as destination:
         imported = await tentacle.fork_transcript(native, destination)
     assert imported.external_id not in {None, native_id, source.id}
@@ -469,12 +469,12 @@ async def exercise_uploaded_history(
     assert history.thread.turns[0].items == source.turns[0].items
     assert imported.transcript_file_id is not None
     assert (
-        await tentacle.files.read(imported.transcript_file_id, owner_id=owner_id)
+        await tentacle.deps.files.read(imported.transcript_file_id, owner_id=owner_id)
         == uploaded[:end]
     )
     assert native.transcript_file_id is not None
     assert (
-        await tentacle.files.read(native.transcript_file_id, owner_id=owner_id)
+        await tentacle.deps.files.read(native.transcript_file_id, owner_id=owner_id)
         == uploaded
     )
     assert target.external_id is None

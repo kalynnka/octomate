@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
     from octomate.inference.base import Provider
     from octomate.managers.conversation import ConversationManager
-    from octomate.tentacles.agent import AgentTentacle
+    from octomate.tentacles.agent import AgentDeps, AgentTentacle
 
 
 class RunInterrupted(Exception):
@@ -370,7 +370,7 @@ class InvocationManager(Manager):
         if model is None and conversation is not None:
             model = await self.conversations.latest_model(conversation.id)
         if catalog is None:
-            catalog = agent.providers.models(
+            catalog = agent.deps.providers.models(
                 agent.id, provider=preferences.get("provider") if preferences else None
             )
         model = model or catalog.default_model
@@ -405,7 +405,7 @@ class InvocationManager(Manager):
         agent.check_permission_mode(conversation.permission_mode)
         selected = model or conversation.model or preferences.get("model")
         if catalog is None:
-            catalog = agent.providers.models(
+            catalog = agent.deps.providers.models(
                 agent.id, provider=preferences.get("provider")
             )
         if selected is not None:
@@ -454,9 +454,9 @@ class InvocationManager(Manager):
         if control := self.interruptions.get((agent_id, invocation_id)):
             await control.request()
 
-    def validate(
+    def validate[OutputT, DepsT: AgentDeps](
         self,
-        agent: AgentTentacle[Any, Any],
+        agent: AgentTentacle[OutputT, DepsT],
         preferences: AgentPreferences,
         *,
         saved: bool = True,
@@ -465,7 +465,7 @@ class InvocationManager(Manager):
             manager, mode = HabitatManager.resolve(
                 self.habitats, agent, preferences["habitat"]
             )
-            catalog = agent.providers.models(
+            catalog = agent.deps.providers.models(
                 agent.id, provider=preferences.get("provider")
             )
             if (model := preferences.get("model")) and model not in catalog.models:

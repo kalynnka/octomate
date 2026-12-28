@@ -784,7 +784,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     host.habitats["native"].config = SbxHabitatConfig(
         executable=str(executable), image=IMAGE
     )
-    tentacle = ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
+    tentacle = ClaudeTentacle(host, config=ClaudeCodeConfig(), deps=host.managers)
     owner = await a_user()
     address = ChannelAddress(
         channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
@@ -849,7 +849,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         await tentacle.revoke_runtime_keys()
         await host.habitats["native"].close()
     assert [event.result.output for event in results] == ["Approved"]
-    stored = await tentacle.conversations.get(invocation.conversation.id)
+    stored = await tentacle.deps.conversations.get(invocation.conversation.id)
     assert stored.external_id == "scripted-session"
     assert len(executions) == 3
     assert executions[0][0] == "claude"

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import sys
 import uuid
@@ -11,22 +12,28 @@ from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory, gettempdir
+from types import TracebackType
 
 import anyio
 from anthropic import AsyncAnthropic
 from anyio.streams.buffered import BufferedByteReceiveStream
 from claude_agent_sdk import (
+    CanUseTool,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    HookMatcher,
+    McpServerConfig,
     PermissionMode,
     fork_session,
     get_session_messages,
 )
-from claude_agent_sdk.types import Message
+from claude_agent_sdk.types import HookEvent, Message, SystemPromptPreset
 from pydantic import HttpUrl, JsonValue, SecretStr
+from pydantic.json_schema import JsonSchemaValue
 from pydantic_ai.messages import BinaryContent, TextContent, UserContent
 from pydantic_ai.providers import Provider
 
+from octomate.config.agents import ClaudeCodeConfig
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
@@ -34,12 +41,15 @@ from octomate.habitat import (
 from octomate.habitat.base import Habitat, ProxidCredential
 from octomate.managers.invocation import Interruption, Invocation
 from octomate.schemas.messages import ModelRequest, ModelResponse
+from octomate.telemetry import octomate_trace_environment
 from octomate.tentacles.agent import AgentInk
 from octomate.types.json import JsonObject
 from tentacles.claude.catalog import (
     CONTROL_COMMANDS,
     ClaudeCommandDescriptor,
     ClaudeServerInfo,
+    claude_effort_adapter,
+    claude_permission_adapter,
 )
 from tentacles.claude.transcript import (
     CompactBoundary,
@@ -50,6 +60,8 @@ from tentacles.claude.transcript import (
     relocate_session as relocate_session_files,
 )
 from tentacles.claude.transport import HabitatTransport, workspace
+
+logger = logging.getLogger(__name__)
 
 
 class ClaudeInk(AgentInk):
@@ -116,7 +128,7 @@ class ClaudeInk(AgentInk):
                         b"\n", 37
                     )
                     return str(uuid.UUID(line.decode("ascii")))
-                except (ValueError, anyio.IncompleteRead, anyio.DelimiterNotFound):
+                except ValueError, anyio.IncompleteRead, anyio.DelimiterNotFound:
                     raise HabitatError(
                         "Claude did not return a forked session ID"
                     ) from None
@@ -149,12 +161,120 @@ class ClaudeInk(AgentInk):
         if session_id is not None and not isinstance(habitat, ManagedHabitat):
             await asyncio.to_thread(relocate_session_files, session_id, cwd=Path(cwd))
 
-    async def inspect(self, options: ClaudeAgentOptions) -> ClaudeServerInfo:
+    async def inspect(self, *, cwd: str, session_id: str) -> ClaudeServerInfo:
         """Read a fresh initialization snapshot without submitting a prompt."""
+        options = ClaudeAgentOptions(
+            cwd=cwd,
+            session_id=session_id,
+            extra_args={"safe-mode": None, "no-session-persistence": None},
+            strict_mcp_config=True,
+        )
         info = None
         async with ClaudeSDKClient(options=options) as client:
             info = await client.get_server_info()
         return ClaudeServerInfo.model_validate(info)
+
+    @staticmethod
+    def build_options(
+        *,
+        config: ClaudeCodeConfig,
+        invocation: Invocation,
+        session_id: str,
+        resume: str | None,
+        model: str | None,
+        permission_mode: str | None,
+        memory_dir: Path | PurePosixPath | None,
+        can_use_tool: CanUseTool,
+        hooks: dict[HookEvent, list[HookMatcher]],
+        mcp_servers: dict[str, McpServerConfig],
+        output_schema: JsonSchemaValue | None,
+        system_prompt_append: str,
+    ) -> ClaudeAgentOptions:
+        """Build the SDK options, environment, and preset configuration for one turn."""
+        managed = invocation.habitat.mode == "hosted"
+        env = {
+            **invocation.habitat.environment,
+            "CLAUDE_CODE_ENTRYPOINT": "cli",
+            "CLAUDE_CODE_ENABLE_TASKS": "true",
+            "CLAUDE_CODE_ENABLE_TODO_TOOLS": "true",
+            # The CLI ends with the turn, killing any background task it started;
+            # the stopped task's notice then opens the next turn ahead of its prompt.
+            # TODO: reconsider enabling background tasks once Octomate can track
+            # them past the turn that started them.
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+        }
+        settings = None
+        if invocation.home is not None:
+            env["CLAUDE_CONFIG_DIR"] = str(invocation.home / ".claude")
+        if managed:
+            if invocation.home is None:
+                raise HabitatError("Managed Claude requires an owner home")
+            settings = json.dumps(
+                {
+                    "autoMemoryDirectory": str(
+                        PurePosixPath(env["CLAUDE_CONFIG_DIR"]) / "memory"
+                    ),
+                    "autoMemoryEnabled": True,
+                }
+            )
+        if config.instrument:
+            trace_environment = octomate_trace_environment()
+            if trace_environment is not None:
+                env.update(trace_environment.as_env())
+                env.update(
+                    CLAUDE_CODE_ENABLE_TELEMETRY="1",
+                    CLAUDE_CODE_ENHANCED_TELEMETRY_BETA="1",
+                )
+        return ClaudeAgentOptions(
+            cwd=str(invocation.cwd),
+            settings=settings,
+            add_dirs=list(map(str, invocation.writable_dirs)),
+            model=model,
+            effort=claude_effort_adapter.validate_python(invocation.effort)
+            if invocation.effort is not None
+            else None,
+            permission_mode=claude_permission_adapter.validate_python(permission_mode)
+            if permission_mode is not None
+            else None,
+            max_turns=config.max_turns,
+            resume=resume,
+            session_id=None if resume else session_id,
+            can_use_tool=can_use_tool,
+            hooks=hooks,
+            mcp_servers=mcp_servers,
+            extra_args={
+                **({} if managed or memory_dir is not None else {"safe-mode": None}),
+                "thinking-display": "summarized",
+            },
+            strict_mcp_config=not managed,
+            output_format=(
+                {"type": "json_schema", "schema": output_schema}
+                if output_schema is not None
+                else None
+            ),
+            # Stream partial assistant messages so the accumulator can emit token
+            # deltas (typewriter) instead of whole blocks; see ClaudeRunAccumulator.
+            include_partial_messages=True,
+            # Run-level instructions are real instructions, not prompt text:
+            # appended to the Claude Code system-prompt preset so the SDK weighs
+            # them as such (an accomplice's framing included), the gateway's
+            # routing contract riding along when the turn mounts it.
+            system_prompt=(
+                SystemPromptPreset(
+                    type="preset", preset="claude_code", append=system_prompt_append
+                )
+                if system_prompt_append or memory_dir is not None
+                else None
+            ),
+            # Native Claude clients hide sdk-py transcripts from history. Tag these
+            # user-routed sessions like CLI runs so they stay visible there too.
+            env=env,
+            # The CLI's stderr is the only place it says why it exited: the SDK's
+            # `ProcessError` carries the exit code and "check stderr", nothing else.
+            stderr=lambda line: logger.warning(
+                "session %s: claude stderr: %s", session_id, line.rstrip()
+            ),
+        )
 
     async def compaction_messages(
         self, boundary: CompactBoundary, *, invocation: Invocation
@@ -390,6 +510,14 @@ class ClaudeInk(AgentInk):
         client = self.live_clients.get(conversation_id)
         if client is not None:
             await client.set_permission_mode(mode)
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        await self.close()
 
     async def close(self) -> None:
         """Interrupt active turns so their client contexts can close."""

@@ -141,7 +141,7 @@ async def test_tentacles_start_after_api_lifespan_and_agents_before_channels() -
 
     class DiscoveringAgent(FakeAgent):
         async def __aenter__(self) -> Self:
-            self.providers.register_models(
+            self.deps.providers.register_models(
                 self.id,
                 ModelCatalog({"discovered": ModelMeta()}, default_model="discovered"),
             )
@@ -812,7 +812,7 @@ async def test_identified_native_scheme_runs_before_observation_ends(
         over(host, app, {**DRIVEN_BEARER, CLIENT_HEADER: agent.id}) as client,
         host.nerves.events.subscribe(ThreadTopic(key)) as events,
     ):
-        await agent.reflex(
+        await agent.siphon.reflex(
             NativeAwakeSignal(agent.id, conversation.id, address, profile),
             origin=address,
             interruption=Interruption(),

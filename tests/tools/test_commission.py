@@ -124,7 +124,7 @@ async def _gate(
         project=Relation(None),
     )
     for agent in agents.values():
-        agent.conversations = conversations
+        agent.deps = replace(agent.deps, conversations=conversations)
         if isinstance(agent, FakeAgent):
             agent.adopt(workspaces)
         invocations.register(agent)

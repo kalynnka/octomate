@@ -286,7 +286,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         async with MemoryFiber[Signal]() as signals:
             reader = asyncio.create_task(self.steer(ctx, agent, invocation, signals))
             try:
-                with agent.nerves.signals.accept(topic, signals):
+                with agent.deps.nerves.signals.accept(topic, signals):
                     active.ready.set_result(topic)
                     yield
             finally:

@@ -87,6 +87,7 @@ from octomate.schemas.user import (
     User,
     UserProfile,
 )
+from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.channel import ChannelTentacle
 from octomate.tentacles.fastapi import (
     FastapiTentacle,
@@ -159,7 +160,7 @@ async def octomate(
 
 async def _register(
     octomate: Octomate,
-    agent: Agent[None, InklingOutput],
+    agent: Agent[AgentDeps, InklingOutput],
     *,
     permission_mode: InklingPermissionMode = "default",
 ) -> FastapiTentacle:
@@ -172,7 +173,7 @@ async def _register(
             config=inkling_config(RECEPTION_MODEL, permission_mode=permission_mode),
             agent=agent,
             models={RECEPTION_MODEL: agent.model},
-            **octomate.managers,
+            deps=octomate.managers,
         )
     )
     channel = octomate.connect(
@@ -1031,7 +1032,7 @@ async def test_closing_agent_stops_offering_prepared_routes() -> None:
     preferences = await app.invocations.prepare(None, app.agents, {})
     assert channel.routable_agents(preferences)
 
-    agent.closing = True
+    agent.siphon.closing = True
     info = agent.info(preferences.catalogs[agent.id])
     assert info.default_model is None
     assert info.routes == []
@@ -1252,9 +1253,9 @@ async def test_directive_streams_every_text_delta(
         for token in tokens:
             yield token
 
-    agent: Agent[None, InklingOutput] = Agent(
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
         FunctionModel(stream_function=stream_text, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, list[MessageSegment], DeferredToolRequests],
         system_prompt=SYSTEM_PROMPT,
     )
@@ -1306,8 +1307,9 @@ async def test_final_reply_preserves_workspace_paths_even_when_missing(
         )
         yield {0: DeltaToolCall(name=info.output_tools[0].name, json_args=args)}
 
-    agent: Agent[None, InklingOutput] = Agent(
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
         FunctionModel(stream_function=respond, model_name="scripted"),
+        deps_type=AgentDeps,
         output_type=[str, list[MessageSegment], DeferredToolRequests],
     )
     channel = await _register(octomate, agent)
@@ -1565,7 +1567,7 @@ async def test_directive_quotes_an_earlier_message(octomate: Octomate) -> None:
 
 
 async def _register_routes(
-    octomate: Octomate, agents: dict[str, Agent[None, InklingOutput]]
+    octomate: Octomate, agents: dict[str, Agent[AgentDeps, InklingOutput]]
 ) -> FastapiTentacle:
     octomate.dependency_overrides[current_user] = console_user
     receptions = []
@@ -1578,7 +1580,7 @@ async def _register_routes(
                 config=inkling_config(RECEPTION_MODEL),
                 agent=agent,
                 models={RECEPTION_MODEL: agent.model},
-                **octomate.managers,
+                deps=octomate.managers,
             )
         )
         receptions.append(agent_id)
@@ -1968,7 +1970,7 @@ async def test_an_agent_that_did_not_start_leaves_the_others_listed(
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
     octomate.connect(
-        DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
+        DeepseekTentacle(octomate, config=DeepseekConfig(), deps=octomate.managers)
     )
 
     transport = httpx2.ASGITransport(app=octomate)
@@ -2115,13 +2117,13 @@ async def test_user_agent_defaults_apply_only_to_omitted_choices(
         octomate,
         Agent(
             model("first"),
-            deps_type=type(None),
+            deps_type=AgentDeps,
             output_type=[str, DeferredToolRequests],
         ),
     )
     agent = octomate.agents["inkling"]
     override_model(agent, "other", runtime=model("second"))
-    agent.providers.register_models(
+    agent.deps.providers.register_models(
         agent.id,
         replace(
             agent.catalog,
@@ -2199,13 +2201,13 @@ async def test_first_directive_applies_effort_to_its_first_run(
         seen.append(info.model_request_parameters.thinking)
         yield "done"
 
-    agent: Agent[None, InklingOutput] = Agent(
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
         FunctionModel(
             stream_function=respond,
             model_name="scripted",
             profile=ModelProfile(supports_thinking=True),
         ),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
         system_prompt=SYSTEM_PROMPT,
     )
@@ -2834,7 +2836,7 @@ async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(
     tentacle.config = InklingConfig.model_validate(
         {"models": [{"name": RECEPTION_MODEL}], "icon_url": "/agent-icons/custom.svg"}
     )
-    tentacle.providers.register_models(
+    tentacle.deps.providers.register_models(
         tentacle.id,
         replace(
             tentacle.catalog,

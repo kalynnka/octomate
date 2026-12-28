@@ -83,6 +83,7 @@ from octomate.signals import (
 )
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.acp.ink import AcpInk
+from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelOutput, ChannelSurfaces
 from octomate.tentacles.deferred import DeferredSuspender
@@ -148,7 +149,7 @@ async def _run(
             agent.octomate = host
             agent.adopt(host.workspaces)
             deps.invocations.register(agent)
-            agent.conversations = deps.conversation_manager
+            agent.deps = replace(agent.deps, conversations=deps.conversation_manager)
     state.preferences = await deps.invocations.prepare(None, deps.agents, {})
     for channel in deps.channels.values():
         channel.octomate = host
@@ -405,7 +406,7 @@ def test_replacing_provider_models_refreshes_routes_and_efforts() -> None:
     assert agent.routes(agent.catalog) == []
     assert agent.catalog.default_model is None
     claim = ModelMeta("First catalog", efforts=("low",))
-    agent.providers.register_models(
+    agent.deps.providers.register_models(
         agent.id,
         ModelCatalog({"provider:future": claim}, default_model="provider:future"),
     )
@@ -415,7 +416,7 @@ def test_replacing_provider_models_refreshes_routes_and_efforts() -> None:
     assert routes[0].meta is claim
 
     updated = ModelMeta("Updated capabilities", efforts=("high",))
-    agent.providers.register_models(
+    agent.deps.providers.register_models(
         agent.id,
         ModelCatalog({"provider:future": updated}),
     )
@@ -2485,7 +2486,7 @@ class ProfileRecordingAgent(FakeAgent):
 
     async def user_capabilities(
         self, profile: UserProfile
-    ) -> list[AgentCapability[None]]:
+    ) -> list[AgentCapability[AgentDeps]]:
         self.bound_profiles.append(profile)
         return []
 

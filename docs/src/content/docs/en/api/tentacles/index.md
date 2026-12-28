@@ -11,7 +11,7 @@ Shared base classes and contracts implemented by concrete Agent, Channel, MCP, a
 
 | Page | Contents |
 |---|---|
-| [Base Contracts](/en/api/tentacles/base/) | `Tentacle`, `AgentTentacle`, `AgentInk`, `ChannelTentacle`, `Chromo`, `ChannelInk`, `McpTentacle`, deferred & stream helpers |
+| [Base Contracts](/en/api/tentacles/base/) | `Tentacle`, `AgentTentacle`, `AgentDeps`, `AgentInk`, `AgentSiphon`, `DrivingTrait`/`NativeTrait`/`TranscriptTrait`, `ChannelTentacle`, `Chromo`, `ChannelInk`, `McpTentacle`, deferred & stream helpers |
 | [Feelers](/en/api/tentacles/feelers/) | Outbound `Feelers` base, output, artifact, deferred action, OAuth, and status hooks |
 | [Hooks & Tailer](/en/api/tentacles/hooks/) | Native client `hook_guard`, lock helpers, and transcript `Tailer` contracts |
 | [ACP](/en/api/tentacles/acp/) | Agent Client Protocol (`ACP`) channel, broker, transport, auth, and workspace adapters |

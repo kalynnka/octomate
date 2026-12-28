@@ -92,7 +92,7 @@ async def test_driven_app_survives_its_session_and_reuses_the_owned_viewer(
         )
     )
     tentacle = CodexTentacle(
-        host, config=CodexConfig(permission_mode="auto_review"), **host.managers
+        host, config=CodexConfig(permission_mode="auto_review"), deps=host.managers
     )
     result: JsonObject = {
         "content": [{"type": "text", "text": "Chart ready"}],

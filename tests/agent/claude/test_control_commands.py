@@ -42,12 +42,12 @@ async def deliver(
     arguments: str = "",
 ) -> CommandResult | CommandError:
     intent = CommandIntent(command_id=command, arguments=arguments)
-    async with agent.commands.validate(
+    async with agent.deps.commands.validate(
         agent, context, intent, delivery_id="control"
     ) as validated:
         if isinstance(validated, CommandResult | CommandError):
             return validated
-        async with agent.commands.execute(
+        async with agent.deps.commands.execute(
             agent, intent, validated, delivery_id="control"
         ) as result:
             assert isinstance(result, CommandResult | CommandError)
@@ -96,4 +96,4 @@ async def test_fixed_command_reaches_the_configured_habitat(
     client.query.assert_awaited_once_with(f"/{command} {arguments}")
     assert isinstance(outcome, CommandResult)
     assert outcome.segments == [TextSegment(data={"text": "Reply from Claude"})]
-    assert len(await agent.threads.list_thread(user_id=context.user_id)) == 1
+    assert len(await agent.deps.threads.list_thread(user_id=context.user_id)) == 1

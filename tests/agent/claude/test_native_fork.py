@@ -70,7 +70,7 @@ async def a_native_session(
         config.habitats["native"] = habitat
     octomate = Octomate(config=config)
     tentacle = octomate.connect(
-        ClaudeTentacle(octomate, config=ClaudeCodeConfig(), **octomate.managers)
+        ClaudeTentacle(octomate, config=ClaudeCodeConfig(), deps=octomate.managers)
     )
     user = await a_user(profiles={SESSION_KEY.channel_tentacle_id: "lu"})
     await octomate.threads.ensure(SESSION_KEY, native=True, owner_id=user.id)
@@ -294,7 +294,7 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
     await tailer.finish_remote(state)
     source = await octomate.conversations.get(conversation.id)
     # The model the session's turns ran, as a transcript records it.
-    tentacle.providers.register_models(
+    tentacle.deps.providers.register_models(
         tentacle.id,
         ModelCatalog(
             {"anthropic:claude-opus-4-8": ModelMeta()},
@@ -374,7 +374,7 @@ async def test_a_session_on_a_model_this_server_does_not_offer_cannot_fork(
         )
     await tailer.finish_remote(state)
     source = await octomate.conversations.get(conversation.id)
-    tentacle.providers.register_models(
+    tentacle.deps.providers.register_models(
         tentacle.id,
         ModelCatalog(
             {"anthropic:claude-sonnet-5-5": ModelMeta()},

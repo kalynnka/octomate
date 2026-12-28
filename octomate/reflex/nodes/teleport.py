@@ -210,11 +210,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 conversation = await ctx.deps.conversation_manager.get(
                     conversation.id, with_runs=False
                 )
-            await agent.ink.relocate_session(
-                conversation.external_id,
-                cwd=invocation.cwd,
-                habitat=invocation.habitat,
-            )
+            await agent.relocate_session(conversation, invocation)
             if source_conversation is not None:
                 state.thread = await ctx.deps.thread_manager.rename(
                     state.thread,

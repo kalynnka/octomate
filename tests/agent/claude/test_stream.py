@@ -308,7 +308,7 @@ async def test_a_new_attach_replaces_a_lingering_registration(
 def stream_client() -> tuple[TestClient, ClaudeTentacle]:
     octomate = Octomate(config=OctomateConfig(auth=auth_config()))
     tentacle = octomate.connect(
-        ClaudeTentacle(octomate, config=ClaudeCodeConfig(), **octomate.managers)
+        ClaudeTentacle(octomate, config=ClaudeCodeConfig(), deps=octomate.managers)
     )
 
     @asynccontextmanager
@@ -748,7 +748,7 @@ def test_a_session_already_used_by_the_sdk_streams_as_external() -> None:
             assert state.conversation.id != sdk.id
             assert state.conversation.agent_tentacle_id == tentacle.id
             uploaded_thread = client.portal.call(
-                tentacle.threads.get, state.conversation.thread_id
+                tentacle.deps.threads.get, state.conversation.thread_id
             )
             assert uploaded_thread is not None
             assert uploaded_thread.kind == "native_thread"

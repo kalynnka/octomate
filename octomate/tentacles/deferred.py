@@ -70,6 +70,12 @@ class Ended:
 type Interjection = ActionBatchEvent | ActionBatchAnsweredEvent
 
 
+class InterjectionSink(Protocol):
+    """Stream sink accepting live deferral events alongside a runtime's own frames."""
+
+    def put_nowait(self, item: Interjection, /) -> None: ...
+
+
 class Interjections[T]:
     """What a live run's callbacks put on its stream while it waits on the runtime:
     the batch an approval pauses the run on, and the answer it resumes on, for
@@ -81,7 +87,7 @@ class Interjections[T]:
     def __init__(self) -> None:
         self.queue: asyncio.Queue[Read[T | Interjection] | Ended] = asyncio.Queue()
 
-    def interject(self, event: T | Interjection) -> None:
+    def put_nowait(self, event: T | Interjection) -> None:
         self.queue.put_nowait(Read(event))
 
     async def around(
@@ -102,7 +108,7 @@ class Interjections[T]:
     async def read(self, source: AsyncIterable[T]) -> None:
         try:
             async for item in source:
-                self.interject(item)
+                self.put_nowait(item)
         except Exception as error:
             self.queue.put_nowait(Ended(error))
         else:

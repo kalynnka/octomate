@@ -114,7 +114,7 @@ async def test_group_naming_only_runs_inside_a_work_subthread(
         octomate,
         config=inkling_config("test"),
         models={"test": naming_model},
-        **octomate.managers,
+        deps=octomate.managers,
     )
     address = ChannelAddress("test", chat_type, "room", "test")
     owner = await a_user("test")
@@ -148,9 +148,9 @@ async def test_new_prompts_name_and_revise_the_session_and_thread(
         octomate,
         config=inkling_config("test"),
         models={"test": naming_model},
-        **octomate.managers,
+        deps=octomate.managers,
     )
-    thread_id = (await tentacle.threads.ensure(ADDRESS)).id
+    thread_id = (await tentacle.deps.threads.ensure(ADDRESS)).id
 
     async with invocation_for(
         tentacle, conversation_address=ADDRESS, thread_id=thread_id
@@ -207,12 +207,12 @@ async def test_naming_model_override_and_active_model_default(
         config=inkling_config("default"),
         models={"default": TestModel()},
         naming_model=naming_model if configured else None,
-        **octomate.managers,
+        deps=octomate.managers,
     )
     async with invocation_for(
         tentacle,
         conversation_address=ADDRESS,
-        thread_id=(await tentacle.threads.ensure(ADDRESS)).id,
+        thread_id=(await tentacle.deps.threads.ensure(ADDRESS)).id,
     ) as invocation:
         await tentacle.run(
             "Investigate this",
@@ -256,9 +256,9 @@ async def test_naming_and_foreground_stream_run_concurrently(
         octomate,
         config=inkling_config("default"),
         models={"default": naming_model},
-        **octomate.managers,
+        deps=octomate.managers,
     )
-    thread_id = (await tentacle.threads.ensure(ADDRESS)).id
+    thread_id = (await tentacle.deps.threads.ensure(ADDRESS)).id
     async with invocation_for(
         tentacle, conversation_address=ADDRESS, thread_id=thread_id
     ) as invocation:
@@ -313,9 +313,9 @@ async def test_child_name_does_not_replace_the_parent_thread_title(
         octomate,
         config=inkling_config("test"),
         models={"test": naming_model},
-        **octomate.managers,
+        deps=octomate.managers,
     )
-    thread_id = (await tentacle.threads.ensure(ADDRESS)).id
+    thread_id = (await tentacle.deps.threads.ensure(ADDRESS)).id
     parent = await octomate.conversations.ensure(thread_id, agent_tentacle_id="inkling")
     child = await octomate.conversations.ensure(
         thread_id,
@@ -354,9 +354,9 @@ async def test_naming_failure_preserves_the_reply_and_existing_name(
         octomate,
         config=inkling_config("test"),
         models={"test": naming_model},
-        **octomate.managers,
+        deps=octomate.managers,
     )
-    thread_id = (await tentacle.threads.ensure(ADDRESS)).id
+    thread_id = (await tentacle.deps.threads.ensure(ADDRESS)).id
     conversation = await octomate.conversations.ensure(
         thread_id, agent_tentacle_id="inkling"
     )
@@ -397,7 +397,7 @@ async def test_cancelling_a_run_cleans_up_its_naming_task(
         host,
         config=inkling_config("test"),
         models={"test": naming_model},
-        **host.managers,
+        deps=host.managers,
     )
     monkeypatch.setattr(inkling_base, "generate_name", name)
 
@@ -405,7 +405,7 @@ async def test_cancelling_a_run_cleans_up_its_naming_task(
         async with invocation_for(
             tentacle,
             conversation_address=ADDRESS,
-            thread_id=(await tentacle.threads.ensure(ADDRESS)).id,
+            thread_id=(await tentacle.deps.threads.ensure(ADDRESS)).id,
         ) as invocation:
             await tentacle.run(
                 "Continue",
@@ -434,9 +434,9 @@ async def test_a_prompt_names_a_deferred_turn_but_its_resume_does_not(
         models={"test": TestModel(call_tools=["ask_questions"])},
         naming_model=naming_model,
         capabilities=[AskCapability()],
-        **host.managers,
+        deps=host.managers,
     )
-    thread_id = (await tentacle.threads.ensure(ADDRESS)).id
+    thread_id = (await tentacle.deps.threads.ensure(ADDRESS)).id
     async with invocation_for(
         tentacle, conversation_address=ADDRESS, thread_id=thread_id
     ) as invocation:

@@ -10,8 +10,8 @@ This quick guide builds a minimal, runnable `AgentTentacle` from scratch. Read [
 ## What you will build
 
 1. A typed `AgentConfig` variant for `tentacles.yaml`.
-2. An `AgentInk` wrapper isolating upstream SDK / protocol I/O.
-3. An `AgentTentacle` subclass implementing `discover_models`, `run`, and `run_stream_events`.
+2. An `AgentInk` wrapper isolating upstream SDK / protocol I/O and presets.
+3. An `AgentTentacle` subclass implementing `discover_models` and `stream_turn` (inheriting concrete `run` and `run_stream_events`).
 4. Registration + a unit test driven through `tests/support/agents.py`.
 
 ## Step-by-step skeleton
@@ -44,63 +44,56 @@ This quick guide builds a minimal, runnable `AgentTentacle` from scratch. Read [
 
 3. **Implement `AgentTentacle`**
 
-   Enter and exit `super().__aenter__` / `super().__aexit__` so the base signal receiver, sensing task, and active reflexes start and drain cleanly:
+   `AgentTentacle` owns the `__aenter__` / `__aexit__` lifecycle template (entering `ink`, running `prepare()`, starting `AgentSiphon`, and draining in reverse on exit) as well as concrete `run()` and `run_stream_events()` entrypoints. Override `discover_models()` and `stream_turn()`:
 
    ```python
-   from dataclasses import dataclass
-   from typing import ClassVar, Self
+   from collections.abc import AsyncGenerator, Sequence
+   from dataclasses import dataclass, field
+   from typing import ClassVar, Unpack
+   from pydantic_ai.agent.abstract import RunOutputDataT
+   from pydantic_ai.messages import UserContent
+   from pydantic_ai.output import OutputSpec
    from rich.style import Style
-   from pydantic_ai import AgentRunResultEvent
    from octomate.base import Octomate
-   from octomate.tentacles.agent import AgentTentacle
-   from octomate.tentacles.stream import ReactEventStream
+   from octomate.tentacles.agent import AgentDeps, AgentTentacle, RunOptions
+   from octomate.tentacles.stream import ReactStreamEvent
 
    @dataclass
-   class MyAgentTentacle(AgentTentacle[str, None]):
+   class MyAgentTentacle(AgentTentacle[str, AgentDeps]):
+       type: ClassVar[str] = "myagent"
        brand_color: ClassVar[Style | None] = Style(color="#D4621A", bold=True)
        description: str = "My custom agent runtime."
+       id: str = field(default=type, init=False)
 
-       def __init__(self, id: str, octomate: Octomate, *, config: MyAgentConfig) -> None:
-           super().__init__(id=id, octomate=octomate, ink=MyAgentInk())
-           self.gateway = config.gateway
+       def __init__(
+           self,
+           octomate: Octomate,
+           *,
+           config: MyAgentConfig,
+           deps: AgentDeps,
+       ) -> None:
+           super().__init__(id=self.id, octomate=octomate, config=config, deps=deps)
+           self.ink = MyAgentInk()
 
        async def discover_models(self) -> None:
-           models, model_meta = await self.probe_catalog()
-           self.set_model_catalog(models, model_meta)
+           catalog = await self.probe_catalog()
+           self.deps.providers.register_models(self.id, catalog)
 
-       async def __aenter__(self) -> Self:
-           await self.discover_models()
-           return await super().__aenter__()
-
-       async def run(self, user_prompt=None, *, conversation_address, invocation, **kwargs):
-           result = None
-           async with self.run_stream_events(
-               user_prompt,
-               conversation_address=conversation_address,
-               invocation=invocation,
-               **kwargs,
-           ) as events:
-               async for event in events:
-                   if isinstance(event, AgentRunResultEvent):
-                       result = event.result
-           if result is None:
-               raise RuntimeError("Run completed without a result")
-           return result
-
-       def run_stream_events(self, user_prompt=None, *, conversation_address, invocation, **kwargs):
-           return ReactEventStream(
-               self.iter_events(
-                   user_prompt,
-                   conversation_address=conversation_address,
-                   invocation=invocation,
-                   **kwargs,
-               )
+       def stream_turn(
+           self,
+           user_prompt: str | Sequence[UserContent] | None = None,
+           *,
+           output_type: OutputSpec[RunOutputDataT] | None = None,
+           **options: Unpack[RunOptions[AgentDeps]],
+       ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
+           return self.iter_events(
+               user_prompt, output_type=output_type, **options
            )
    ```
 
 4. **Register & smoke test**
 
-   Wire `MyAgentConfig` into `TentacleConfigVariant` (`octomate/config/tentacles.py`) and the factory `match` (`octomate/app.py`), keeping the concrete import lazy. Verify streaming, interruption, and run persistence with a fake `MyAgentInk` client.
+   Wire `MyAgentConfig` into `TentacleConfigVariant` (`octomate/config/tentacles.py`) and the factory `match` (`octomate/app.py`, passing `deps=octomate.managers`), keeping the concrete import lazy. Verify streaming, interruption, and run persistence with a fake `MyAgentInk` client.
 
 </Steps>
 

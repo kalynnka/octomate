@@ -31,6 +31,7 @@ from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
+from octomate.tentacles.agent import AgentDeps
 from octomate.types.json import JsonObject
 from tentacles.claude import ClaudeTentacle
 from tentacles.codex import CodexTentacle
@@ -134,9 +135,9 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
             )
             tentacle: InklingTentacle | ClaudeTentacle | CodexTentacle
             if harness == "inkling":
-                agent: Agent[None, InklingOutput] = Agent(
+                agent: Agent[AgentDeps, InklingOutput] = Agent(
                     FunctionModel(stream_function=inkling_response),
-                    deps_type=type(None),
+                    deps_type=AgentDeps,
                     output_type=[str, DeferredToolRequests],
                 )
                 tentacle = InklingTentacle(
@@ -146,13 +147,13 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
                     config=InklingConfig(
                         habitat=selection, models=[ModelConfig(name="scripted")]
                     ),
-                    **host.managers,
+                    deps=host.managers,
                 )
             elif harness == "claude":
                 tentacle = ClaudeTentacle(
                     host,
                     config=ClaudeCodeConfig(habitat=selection, max_turns=2),
-                    **host.managers,
+                    deps=host.managers,
                 )
             else:
                 runtime = RuntimeConfig(
@@ -174,13 +175,12 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
                 tentacle = CodexTentacle(
                     host,
                     config=CodexConfig(habitat=selection, runtime=runtime),
-                    **host.managers,
+                    deps=host.managers,
                 )
             if index == 0:
                 host.connect(tentacle)
             else:
                 host.tentacles[harness] = tentacle
-                tentacle.nerves = host.nerves
             thread = await host.threads.ensure(
                 ThreadKey(
                     channel_tentacle_id="memory", chat_type="dm", chat_id=str(index)

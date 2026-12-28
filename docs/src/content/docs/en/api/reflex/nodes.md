@@ -158,7 +158,7 @@ a reply, a spell to perform, or a deferral to park.
 |---|---|---|---|
 | `resume_batch_id` | `UUID7 \| None` | `None` | — |
 | `tool_results` | `dict[str, str] \| None` | `None` | — |
-| `source` | `AsyncGenerator[ReactStreamEvent[ChannelOutput], None] \| None` | `None` | — |
+| `source` | `AsyncGenerator[ReactStreamEvent[ChannelOutput]] \| None` | `None` | — |
 
 #### `run`
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -49,7 +50,7 @@ async def authorize(
     octomate: Octomate, agent_id: str, session_id: str, cwd: Path | str
 ) -> None:
     agent = FakeAgent(id=agent_id, projects=octomate.projects)
-    agent.threads = octomate.threads
+    agent.deps = replace(agent.deps, threads=octomate.threads)
     await agent.authorize_native_session(session_id, SENDER, cwd=str(cwd))
 
 

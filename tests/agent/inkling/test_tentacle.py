@@ -58,6 +58,7 @@ from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import MessageSegment, Segment, TextSegment
 from octomate.schemas.triage import TELEPORT_DEFER_KIND
 from octomate.signals import DrivenAwakeSignal
+from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.deferred import ASK_DEFERR_KIND
 from octomate.types.permissions import InklingPermissionMode
@@ -100,11 +101,11 @@ from tests.support.users import a_user, an_owned_profile, auth_config
 type InklingTestEvent = ReactStreamEvent[ScriptedOutput]
 
 
-def _inkling_agent() -> Agent[None, InklingOutput]:
+def _inkling_agent() -> Agent[AgentDeps, InklingOutput]:
     threads = FakeThreadManager()
     return Agent(
         TestModel(),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         name="octomate-inkling",
         output_type=[str, list[MessageSegment], DeferredToolRequests],
         capabilities=[
@@ -143,12 +144,12 @@ class StubSuspender:
 
 
 @dataclass
-class UsageLimitProbe(AbstractCapability[None]):
+class UsageLimitProbe(AbstractCapability[AgentDeps]):
     request_limit: int | None = None
 
     async def before_model_request(
         self,
-        ctx: RunContext[None],
+        ctx: RunContext[AgentDeps],
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
         if ctx.usage_limits is None:
@@ -176,7 +177,7 @@ STR_OUTPUT: list[type[str] | type[DeferredToolRequests]] = [str, DeferredToolReq
 
 
 def _tentacle(
-    agent: Agent[None, ScriptedOutput],
+    agent: Agent[AgentDeps, ScriptedOutput],
     conversations: FakeConversationManager,
     *,
     permission_mode: InklingPermissionMode = "default",
@@ -186,19 +187,19 @@ def _tentacle(
         "inkling",
         host,
         config=inkling_config("test", permission_mode=permission_mode),
-        agent=cast(Agent[None, InklingOutput], agent),
-        **host.managers,
+        agent=cast(Agent[AgentDeps, InklingOutput], agent),
+        deps=host.managers,
     )
 
 
-def _boom_agent() -> Agent[None, ScriptedOutput]:
+def _boom_agent() -> Agent[AgentDeps, ScriptedOutput]:
     async def boom(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
         raise RuntimeError("model boom")
         yield ""  # pragma: no cover - marks this an async generator
 
     return Agent(
         FunctionModel(stream_function=boom, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
         capabilities=[AskCapability()],
         system_prompt=SYSTEM_PROMPT,
@@ -535,8 +536,8 @@ async def test_a_teleport_follows_the_approval_posture(
         "inkling",
         host,
         config=inkling_config("test"),
-        agent=cast(Agent[None, InklingOutput], agent),
-        **host.managers,
+        agent=cast(Agent[AgentDeps, InklingOutput], agent),
+        deps=host.managers,
     )
     suspender = StubSuspender()
     profile = await host.users.profile("im", "alice")
@@ -641,9 +642,9 @@ async def test_a_question_batched_with_a_teleport_suspends_whole() -> None:
             ),
         }
 
-    agent: Agent[None, ScriptedOutput] = Agent(
+    agent: Agent[AgentDeps, ScriptedOutput] = Agent(
         FunctionModel(stream_function=both, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
         capabilities=[
             AskCapability(),
@@ -823,9 +824,9 @@ async def test_a_posture_switched_mid_run_lands_on_the_next_round() -> None:
         turn += 1
         return emit_scripted_turn(current)
 
-    agent: Agent[None, ScriptedOutput] = Agent(
+    agent: Agent[AgentDeps, ScriptedOutput] = Agent(
         FunctionModel(stream_function=switching, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
         capabilities=[AskCapability()],
         system_prompt=SYSTEM_PROMPT,
@@ -1038,9 +1039,9 @@ async def test_subagent_run_mounts_the_tentacle_capabilities_too() -> None:
         seen_tools.append([tool.name for tool in info.function_tools])
         yield "ok"
 
-    agent: Agent[None, ScriptedOutput] = Agent(
+    agent: Agent[AgentDeps, ScriptedOutput] = Agent(
         FunctionModel(stream_function=probe, model_name="probe"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
         system_prompt=SYSTEM_PROMPT,
     )
@@ -1050,9 +1051,9 @@ async def test_subagent_run_mounts_the_tentacle_capabilities_too() -> None:
         "inkling",
         host,
         config=inkling_config("test"),
-        agent=cast(Agent[None, InklingOutput], agent),
+        agent=cast(Agent[AgentDeps, InklingOutput], agent),
         capabilities=[AskCapability()],
-        **host.managers,
+        deps=host.managers,
     )
 
     async with invocation_for(
@@ -1167,7 +1168,7 @@ async def test_inkling_default_output_is_segments() -> None:
         host,
         config=inkling_config("test"),
         agent=agent,
-        **host.managers,
+        deps=host.managers,
     )
 
     async with invocation_for(
@@ -1205,7 +1206,7 @@ async def test_inkling_applies_its_configured_request_limit() -> None:
         agent=agent,
         capabilities=[probe],
         request_limit=17,
-        **host.managers,
+        deps=host.managers,
     )
 
     async with invocation_for(
@@ -1316,7 +1317,7 @@ async def test_signal_interrupts_the_model_stream(
             host,
             config=inkling_config("test", gateway=False),
             models={"test": FunctionModel(stream_function=stream)},
-            **host.managers,
+            deps=host.managers,
         )
     )
     agent.capabilities.append(Toolset(FunctionToolset([work])))
@@ -1338,7 +1339,7 @@ async def test_signal_interrupts_the_model_stream(
     assert closed.is_set()
     async with async_session() as session:
         [run] = await session.list(AgentRun)
-    saved = await agent.conversations.get(run.conversation_id)
+    saved = await agent.deps.conversations.get(run.conversation_id)
     assert len(saved.runs) == 1
     assert saved.runs[0].messages
     address = DrivenAwakeSignal([message]).address
