@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, get_args
 
 import anyio
@@ -90,3 +91,35 @@ class Volume(BaseTransmuter):
     def touch(self) -> None:
         """Record application use; the caller commits it with the owning session."""
         self.last_used_at = datetime.now(UTC)
+
+
+@dataclass(frozen=True, kw_only=True)
+class VolumeMount:
+    """Translate paths lexically. The filesystem must still check symlink targets."""
+
+    volume: Volume
+    root: PurePosixPath  # Absolute path visible inside the habitat.
+    directory: PurePosixPath  # Mounted subtree relative to the volume root.
+
+    def __post_init__(self) -> None:
+        if not self.root.is_absolute() or self.directory.is_absolute():
+            raise ValueError(
+                "A mount requires an absolute root and a relative directory"
+            )
+        for path in (self.root, self.directory):
+            if ".." in path.parts or "\x00" in str(path):
+                raise ValueError("Invalid volume mount path")
+
+    @staticmethod
+    def suffix(path: PurePosixPath, base: PurePosixPath) -> PurePosixPath:
+        if ".." in path.parts or "\x00" in str(path) or not path.is_relative_to(base):
+            raise PermissionError("Path is outside the mounted directory")
+        return path.relative_to(base)
+
+    def resolve(self, path: PurePosixPath) -> PurePosixPath:
+        """Translate a volume-relative path to an absolute habitat path."""
+        return self.root / self.suffix(path, self.directory)
+
+    def relative(self, path: PurePosixPath) -> PurePosixPath:
+        """Translate an absolute habitat path to a volume-relative path."""
+        return self.directory / self.suffix(path, self.root)

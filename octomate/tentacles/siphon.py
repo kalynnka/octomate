@@ -94,16 +94,9 @@ class ReplyFiles:
                 )
                 if thread is None or thread.owner_id != self.owner_id:
                     raise PermissionError("The source thread is unavailable")
-                async with self.habitats.connect(thread, self.owner_id) as (
-                    workspace,
-                    habitat,
-                ):
-                    source = files.workspace_reference(
-                        path, thread_id=thread.id, workspace=workspace, habitat=habitat
-                    )
-                    async with files.live(
-                        source, workspace=workspace, habitat=habitat
-                    ) as attachment:
+                async with self.habitats.connect(thread, self.owner_id) as workspace:
+                    source = workspace.reference(path)
+                    async with files.live(source, workspace) as attachment:
                         yield attachment
             case _:
                 raise PermissionError("The file has no authorized source")

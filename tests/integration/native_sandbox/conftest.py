@@ -72,6 +72,7 @@ def sandbox_tree(
 
 @pytest.fixture(params=("inkling", "codex", "claude", "deepseek"))
 def native_harness(request: pytest.FixtureRequest) -> str:
+    assert isinstance(request.param, str)
     return request.param
 
 
@@ -111,8 +112,7 @@ async def native_call(
         project=project,
         owner_id=project.owner_id,
     )
-    workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
-    sandbox_tree.workspace = await octomate.workspaces.prepare(workspace)
+    sandbox_tree.workspace = await octomate.workspaces.prepare(project)
     if native_harness == "inkling":
         async with inkling_runner(octomate, thread.id, owner_id=owner.id) as call:
             yield call

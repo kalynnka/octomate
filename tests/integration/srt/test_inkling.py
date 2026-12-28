@@ -61,15 +61,17 @@ async def test_scoped_backend_restricts_files_and_commands(
     thread = uuid7()
     invocation = Invocation(
         id=uuid7(),
-        habitat=habitat,
         workspace=Workspace(
+            habitat=habitat,
             thread_id=thread,
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(work)),
         ),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
     )
     async with habitat.scope(work, read_only=read_only) as scoped:
-        backend = HabitatWorkspaceBackend(replace(invocation, habitat=scoped))
+        backend = HabitatWorkspaceBackend(
+            replace(invocation, workspace=replace(invocation.workspace, habitat=scoped))
+        )
         assert backend.ref == WorkspaceRef(
             provider="octomate", id=f"{habitat.user_id}/{invocation.volume.id}"
         )
@@ -102,8 +104,8 @@ async def test_memory_uses_owner_habitat_without_widening_project(
     volume = Volume(owner_id=habitat.user_id, storage=HostDirectory(home))
     invocation = Invocation(
         id=uuid7(),
-        habitat=habitat,
         workspace=Workspace(
+            habitat=habitat,
             thread_id=thread,
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(work)),
             home=volume,
@@ -123,8 +125,7 @@ async def test_memory_uses_owner_habitat_without_widening_project(
         project = HabitatWorkspaceBackend(
             replace(
                 invocation,
-                habitat=scoped,
-                workspace=replace(invocation.workspace, home=None),
+                workspace=replace(invocation.workspace, habitat=scoped, home=None),
             )
         )
         with pytest.raises(PermissionError):

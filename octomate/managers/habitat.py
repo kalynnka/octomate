@@ -184,7 +184,7 @@ class HabitatManager:
         conversation_id: UUID7,
         owner_id: UUID7 | None,
         mode: HabitatMode,
-    ) -> AsyncGenerator[tuple[Workspace, Habitat]]:
+    ) -> AsyncGenerator[Workspace]:
         """Hold the workspace and selected habitat for one invocation."""
         if mode not in self.config.modes:
             raise HabitatError(f"Habitat {self.name!r} does not enable mode {mode!r}")
@@ -225,7 +225,7 @@ class HabitatManager:
                     thread_id=thread.id,
                 )
                 habitat = self.residence(scope).habitat
-            workspace = await resources.enter_async_context(
+            storage = await resources.enter_async_context(
                 self.workspaces.open(
                     thread.id,
                     project,
@@ -236,24 +236,24 @@ class HabitatManager:
                 )
             )
             if scope is None:
-                await habitat.prepare(*workspace.volumes)
+                await habitat.prepare(*storage.volumes)
             else:
                 await resources.enter_async_context(
-                    self.enter(scope, invocation_id, *workspace.volumes)
+                    self.enter(scope, invocation_id, *storage.volumes)
                 )
                 # Copy after preparation so both modes borrow the same live runtime.
                 habitat = copy(habitat)
                 habitat.mode = mode
             async with asyncio.TaskGroup() as tasks:
                 for volume in (
-                    [workspace.volume, *workspace.additional_volumes]
-                    if workspace.worktree
+                    [storage.volume, *storage.additional_volumes]
+                    if storage.worktree
                     else []
                 ):
                     tasks.create_task(
                         self.workspaces.worktree(habitat, volume, thread.id)
                     )
-            yield workspace, habitat
+            yield Workspace.from_volumes(storage, habitat)
 
     def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool:
         """Whether an invocation of the conversation is inside the user's sandbox now."""
@@ -263,7 +263,7 @@ class HabitatManager:
     @asynccontextmanager
     async def connect(
         self, target: Thread | Project, owner_id: UUID7
-    ) -> AsyncGenerator[tuple[Workspace, Habitat]]:
+    ) -> AsyncGenerator[Workspace]:
         """Hold the owner's workspace and habitat for the lifetime of a connection."""
         if target.owner_id != owner_id:
             raise PermissionError("Only the owner may connect to this workspace")
@@ -289,24 +289,24 @@ class HabitatManager:
                 habitat=self.config.type,
                 additional_projects=selected[1:],
                 worktree=worktree,
-            ) as workspace,
+            ) as storage,
             self.enter(
                 HabitatScope(user_id=owner_id, thread_id=thread_id),
                 uuid7(),
-                *workspace.volumes,
+                *storage.volumes,
             ) as residence,
         ):
             habitat = residence.habitat
             async with asyncio.TaskGroup() as tasks:
                 for volume in (
-                    [workspace.volume, *workspace.additional_volumes]
-                    if workspace.worktree
+                    [storage.volume, *storage.additional_volumes]
+                    if storage.worktree
                     else []
                 ):
                     tasks.create_task(
                         self.workspaces.worktree(habitat, volume, target.id)
                     )
-            yield workspace, habitat
+            yield Workspace.from_volumes(storage, habitat)
 
     @asynccontextmanager
     async def connect_profile(
@@ -329,7 +329,8 @@ class HabitatManager:
         """Run a core-selected transport helper in the owner's primary workspace."""
         if isinstance(self.config, NativeHabitatConfig):
             raise HabitatError("Workspace stdio requires a managed habitat")
-        async with self.connect(thread, owner_id) as (workspace, habitat):
+        async with self.connect(thread, owner_id) as workspace:
+            habitat = workspace.habitat
             # TODO: Support detached habitats via REH RPC when core cannot open provider stdio.
             async with habitat.bootstrap(
                 executable,

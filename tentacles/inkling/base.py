@@ -1110,7 +1110,13 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                         graph_deps.capabilities = [
                             *capabilities,
                             *self.workspace_capabilities(
-                                replace(invocation, habitat=habitat)
+                                replace(
+                                    invocation,
+                                    workspace=replace(
+                                        invocation.workspace,
+                                        habitat=habitat,
+                                    ),
+                                )
                             ),
                         ]
                     first = await anext(events)

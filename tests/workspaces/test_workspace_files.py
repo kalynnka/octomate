@@ -883,8 +883,12 @@ async def test_cold_connection_reuses_habitat_and_balances_uses(
 ) -> None:
     c = workspace_client
     residence = c.manager.residences.get(c.user.id)
-    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
+    async with c.manager.connect(c.thread, c.user.id) as workspace:
         volume = workspace.volume
+        assert (
+            workspace.habitat.mounts["working"][volume.id]
+            == workspace.mounts[volume.id].root
+        )
         assert volume.storage.uses == 1
         if residence is not None:
             assert residence.status.phase == "ready"
@@ -892,10 +896,10 @@ async def test_cold_connection_reuses_habitat_and_balances_uses(
             assert not residence.invocations
             assert not residence.conversations
             assert residence.idle is None
-        async with c.manager.connect(c.thread, c.user.id) as (peer, peer_habitat):
+        async with c.manager.connect(c.thread, c.user.id) as peer:
             assert peer.volume.storage.uses == 2
             if residence is not None:
-                assert peer_habitat is habitat
+                assert peer.habitat is workspace.habitat
                 await c.manager.stop(residence)
                 assert residence.status.phase == "ready"
                 assert len(residence.connections) == 2
@@ -1002,8 +1006,8 @@ async def test_concurrent_calls_and_cancellation(
     cancel_request: bool,
 ) -> None:
     c = workspace_client
-    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
-        filesystem = await workspace.filesystem(habitat)
+    async with c.manager.connect(c.thread, c.user.id) as workspace:
+        filesystem = await workspace.filesystem()
         started, cancelled = asyncio.Event(), asyncio.Event()
         socket = AsyncMock(spec=WebSocket)
         original = filesystem.call
@@ -1132,13 +1136,13 @@ async def test_worktree_filesystem_uses_checkout_root(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
+    async with c.manager.connect(c.thread, c.user.id) as workspace:
         checkout = c.root / ".worktrees" / str(c.thread.id)
         checkout.mkdir(parents=True)
         (checkout / "file").write_bytes(b"checkout")
         (c.root / "file").write_bytes(b"main")
         (checkout / "escape").symlink_to("../../file")
-        filesystem = await replace(workspace, worktree=True).filesystem(habitat)
+        filesystem = await replace(workspace, worktree=True).filesystem()
         assert await filesystem.call("readFile", [c.resource("file")]) == b"checkout"
         reference = await filesystem.reference(["file", None])
         assert reference.path == c.resource("file")["path"]
@@ -1164,13 +1168,13 @@ async def test_additional_projects_are_selected_once_per_connection(
     async with async_session() as session:
         session.add(extra)
         await session.commit()
-    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
-        filesystem = await workspace.filesystem(habitat)
+    async with c.manager.connect(c.thread, c.user.id) as workspace:
+        filesystem = await workspace.filesystem()
         with pytest.raises(PermissionError):
             await filesystem.call("readFile", [c.resource("file", extra.volume_id)])
     thread = await c.app.threads.set_additional_projects(c.thread, [extra])
-    async with c.manager.connect(thread, c.user.id) as (workspace, habitat):
-        filesystem = await workspace.filesystem(habitat)
+    async with c.manager.connect(thread, c.user.id) as workspace:
+        filesystem = await workspace.filesystem()
         assert (
             await filesystem.call("readFile", [c.resource("file", extra.volume_id)])
             == b"extra"

@@ -18,7 +18,7 @@ from octomate.managers.volumes import VolumeManager
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import WorkspaceVolumes
 from octomate.types.volumes import HabitatUsage
 
 if TYPE_CHECKING:
@@ -77,7 +77,7 @@ class WorkspaceManager(Manager):
         habitat: HabitatUsage = "native",
         additional_projects: list[Project] | None = None,
         worktree: bool = False,
-    ) -> Workspace:
+    ) -> WorkspaceVolumes:
         """Resolve storage without cloning, checking out, or changing project files."""
         additional_projects = additional_projects or []
         if additional_projects and project is None:
@@ -89,7 +89,7 @@ class WorkspaceManager(Manager):
                 raise UnregisteredProjectError("Projects require a registered user")
             if thread_id is None:
                 raise ValueError("Temporary workspaces require a thread")
-            return Workspace(
+            return WorkspaceVolumes(
                 thread_id=thread_id,
                 volume=Volume(
                     storage=self.host_storage.temporary(thread_id),
@@ -120,7 +120,7 @@ class WorkspaceManager(Manager):
             )
         project_volumes = [item.result() for item in project_tasks]
         work = chat.result() if chat is not None else project_volumes[0]
-        return Workspace(
+        return WorkspaceVolumes(
             thread_id=thread_id,
             project=project,
             additional_projects=additional_projects,
@@ -142,7 +142,7 @@ class WorkspaceManager(Manager):
         habitat: HabitatUsage = "native",
         additional_projects: list[Project] | None = None,
         worktree: bool = False,
-    ) -> AsyncGenerator[Workspace]:
+    ) -> AsyncGenerator[WorkspaceVolumes]:
         workspace = await self.resolve(
             thread_id,
             project,
@@ -154,12 +154,13 @@ class WorkspaceManager(Manager):
         async with workspace():
             yield workspace
 
-    async def prepare(self, workspace: Workspace) -> Path:
-        """Prepare persistent project storage before a handoff binds its thread."""
-        if workspace.project is None:
-            raise ValueError("A project handoff requires a project")
-        async with workspace():
-            return workspace.path
+    async def prepare(self, project: Project) -> Path:
+        """Prepare only the project's persistent storage for a handoff."""
+        volume = await self.volumes.resolve(await project.volume)
+        if volume.owner_id != project.owner_id:
+            raise PermissionError("Project and volume owners do not match")
+        async with volume() as path:
+            return path
 
     async def worktree(
         self,

@@ -1,6 +1,6 @@
 """Ordinary volumes persist storage descriptions independently of file contents."""
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 from pydantic import ValidationError
@@ -8,9 +8,57 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
-from octomate.schemas.volumes import Volume
+from octomate.schemas.volumes import Volume, VolumeMount
 from octomate.schemas.volumes.storage import HostDirectory
 from tests.support.users import a_user
+
+
+@pytest.mark.parametrize("directory", [".", ".worktrees/thread", "thread"])
+def test_mount_round_trip_across_roots(tmp_path: Path, directory: str) -> None:
+    volume = Volume(storage=HostDirectory(tmp_path / "unmounted"))
+    base = PurePosixPath(directory)
+    first = VolumeMount(volume=volume, root=PurePosixPath("/workspace"), directory=base)
+    second = VolumeMount(
+        volume=volume, root=PurePosixPath("/other") / base, directory=base
+    )
+    path = first.relative(PurePosixPath("/workspace/reports/result.pdf"))
+    assert path == base / "reports/result.pdf"
+    assert second.resolve(path) == PurePosixPath("/other") / path
+    assert second.relative(second.resolve(path)) == path
+    assert first.resolve(base) == first.root
+    assert first.relative(first.root) == base
+    assert not volume.path.exists()
+
+
+@pytest.mark.parametrize(
+    ("root", "directory"),
+    [
+        ("relative", "."),
+        ("/work", "/absolute"),
+        ("/work/..", "."),
+        ("/work", "../other"),
+    ],
+)
+def test_mount_requires_valid_roots(tmp_path: Path, root: str, directory: str) -> None:
+    volume = Volume(storage=HostDirectory(tmp_path))
+    with pytest.raises(ValueError, match="mount"):
+        VolumeMount(
+            volume=volume, root=PurePosixPath(root), directory=PurePosixPath(directory)
+        )
+
+
+def test_mount_rejects_paths_outside_either_root(tmp_path: Path) -> None:
+    mount = VolumeMount(
+        volume=Volume(storage=HostDirectory(tmp_path)),
+        root=PurePosixPath("/work"),
+        directory=PurePosixPath("thread"),
+    )
+    for path in ("work/file", "/worker/file", "/work/../file", "/work/invalid\0"):
+        with pytest.raises(PermissionError):
+            mount.relative(PurePosixPath(path))
+    for path in ("/thread/file", "thread2/file", "thread/../file", "thread/invalid\0"):
+        with pytest.raises(PermissionError):
+            mount.resolve(PurePosixPath(path))
 
 
 async def test_volume_round_trip_keeps_its_storage_identity(

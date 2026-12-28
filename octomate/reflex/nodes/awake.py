@@ -212,15 +212,10 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     raise RuntimeError(
                         f"project {signal.project!r} vanished before summon"
                     )
-                workspace = await ctx.deps.workspaces.resolve(
-                    ctx.state.execution_thread.id,
-                    project,
-                    ctx.state.owner_id,
-                )
                 ctx.state.thread = await ctx.deps.thread_manager.bind(
                     ctx.state.execution_thread.id, project
                 )
-                await ctx.deps.workspaces.prepare(workspace)
+                await ctx.deps.workspaces.prepare(project)
             await ctx.deps.impulses.send(
                 Impulse(
                     GatewayEvent(action="summon", destination=destination), destination

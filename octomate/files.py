@@ -111,10 +111,8 @@ async def live_attachment(
         raise HTTPException(409, "The source agent is unavailable")
     try:
         async with (
-            manager.connect(thread, user.id) as (workspace, habitat),
-            threads.files.live(
-                source, workspace=workspace, habitat=habitat
-            ) as attachment,
+            manager.connect(thread, user.id) as workspace,
+            threads.files.live(source, workspace) as attachment,
         ):
             yield attachment
     except (FileNotFoundError, PermissionError, IsADirectoryError) as error:

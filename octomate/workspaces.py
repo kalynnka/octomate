@@ -190,7 +190,8 @@ async def prepare_workspace_editor(
     )
 
     try:
-        async with manager.connect(thread, user.id) as (workspace, habitat):
+        async with manager.connect(thread, user.id) as workspace:
+            habitat = workspace.habitat
             client = await habitat.rpc()
             environment = await client.environment()
             # Code-OSS OperatingSystem values describe the guest running REH.
@@ -452,8 +453,8 @@ async def connect_workspace(
             pending.pop(request_id, None)
 
     async def serve(session_id: int, target: Thread | Project) -> None:
-        async with habitat_manager.connect(target, user.id) as (workspace, habitat):
-            filesystem = await workspace.filesystem(habitat)
+        async with habitat_manager.connect(target, user.id) as workspace:
+            filesystem = await workspace.filesystem()
             filesystem.writable = writable
             try:
                 async with anyio.create_task_group() as requests:

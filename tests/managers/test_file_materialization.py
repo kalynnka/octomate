@@ -32,12 +32,13 @@ from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import File, FileVariant
+from octomate.schemas.project import Project
 from octomate.schemas.segments import FileSegment, HabitatFileData, StoredFileData
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
 from octomate.schemas.user import HabitatPreferences, UserProfile
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from octomate.types.files import AsyncFileStream
 from tests.support.agents import FakeAgent
 from tests.support.managers import (
@@ -67,7 +68,7 @@ async def destination(
         usage="attachments",
         storage=HostDirectory(host / "attachments"),
     )
-    workspace = Workspace(
+    storage = WorkspaceVolumes(
         thread_id=thread_id,
         volume=Volume(owner_id=owner.id, storage=HostDirectory(host / "project")),
         attachments=attachments,
@@ -80,8 +81,7 @@ async def destination(
             Invocation(
                 id=uuid7(),
                 conversation=conversation,
-                workspace=workspace,
-                habitat=native,
+                workspace=Workspace.from_volumes(storage, native),
             ),
             attachments_path,
         )
@@ -172,8 +172,7 @@ async def destination(
         Invocation(
             id=uuid7(),
             conversation=conversation,
-            workspace=workspace,
-            habitat=remote,
+            workspace=Workspace.from_volumes(storage, remote),
         ),
         attachments_path,
     )
@@ -205,9 +204,7 @@ async def stored(
 async def collect(
     files: FileManager, source: HabitatFileData, *, invocation: Invocation
 ) -> bytes:
-    async with files.live(
-        source, workspace=invocation.workspace, habitat=invocation.habitat
-    ) as attachment:
+    async with files.live(source, invocation.workspace) as attachment:
         return b"".join([chunk async for chunk in attachment.chunks])
 
 
@@ -255,11 +252,7 @@ async def test_stream_round_trip(
     )
     copy = await files.materialize(stored.id, invocation=invocation)
     assert (attachments / copy.relative_path).read_bytes() == data
-    async with files.live(
-        copy,
-        workspace=invocation.workspace,
-        habitat=invocation.habitat,
-    ) as attachment:
+    async with files.live(copy, invocation.workspace) as attachment:
         assert attachment.size == size
         parts = [chunk async for chunk in attachment.chunks]
     assert all(0 < len(part) <= 512 * 1024 for part in parts)
@@ -483,6 +476,71 @@ async def test_outbound_ledger_keeps_only_the_source_reference_for_a_materialize
     assert not files.too_many_attachments([FileSegment(data=copy), *restored.segments])
 
 
+def test_standalone_workspace_mounts_project_but_cannot_publish_files(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid7()
+    volume = Volume(owner_id=owner_id, storage=HostDirectory(tmp_path))
+    project = Project(owner_id=owner_id, volume_id=volume.id, name="project")
+    workspace = Workspace(
+        thread_id=None,
+        volume=volume,
+        project=project,
+        habitat=NativeHabitat(mode="native"),
+    )
+    assert workspace.mounts[volume.id].root == tmp_path
+    with pytest.raises(PermissionError, match="owning thread"):
+        workspace.reference("report.pdf")
+
+
+def test_workspace_reference_requires_a_unique_innermost_mount(tmp_path: Path) -> None:
+    owner_id = uuid7()
+    thread_id = uuid7()
+    primary = Volume(owner_id=owner_id, storage=HostDirectory(tmp_path))
+    nested = Volume(owner_id=owner_id, storage=HostDirectory(tmp_path / "nested"))
+    storage = WorkspaceVolumes(
+        thread_id=thread_id, volume=primary, additional_volumes=[nested]
+    )
+    habitat = NativeHabitat(mode="native")
+    workspace = Workspace.from_volumes(storage, habitat)
+    source = workspace.reference("nested/report.pdf")
+    assert source.volume_id == nested.id
+    assert source.relative_path == PurePosixPath("report.pdf")
+
+    habitat.mounts["working"][nested.id] = PurePosixPath(tmp_path)
+    with pytest.raises(PermissionError, match="multiple volumes"):
+        Workspace.from_volumes(storage, habitat).reference("report.pdf")
+
+
+def test_file_mounts_are_reused_only_within_the_invocation(tmp_path: Path) -> None:
+    thread_id = uuid7()
+    volume = Volume(owner_id=uuid7(), storage=HostDirectory(tmp_path))
+    storage = WorkspaceVolumes(thread_id=thread_id, volume=volume)
+    habitat = NativeHabitat(mode="native")
+    invocation = Invocation(
+        id=uuid7(),
+        conversation=Conversation(thread_id=thread_id, agent_tentacle_id="test"),
+        workspace=Workspace.from_volumes(storage, habitat),
+    )
+    mounted = invocation.workspace
+    assert mounted.mounts is invocation.workspace.mounts
+    assert mounted.mounts[volume.id] is mounted.mounts_by_root[PurePosixPath(tmp_path)]
+    source = mounted.reference("file")
+    other = NativeHabitat(mode="native")
+    other.mounts["working"][volume.id] = PurePosixPath("/other")
+    second = replace(
+        invocation,
+        id=uuid7(),
+        workspace=Workspace.from_volumes(storage, other),
+    )
+    assert second.workspace.reference("/other/file") == source
+    assert mounted.reference(str(tmp_path / "file")) == source
+    assert invocation.habitat is habitat
+    assert second.habitat is other
+    with pytest.raises(PermissionError, match="outside"):
+        second.workspace.reference(str(tmp_path / "file"))
+
+
 @pytest.mark.parametrize("additional", [False, True])
 async def test_live_reads_only_the_selected_checkout(
     files: FileManager, destination: tuple[Invocation, Path], additional: bool
@@ -520,14 +578,12 @@ async def test_live_reads_only_the_selected_checkout(
 
 
 async def test_invocation_cannot_claim_another_threads_workspace(
-    files: FileManager, destination: tuple[Invocation, Path]
+    destination: tuple[Invocation, Path],
 ) -> None:
     invocation, _ = destination
     other = replace(invocation.workspace, thread_id=uuid7())
-    borrowed = replace(invocation, workspace=other)
-    assert borrowed.thread_id == invocation.conversation.thread_id
     with pytest.raises(PermissionError, match="owning thread"):
-        await files.reference("result.bin", invocation=borrowed)
+        replace(invocation, workspace=other)
 
 
 async def test_live_rejects_foreign_references_and_attachment_escapes(
@@ -550,10 +606,7 @@ async def test_live_rejects_foreign_references_and_attachment_escapes(
     if isinstance(invocation.habitat, SbxHabitat):
         foreign = replace(invocation.habitat, user_id=uuid7())
         with pytest.raises(PermissionError, match="owners do not match"):
-            async with files.live(
-                copy, workspace=invocation.workspace, habitat=foreign
-            ):
-                pytest.fail("A different owner's habitat cannot read this workspace")
+            replace(invocation.workspace, habitat=foreign)
 
     path = attachments / copy.relative_path
     path.unlink()
@@ -618,9 +671,11 @@ async def test_shared_filesystem_keeps_workspace_roots_independent(
     habitat = invocation.habitat
     shared = habitat.filesystem
     assert invocation.attachments is not None
+    sibling_id = uuid7()
     sibling = replace(
         invocation,
-        conversation=Conversation(thread_id=uuid7(), agent_tentacle_id="test"),
+        conversation=Conversation(thread_id=sibling_id, agent_tentacle_id="test"),
+        workspace=replace(invocation.workspace, thread_id=sibling_id),
     )
     assert sibling.attachments is not None
     for thread in (invocation.attachments, sibling.attachments):

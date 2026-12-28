@@ -64,8 +64,8 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(thread_id=thread_id, agent_tentacle_id="test"),
-            habitat=habitat,
             workspace=Workspace(
+                habitat=habitat,
                 thread_id=thread_id,
                 volume=primary,
                 additional_volumes=[additional],
@@ -246,8 +246,7 @@ async def test_native_invocation_borrows_the_owners_chat_workspace(
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(thread_id=thread_id, agent_tentacle_id="inkling"),
-            workspace=workspace,
-            habitat=habitat,
+            workspace=Workspace.from_volumes(workspace, habitat),
         )
         assert invocation.owner_id == owner_id
         assert invocation.thread_id == thread_id
@@ -276,8 +275,7 @@ async def test_a_registered_owners_environments_outlive_their_chat_workspace(
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
-            workspace=workspace,
-            habitat=habitat,
+            workspace=Workspace.from_volumes(workspace, habitat),
         )
         volume = workspace.environments
         assert volume is not None
@@ -314,8 +312,7 @@ async def test_an_unregistered_workspace_has_no_environments(
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
-            workspace=workspace,
-            habitat=NativeHabitat(mode="native"),
+            workspace=Workspace.from_volumes(workspace, NativeHabitat(mode="native")),
         )
         assert workspace.volumes == [workspace.volume]
         assert invocation.habitat.environment == {}
@@ -336,8 +333,7 @@ async def test_native_invocation_keeps_the_project_workspace_owner(
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
-            workspace=workspace,
-            habitat=NativeHabitat(mode="native"),
+            workspace=Workspace.from_volumes(workspace, NativeHabitat(mode="native")),
         )
         assert isinstance(workspace.volume, Volume)
         assert invocation.owner_id == workspace.volume.owner_id == owner.id
@@ -380,8 +376,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
-            workspace=workspace,
-            habitat=habitat,
+            workspace=Workspace.from_volumes(workspace, habitat),
         )
         assert invocation.habitat is habitat
         assert isinstance(workspace.volume, Volume)
@@ -424,11 +419,11 @@ async def test_project_native_cwd_is_known_before_materialization(
             thread_id=volume.thread_id, agent_tentacle_id="inkling"
         ),
         workspace=Workspace(
+            habitat=NativeHabitat(mode="native"),
             thread_id=volume.thread_id,
             project=project,
             volume=volume,
         ),
-        habitat=NativeHabitat(mode="native"),
     )
     assert invocation.volume.storage is storage
     assert invocation.cwd == volume.storage.path
@@ -436,7 +431,7 @@ async def test_project_native_cwd_is_known_before_materialization(
 
 
 @pytest.mark.parametrize("registered", [False, True])
-async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
+async def test_workspace_rejects_an_unregistered_or_different_habitat_owner(
     in_memory_engine: AsyncEngine, registered: bool
 ) -> None:
     owner_id = (await a_user()).id if registered else None
@@ -454,17 +449,12 @@ async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
         },
     )
     workspace = await workspaces.resolve(await a_thread(), None, owner_id)
-    message = "owners do not match" if registered else "registered user"
-    assert workspace.thread_id is not None
-    with pytest.raises(ValueError, match=message):
-        Invocation(
-            id=uuid7(),
-            conversation=Conversation(
-                thread_id=workspace.thread_id, agent_tentacle_id="inkling"
-            ),
-            workspace=workspace,
-            habitat=habitat,
-        )
+    if registered:
+        with pytest.raises(PermissionError, match="owners do not match"):
+            Workspace.from_volumes(workspace, habitat)
+    else:
+        with pytest.raises(ValueError, match="registered user"):
+            Workspace.from_volumes(workspace, habitat)
 
 
 @pytest.mark.parametrize("registered", [False, True])
@@ -493,6 +483,8 @@ async def test_core_prepares_and_releases_native_chat(
         assert invocation.thread_id == thread.id
         assert invocation.conversation is conversation
         assert isinstance(invocation.habitat, NativeHabitat)
+        assert invocation.workspace.habitat is invocation.habitat
+        assert invocation.volume.id in invocation.habitat.mounts["working"]
         assert invocation.cwd == invocation.workspace.path
         assert invocation.workspace.path.is_dir()
         if registered:
