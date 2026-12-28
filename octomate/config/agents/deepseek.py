@@ -198,7 +198,7 @@ class DeepseekConfig(AgentConfig):
         try:
             if not dsh_configured(home):
                 return AgentProbeResult("unconfigured")
-        except (OSError, UnicodeError, yaml.YAMLError):
+        except OSError, UnicodeError, yaml.YAMLError:
             return AgentProbeResult("check failed")
         status, _ = probe_cli(
             Path(executable),

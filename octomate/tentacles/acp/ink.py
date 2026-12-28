@@ -15,10 +15,11 @@ from acp.utils import notify_model, request_model
 from pydantic import JsonValue
 from pydantic_ai.messages import BinaryContent, TextContent, UserContent
 
+from octomate.config.acp import AcpAgentConfig
+from octomate.habitat import NativeHabitat
 from octomate.habitat.base import Habitat
 from octomate.tentacles.acp.client import (
     AcpClientHandler,
-    AcpProvider,
     AcpProviderRoute,
     NativeAcpClient,
     NativeAcpSession,
@@ -52,10 +53,9 @@ class AcpInk(AgentInk):
 
     async def discover(
         self,
-        provider: AcpProvider,
+        config: AcpAgentConfig,
         *,
         fallback_description: str,
-        env: dict[str, str] | None,
     ) -> AcpDiscovery:
         """Probe a provider's identity, models, efforts, modes, and provider routes."""
 
@@ -74,9 +74,11 @@ class AcpInk(AgentInk):
                 }
             }
         )
+        profile = config.profile_path
+        env = {config.host_profile_env: str(profile)} if profile else None
         with TemporaryDirectory(prefix="octomate-acp-") as cwd:
             async with NativeAcpClient.connect(
-                provider,
+                config.provider,
                 handle,
                 schema.InitializeRequest(
                     protocol_version=acp.PROTOCOL_VERSION,
@@ -134,20 +136,28 @@ class AcpInk(AgentInk):
     @asynccontextmanager
     async def connect(
         self,
-        provider: AcpProvider,
+        config: AcpAgentConfig,
         handler: AcpClientHandler,
         *,
+        agent_id: str,
+        habitat: Habitat,
         has_workspace: bool,
         has_elicitation: bool,
-        habitat: Habitat | None = None,
         cwd: str | None = None,
-        env: dict[str, str] | None = None,
         override: tuple[
             AcpProviderRoute, Provider[AsyncOpenAI] | Provider[AsyncAnthropic]
         ]
         | None = None,
     ) -> AsyncGenerator[NativeAcpClient]:
         """Connect to an ACP harness advertising only the negotiated client features."""
+        env = habitat.environment
+        if isinstance(habitat, NativeHabitat) and (
+            profile := habitat.host_profiles.get(agent_id)
+        ):
+            env[config.host_profile_env] = str(profile)
+        if habitat.mode == "workspace":
+            # The ACP adapter runs on the host. Only delegated tools use the sandbox PATH.
+            env.pop("PATH", None)
         initialize = schema.InitializeRequest(
             protocol_version=acp.PROTOCOL_VERSION,
             client_capabilities=schema.ClientCapabilities(
@@ -166,10 +176,10 @@ class AcpInk(AgentInk):
             ),
         )
         async with NativeAcpClient.connect(
-            provider,
+            config.provider,
             handler,
             initialize,
-            habitat=habitat,
+            habitat=habitat if habitat.mode == "hosted" else None,
             cwd=cwd,
             env=env,
             override=override,

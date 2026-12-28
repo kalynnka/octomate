@@ -104,7 +104,7 @@ class ClaudeCodeConfig(AgentConfig):
         if not endpoint:
             try:
                 settings = json.loads((home / "settings.json").read_bytes())
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 return AgentProbeResult(status, provider)
             match settings:
                 case {"env": {"ANTHROPIC_BASE_URL": str(url)}}:

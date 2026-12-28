@@ -41,7 +41,6 @@ from octomate.events import (
     ActionBatchEvent,
     RunReadyEvent,
 )
-from octomate.habitat import NativeHabitat
 from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.reh import RehMcpGateway
@@ -137,11 +136,9 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
 
     async def discover_models(self) -> None:
         """Discover a harness catalog without prompting or creating Octomate history."""
-        profile = self.config.profile_path
         discovered = await self.ink.discover(
-            self.config.provider,
+            self.config,
             fallback_description=self.description,
-            env={self.config.host_profile_env: str(profile)} if profile else None,
         )
         self.provider_routes = discovered.provider_routes
         self.set_permission_catalog(
@@ -221,11 +218,6 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
             StreamEvent | ActionBatchEvent | ActionBatchAnsweredEvent | None
         ] = asyncio.Queue()
         session_id: str | None = None
-        env = invocation.habitat.environment
-        if isinstance(invocation.habitat, NativeHabitat) and (
-            profile := invocation.habitat.host_profiles.get(self.id)
-        ):
-            env[self.config.host_profile_env] = str(profile)
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool
@@ -262,8 +254,6 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
             )
 
         if invocation.habitat.mode == "workspace":
-            # The ACP adapter runs on the host. Only delegated tools use the sandbox PATH.
-            env.pop("PATH", None)
             logger.warning(
                 "ACP agent %s uses a workspace habitat: only filesystem and terminal "
                 "operations delegated to the client are confined. The provider and "
@@ -283,15 +273,13 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
             ) as client_workspace,
             AsyncExitStack() as credentials,
             self.ink.connect(
-                self.config.provider,
+                self.config,
                 handle,
+                agent_id=self.id,
+                habitat=invocation.habitat,
                 has_workspace=client_workspace is not None,
                 has_elicitation=suspender is not None,
-                habitat=invocation.habitat
-                if invocation.habitat.mode == "hosted"
-                else None,
                 cwd=str(invocation.cwd),
-                env=env,
                 override=override,
             ) as client,
         ):

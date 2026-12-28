@@ -569,25 +569,32 @@ class DeepseekInk(AgentInk):
             if env is None:
                 raise ValueError("A DSH habitat connection requires its environment")
         config = self.config
-        settings_home = (
-            config.profile_path if config.host_provider else config.native.dsh_home
+        settings_home: Path | None = None
+        match habitat:
+            case NativeHabitat():
+                settings_home = habitat.host_profiles.get(self.agent_id)
+                default_home = settings_home or config.native.dsh_home
+            case ManagedHabitat():
+                default_home = config.native.dsh_home
+            case _:
+                default_home = (
+                    config.profile_path
+                    if config.host_provider
+                    else config.native.dsh_home
+                )
+        dsh_home = (
+            Path(env["DSH_HOME"])
+            if env is not None and "DSH_HOME" in env
+            else default_home
         )
-        if isinstance(habitat, NativeHabitat):
-            settings_home = habitat.host_profiles.get(
-                self.agent_id, config.native.dsh_home
-            )
         process = DeepseekProcess(
             executable="dsh"
             if isinstance(habitat, ManagedHabitat) and habitat.mode == "hosted"
             else config.native.executable,
             port=config.native.port if name == "core" else 0,
             extra_args=list(config.extra_args),
-            dsh_home=Path(env["DSH_HOME"])
-            if env is not None and "DSH_HOME" in env
-            else settings_home,
-            settings_home=settings_home
-            if not isinstance(habitat, ManagedHabitat)
-            else None,
+            dsh_home=dsh_home,
+            settings_home=settings_home,
             ready_timeout=config.ready_timeout,
             browser_url=config.browser_url,
             habitat=habitat if isinstance(habitat, ManagedHabitat) else None,

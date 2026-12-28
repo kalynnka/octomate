@@ -394,9 +394,13 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         await ink.acquire(native, home=tmp_path / "private", conversation_id=uuid7())
         assert processes[-1].settings_home == tmp_path / "host-dsh"
         assert processes[-1].dsh_home == tmp_path / "private/.dsh"
+        ungranted = NativeHabitat(mode="native")
+        await ink.acquire(ungranted, home=tmp_path / "private", conversation_id=uuid7())
+        assert processes[-1].settings_home is None
+        assert processes[-1].dsh_home == tmp_path / "private/.dsh"
     await first.resources.aclose()
     await second.resources.aclose()
-    assert len(stopped) == 11
+    assert len(stopped) == 12
     for mock in clients:
         mock.__aexit__.assert_awaited_once()
 

@@ -125,6 +125,7 @@ async def connect_profile(
     self,
     scope: HabitatScope,
     mode: HabitatMode,
+    agent_id: str | None = None,
 ) -> AsyncGenerator[Habitat | None]
 ```
 

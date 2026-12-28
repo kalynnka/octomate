@@ -364,7 +364,9 @@ async def test_desktop_grants_only_the_local_owner_native_host_profiles(
         ("codex", other, False, False),
         ("codex", owner, True, False),
         ("deepseek", owner, False, True),
+        ("deepseek", other, False, False),
         ("claude", owner, False, claude_detected),
+        ("claude", other, False, False),
     ):
         agent = app.agents[name]
         thread = await app.threads.ensure(
@@ -396,13 +398,25 @@ async def test_desktop_grants_only_the_local_owner_native_host_profiles(
             assert habitat.host_profiles == profiles
             if shared and isinstance(agent, CodexTentacle):
                 client = await agent.ink.pool.acquire(
-                    invocation.habitat, home=invocation.home, env=invocation.environment
+                    invocation.habitat,
+                    home=invocation.home,
+                    env={**invocation.environment, "CODEX_HOME": str(profiles[name])},
                 )
                 assert client is agent.ink.pool.core_client
                 assert agent.ink.shared_home
                 assert (agent.ink.pool.config.env or {})["CODEX_HOME"] == str(
                     profiles[name]
                 )
+    async with native.connect_profile(
+        HabitatScope(user_id=owner.id), "native"
+    ) as unscoped:
+        assert isinstance(unscoped, NativeHabitat)
+        assert unscoped.host_profiles == {}
+    async with native.connect_profile(
+        HabitatScope(user_id=owner.id), "native", agent_id="deepseek"
+    ) as scoped:
+        assert isinstance(scoped, NativeHabitat)
+        assert scoped.host_profiles == {"deepseek": profiles["deepseek"]}
     await app.habitats["native"].close()
 
 

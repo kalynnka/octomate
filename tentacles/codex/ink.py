@@ -360,6 +360,7 @@ class CodexInk(AgentInk):
             handler=handler,
             instrument=config.instrument,
             handle_request=self.handle_request,
+            agent_id=agent_id,
         )
 
     @property

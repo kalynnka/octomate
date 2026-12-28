@@ -234,7 +234,7 @@ class ClaudeTentacle(
             deps=deps,
         )
         self.description = description or self.description
-        self.ink = ClaudeInk()
+        self.ink = ClaudeInk(agent_id=self.id)
         self.inspection_lock = asyncio.Lock()
         # Per-session locks shared by the hook ingest and the transcript tailer, so a
         # session's ledger writes (hooks) and run commits (tailer) serialize.

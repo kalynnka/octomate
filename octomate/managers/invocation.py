@@ -117,7 +117,7 @@ class Invocation:
         return self.workspace.owner_id
 
     @property
-    def host_profile(self) -> Path | None:
+    def workspace_home(self) -> Path | None:
         """Local agent state when the executor uses a separate filesystem."""
         habitat = self.habitat
         if (
@@ -130,12 +130,12 @@ class Invocation:
 
     @property
     def home(self) -> Path | PurePosixPath | None:
-        return self.host_profile or self.habitat.mounts["home"]
+        return self.workspace_home or self.habitat.mounts["home"]
 
     @property
     def environment(self) -> dict[str, str]:
         """Only the executor uses the guest's home and dependency caches."""
-        if home := self.host_profile:
+        if home := self.workspace_home:
             return {"HOME": str(home)}
         return self.habitat.environment
 

@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 class CodexClientPool:
     """Own core discovery and clients scoped to a managed habitat or native user home."""
 
+    agent_id: str
     core_client: SharedCodex
     config: CodexConfig  # Launch settings shared by all clients.
     host_config: CodexConfig  # Host-side exporters can use the server's write token.
@@ -55,7 +56,9 @@ class CodexClientPool:
         instrument: bool,
         handle_request: RequestHandler,
         provider: Provider[AsyncOpenAI] | None = None,
+        agent_id: str = "codex",
     ) -> None:
+        self.agent_id = agent_id
         self.config = config
         if instrument and (exporter := octomate_trace_environment()) is not None:
             config = replace(
@@ -149,11 +152,13 @@ class CodexClientPool:
         """Select a client without claiming the source thread of a provider fork."""
         owner = self.thread_routes.get(thread_id) if thread_id is not None else None
         if isinstance(habitat, NativeHabitat) and (
-            profile := habitat.host_profiles.get("codex")
+            profile := habitat.host_profiles.get(self.agent_id)
         ):
             if (self.config.env or {}).get("CODEX_HOME") != str(profile):
                 raise ValueError("Codex host profile differs from the discovery client")
             home = None
+            if env is not None and "CODEX_HOME" in env:
+                env = {key: value for key, value in env.items() if key != "CODEX_HOME"}
         if home is not None:
             # The CLI initializes its default home; an explicit missing CODEX_HOME
             # is rejected before startup. Clear inherited host overrides.

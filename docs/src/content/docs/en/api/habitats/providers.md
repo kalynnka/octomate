@@ -482,6 +482,7 @@ Native agent execution with an on-demand host REH filesystem service.
 | `type` | `HabitatType` | `'native'` | — |
 | `config` | `NativeHabitatConfig` | `field(default_factory=NativeHabitatConfig)` | — |
 | `host_path` | `Path` | `field(default_factory=(Path.cwd))` | — |
+| `host_profiles` | `dict[str, Path]` | `field(default_factory=dict)` | — |
 | `reh_directory` | `PurePosixPath` | — | — |
 | `id` | `str` | — | — |
 | `bootstrap` | — | `resident` | — |
