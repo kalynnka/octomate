@@ -602,7 +602,7 @@ async def test_detached_skill_stream_drains_before_releasing_the_command_guard(
             await asyncio.wait_for(task, timeout=5)
     assert conversation.id not in agent.octomate.gateway.sessions
     assert agent.live_turns == {}
-    assert agent.bridge_contexts == {}
+    assert agent.deferrals.contexts == {}
     assert not FakeCodex.turns[0].interrupted
     stored = await agent.octomate.conversations.get(conversation.id)
     assert len(await stored.runs) == 1
@@ -1864,7 +1864,7 @@ async def test_signal_interrupts_the_native_turn(
     assert FakeCodex.turns[0].interrupted
     assert not agent.live_turns
     assert not agent.run_tasks
-    assert not agent.bridge_contexts
+    assert not agent.deferrals.contexts
     assert context.conversation is not None
     saved = await agent.deps.conversations.get(context.conversation.id)
     assert len(saved.runs) == 1
@@ -1955,7 +1955,7 @@ async def test_stop_during_startup_settles_before_the_next_run(
     assert len(FakeCodex.turns) == (0 if boundary == "thread" else 1)
     assert all(turn.interrupted for turn in FakeCodex.turns)
     assert not agent.live_turns
-    assert not agent.bridge_contexts
+    assert not agent.deferrals.contexts
     stop = False
     saved = await agent.deps.conversations.get(conversation.id)
     external_id = saved.external_id

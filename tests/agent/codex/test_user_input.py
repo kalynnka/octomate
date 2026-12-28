@@ -20,7 +20,7 @@ from octomate.tentacles.deferred import Interjections
 from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.json import JsonObject
 from tentacles.codex import CodexTentacle
-from tentacles.codex.base import CodexBridgeContext
+from tentacles.codex.deferrals import CodexBridgeContext
 from tests.support.nerve import kick_and_wait
 
 
@@ -85,7 +85,7 @@ async def test_mcp_consent_rides_the_turn_and_returns_the_selected_answer(
     }
     params["threadId"] = "native-thread"
     interjections = Interjections[Notification]()
-    tentacle.bridge_contexts["native-thread"] = CodexBridgeContext(
+    tentacle.deferrals.contexts["native-thread"] = CodexBridgeContext(
         conversation=conversation,
         session_allowed=set(),
         suspender=ReflexSuspender(
@@ -104,7 +104,7 @@ async def test_mcp_consent_rides_the_turn_and_returns_the_selected_answer(
     turn = interjections.around(never())
     async with aclosing(turn):
         task = asyncio.create_task(
-            tentacle.handle_sdk_request("item/tool/requestUserInput", params)
+            tentacle.deferrals.handle_request("item/tool/requestUserInput", params)
         )
         try:
             card = await asyncio.wait_for(anext(turn), timeout=5)

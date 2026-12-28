@@ -99,6 +99,7 @@ from tentacles.codex import base as codex_base
 from tentacles.codex import ink as codex_ink
 from tentacles.codex import pool as codex_pool
 from tentacles.codex.client import RequestHandler, SharedCodex
+from tentacles.codex.deferrals import CodexBridgeContext
 from tentacles.codex.schemas import (
     ThreadResumeParams,
     ThreadStartParams,
@@ -893,8 +894,8 @@ def _tentacle(
 
 def codex_bridge_context(
     conversation: FakeConversation, suspender: RecordingSuspender
-) -> codex_base.CodexBridgeContext:
-    return codex_base.CodexBridgeContext(
+) -> CodexBridgeContext:
+    return CodexBridgeContext(
         conversation=cast(codex_base.Conversation, conversation),
         session_allowed=set(conversation.allowed_tools),
         suspender=suspender,
@@ -1498,10 +1499,12 @@ async def test_question_requests_bridge_to_cards() -> None:
         deps=octomate.managers,
     )
     octomate.connect(tentacle)
-    tentacle.bridge_contexts["thread-1"] = codex_bridge_context(conversation, suspender)
+    tentacle.deferrals.contexts["thread-1"] = codex_bridge_context(
+        conversation, suspender
+    )
 
     task = asyncio.create_task(
-        tentacle.handle_sdk_request(
+        tentacle.deferrals.handle_request(
             "mcp/elicitation/create",
             {
                 "threadId": "thread-1",
@@ -1552,12 +1555,12 @@ async def test_an_mcp_tool_prompt_bridges_to_an_approval_card(approved: bool) ->
         deps=octomate.managers,
     )
     octomate.connect(tentacle)
-    tentacle.bridge_contexts["thread-1"] = codex_bridge_context(
+    tentacle.deferrals.contexts["thread-1"] = codex_bridge_context(
         FakeConversation(thread_id=_THREAD), suspender
     )
 
     task = asyncio.create_task(
-        tentacle.handle_sdk_request(
+        tentacle.deferrals.handle_request(
             "mcpServer/elicitation/request",
             {
                 "threadId": "thread-1",
@@ -1614,10 +1617,12 @@ async def test_codex_approval_deny_and_timeout_paths() -> None:
         deps=octomate.managers,
     )
     octomate.connect(tentacle)
-    tentacle.bridge_contexts["thread-1"] = codex_bridge_context(conversation, suspender)
+    tentacle.deferrals.contexts["thread-1"] = codex_bridge_context(
+        conversation, suspender
+    )
 
     task = asyncio.create_task(
-        tentacle.handle_sdk_request(
+        tentacle.deferrals.handle_request(
             "item/commandExecution/requestApproval",
             {"threadId": "thread-1", "itemId": "cmd-1", "command": "pytest"},
         )
@@ -1637,7 +1642,7 @@ async def test_codex_approval_deny_and_timeout_paths() -> None:
 
     tentacle.config.approval_timeout = 0.01
     timeout_task = asyncio.create_task(
-        tentacle.handle_sdk_request(
+        tentacle.deferrals.handle_request(
             "item/commandExecution/requestApproval",
             {"threadId": "thread-1", "itemId": "cmd-1", "command": "pytest"},
         )
@@ -1669,10 +1674,12 @@ async def test_codex_allow_session_auto_approves_the_next_request() -> None:
         deps=octomate.managers,
     )
     octomate.connect(tentacle)
-    tentacle.bridge_contexts["thread-1"] = codex_bridge_context(conversation, suspender)
+    tentacle.deferrals.contexts["thread-1"] = codex_bridge_context(
+        conversation, suspender
+    )
 
     task = asyncio.create_task(
-        tentacle.handle_sdk_request(
+        tentacle.deferrals.handle_request(
             "item/commandExecution/requestApproval",
             {"threadId": "thread-1", "itemId": "cmd-1", "command": "pytest"},
         )
@@ -1687,7 +1694,7 @@ async def test_codex_allow_session_auto_approves_the_next_request() -> None:
         ),
     )
     response = await task
-    second_response = await tentacle.handle_sdk_request(
+    second_response = await tentacle.deferrals.handle_request(
         "item/commandExecution/requestApproval",
         {"threadId": "thread-1", "itemId": "cmd-2", "command": "pytest"},
     )
@@ -1800,7 +1807,7 @@ async def test_detached_run_drains_before_releasing_resources(
             assert not task.done()
             assert tentacle.driven_sessions == {"thread-new": 1}
             assert len(tentacle.live_turns) == 1
-            assert len(tentacle.bridge_contexts) == 1
+            assert len(tentacle.deferrals.contexts) == 1
             assert len(tentacle.run_tasks) == 1
             assert tentacle.ink.pool.core_client is not None
             cwd = FakeCodex.turn_calls[0].cwd
@@ -1826,7 +1833,7 @@ async def test_detached_run_drains_before_releasing_resources(
         assert workspace_exits == [True]
         assert tentacle.driven_sessions == {}
         assert tentacle.live_turns == {}
-        assert tentacle.bridge_contexts == {}
+        assert tentacle.deferrals.contexts == {}
         assert tentacle.run_tasks == set()
         assert len(conversations.runs) == 1
         assert any(
@@ -2111,7 +2118,7 @@ async def test_session_is_driven_before_turn_dispatch_and_released_afterward(
     ) -> None:
         assert tentacle.driven_sessions == {}
         assert tentacle.live_turns == {}
-        assert tentacle.bridge_contexts == {}
+        assert tentacle.deferrals.contexts == {}
         lifecycle.append("workspace-exit")
         await workspace_exit(workspace, ephemeral=ephemeral)
 

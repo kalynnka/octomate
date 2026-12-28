@@ -13,18 +13,14 @@ import hashlib
 import logging
 import uuid
 from collections.abc import AsyncGenerator, Generator, Sequence
-from contextvars import Context, copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
-from io import BytesIO
 from itertools import chain
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     ClassVar,
-    NotRequired,
-    TypedDict,
     Unpack,
     cast,
 )
@@ -50,7 +46,6 @@ from octomate_protocol.stream import (
     StreamSubagentOpened,
     StreamWelcome,
 )
-from octomate_protocol.visualizations import VISUALIZATION_REFERENCE, HtmlReference
 from openai_codex import (
     AsyncThread,
     AsyncTurnHandle,
@@ -81,12 +76,11 @@ from pydantic_ai.agent.abstract import (
     RunOutputDataT,
 )
 from pydantic_ai.exceptions import AgentRunError
-from pydantic_ai.messages import TextContent, ToolCallPart, UserContent
+from pydantic_ai.messages import TextContent, UserContent
 from pydantic_ai.models import parse_model_id
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from rich.style import Style
-from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
@@ -94,18 +88,12 @@ from octomate.config.habitat import HabitatMode
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
-    ArtifactAvailableEvent,
     RunReadyEvent,
 )
 from octomate.managers.invocation import Invocation
 from octomate.mcp.reh import RehMcpGateway
 from octomate.mcp.server import OCTOMATE_MCP_PATH
 from octomate.nerve import Impulse
-from octomate.schemas.artifacts import (
-    CapturedMcpAppSource,
-    HtmlArtifact,
-    McpAppArtifact,
-)
 from octomate.schemas.auth import RuntimeApiKey
 from octomate.schemas.commands import (
     CommandCatalog,
@@ -118,9 +106,8 @@ from octomate.schemas.conversation import (
     ChannelAddress,
     Conversation,
 )
-from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.files import FileVariant, Jsonl
-from octomate.schemas.mcp import McpAppInvocation, McpAppResultMeta, NativeAppCall
+from octomate.schemas.mcp import McpAppResultMeta, NativeAppCall
 from octomate.schemas.messages import ModelResponse
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.triage import TeleportDecision
@@ -147,11 +134,12 @@ from octomate.types.json import JsonObject
 from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.permissions import PermissionMode
 from tentacles.codex.adapter import (
-    CODEX_PROVIDER_NAME,
     CodexRunAccumulator,
     json_object_adapter,
 )
+from tentacles.codex.artifacts import CodexArtifacts
 from tentacles.codex.commands import CodexCommands
+from tentacles.codex.deferrals import CodexBridgeContext, CodexDeferrals
 from tentacles.codex.hooks import CodexHookInput
 from tentacles.codex.ingest import CodexHookIngest
 from tentacles.codex.ink import CodexInk
@@ -160,53 +148,8 @@ from tentacles.codex.transcript import SessionMetadata, rollout_line_adapter
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
-    from octomate.managers.gateway import OctomateSession
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class CodexBridgeContext:
-    """The driven turn a Codex server request is answered for.
-
-    Held by native thread ID while a turn runs, so shared SDK requests reach
-    the correct conversation and channel context.
-    """
-
-    conversation: Conversation
-    session_allowed: set[str]
-    # What a request pauses the turn on, and how its batch reaches the turn's stream.
-    suspender: DeferredSuspender | None
-    interjections: Interjections[Notification]
-    # Captured per turn: SDK transport threads have no run context.
-    task_context: Context = field(default_factory=copy_context)
-
-
-# The pinned SDK generates notifications but omits this server-request shape.
-class CodexInputOption(TypedDict):
-    """One choice offered on a Codex user-input question."""
-
-    label: str
-    description: str
-
-
-class CodexInputQuestion(TypedDict):
-    """One question in a Codex user-input request, with its optional choices."""
-
-    id: str
-    header: str
-    question: str
-    options: NotRequired[list[CodexInputOption] | None]
-
-
-class CodexInputRequest(TypedDict):
-    """The params of Codex's `item/tool/requestUserInput` server request."""
-
-    itemId: str
-    questions: list[CodexInputQuestion]
-
-
-codex_input_adapter = TypeAdapter(CodexInputRequest)
 
 
 @dataclass
@@ -240,11 +183,10 @@ class CodexTentacle(
     config: CodexConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     ink: CodexInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
     commands: CodexCommands = field(init=False, repr=False)
+    deferrals: CodexDeferrals = field(init=False, repr=False)
+    artifacts: CodexArtifacts = field(init=False, repr=False)
     live_turns: dict[UUID7, AsyncTurnHandle] = field(default_factory=dict, init=False)
     conversation_locks: SessionLocks = field(default_factory=SessionLocks, init=False)
-    bridge_contexts: dict[str, CodexBridgeContext] = field(
-        default_factory=dict, init=False
-    )
 
     permission_modes: tuple[PermissionMode, ...] = (
         PermissionMode(
@@ -298,7 +240,6 @@ class CodexTentacle(
         self.description = description or self.description
         self.live_turns = {}
         self.conversation_locks = SessionLocks()
-        self.bridge_contexts = {}
         self.session_locks = SessionLocks()
         self.session_tailer = CodexTranscriptTailer(
             self.deps.conversations,
@@ -313,6 +254,7 @@ class CodexTentacle(
             conversations=self.deps.conversations,
             threads=self.deps.threads,
         )
+        self.deferrals = CodexDeferrals(self)
         deployment = self.octomate.config
         self.ink = CodexInk(
             config,
@@ -325,10 +267,11 @@ class CodexTentacle(
                 port=deployment.port,
                 path=OCTOMATE_MCP_PATH,
             ),
-            handler=self.handle_sdk_request,
+            handler=self.deferrals.handle_request,
             commands=self.deps.commands,
         )
         self.commands = CodexCommands(self)
+        self.artifacts = CodexArtifacts(self)
 
     @cached_property
     def hook_router(self) -> APIRouter:
@@ -823,315 +766,7 @@ class CodexTentacle(
 
     async def teardown(self) -> None:
         await self.session_tailer.shutdown()
-        self.bridge_contexts.clear()
-
-    async def handle_sdk_request(
-        self, method: str, params: JsonObject | None
-    ) -> JsonObject:
-        thread_id = (params or {}).get("threadId")
-        context = (
-            self.bridge_contexts.get(thread_id) if isinstance(thread_id, str) else None
-        )
-        if context is None:
-            if method == "item/tool/requestUserInput":
-                return {"answers": {}}
-            return self.deny_sdk_request(f"Octomate has no live context for {method}.")
-        if method == "item/tool/requestUserInput":
-            answer = self.answer_sdk_user_input_request(context=context, params=params)
-        elif self.is_mcp_tool_approval(method, params):
-            answer = self.answer_sdk_mcp_tool_approval(
-                context=context, params=params or {}
-            )
-        elif self.is_approval_request(method):
-            answer = self.answer_sdk_approval_request(
-                context=context, method=method, params=params
-            )
-        elif self.is_question_request(method):
-            answer = self.answer_sdk_question_request(
-                context=context, method=method, params=params
-            )
-        else:
-            logger.warning("Unhandled Codex server request: %s", method)
-            return {}
-        return await asyncio.create_task(answer, context=context.task_context.copy())
-
-    async def present_async_questions(
-        self, item: AgentMessageThreadItem, *, suspender: DeferredSuspender | None
-    ) -> ActionBatchEvent:
-        """Async question items have no RPC to answer; replies continue the thread."""
-        if suspender is None:
-            raise RuntimeError("a Codex async question needs a suspender to present it")
-        questions = [
-            QuestionRequest(
-                question=question.title,
-                choices=(question.options or [])[:MAX_QUESTION_CHOICES] or None,
-            )
-            for question in item.questions or []
-        ]
-        return await suspender.request(
-            DeferredToolRequests(
-                calls=[
-                    ToolCallPart(
-                        tool_name="codex_async_user_input",
-                        tool_call_id=item.id,
-                        args={"questions": questions},
-                        provider_name=CODEX_PROVIDER_NAME,
-                    )
-                ],
-                metadata={item.id: {"kind": "codex_async_user_input"}},
-            )
-        )
-
-    async def answer_sdk_user_input_request(
-        self,
-        *,
-        context: CodexBridgeContext,
-        params: JsonObject | None,
-    ) -> JsonObject:
-        """Present Codex's choices, including MCP consent, without choosing for
-        the human. The reply must name Codex's question ids, not our card ids."""
-        request = codex_input_adapter.validate_python(params)
-        questions: list[QuestionRequest] = []
-        for question in request["questions"]:
-            options = (question.get("options") or [])[:MAX_QUESTION_CHOICES]
-            questions.append(
-                QuestionRequest(
-                    question=question["question"],
-                    choices=[option["label"] for option in options] or None,
-                    hint="\n".join(
-                        [
-                            question["header"],
-                            *(
-                                f"{option['label']}: {option['description']}"
-                                for option in options
-                            ),
-                        ]
-                    ),
-                )
-            )
-        batch, response = await self.await_human(
-            DeferredToolRequests(
-                calls=[
-                    ToolCallPart(
-                        tool_name="codex_user_input",
-                        tool_call_id=request["itemId"],
-                        args={"questions": questions},
-                        provider_name=CODEX_PROVIDER_NAME,
-                    )
-                ]
-            ),
-            suspender=context.suspender,
-            sink=context.interjections,
-            approval_timeout=self.config.approval_timeout,
-        )
-        answers: JsonObject = {}
-        if response is not None:
-            for action in batch.questions:
-                answer = response.answers.get(action.id)
-                if answer:
-                    question_id = request["questions"][action.position]["id"]
-                    answers[question_id] = {
-                        "answers": [answer] if isinstance(answer, str) else [*answer]
-                    }
-        return {"answers": answers}
-
-    async def answer_sdk_approval_request(
-        self,
-        *,
-        context: CodexBridgeContext,
-        method: str,
-        params: JsonObject | None,
-    ) -> JsonObject:
-        args = params or {}
-        tool_name = self.approval_tool_name(method)
-        if self.approval_is_allowed(context, tool_name):
-            return {"decision": "accept"}
-        tool_call_id = self.sdk_request_id(method, args)
-        requests = DeferredToolRequests(
-            approvals=[
-                ToolCallPart(
-                    tool_name=tool_name,
-                    args=args,
-                    tool_call_id=tool_call_id,
-                    provider_name=CODEX_PROVIDER_NAME,
-                )
-            ]
-        )
-        batch, response = await self.await_human(
-            requests,
-            suspender=context.suspender,
-            sink=context.interjections,
-            approval_timeout=self.config.approval_timeout,
-        )
-        action = next(iter(batch.approvals))
-        approved = response is not None and bool(
-            response.approvals.get(action.id, False)
-        )
-        if approved and response is not None and response.allow_session:
-            context.session_allowed.add(tool_name)
-            await self.deps.conversations.grant_session_tool(
-                context.conversation,
-                tool_name,
-            )
-        if approved:
-            return {"decision": "accept"}
-        if response is None:
-            return self.deny_sdk_request(
-                f"The approval for {tool_name} expired without a response."
-            )
-        return self.deny_sdk_request(
-            f"The user declined permission to run {tool_name}."
-        )
-
-    async def answer_sdk_mcp_tool_approval(
-        self, *, context: CodexBridgeContext, params: JsonObject
-    ) -> JsonObject:
-        """Codex asking to run an MCP tool, as an approve-or-decline card in Codex's
-        own words, which are the only place it names the tool, showing the
-        arguments the call would run with."""
-        server = str(params.get("serverName") or "mcp")
-        tool_call_id = self.sdk_request_id("mcpServer/elicitation/request", params)
-        message = params.get("message")
-        meta = params.get("_meta")
-        arguments = meta.get("tool_params") if isinstance(meta, dict) else None
-        requests = DeferredToolRequests(
-            approvals=[
-                ToolCallPart(
-                    tool_name=f"codex_mcp_{server}",
-                    args=arguments if isinstance(arguments, dict) else {},
-                    tool_call_id=tool_call_id,
-                    provider_name=CODEX_PROVIDER_NAME,
-                )
-            ],
-            metadata={tool_call_id: {"description": message}}
-            if isinstance(message, str)
-            else {},
-        )
-        batch, response = await self.await_human(
-            requests,
-            suspender=context.suspender,
-            sink=context.interjections,
-            approval_timeout=self.config.approval_timeout,
-        )
-        action = next(iter(batch.approvals))
-        if response is not None and response.approvals.get(action.id, False):
-            return {"action": "accept", "content": {}}
-        return {"action": "decline"}
-
-    async def answer_sdk_question_request(
-        self,
-        *,
-        context: CodexBridgeContext,
-        method: str,
-        params: JsonObject | None,
-    ) -> JsonObject:
-        args = params or {}
-        tool_call_id = self.sdk_request_id(method, args)
-        question = self.question_from_sdk_request(method, args)
-        requests = DeferredToolRequests(
-            calls=[
-                ToolCallPart(
-                    tool_name="codex_user_input",
-                    args={"questions": [question]},
-                    tool_call_id=tool_call_id,
-                    provider_name=CODEX_PROVIDER_NAME,
-                )
-            ]
-        )
-        batch, response = await self.await_human(
-            requests,
-            suspender=context.suspender,
-            sink=context.interjections,
-            approval_timeout=self.config.approval_timeout,
-        )
-        if response is None:
-            return {"action": "decline", "message": "The user did not answer."}
-        answers = [
-            response.answers.get(action.id)
-            for action in sorted(batch.questions)
-            if response.answers.get(action.id)
-        ]
-        answer = "\n".join(
-            item if isinstance(item, str) else ", ".join(item)
-            for item in answers
-            if item
-        )
-        if not answer:
-            return {"action": "decline", "message": "The user did not answer."}
-        content_key = self.question_content_key(args)
-        return {"action": "accept", "content": {content_key: answer}, "answer": answer}
-
-    @staticmethod
-    def sdk_request_id(method: str, params: JsonObject) -> str:
-        for key in ("itemId", "requestId", "id", "callId"):
-            value = params.get(key)
-            if isinstance(value, str):
-                return value
-        return method
-
-    @staticmethod
-    def deny_sdk_request(message: str) -> JsonObject:
-        return {"decision": "deny", "message": message}
-
-    @staticmethod
-    def is_approval_request(method: str) -> bool:
-        return method.endswith("/requestApproval") or "requestApproval" in method
-
-    @staticmethod
-    def approval_tool_name(method: str) -> str:
-        if method == "item/commandExecution/requestApproval":
-            return "codex_command_execution"
-        if method == "item/fileChange/requestApproval":
-            return "codex_file_change"
-        stem = method.removesuffix("/requestApproval")
-        sanitized = "".join(
-            character if character.isalnum() else "_" for character in stem
-        ).strip("_")
-        return f"codex_{sanitized or 'approval'}"
-
-    @staticmethod
-    def approval_is_allowed(context: CodexBridgeContext, tool_name: str) -> bool:
-        # Only "allow for session" grants are left to check here. A posture that
-        # forgoes review says so to the SDK — `auto_review` reviews there, and the
-        # sandbox bounds the rest — so no request reaches this bridge to short-circuit.
-        return tool_name in context.session_allowed
-
-    @staticmethod
-    def is_mcp_tool_approval(method: str, params: JsonObject | None) -> bool:
-        """Codex's approval prompt for an MCP tool call, which it sends as an
-        elicitation marked with the kind of approval it is."""
-        if method != "mcpServer/elicitation/request" or params is None:
-            return False
-        meta = params.get("_meta")
-        return (
-            isinstance(meta, dict)
-            and meta.get("codex_approval_kind") == "mcp_tool_call"
-        )
-
-    @staticmethod
-    def is_question_request(method: str) -> bool:
-        lowered = method.lower()
-        return "elicitation" in lowered or "question" in lowered
-
-    @staticmethod
-    def question_from_sdk_request(method: str, params: JsonObject) -> QuestionRequest:
-        question = (
-            params.get("message") or params.get("question") or params.get("prompt")
-        )
-        if not isinstance(question, str) or not question.strip():
-            question = f"Codex is requesting input for {method}."
-        return QuestionRequest(question=question)
-
-    @staticmethod
-    def question_content_key(params: JsonObject) -> str:
-        schema = params.get("requestedSchema")
-        if not isinstance(schema, dict):
-            return "answer"
-        properties = schema.get("properties")
-        if not isinstance(properties, dict) or len(properties) != 1:
-            return "answer"
-        key = next(iter(properties))
-        return key if isinstance(key, str) and key else "answer"
+        self.deferrals.contexts.clear()
 
     @contextlib.contextmanager
     def track_turn(
@@ -1320,13 +955,13 @@ class CodexTentacle(
                     conversation.id, with_runs=False
                 )
             interjections = Interjections[Notification]()
-            self.bridge_contexts[codex_thread_id] = CodexBridgeContext(
+            self.deferrals.contexts[codex_thread_id] = CodexBridgeContext(
                 conversation=conversation,
                 session_allowed=set(conversation.allowed_tools),
                 suspender=deferred_suspender,
                 interjections=interjections,
             )
-            resources.callback(self.bridge_contexts.pop, codex_thread_id, None)
+            resources.callback(self.deferrals.contexts.pop, codex_thread_id, None)
             if approval is not None:
                 await self.ink.approve_denied_action(codex_thread_id, approval)
             invocation.interruption.check()
@@ -1422,7 +1057,7 @@ class CodexTentacle(
                             notification.payload.completed_at_ms / 1000, UTC
                         ),
                     )
-                artifacts = await self.capture_html(
+                artifacts = await self.artifacts.capture_html(
                     notification,
                     workspace=invocation.workspace.path,
                     session=session,
@@ -1434,7 +1069,7 @@ class CodexTentacle(
                     and notification.payload.item.root.id not in artifact_messages
                 ):
                     artifacts.extend(
-                        await self.capture_mcp_app(
+                        await self.artifacts.capture_mcp_app(
                             notification.payload,
                             session=session,
                             address=conversation_address,
@@ -1471,7 +1106,7 @@ class CodexTentacle(
                     )
                     and item.questions
                 ):
-                    yield await self.present_async_questions(
+                    yield await self.deferrals.present_async_questions(
                         item, suspender=deferred_suspender
                     )
                 if (
@@ -1576,156 +1211,7 @@ class CodexTentacle(
             )
 
     def extract_mcp_app_call_identity(self, meta: JsonObject) -> NativeAppCall | None:
-        match meta:
-            case {
-                "threadId": str() as session,
-                "callId": str() as call,
-                "x-codex-turn-metadata": {"turn_id": str() as turn},
-            } if session and call and turn:
-                item = meta.get("itemId")
-                return NativeAppCall(
-                    agent_id=self.id,
-                    session_id=session,
-                    run_id=turn,
-                    call_id=call,
-                    item_id=item if isinstance(item, str) else None,
-                )
-            case _:
-                return None
-
-    async def capture_mcp_app(
-        self,
-        payload: ItemCompletedNotification,
-        *,
-        session: OctomateSession | None,
-        address: ChannelAddress,
-        thread_id: UUID7,
-    ) -> list[ArtifactAvailableEvent]:
-        """Capture a Codex-owned app's UI and complete invocation for offline replay.
-
-        Octomate's MCP proxy already captures its own apps. Read other resources
-        through the originating Codex connection, retaining the UI policy while
-        keeping HTML in owned file storage. No tools are executed during capture.
-        """
-        item = payload.item.root
-        if (
-            not isinstance(item, McpToolCallThreadItem)
-            or item.server == "octomate_driven"
-        ):
-            return []
-        resource = await self.ink.app_resource(payload.thread_id, item)
-        if resource is None:
-            return []
-        if (
-            session is None
-            or session.user_profile is None
-            or session.user_profile.user_id is None
-        ):
-            raise ValueError("MCP app capture requires a registered artifact owner")
-        channel = session.channels.get(address.channel_tentacle_id)
-        if channel is None:
-            raise ValueError("MCP app capture requires the run's channel")
-        assert item.result is not None
-        invocation = McpAppInvocation.model_validate(
-            {
-                "provider_name": item.server,
-                "resource_uri": resource.uri,
-                "arguments": item.arguments,
-                "result": item.result.model_dump(mode="json", by_alias=True),
-            }
-        )
-        with BytesIO(resource.html.encode("utf-8")) as source:
-            stored = await self.deps.files.write(
-                UploadFile(
-                    source,
-                    filename="widget.html",
-                    headers=Headers({"content-type": "text/html; charset=utf-8"}),
-                ),
-                owner_id=session.user_profile.user_id,
-            )
-        message = await self.deps.threads.record_artifact(
-            thread_id,
-            McpAppArtifact(
-                owner_id=session.user_profile.user_id,
-                title=item.tool,
-                source=CapturedMcpAppSource(file_id=stored.id, ui=resource.ui),
-                invocation=invocation,
-            ),
-            sender=channel.self_profile,
-            agent_tentacle_id=self.id,
-        )
-        return [
-            ArtifactAvailableEvent(
-                message_id=message.id, artifact_id=message.artifact_id
-            )
-        ]
-
-    async def capture_html(
-        self,
-        notification: Notification,
-        *,
-        workspace: Path,
-        session: OctomateSession | None,
-        address: ChannelAddress,
-        thread_id: UUID7,
-    ) -> list[ArtifactAvailableEvent]:
-        """Snapshot explicitly referenced HTML before the driven workspace closes.
-
-        Ownership comes from the run's authenticated session, never the reference.
-        Invalid references fail the run; raw paths are not fetched by the browser.
-        """
-        payload = notification.payload
-        if not isinstance(payload, ItemCompletedNotification):
-            return []
-        item = payload.item.root
-        if not isinstance(item, AgentMessageThreadItem):
-            return []
-        references = list(VISUALIZATION_REFERENCE.finditer(item.text))
-        if not references:
-            return []
-        if (
-            session is None
-            or session.user_profile is None
-            or session.user_profile.user_id is None
-        ):
-            raise ValueError("HTML capture requires a registered artifact owner")
-        channel = session.channels.get(address.channel_tentacle_id)
-        if channel is None:
-            raise ValueError("HTML capture requires the run's channel")
-        events = []
-        captured: set[Path] = set()
-        for match in references:
-            reference = HtmlReference.model_validate_json(match[1])
-            if reference.path in captured:
-                continue
-            html = await asyncio.to_thread(reference.read, workspace)
-            with BytesIO(html.encode("utf-8")) as source:
-                uploaded = UploadFile(
-                    source,
-                    filename=reference.path.name,
-                    headers=Headers({"content-type": "text/html; charset=utf-8"}),
-                )
-                stored = await self.deps.files.write(
-                    uploaded, owner_id=session.user_profile.user_id
-                )
-            message = await self.deps.threads.record_artifact(
-                thread_id,
-                HtmlArtifact(
-                    owner_id=session.user_profile.user_id,
-                    title=reference.title or reference.path.stem,
-                    mode=reference.mode,
-                    file_id=stored.id,
-                ),
-                sender=channel.self_profile,
-                agent_tentacle_id=self.id,
-            )
-            captured.add(reference.path)
-            events.append(
-                ArtifactAvailableEvent(
-                    message_id=message.id, artifact_id=message.artifact_id
-                )
-            )
-        return events
+        return self.artifacts.extract_mcp_app_call_identity(meta)
 
     def stream_turn(
         self,
