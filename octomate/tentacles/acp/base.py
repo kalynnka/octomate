@@ -174,7 +174,7 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         **options: Unpack[RunOptions[AgentDeps]],
-    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT]]:
         """Run the supplied prompt in this agent's conversation and workspace."""
         if output_type is not None:
             raise ValueError("Outbound ACP does not support structured output")
@@ -684,7 +684,7 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
                 history.response.metadata["usage"] = json_value_adapter.validate_json(
                     response.usage.model_dump_json(by_alias=True, exclude_none=True)
                 )
-        except (asyncio.CancelledError, GeneratorExit):
+        except asyncio.CancelledError, GeneratorExit:
             failed = True
             assert history.request.metadata is not None
             history.request.metadata["stop_reason"] = "cancelled"

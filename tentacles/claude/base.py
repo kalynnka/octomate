@@ -359,7 +359,7 @@ class ClaudeTentacle(
         `Stop` and `SessionEnd` on the hook pipe reach here as the state's
         `stop_event`; the relay sends `finalize` and the client answers with its drain
         and `eof` — per turn for a `Stop`, for good at `SessionEnd`."""
-        state, offsets = await self.session_tailer.attach_remote(
+        state, committed = await self.session_tailer.attach_remote(
             hello.session_id, Path(hello.transcript_path), sender, address, impulses
         )
         state.catchup_end = hello.catchup_end
@@ -387,6 +387,10 @@ class ClaudeTentacle(
             if sender.user_id is not None
             else {}
         )
+        # After expiry, refill the missing file prefix without replaying completed turns.
+        expected_offsets = {
+            key: min(offset, kept.get(key, offset)) for key, offset in committed.items()
+        }
         logger.info(
             "session %s: remote tail connected (octomate-cli %s)",
             hello.session_id,
@@ -395,7 +399,7 @@ class ClaudeTentacle(
         await websocket.send_text(
             StreamWelcome(
                 conversation_id=conversation.id,
-                offsets=offsets,
+                offsets=expected_offsets,
                 subagents={
                     child.id: child.subagent_id
                     for child in transcripts.values()
@@ -427,7 +431,6 @@ class ClaudeTentacle(
         # dropped frame surfaces as a close (4000 — the client reconnects and re-asks)
         # instead of a silently mis-assembled turn. The welcome's map, already sent,
         # doubles as the tracker.
-        expected_offsets = offsets
         inbox: asyncio.Queue[str | Exception] = asyncio.Queue(INBOX_FRAMES)
 
         async def read_socket() -> None:
@@ -442,7 +445,7 @@ class ClaudeTentacle(
 
         async def process_batch(
             batch: list[tuple[Conversation, StreamLine]],
-        ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+        ) -> AsyncGenerator[ReactStreamEvent[str]]:
             """Keep each file before decoding so commits never outrun stored bytes."""
             if sender.user_id is not None:
                 files: dict[UUID7, list[StreamLine]] = {}
@@ -456,6 +459,8 @@ class ClaudeTentacle(
                         owner_id=sender.user_id,
                     )
             for target, line in batch:
+                if line.end <= committed.get(target.id, 0):
+                    continue
                 async with contextlib.aclosing(
                     self.session_tailer.feed_remote(
                         state,
@@ -468,7 +473,7 @@ class ClaudeTentacle(
                     async for event in decoded:
                         yield event
 
-        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+        async def events() -> AsyncGenerator[ReactStreamEvent[str]]:
             batch: list[tuple[Conversation, StreamLine]] = []
             waiting = 0
             while True:
@@ -856,7 +861,7 @@ class ClaudeTentacle(
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         """Dispatch a native command, retaining direct output outside model history."""
         conversation = context.conversation
         if conversation is None:
@@ -952,7 +957,7 @@ class ClaudeTentacle(
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
         command: ClaudeCommandDescriptor | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         cli_model = invocation.model_name
@@ -962,6 +967,8 @@ class ClaudeTentacle(
             user_prompt = self.resumed_prompt(deferred_tool_results)
         children = DrivenSubagents(
             conversations=self.deps.conversations,
+            threads=self.deps.threads,
+            owner_id=invocation.owner_id,
             parent=conversation,
             cwd=Path(invocation.cwd),
         )
@@ -1395,7 +1402,7 @@ class ClaudeTentacle(
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         **options: Unpack[RunOptions[AgentDeps]],
-    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT]]:
         source = self._iter_events(
             user_prompt,
             conversation_address=options["conversation_address"],
@@ -1410,7 +1417,7 @@ class ClaudeTentacle(
             deferred_suspender=options.get("deferred_suspender"),
         )
 
-        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+        async def events() -> AsyncGenerator[ReactStreamEvent[str]]:
             async with contextlib.aclosing(source):
                 async for event in source:
                     if isinstance(event, CommandResult | CommandError):

@@ -42,7 +42,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
     # Set by Teleport to resume the same agent where it landed, with its pending
     # call resolved — against the forked history, or in place.
     tool_results: dict[str, str] | None = None
-    source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = None
+    source: AsyncGenerator[ReactStreamEvent[ChannelOutput]] | None = None
 
     @reflex_logfire.instrument("reflex.react", extract_args=False)
     async def run(
@@ -159,7 +159,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 raise ValueError("Deferred batch belongs to another conversation")
             deferred_results = batch.build_results()
 
-        async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+        async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
             yield HabitatPreparationEvent(phase="preparing")
             async with (
                 deps.invocations.invoke(

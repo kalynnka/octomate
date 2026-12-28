@@ -38,7 +38,7 @@ from octomate.managers.gateway import (
     GatewayRefusal,
     OctomateSession,
 )
-from octomate.nerve import Nerves
+from octomate.nerve import Nerves, UserTopic
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import (
@@ -62,6 +62,7 @@ from tests.support.managers import (
     a_registry,
     an_invocation_manager,
 )
+from tests.support.nerve import held
 from tests.support.users import a_user, an_owned_profile
 
 THREAD = uuid7()
@@ -620,9 +621,24 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
     parent = await conversations.ensure(thread.id, agent_tentacle_id="inkling")
     ctx["parent_id"] = parent.id
     parent_workspace = await app.workspaces.resolve(thread.id, project, owner.id)
-    result = await gate.commission(
-        **ctx, name="audit", agent_id="claude", model="opus", brief="Audit."
-    )
+    async with app.nerves.events.subscribe(UserTopic(owner.id)) as events:
+        result = await gate.commission(
+            **ctx, name="audit", agent_id="claude", model="opus", brief="Audit."
+        )
+        started, settled = [
+            impulse.event
+            for impulse in held(events)
+            if isinstance(impulse.event, SubagentStartedEvent | SubagentSettledEvent)
+        ]
+    assert isinstance(started, SubagentStartedEvent)
+    assert isinstance(settled, SubagentSettledEvent)
+    assert started.conversation is not None
+    assert started.conversation.name == "audit"
+    assert started.conversation.parent_conversation_id == parent.id
+    assert started.conversation == settled.conversation
+    assert started.invocation_id == settled.invocation_id == "call-1"
+    assert settled.status == "completed"
+    assert not settled.response
     assert result == "handled"
     child = agents["claude"]
     assert isinstance(child, FakeAgent)

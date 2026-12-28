@@ -9,16 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers.files import FileManager
 from octomate.managers.project import ProjectManager
 from octomate.managers.storages import HostStorageManager
-from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.volumes import VolumeManager
 from octomate.nerve import Nerve
 from octomate.schemas.project import Project, ProjectMetadata
 from octomate.schemas.thread import ThreadKey
-from tests.support.managers import a_project
+from tests.support.managers import a_project, a_thread_manager
 from tests.support.users import a_user
 
 
@@ -89,9 +87,7 @@ async def test_archive_and_restore_preserve_work_and_control_new_bindings(
     work = project.root / "uncommitted.txt"
     work.write_text("keep this work")
 
-    threads = ThreadManager(
-        files=FileManager(), projects=projects, users=UserManager(), nerve=Nerve()
-    )
+    threads = a_thread_manager(projects=projects, users=UserManager(), nerve=Nerve())
     existing = await threads.ensure(
         ThreadKey(channel_tentacle_id="test", chat_type="thread", chat_id="existing"),
         project=project,

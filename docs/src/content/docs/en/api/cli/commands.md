@@ -454,6 +454,7 @@ Read the configured stdout and stderr logs.
 ```python
 def cleanup(
     apply: Annotated[bool, typer.Option('--apply', help='Delete eligible files as each batch is scanned.')] = False,
+    include_transcripts: Annotated[bool, typer.Option('--include-transcripts', help='Include expired current transcripts. This can prevent native resume or teleport until the client uploads the transcript again.')] = False,
 ) -> None
 ```
 

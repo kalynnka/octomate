@@ -451,7 +451,7 @@ async def execute_command(
     invocation: Invocation | None,
     deferred_suspender: DeferredSuspender | None = None,
     capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[AgentOutputT], None]
+) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[AgentOutputT]]
 ```
 
 Invoke a revalidated runtime entry without passing through chat triage.
@@ -607,7 +607,7 @@ def stream_turn(
     user_prompt: str | Sequence[UserContent] | None = None,
     output_type: OutputSpec[RunOutputDataT] | None = None,
     **options: Unpack[RunOptions[AgentDepsT]] = {},
-) -> AsyncGenerator[ReactStreamEvent[AgentOutputT | RunOutputDataT], None]
+) -> AsyncGenerator[ReactStreamEvent[AgentOutputT | RunOutputDataT]]
 ```
 
 Yield stream events for one turn, ending with an AgentRunResultEvent.
@@ -654,7 +654,7 @@ Receive signals, apply controls and live answers, and start reflexes.
 async def sense(
     self,
     signal: Signal,
-    source: AsyncGenerator[ReactStreamEvent[str], None] | None = None,
+    source: AsyncGenerator[ReactStreamEvent[str]] | None = None,
 ) -> None
 ```
 
@@ -668,7 +668,7 @@ async def reflex(
     signal: AwakeSignal,
     origin: ChannelAddress,
     interruption: Interruption,
-    source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = None,
+    source: AsyncGenerator[ReactStreamEvent[ChannelOutput]] | None = None,
 ) -> ReflexGraphResult | None
 ```
 
@@ -736,8 +736,8 @@ marks the batch expired so the caller can deny and unblock the run.
 ```python
 async def observe_run(
     self,
-    events: AsyncGenerator[ReactStreamEvent[RunOutputDataT], None],
-) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]
+    events: AsyncGenerator[ReactStreamEvent[RunOutputDataT]],
+) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT]]
 ```
 
 Collect a run to completion even when its observer closes or cancels.

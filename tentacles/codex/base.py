@@ -343,7 +343,7 @@ class CodexTentacle(
         )
         state.catchup_end = hello.catchup_end
 
-        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+        async def events() -> AsyncGenerator[ReactStreamEvent[str]]:
             async for key, message in lines:
                 async with contextlib.aclosing(
                     self.session_tailer.feed_remote(
@@ -378,7 +378,7 @@ class CodexTentacle(
         hello: StreamHello,
         state: TailState,
         offsets: dict[UUID7, int],
-    ) -> AsyncGenerator[tuple[str | None, StreamLine], None]:
+    ) -> AsyncGenerator[tuple[str | None, StreamLine]]:
         """Read stored history and validated upload frames in transcript order."""
         sender = state.sender
         conversation = state.conversation
@@ -663,7 +663,7 @@ class CodexTentacle(
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         return self.commands.execute(
             context,
             intent,
@@ -834,7 +834,7 @@ class CodexTentacle(
         native_input: list[InputItem] | None = None,
         review: ReviewTarget | None = None,
         approval: ItemGuardianApprovalReviewCompletedNotification | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
         sdk_model = invocation.model_name
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
@@ -1219,7 +1219,7 @@ class CodexTentacle(
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         **options: Unpack[RunOptions[AgentDeps]],
-    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT]]:
         return self.observe_run(
             self._iter_events(
                 user_prompt,

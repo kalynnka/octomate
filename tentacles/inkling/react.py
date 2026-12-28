@@ -431,7 +431,7 @@ async def iter_react_graph_events[ReactOutputT, ReactDepsT](
     *,
     state: ReactState,
     deps: ReactDeps[ReactOutputT, ReactDepsT],
-) -> AsyncGenerator[ReactStreamEvent[ReactOutputT], None]:
+) -> AsyncGenerator[ReactStreamEvent[ReactOutputT]]:
     send_stream, receive_stream = anyio.create_memory_object_stream[
         ReactStreamEvent[ReactOutputT]
     ](100)

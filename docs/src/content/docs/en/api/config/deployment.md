@@ -33,26 +33,6 @@ behaviour `octomate.default.yaml` and `octomate.yaml` had between them.
 |---|---|---|---|
 | `DEFAULTS_DIR` | — | `Path(__file__).parent / 'defaults'` | — |
 
-### `AttachmentConfig`
-
-`pydantic-model`
-
-```python
-class AttachmentConfig(BaseModel)
-```
-
-File transfer limits for this deployment.
-
-**Fields**
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `max_http_body_size` | `ByteSize` | `ByteSize(210000000)` | Maximum upload request size including multipart framing, in bytes. |
-| `max_file_size` | `ByteSize` | `ByteSize(100000000)` | Maximum size in bytes of an incoming attachment or supplied thumbnail. Transcripts and generated files are excluded. |
-| `max_message_size` | `ByteSize` | `ByteSize(200000000)` | Maximum size in bytes of one Base64 payload embedded in a message. Raw files and pre-uploaded references are excluded. |
-| `max_files_per_message` | `PositiveInt` | `16` | Maximum number of distinct attachments referenced by one message. |
-| `generate_thumbnails` | `bool` | `True` | Generate thumbnails from original images, videos and PDFs. Chat channels still use platform-provided thumbnails when disabled. |
-
 ### `OctomateConfig`
 
 ```python
@@ -69,7 +49,6 @@ environment validate into.
 | `host` | `IPvAnyAddress` | `IPv4Address('127.0.0.1')` | — |
 | `port` | `Annotated[int, Field(ge=1, le=65535)]` | `8000` | — |
 | `files` | `FileConfig` | `Field(default_factory=FileConfig)` | — |
-| `attachments` | `AttachmentConfig` | `Field(default_factory=AttachmentConfig)` | — |
 | `artifacts` | `ArtifactConfig` | `Field(default_factory=ArtifactConfig, description='Shared artifact viewer path and isolated b...` | — |
 | `tentacles` | `dict[str, TentacleConfigVariant]` | `Field(default_factory=dict, description='Tentacles keyed by deployment ID, with type selectin...` | — |
 | `logging` | `LoggingConfig` | `Field(default_factory=LoggingConfig)` | — |

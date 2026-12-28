@@ -22,8 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.database import async_session
-from octomate.events import to_wire
-from octomate.nerve import Impulse, Nerve
+from octomate.events import SubagentSettledEvent, SubagentStartedEvent, to_wire
+from octomate.nerve import Impulse, Nerve, UserTopic
 from octomate.schemas.compactions import Compaction, ExternalCompaction
 from octomate.schemas.messages import ModelMessage
 from octomate.schemas.runs import ExternalAgentRun
@@ -36,6 +36,8 @@ from tentacles.codex.ingest import CodexHookIngest
 from tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from tentacles.codex.transcript import CompactedItem, rollout_line_adapter
 from tests.support.managers import a_conversation_manager, a_loaded_thread, a_thread
+from tests.support.nerve import held
+from tests.support.users import an_owned_profile
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
 
@@ -854,6 +856,41 @@ async def test_hook_receipt_time_never_becomes_message_time(
         datetime(2026, 7, 16, 10, 0, 5, tzinfo=UTC),
     ]
     await tailer.shutdown()
+
+
+async def test_child_rollout_publishes_only_its_own_turns(
+    impulses: ObjectSendStream[Impulse],
+) -> None:
+    app = Octomate()
+    _, tailer = wired(app)
+    sender = an_owned_profile("codex", "lu")
+    assert sender.user_id is not None
+    state, _ = await tailer.attach_remote(
+        SESSION_ID, ROLLOUT_LABEL, sender, SESSION_ADDRESS, impulses
+    )
+    await feed_records(tailer, state, [parent_metadata()])
+    async with app.nerves.events.subscribe(UserTopic(sender.user_id)) as events:
+        await feed_records(
+            tailer,
+            state,
+            [
+                child_metadata(),
+                event(0, "task_started", turn_id=PARENT_TURN_ID),
+                event(1, "task_started", turn_id=CHILD_TURN_ONE),
+                answer_item(2, "private answer"),
+                event(3, "turn_aborted", turn_id=CHILD_TURN_ONE),
+            ],
+            key=f"rollout-child-{CHILD_THREAD_ID}.jsonl",
+        )
+        started, settled = [impulse.event for impulse in held(events)]
+    tailer.detach_remote(state)
+    assert isinstance(started, SubagentStartedEvent)
+    assert started.conversation is not None
+    assert started.conversation.name == "audit"
+    assert isinstance(settled, SubagentSettledEvent)
+    assert settled.conversation == started.conversation
+    assert settled.status == "cancelled"
+    assert not settled.response
 
 
 async def test_thread_spawn_rollout_tree_records_resumed_child_runs(

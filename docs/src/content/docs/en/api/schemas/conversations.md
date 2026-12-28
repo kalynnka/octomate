@@ -305,6 +305,7 @@ work is in, and the handoffs that say which agent owns it.
 | `handoffs` | `RelationCollection[Handoff]` | `Relationships()` | — |
 | `conversations` | `RelationCollection[Conversation]` | `Relationships(exclude=True)` | — |
 | `key` | `ThreadKey` | — | — |
+| `selected_projects` | `list[Project]` | — | — |
 | `latest_handoff` | `Handoff \| None` | — | — |
 | `nested_session_count` | `int` | — | — |
 | `active_conversation` | `Conversation \| None` | — | The handoff target on this thread, or its latest root before any handoff. |

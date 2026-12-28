@@ -24,7 +24,7 @@ const isSection = (name: string): name is Exclude<SettingsSection, ''> =>
  *  or still opening — and the address is then left as it stands. */
 export function pathOf(state: ConsoleState): string | null {
   if (state.mgmtSec) return `/settings/${state.mgmtSec}`
-  if (!state.selChannel) return '/threads'
+  if (!state.selChannel) return state.selThreadId ? null : '/threads'
   if (state.ntOn) return '/threads/new'
   return state.selThreadId ? `/threads/${state.selThreadId}${state.selConversationId ? `/conversations/${state.selConversationId}` : ''}` : null
 }
@@ -59,15 +59,17 @@ export async function openPath(path: string, messageId?: string | null, signal?:
       return openSettings(name)
     }
   }
-  const thread = head === 'threads' && tail ? await fetchThread(tail).catch(() => null) : null
-  if (signal?.aborted) return
-  if (thread) {
-    queryClient.setQueryData(['opened-thread', thread.id], thread)
-    await selectThread(thread.channel_tentacle_id, thread.id, 'down', section === 'conversations' ? conversationId : undefined)
+  if (head === 'threads' && tail) {
+    try {
+      await selectThread('', tail, 'down', section === 'conversations' ? conversationId : undefined)
+    } catch {
+      if (!signal?.aborted && useConsole.getState().selThreadId === tail) await openNewest(signal)
+      return
+    }
     if (messageId && !signal?.aborted && window.location.pathname === path) {
       const { findMessage, reportThreadError } = useConsole.getState().actions
       const found = await findMessage(messageId, true)
-      if (!found && !signal?.aborted && window.location.pathname === path) reportThreadError(thread.id, 'The linked message is unavailable.')
+      if (!found && !signal?.aborted && window.location.pathname === path) reportThreadError(tail, 'The linked message is unavailable.')
     }
     return
   }

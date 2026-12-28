@@ -23,6 +23,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     UserPromptPart,
 )
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -37,7 +38,7 @@ from octomate.events import (
     TodoSnapshotEvent,
     to_wire,
 )
-from octomate.nerve import Impulse, Nerve, ThreadTopic
+from octomate.nerve import Impulse, Nerve, ThreadTopic, UserTopic
 from octomate.schemas.annotations import MessageAgent
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.files import File
@@ -707,9 +708,9 @@ async def test_native_prompt_checks_count_before_individual_sizes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = Octomate()
-    app.config.attachments.max_file_size = ByteSize(file_limit)
-    app.config.attachments.max_message_size = ByteSize(encoded_limit)
-    app.config.attachments.max_files_per_message = count_limit
+    app.config.files.max_file_size = ByteSize(file_limit)
+    app.config.files.max_message_size = ByteSize(encoded_limit)
+    app.config.files.max_files_per_message = count_limit
     decode = Mock(wraps=base64.b64decode)
     monkeypatch.setattr(base64, "b64decode", decode)
     sender = an_owned_profile("claude", "lu", user=await a_user())
@@ -1094,6 +1095,26 @@ async def test_full_lifecycle_records_runs_and_binds_the_ledger() -> None:
         "request_source",
     ]
     assert {binding.run_id for binding in bindings} == {"p1", "p2"}
+
+
+async def test_late_hooks_skip_the_recorded_turn_messages(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    octomate = Octomate()
+    ingest, tailer = wired(octomate)
+    await stream_in(tailer, octomate.nerves.events, TURN_ONE)
+
+    queries = Mock()
+    event.listen(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    try:
+        await ingest.handle(hook_event("UserPromptSubmit", "p1", CLIENT_PATH))
+        await ingest.handle(hook_event("Stop", "p1"))
+    finally:
+        event.remove(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    assert all("model_messages" not in call.args[2] for call in queries.call_args_list)
+    [run] = await runs_of(octomate)
+    assert run.id == "p1"
+    assert len(run.messages) == 4
 
 
 async def test_the_tailer_fills_the_hooks_empty_run() -> None:
@@ -1486,6 +1507,64 @@ async def subagent_runs_of(octomate: Octomate) -> list[ExternalAgentRun]:
     return sorted(runs, key=lambda run: run.start_offset or 0)
 
 
+async def test_child_events_reach_only_the_owner_and_skip_replayed_turns() -> None:
+    app = Octomate()
+    owner = await a_user()
+    sender = an_owned_profile("claude", "lu", user=owner)
+    tailer = ClaudeTranscriptTailer(
+        app.conversations, app.threads, agent_tentacle_id="claude"
+    )
+    nerve = app.nerves.events
+    async with (
+        nerve.subscribe(UserTopic(owner.id)) as events,
+        nerve.subscribe(UserTopic(uuid7())) as other,
+        nerve.publish(SESSION_ADDRESS) as impulses,
+    ):
+        for _ in range(2):
+            state, _ = await tailer.attach_remote(
+                SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
+            )
+            await feed_records(tailer, state, SUB_TURN_ONE, agent_id=AGENT_ID)
+            await tailer.finish_remote(state)
+        started, settled = [impulse.event for impulse in held(events)]
+        assert not held(other)
+    assert isinstance(started, SubagentStartedEvent)
+    assert isinstance(settled, SubagentSettledEvent)
+    assert started.conversation is not None
+    assert started.conversation.subagent_id == AGENT_ID
+    assert started.conversation == settled.conversation
+    assert settled.status == "completed"
+    assert not settled.response
+
+
+async def test_parent_names_an_already_settled_child() -> None:
+    app = Octomate()
+    owner = await a_user()
+    sender = an_owned_profile("claude", "lu", user=owner)
+    tailer = ClaudeTranscriptTailer(
+        app.conversations, app.threads, agent_tentacle_id="claude"
+    )
+    nerve = app.nerves.events
+    async with (
+        nerve.publish(SESSION_ADDRESS) as impulses,
+        nerve.subscribe(UserTopic(owner.id)) as events,
+    ):
+        state, _ = await tailer.attach_remote(
+            SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
+        )
+        await feed_records(tailer, state, SUB_TURN_ONE, agent_id=AGENT_ID)
+        await tailer.close_subagent_turns(state)
+        await feed_records(tailer, state, [TURN_ONE[0], *agent_spawn_records("p1", 2)])
+        await tailer.finish_remote(state)
+        updates = [
+            impulse.event.conversation
+            for impulse in held(events)
+            if isinstance(impulse.event, SubagentSettledEvent)
+        ]
+    assert updates[-1] is not None
+    assert updates[-1].name == "audit"
+
+
 async def test_a_subagent_transcript_becomes_a_child_run() -> None:
     """The subagent's own file is ingested as a child run in its own conversation:
     linked to the parent turn (parent_run_id) and the spawning call
@@ -1626,7 +1705,9 @@ async def test_a_restreamed_turn_announces_the_subagents_it_already_knows() -> N
     assert await connect() == [("subagent_started", AGENT_ID)]
 
 
-async def test_restreaming_a_session_reproduces_the_same_subagent_tree() -> None:
+async def test_restreaming_a_session_reproduces_the_same_subagent_tree(
+    in_memory_engine: AsyncEngine,
+) -> None:
     turn_one = [TURN_ONE[0], *agent_spawn_records("p1", 2), TURN_ONE[3]]
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
@@ -1636,8 +1717,14 @@ async def test_restreaming_a_session_reproduces_the_same_subagent_tree() -> None
     await stream_in(tailer, octomate.nerves.events, turn_one, sub=SUB_TURN_ONE)
     before = [(run.id, run.end_offset) for run in await subagent_runs_of(octomate)]
 
-    # Re-stream the same bytes: idempotent, no duplicate child runs.
-    await stream_in(tailer, octomate.nerves.events, turn_one, sub=SUB_TURN_ONE)
+    # The committed ranges suffice to skip both transcripts on reconnect.
+    queries = Mock()
+    event.listen(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    try:
+        await stream_in(tailer, octomate.nerves.events, turn_one, sub=SUB_TURN_ONE)
+    finally:
+        event.remove(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    assert all("model_messages" not in call.args[2] for call in queries.call_args_list)
     after = [(run.id, run.end_offset) for run in await subagent_runs_of(octomate)]
     assert before == after
     assert len(after) == 1

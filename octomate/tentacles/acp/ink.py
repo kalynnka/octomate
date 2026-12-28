@@ -179,11 +179,11 @@ class AcpInk(AgentInk):
         additional_directories: list[str] | None,
         mcp_servers: list[schema.HttpMcpServer],
         session_id: str | None = None,
-    ) -> NativeAcpSession[
-        schema.NewSessionResponse
-        | schema.LoadSessionResponse
-        | schema.ResumeSessionResponse
-    ]:
+    ) -> (
+        NativeAcpSession[schema.NewSessionResponse]
+        | NativeAcpSession[schema.LoadSessionResponse]
+        | NativeAcpSession[schema.ResumeSessionResponse]
+    ):
         """Create a new ACP session or reopen an existing one via load or resume."""
         if session_id is None:
             return await client.new_session(
@@ -194,9 +194,8 @@ class AcpInk(AgentInk):
                 )
             )
         capabilities = client.initialization.agent_capabilities
-        response: schema.LoadSessionResponse | schema.ResumeSessionResponse
         if capabilities is not None and capabilities.load_session:
-            response = await request_model(
+            loaded = await request_model(
                 client.connection,
                 acp.AGENT_METHODS["session_load"],
                 schema.LoadSessionRequest(
@@ -207,12 +206,13 @@ class AcpInk(AgentInk):
                 ),
                 schema.LoadSessionResponse,
             )
-        elif (
+            return NativeAcpSession(client.provider, cwd, session_id, loaded)
+        if (
             capabilities is not None
             and capabilities.session_capabilities is not None
             and capabilities.session_capabilities.resume is not None
         ):
-            response = await request_model(
+            resumed = await request_model(
                 client.connection,
                 acp.AGENT_METHODS["session_resume"],
                 schema.ResumeSessionRequest(
@@ -223,9 +223,8 @@ class AcpInk(AgentInk):
                 ),
                 schema.ResumeSessionResponse,
             )
-        else:
-            raise ValueError("The ACP provider cannot reopen this conversation")
-        return NativeAcpSession(client.provider, cwd, session_id, response)
+            return NativeAcpSession(client.provider, cwd, session_id, resumed)
+        raise ValueError("The ACP provider cannot reopen this conversation")
 
     async def prompt(
         self, client: NativeAcpClient, request: schema.PromptRequest

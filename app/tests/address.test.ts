@@ -59,7 +59,11 @@ beforeEach(() => {
     removeEventListener: () => { popstate = undefined },
   } })
   Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, value: () => 0 })
-  mock.method(api, 'getThreadDetail', (id: string) => Promise.resolve({ ...detail, key: id }))
+  mock.method(api, 'getThreadDetail', async (id: string) => {
+    const thread = rows.find(row => row.id === id)
+    if (!thread) throw new Error('Thread unavailable')
+    return { ...detail, key: id, channel: thread.channel_tentacle_id }
+  })
   mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const path = String(input)
     if (path.startsWith('/api/threads?')) return Response.json({ items: rows, total: rows.length, has_more: false, next_cursor: '' })

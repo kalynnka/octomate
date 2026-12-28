@@ -128,7 +128,7 @@ class ClaudeInk(AgentInk):
                         b"\n", 37
                     )
                     return str(uuid.UUID(line.decode("ascii")))
-                except (ValueError, anyio.IncompleteRead, anyio.DelimiterNotFound):
+                except ValueError, anyio.IncompleteRead, anyio.DelimiterNotFound:
                     raise HabitatError(
                         "Claude did not return a forked session ID"
                     ) from None

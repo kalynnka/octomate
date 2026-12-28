@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer, type ViteDevServer } from 'vite'
 import { QueryObserver } from '@tanstack/react-query'
 import type { ApiHandoff, ApiPage, ApiProject, ApiThread, ThreadEvent } from '../src/lib/api/events.ts'
+import type { LiveSubagents } from '../src/lib/api/live.ts'
 import type { ThreadDetail } from '../src/lib/api/types.ts'
 import { installLiveSocket, LiveSocket } from './liveSocket.ts'
 
@@ -235,8 +236,52 @@ test('an unseen thread is fetched once while subsequent events wait for that row
   assert.equal(fetch.mock.callCount(), 1)
 })
 
+test('the user stream updates background children without refetching and reconciles once on reconnect', async () => {
+  const { nestedSessions } = await server.ssrLoadModule('/src/lib/api/live.ts')
+  mock.method(api, 'listThreads', async () => snapshotPage([thread]))
+  const queryKey = ['thread-conversations', thread.id]
+  const liveKey = ['live-subagents', thread.id]
+  const sessions = () => nestedSessions([], {}, queryClient.getQueryData<LiveSubagents>(liveKey))
+  const reads = mock.fn(async () => [])
+  queryClient.setQueryData(queryKey, [])
+  const observer = new QueryObserver(queryClient, { queryKey, staleTime: Infinity, queryFn: reads })
+  const unsubscribe = observer.subscribe(() => {})
+  try {
+    stop = watchThreads(error => errors.push(error))
+    await tick()
+    const conversation = {
+      id: 'child', thread_id: thread.id, agent_tentacle_id: 'claude', parent_conversation_id: 'root',
+      subagent_id: 'audit', name: null,
+    }
+    const start = { event_kind: 'subagent_started', invocation_id: 'call-1', kind: 'commission', name: 'audit', conversation }
+    LiveSocket.last().deliver(start, start)
+    assert.equal(sessions().length, 1)
+    assert.equal(sessions()[0].running, true)
+    LiveSocket.last().deliver({
+      event_kind: 'subagent_settled', invocation_id: 'call-1', status: 'completed', response: '',
+      conversation: { ...conversation, name: 'Audit files' },
+    })
+    assert.equal(sessions()[0].running, false)
+    assert.equal(sessions()[0].title, 'Audit files')
+    LiveSocket.last().deliver({ ...start, kind: 'whisper', invocation_id: 'call-2' })
+    assert.equal(sessions().length, 1)
+    assert.equal(sessions()[0].callId, 'call-2')
+    assert.equal(sessions()[0].title, 'Audit files')
+    await tick()
+    assert.equal(reads.mock.callCount(), 0)
+    stop()
+    stop = watchThreads(error => errors.push(error), undefined, true)
+    await tick()
+    assert.equal(reads.mock.callCount(), 1)
+    assert.deepEqual(sessions(), [])
+    assert.deepEqual(errors, [])
+  } finally {
+    unsubscribe()
+  }
+})
+
 for (const selected of [false, true]) {
-  test(`a recorded message leaves conversation metadata and titles for polling (selected: ${selected})`, async () => {
+  test(`a recorded message does not refetch child metadata or titles (selected: ${selected})`, async () => {
     useConsole.setState({ selThreadId: selected ? thread.id : 'other' })
     mock.method(api, 'listThreads', async () => snapshotPage([thread]))
     const reads: string[] = []

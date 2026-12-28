@@ -403,7 +403,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         )
         model = catalog.select(agent_id, name or None)
         conversation = await self.conversations.ensure(
-            thread.id, agent_tentacle_id=agent_id
+            thread.id, agent_tentacle_id=agent_id, with_runs=False
         )
         await self.threads.record_handoff(
             thread,
@@ -476,7 +476,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
                 "routed to none; pick a route on the directive that creates it"
             )
         conversation = await self.conversations.ensure(
-            thread.id, agent_tentacle_id=agent_tentacle_id
+            thread.id, agent_tentacle_id=agent_tentacle_id, with_runs=False
         )
         await self.agents[agent_tentacle_id].set_permission_mode(conversation, mode)
 

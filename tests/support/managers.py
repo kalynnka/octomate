@@ -34,6 +34,7 @@ from octomate.config.providers import ProvidersConfig
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.habitat import HabitatManager
@@ -149,13 +150,21 @@ def host_with_conversations(
 
 
 def a_thread_manager(
-    *, users: UserManager, nerve: Nerve, files: FileManager | None = None
+    *,
+    users: UserManager,
+    nerve: Nerve,
+    files: FileManager | None = None,
+    projects: ProjectManager | None = None,
 ) -> ThreadManager:
     """Compose a real thread manager with its project registry for ledger tests."""
+    if files is None:
+        files = FileManager()
     return ThreadManager(
         users=users,
-        files=files if files is not None else FileManager(),
-        projects=a_workspace_manager().projects,
+        files=files,
+        projects=projects if projects is not None else a_workspace_manager().projects,
+        conversations=ConversationManager(files=files),
+        deferred_actions=DeferredActionManager(nerve=nerve),
         nerve=nerve,
     )
 
@@ -331,6 +340,7 @@ class FakeConversationManager(ConversationManager):
         name: str | None = None,
         parent_conversation_id: UUID7 | None = None,
         with_runs: bool = True,
+        with_run_messages: bool = True,
         native: bool = False,
     ) -> Conversation:
         self.ensured.append((thread_id, agent_tentacle_id))
@@ -403,7 +413,9 @@ class FakeConversationManager(ConversationManager):
     ) -> None:
         self.parent_links.append((run_id, parent_run_id, parent_tool_call_id))
 
-    async def subagents(self, parent_conversation_id: UUID7) -> list[Conversation]:
+    async def subagents(
+        self, parent_conversation_id: UUID7, *, with_run_messages: bool = True
+    ) -> list[Conversation]:
         return [
             cast(Conversation, conversation)
             for conversation in self.store.values()
@@ -570,6 +582,10 @@ class FakeThreadManager(ThreadManager):
     assistant_reply_bindings: list[tuple[list[UUID7], str]] = field(
         default_factory=list
     )
+
+    def __post_init__(self) -> None:
+        self.conversations = ConversationManager(files=self.files)
+        self.deferred_actions = DeferredActionManager(nerve=self.nerve)
 
     async def ensure(
         self,

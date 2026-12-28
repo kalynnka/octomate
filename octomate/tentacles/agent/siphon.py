@@ -126,7 +126,7 @@ class AgentSiphon:
         self,
         signal: Signal,
         *,
-        source: AsyncGenerator[ReactStreamEvent[str], None] | None = None,
+        source: AsyncGenerator[ReactStreamEvent[str]] | None = None,
     ) -> None:
         """Dispatch one signal. An uploader waits for its turn before reading on."""
         agent = self.agent
@@ -203,7 +203,7 @@ class AgentSiphon:
         *,
         origin: ChannelAddress,
         interruption: Interruption,
-        source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = None,
+        source: AsyncGenerator[ReactStreamEvent[ChannelOutput]] | None = None,
     ) -> ReflexGraphResult | None:
         """Execute the driven or native entry under this agent's thread ownership."""
         # Graph nodes depend on AgentTentacle; load them after the agent package exists.

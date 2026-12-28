@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { readFile } from 'node:fs/promises'
 import { pdfFixture } from './pdfFixture'
 import { expect, test as base, type WebSocketRoute } from '@playwright/test'
@@ -9,6 +10,7 @@ const second = '01a18bed-47d7-75d0-b346-54d52be38615'
 const root = { scheme: 'vscode-remote', authority: 'octomate', path: `/${first}`, name: 'kraken' }
 type Connection = { socket: WebSocketRoute; closed: boolean; watches: Map<number, string> }
 type Fixture = {
+  history?: unknown[]
   startupFailure?: { code: number; reason: string }
   sharedRoot?: boolean
   files: Map<string, Uint8Array>
@@ -226,11 +228,14 @@ const test = base.extend<{ workspace: Fixture }>({
       if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread, { ...thread, id: second, channel_thread_id: 'second-key' }], total: 2, has_more: false, next_cursor: '' } })
       if (path.endsWith(first) || path.endsWith(second)) return route.fulfill({ json: { ...thread, id: path.endsWith(second) ? second : first } })
       if (path === '/api/projects') return route.fulfill({ json: { items: [{ id: 'project', name: 'kraken', volume_id: first, enabled: true }], has_more: false } })
-      if (path.endsWith('/projects')) return route.fulfill({ json: [{ id: 'project', name: 'kraken', root: '/volumes/project', enabled: true, description: null }] })
+      const projects = [{ id: 'project', name: 'kraken', root: '/volumes/project', enabled: true, description: null }]
+      if (path.endsWith('/projects')) return route.fulfill({ json: projects })
       if (path.endsWith('/conversations/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
-      if (path.endsWith('/messages')) return route.fulfill({ json: { items: [{ kind: 'message', id: '01a25e57-b53f-7d30-90fe-3e188beae5c0', thread_id: first,
+      const unbound = pageOf(fixture.history ?? [{ kind: 'message', id: '01a25e57-b53f-7d30-90fe-3e188beae5c0', thread_id: first,
         platform_message_id: null, reply_id: '', happened_at: timestamp, created_at: timestamp, direction: 'outbound', actor_kind: 'agent',
-        agent_tentacle_id: 'codex', sender: null, segments: [], message_text: '[Review source](/volumes/project/src/main.ts:80) · [Missing file](/volumes/project/missing.ts) · [Denied file](/private/secret.txt) · [Nested folder](/volumes/project/src/nested) · [Root folder](/volumes/project/)' }], total: 1, has_more: false } })
+        agent_tentacle_id: 'codex', sender: null, segments: [], message_text: '[Review source](/volumes/project/src/main.ts:80) · [Missing file](/volumes/project/missing.ts) · [Denied file](/private/secret.txt) · [Nested folder](/volumes/project/src/nested) · [Root folder](/volumes/project/)' }])
+      if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail({ ...thread, id: path.includes(second) ? second : first }, { projects, unbound }) })
+      if (path.endsWith('/messages')) return route.fulfill({ json: unbound })
       if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/operations')) return route.fulfill({ json: { source: null, barred: {}, teleport: { destinations: [], routes: {}, here: null, reason: 'No destinations' }, summon: { routes: {}, here: null, reason: 'No agents' } } })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
@@ -2448,12 +2453,12 @@ test('review comments survive a refused send, replay from history and flag chang
     { source: 'git', git: { scope: 'staged' }, range: { side: 'old', start: 2, excerpt: '  const answer = 40' }, comment: 'Keep the original' },
   ])
   const timestamp = '2026-12-11T02:00:00Z'
-  await page.route('**/threads/' + first + '/messages*', route => route.fulfill({ json: { items: [
+  workspace.history = [
     { kind: 'message', id: 'review', thread_id: first, happened_at: timestamp, created_at: timestamp, direction: 'inbound',
       actor_kind: 'human', sender: null, reply_id: posts[1].reply!.id, message_text: posts[1].text,
       segments: [{ type: 'reply', data: posts[1].reply }, ...posts[1].reviews!.map(data => ({ type: 'review', data })),
         { type: 'text', data: { text: posts[1].text } }] },
-  ], total: 1, has_more: false } }))
+  ]
   workspace.files.set(path, new TextEncoder().encode('new\ntwo\nthree'))
   await page.reload()
   const sent = page.locator('.trk-user-message .trk-review-notes')

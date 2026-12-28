@@ -1,3 +1,4 @@
+import { threadDetail } from './threadDetail'
 import { test, expect } from '@playwright/test'
 import type { ApiThread, ThreadOperations } from '../../src/lib/api/events'
 
@@ -27,10 +28,10 @@ for (const width of [1280, 390]) {
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/threads') return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
-      if (path === `/api/threads/${first.id}`) return route.fulfill({ json: first })
-      if (path === `/api/threads/${second.id}`) {
+      if (path === `/api/threads/${first.id}/detail`) return route.fulfill({ json: threadDetail(first) })
+      if (path === `/api/threads/${second.id}/detail`) {
         await pending
-        return route.fulfill({ json: second })
+        return route.fulfill({ json: threadDetail(second) })
       }
       if (path.endsWith('/conversations/messages') || path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path.endsWith('/projects')) return route.fulfill({ json: [] })
@@ -42,6 +43,7 @@ for (const width of [1280, 390]) {
     await page.addInitScript(() => {
       const reads: string[] = []
       new MutationObserver(() => {
+        if (document.querySelector('.trk-thread-empty')) document.documentElement.dataset.sawEmptyThread = 'true'
         const value = document.querySelector('[data-testid="timeline-thread-key"] [data-text-current]')?.textContent ?? ''
         if (reads.at(-1) !== value) reads.push(value)
         document.documentElement.dataset.threadKeyReads = JSON.stringify(reads)
@@ -52,6 +54,7 @@ for (const width of [1280, 390]) {
     const key = page.getByTestId('timeline-thread-key').locator('[data-text-current]')
     await expect(key).toHaveText('trunkline-first')
     await expect(page.getByRole('button', { name: 'Copy thread ID', exact: true })).toBeEnabled()
+    expect(await page.locator('html').getAttribute('data-saw-empty-thread')).toBeNull()
     if (width === 390) await page.getByRole('button', { name: 'Show channels', exact: true }).first().click()
     const sidebar = page.locator('#trk-sb-panel')
     await sidebar.getByRole('button', { name: /Second thread/ }).click()
@@ -68,7 +71,7 @@ for (const width of [1280, 390]) {
     if (width === 390) await page.keyboard.press('Escape')
     await expect(key).toHaveText('trunkline-first')
     await expect(loading).toHaveCount(0)
-    const late = page.waitForResponse(response => new URL(response.url()).pathname === `/api/threads/${second.id}`)
+    const late = page.waitForResponse(response => new URL(response.url()).pathname === `/api/threads/${second.id}/detail`)
     release()
     await late
     await expect(key).toHaveText('trunkline-first')

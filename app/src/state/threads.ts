@@ -2,6 +2,7 @@ import type { InfiniteData } from '@tanstack/react-query'
 import { fetchThread, invalidateThreadConversations, updateProject } from '@/lib/api/client'
 import type { ApiPage, ApiThread, ThreadEvent, WireEvent } from '@/lib/api/events'
 import { api } from '@/lib/api'
+import type { LiveSubagents } from '@/lib/api/live'
 import { WorkspaceClient } from '@/lib/api/workspace'
 import { queryClient } from '@/lib/queryClient'
 import { useConsole } from '@/state/console'
@@ -70,7 +71,7 @@ function changedThread(thread: ApiThread, event: Exclude<ThreadEvent, { event_ki
 
 /** Watch the signed-in user's topic before taking a snapshot. Events received
  *  during a read are applied afterwards; an unseen row is read only by its id. */
-export function watchThreads(onError: (message: string) => void, onReady?: () => void): () => void {
+export function watchThreads(onError: (message: string) => void, onReady?: () => void, reconnect = false): () => void {
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
   const socket = new WebSocket(`${scheme}://${location.host}/api/live/user`)
   let stopped = false
@@ -89,6 +90,10 @@ export function watchThreads(onError: (message: string) => void, onReady?: () =>
 
   socket.onopen = () => {
     if (stopped) return
+    if (reconnect) {
+      void queryClient.resetQueries({ queryKey: ['live-subagents'] })
+      void queryClient.invalidateQueries({ queryKey: ['thread-conversations'] })
+    }
     // A mounted list may have started reading before the subscription existed.
     updates = queryClient.cancelQueries({ queryKey: ['threads'] }).then(async () => {
       if (stopped) return
@@ -99,6 +104,21 @@ export function watchThreads(onError: (message: string) => void, onReady?: () =>
   socket.onmessage = (message) => {
     const event = JSON.parse(String(message.data)) as WireEvent
     switch (event.event_kind) {
+      case 'subagent_started':
+      case 'subagent_settled': {
+        const child = event.conversation
+        if (stopped || !child) return
+        queryClient.setQueryData<LiveSubagents>(['live-subagents', child.thread_id], previous => ({
+          ...previous,
+          [child.id]: {
+            ...child, name: child.name || previous?.[child.id]?.name || null,
+            running: event.event_kind === 'subagent_started', invocationId: event.invocation_id,
+          },
+        }))
+        void invalidateThreadConversations(child.thread_id)
+        if (event.event_kind === 'subagent_settled') useConsole.getState().actions.refreshSubagent(child.thread_id, child.id)
+        break
+      }
       case 'thread_status_changed':
         updates = updates.then(() => {
           if (!stopped) return refreshArchivedThreads({ threadId: event.thread_id, status: event.status })

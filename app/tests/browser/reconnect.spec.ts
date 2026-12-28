@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { ApiThread, ApiThreadMessage, ThreadOperations, WireEvent } from '../../src/lib/api/events'
 
@@ -50,6 +51,7 @@ for (const width of [1280, 390]) {
         await snapshot
         return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       }
+      if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, { unbound: pageOf([...messages].reverse(), 41, 'previous') }) })
       if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/messages')) {
         const params = new URL(route.request().url()).searchParams
@@ -168,8 +170,10 @@ for (const width of [1280, 390]) {
     expect(chatReads.filter(params => params.has('cursor')).map(params => Object.fromEntries(params)))
       .toEqual([{ unbound: 'true', cursor: 'previous', limit: '80' }])
     expect(chatReads.filter(params => !params.has('cursor')).map(params => Object.fromEntries(params)))
-      .toEqual([{ unbound: 'true', limit: '40' }, after, after])
-    expect(requests.filter(path => path.startsWith('/api/threads/thread-a')).length).toBe(historyReads + 6)
+      .toEqual([after])
+    const refreshed = requests.filter(path => path.startsWith('/api/threads/thread-a')).slice(historyReads)
+    expect(refreshed.sort()).toEqual(['', '/batches', '/conversations', '/conversations/messages', '/messages', '/projects', '/usage']
+      .map(path => '/api/threads/thread-a' + path))
     expect(navigations).toBe(1)
     await expect(notice.locator('strong [data-text-current]')).toHaveCSS('opacity', '1')
     await page.screenshot({ path: `/private/tmp/trunkline-connected-${width}.png` })

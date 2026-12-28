@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { ApiConversation, ApiModelMessage, ApiThread, WireEvent } from '../../src/lib/api/events'
 
@@ -46,7 +47,14 @@ for (const theme of ['light', 'dark']) for (const kind of ['external', 'octomate
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner' } })
       if (path.endsWith('/threads/thread')) return route.fulfill({ json: thread })
       if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
-      if (path.endsWith('/conversations')) return route.fulfill({ json: saved ? [parent, child, { ...child, id: 'grandchild', parent_conversation_id: child.id, name: 'Check tool ownership', runs: [] }, { ...child, id: 'sibling', name: 'Review the tests', runs: [] }] : [parent] })
+      const conversations = saved ? [parent, child, { ...child, id: 'grandchild', parent_conversation_id: child.id, name: 'Check tool ownership', runs: [] }, { ...child, id: 'sibling', name: 'Review the tests', runs: [] }] : [parent]
+      if (path.endsWith('/detail')) {
+        const nested = new URL(route.request().url()).searchParams.get('conversation_id') === child.id
+        return route.fulfill({ json: threadDetail(thread, {
+          conversations, model: pageOf(!saved ? [] : nested ? childHistory : history), unbound: nested ? null : pageOf([]),
+        }) })
+      }
+      if (path.endsWith('/conversations')) return route.fulfill({ json: conversations })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: null } })
       if (path.endsWith('/config')) return route.fulfill({ json: { path: '/artifacts' } })
       if (path.endsWith('/projects')) return route.fulfill({ json: [] })
@@ -63,7 +71,7 @@ for (const theme of ['light', 'dark']) for (const kind of ['external', 'octomate
     const send = (event: WireEvent) => { for (const socket of sockets) socket.send(JSON.stringify(event)) }
     if (kind === 'octomate') send({ event_kind: 'reflex_awake' })
     send({ event_kind: 'run_started', address: { channel_tentacle_id: thread.channel_tentacle_id, chat_type: 'thread', chat_id: thread.chat_id, channel_thread_id: thread.channel_thread_id, user_id: 'owner', shared: false } })
-    send({ event_kind: 'subagent_started', invocation_id: child.subagent_id, kind: 'subagent', name: 'Explore' })
+    send({ event_kind: 'subagent_started', conversation: null, invocation_id: child.subagent_id, kind: 'subagent', name: 'Explore' })
     const row = page.locator('#trk-chatlog').locator('[id^="pm-"]').filter({ hasText: 'ABC123' })
     await expect(row).toContainText('Explore')
     await expect(row).toContainText('running')
@@ -71,7 +79,7 @@ for (const theme of ['light', 'dark']) for (const kind of ['external', 'octomate
     const handbackLabel = page.locator('#trk-chatlog [data-agent-label]').filter({ hasText: /^Explore$/ })
     await expect(handbackLabel.locator('svg')).toBeVisible()
     if (kind === 'external') send({ event_kind: 'run_ended', outcome: 'completed' })
-    send({ event_kind: 'subagent_settled', invocation_id: child.subagent_id, status: 'completed', response: 'Review complete' })
+    send({ event_kind: 'subagent_settled', conversation: null, invocation_id: child.subagent_id, status: 'completed', response: 'Review complete' })
     await expect(row).toContainText('completed')
     saved = true
     await page.reload()
@@ -214,6 +222,8 @@ for (const legacy of [false, true]) test(`sidebar titles load from ${legacy ? 'l
     if (path.endsWith('/messages')) historyReads.push(path)
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner' } })
     if (path.endsWith('/threads')) return route.fulfill({ json: { items: [active, unopened, other], total: 3, has_more: false, next_cursor: '' } })
+    if (path.endsWith('/active/detail')) return route.fulfill({ json: threadDetail(active) })
+    if (path.endsWith('/unopened/detail')) return route.fulfill({ json: threadDetail(unopened, { conversations: [parent, summoned, child, sibling] }) })
     if (path.endsWith('/threads/active')) return route.fulfill({ json: active })
     if (path.endsWith('/threads/unopened')) return route.fulfill({ json: unopened })
     if (path.endsWith('/unopened/conversations')) {
@@ -241,13 +251,13 @@ for (const legacy of [false, true]) test(`sidebar titles load from ${legacy ? 'l
   const expand = parentRow.getByRole('button', { name: '2 nested sessions', exact: true })
   await expect(expand).toBeVisible()
   await expect(page.locator('#trk-chathead')).toContainText('Active review')
-  expect(metadataReads).toEqual(['/api/threads/active/conversations'])
+  expect(metadataReads).toEqual([])
   expect(parentReads).toEqual([])
   metadataReads.length = usageReads.length = historyReads.length = 0
   await page.reload()
   await expect(expand).toBeVisible()
   await expect(page.locator('#trk-chathead')).toContainText('Active review')
-  expect(metadataReads).toEqual(['/api/threads/active/conversations'])
+  expect(metadataReads).toEqual([])
   expect(parentReads).toEqual([])
   await expand.click()
   const placeholders = page.locator('#trk-nest-unopened .trk-thread-placeholder')
@@ -263,18 +273,14 @@ for (const legacy of [false, true]) test(`sidebar titles load from ${legacy ? 'l
   await expect(page).toHaveURL(/\/threads\/active$/)
   const legacyReads = legacy ? [modelPath, modelPath] : []
   expect(parentReads).toEqual(['/api/threads/unopened/conversations', ...legacyReads])
-  expect([...new Set(usageReads)]).toEqual(['/api/threads/active/usage'])
-  expect([...new Set(historyReads)].sort()).toEqual([...new Set([
-    '/api/threads/active/conversations/messages', '/api/threads/active/messages', ...legacyReads,
-  ])].sort())
+  expect(usageReads).toEqual([])
+  expect(historyReads).toEqual(legacyReads)
 
   await page.locator('[data-thread-id="unopened"]').click()
   await expect(page).toHaveURL(/\/threads\/unopened$/)
   await expect(page.locator('#trk-chathead')).toContainText('Unopened review')
-  expect(metadataReads).toEqual(['/api/threads/active/conversations', '/api/threads/unopened/conversations'])
-  expect([...new Set(usageReads)]).toEqual(['/api/threads/active/usage', '/api/threads/unopened/usage'])
-  expect([...new Set(historyReads)].sort()).toEqual([...new Set([
-    '/api/threads/active/conversations/messages', '/api/threads/active/messages',
-    ...legacyReads, modelPath, '/api/threads/unopened/messages',
-  ])].sort())
+  await expect.poll(() => parentReads.filter(path => path.endsWith('/detail'))).toEqual(['/api/threads/unopened/detail'])
+  expect(metadataReads).toEqual(['/api/threads/unopened/conversations'])
+  expect(usageReads).toEqual([])
+  expect(historyReads).toEqual(legacyReads)
 })

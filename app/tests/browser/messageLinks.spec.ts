@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { expect, test, type WebSocketRoute } from '@playwright/test'
 import type { ApiThreadMessage, WireEvent } from '../../src/lib/api/events'
 
@@ -36,24 +37,26 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
       if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path.endsWith('/thread-a')) return route.fulfill({ json: thread })
-      if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [{
+      const conversations = [{
         id: 'conversation', external_id: null, thread_id: thread.id, agent_tentacle_id: 'codex', subagent_id: '',
         parent_conversation_id: null, name: null, status: 'active', permission_mode: null, effort: null, allowed_tools: [],
         runs: [{ id: 'run', kind: 'octomate', conversation_id: 'conversation', name: null, model_name: null,
           permission_mode: null, cwd: '/work/chat', parent_run_id: null, parent_tool_call_id: null, started_at: timestamp }],
-      }] })
+      }]
+      const items = answered ? [{ id: 'response', run_id: 'run', kind: 'response', timestamp,
+        thread_messages: [{ ...rows[0], id: 'answer', direction: 'outbound', actor_kind: 'agent', message_text: 'Finished reading.' }],
+        parts: [{ part_kind: 'text', content: 'Finished reading.' }],
+      }] : []
+      if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, {
+        conversations, model: pageOf(items), unbound: pageOf(rows.slice(-40).reverse(), rows.length, String(rows.length - 40)),
+      }) })
+      if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: conversations })
       if (path.endsWith('/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/thread-a/messages')) {
         const end = Number(url.searchParams.get('cursor') ?? rows.length)
         return route.fulfill({ json: { items: rows.slice(end - 40, end).reverse(), total: rows.length, has_more: end > 40, next_cursor: String(end - 40) } })
       }
-      if (path.endsWith('/conversations/messages')) {
-        const items = answered ? [{ id: 'response', run_id: 'run', kind: 'response', timestamp,
-          thread_messages: [{ ...rows[0], id: 'answer', direction: 'outbound', actor_kind: 'agent', message_text: 'Finished reading.' }],
-          parts: [{ part_kind: 'text', content: 'Finished reading.' }],
-        }] : []
-        return route.fulfill({ json: { items, total: items.length, has_more: false } })
-      }
+      if (path.endsWith('/conversations/messages')) return route.fulfill({ json: pageOf(items) })
       if (path.endsWith('/permissions') || path.endsWith('/usage')) return route.fulfill({ json: {} })
       if (path.endsWith('/operations')) return route.fulfill({ json: {
         source: null, barred: {}, teleport: { destinations: [], routes: {}, here: null, reason: 'No destinations' },

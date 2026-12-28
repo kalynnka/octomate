@@ -271,7 +271,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[InklingOutput], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[InklingOutput]]:
         if intent.command_id != "builtin:compact":
             yield CommandError(status="unknown", message="Unknown Inkling command.")
             return
@@ -659,7 +659,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         **options: Unpack[RunOptions[AgentDeps]],
-    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput | RunOutputDataT], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput | RunOutputDataT]]:
         # The tentacle's own capabilities ride every plain run.
         capabilities = [*self.capabilities, *(options.get("capabilities") or [])]
         merged: RunOptions[AgentDeps] = {**options, "capabilities": capabilities}
@@ -693,7 +693,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
         builtin_tools: Sequence[AgentNativeTool[AgentDeps]] | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         spec: AgentSpecInput | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput], None]: ...
+    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput]]: ...
 
     @overload
     def iter_graph_events(
@@ -719,7 +719,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
         builtin_tools: Sequence[AgentNativeTool[AgentDeps]] | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         spec: AgentSpecInput | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput | RunOutputDataT], None]: ...
+    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput | RunOutputDataT]]: ...
 
     async def iter_graph_events(
         self,
@@ -744,10 +744,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
         builtin_tools: Sequence[AgentNativeTool[AgentDeps]] | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         spec: AgentSpecInput | None = None,
-    ) -> AsyncGenerator[
-        ReactStreamEvent[InklingOutput | RunOutputDataT],
-        None,
-    ]:
+    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput | RunOutputDataT]]:
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         resolved_run_name = run_name or "react"

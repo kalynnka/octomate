@@ -305,7 +305,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, AgentDeps], DrivingTrait, NativeTra
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         **options: Unpack[RunOptions[AgentDeps]],
-    ) -> AsyncGenerator[ReactStreamEvent[FakeRunOutput | RunOutputDataT], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[FakeRunOutput | RunOutputDataT]]:
         if output_type is not None:
             raise NotImplementedError("FakeAgent only supports scripted channel output")
         invocation = options["invocation"]

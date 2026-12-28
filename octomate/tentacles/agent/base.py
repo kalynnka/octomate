@@ -496,7 +496,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT: AgentDeps](Tentacle, ABC):
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[AgentOutputT], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[AgentOutputT]]:
         """Invoke a revalidated runtime entry without passing through chat triage.
 
         Direct controls yield one CommandOutcome without invoking `run`. Entries
@@ -727,5 +727,5 @@ class AgentTentacle[AgentOutputT, AgentDepsT: AgentDeps](Tentacle, ABC):
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         **options: Unpack[RunOptions[AgentDepsT]],
-    ) -> AsyncGenerator[ReactStreamEvent[AgentOutputT | RunOutputDataT], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[AgentOutputT | RunOutputDataT]]:
         """Yield stream events for one turn, ending with an AgentRunResultEvent."""

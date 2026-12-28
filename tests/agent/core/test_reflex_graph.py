@@ -35,9 +35,7 @@ from octomate.events import (
 from octomate.fibers import Fiber
 from octomate.habitat import NativeHabitat
 from octomate.managers.deferred import DeferredActionManager
-from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
-from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Impulse, Nerve
@@ -111,6 +109,7 @@ from tests.support.managers import (
     a_conversation_manager,
     a_project,
     a_registry,
+    a_thread_manager,
     a_workspace_manager,
     an_invocation_manager,
 )
@@ -2738,8 +2737,7 @@ async def test_a_teleport_with_a_project_binds_the_thread_it_lands_in(
         projects=await a_registry(a_project(root, owner_id=owner.id)),
         root=tmp_path,
     )
-    threads = ThreadManager(
-        files=FileManager(),
+    threads = a_thread_manager(
         projects=workspaces.projects,
         nerve=Nerve(),
         users=UserManager(),
@@ -2823,8 +2821,7 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
     project = await workspaces.projects.get(owner.id, name="inky")
     assert project is not None
     users = UserManager()
-    threads = ThreadManager(
-        files=FileManager(),
+    threads = a_thread_manager(
         projects=workspaces.projects,
         nerve=Nerve(),
         users=users,
@@ -2979,8 +2976,7 @@ async def test_react_refuses_another_owners_project_before_dispatch(
     alice = await a_user("alice", profiles={"im": "alice"})
     project = a_project(root, owner_id=alice.id)
     workspaces = a_workspace_manager(projects=await a_registry(project))
-    threads = ThreadManager(
-        files=FileManager(),
+    threads = a_thread_manager(
         projects=workspaces.projects,
         nerve=Nerve(),
         users=UserManager(),
@@ -3041,8 +3037,7 @@ async def test_react_refuses_an_anonymous_project_before_dispatch(
     root.mkdir()
     project = a_project(root)
     workspaces = a_workspace_manager(projects=await a_registry(project))
-    threads = ThreadManager(
-        files=FileManager(),
+    threads = a_thread_manager(
         projects=workspaces.projects,
         nerve=Nerve(),
         users=UserManager(),

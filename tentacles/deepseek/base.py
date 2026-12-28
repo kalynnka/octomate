@@ -303,8 +303,8 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
             StreamWelcome(
                 conversation_id=conversation_id,
                 offsets=offsets,
-                max_file_size=self.deps.files.attachments.max_file_size,
-                max_files_per_message=self.deps.files.attachments.max_files_per_message,
+                max_file_size=self.deps.files.config.max_file_size,
+                max_files_per_message=self.deps.files.config.max_files_per_message,
             ).model_dump_json()
         )
 
@@ -317,7 +317,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
                     "session %s: finalize relay lost its socket", hello.session_id
                 )
 
-        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+        async def events() -> AsyncGenerator[ReactStreamEvent[str]]:
             expected = offsets[conversation_id]
             while True:
                 try:
@@ -364,7 +364,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
                     isinstance(ref, InlineMedia)
                     for ref in entry.event.prompt_attachments
                 )
-                over_limit = count > self.deps.files.attachments.max_files_per_message
+                over_limit = count > self.deps.files.config.max_files_per_message
                 files: dict[str, bytes] = {}
                 for key, size in sizes.items():
                     data = await self.receive_attachment(
@@ -403,7 +403,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
         self, websocket: WebSocket, key: str, size: int, *, discard: bool
     ) -> bytes | None:
         """Drain skipped files without buffering them so the next frame stays aligned."""
-        discard = discard or size > self.deps.files.attachments.max_file_size
+        discard = discard or size > self.deps.files.config.max_file_size
         data = None if discard else bytearray()
         digest = hashlib.sha256()
         remaining = size
@@ -440,7 +440,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         return self.commands.execute(
             context,
             intent,
@@ -647,7 +647,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
         try:
             connection = await self.ink.acquire(session_id=session_id)
             name = await connection.session_title(session_id)
-        except (AgentRunError, OSError, ValidationError):
+        except AgentRunError, OSError, ValidationError:
             logger.warning(
                 "dsh session name lookup failed for %s", session_id, exc_info=True
             )
@@ -677,7 +677,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
         instructions: AgentInstructions[AgentDeps] = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         deferred_suspender: DeferredSuspender | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         deepseek_model = invocation.model_name
@@ -928,7 +928,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         **options: Unpack[RunOptions[AgentDeps]],
-    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT]]:
         return self.observe_run(
             self._iter_events(
                 user_prompt,

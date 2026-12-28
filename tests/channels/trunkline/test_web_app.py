@@ -36,6 +36,7 @@ from pydantic_ai.models.function import (
 from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.settings import ThinkingLevel
 from pydantic_ai.tools import DeferredToolRequests
+from sqlalchemy import Connection
 from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import Message, Scope
@@ -44,7 +45,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.app import build_tentacle
 from octomate.auth import current_user
-from octomate.config import AcpAgentConfig, AttachmentConfig, OctomateConfig
+from octomate.config import AcpAgentConfig, FileConfig, OctomateConfig
 from octomate.config.acp import AcpProvider
 from octomate.config.agents import (
     AgentConfig,
@@ -1379,7 +1380,7 @@ async def test_uploaded_attachments_survive_directive_dispatch_and_history(
 async def test_directive_counts_distinct_preuploaded_files_without_summing_bytes(
     octomate: Octomate, max_files: int
 ) -> None:
-    octomate.files.attachments = AttachmentConfig.model_validate(
+    octomate.files.config = FileConfig.model_validate(
         {"max_files_per_message": max_files, "max_message_size": 6}
     )
     agent, _ = build_scripted_agent(["done"])
@@ -3494,9 +3495,10 @@ async def test_threads_and_detail_endpoints(
             m["id"] for m in page["items"]
         ]
         assert (first["has_more"], rest["has_more"]) == (True, False)
+        assert first["total"] == rest["total"] == page["total"] == 2
         # Everything said here rides on a model message, so none of it is unbound.
         unbound = (
-            await client.get(f"{base}/messages", params={"unbound": True})
+            await client.get(f"{base}/messages", params={"unbound": True, "limit": 1})
         ).json()
         assert (unbound["items"], unbound["total"]) == ([], 0)
 
@@ -3507,11 +3509,44 @@ async def test_threads_and_detail_endpoints(
         batches = await client.get(f"/api/threads/{console['id']}/batches")
         assert batches.json() == []
 
+        opening = await client.get(f"{base}/detail", params={"limit": 1})
+        assert opening.status_code == 200
+        selected_detail = await client.get(
+            f"{base}/detail", params={"conversation_id": conversation["id"]}
+        )
+        assert selected_detail.status_code == 200
+        snapshot, selected_snapshot = opening.json(), selected_detail.json()
+        for payload in (snapshot, selected_snapshot):
+            for message in payload["model"]["items"]:
+                for row in message["thread_messages"]:
+                    assert row.pop("model_messages") == []
+        assert snapshot == {
+            "thread": {**detail.json(), "parent": None, "messages": []},
+            "projects": [],
+            "batches": batches.json(),
+            "conversations": [
+                {**conversation, "messages": [], "runs": [{**run, "messages": []}]}
+            ],
+            "usage": usage.json(),
+            "model": first,
+            "unbound": unbound,
+        }
+        assert selected_snapshot == {
+            **snapshot,
+            "model": page,
+            "unbound": None,
+        }
+
         # Any channel's thread is readable through the same endpoints.
         foreign_id = by_channel["slack"]["id"]
         foreign = await client.get(f"/api/threads/{foreign_id}")
         assert foreign.status_code == 200
         assert foreign.json()["channel_tentacle_id"] == "slack"
+        foreign_detail = await client.get(
+            f"/api/threads/{foreign_id}/detail",
+            params={"conversation_id": conversation["id"]},
+        )
+        assert foreign_detail.status_code == 404
         scoped = await client.get(
             f"{base}/messages",
             params={"thread_id": json.dumps({"eq": foreign_id})},
@@ -3546,6 +3581,7 @@ async def test_threads_and_detail_endpoints(
         stray = uuid.UUID("00000000-0000-7000-8000-000000000007")
         for suffix in (
             "",
+            "/detail",
             "/messages",
             "/conversations/messages",
             "/usage",
@@ -3620,7 +3656,7 @@ async def test_console_reads_never_load_the_model_ledger(
 
     parent = await octomate.conversations.ensure(thread.id, agent_tentacle_id="inkling")
     await octomate.conversations.ensure(thread.id, agent_tentacle_id="other")
-    await octomate.conversations.ensure(
+    child = await octomate.conversations.ensure(
         thread.id,
         agent_tentacle_id="inkling",
         subagent_id="child",
@@ -3628,6 +3664,12 @@ async def test_console_reads_never_load_the_model_ledger(
     )
 
     selects: list[str] = []
+    transactions = 0
+
+    @sqlalchemy_event.listens_for(in_memory_engine.sync_engine, "begin")
+    def record_transaction(conn: Connection) -> None:
+        nonlocal transactions
+        transactions += 1
 
     @sqlalchemy_event.listens_for(in_memory_engine.sync_engine, "before_cursor_execute")
     def record(
@@ -3663,10 +3705,26 @@ async def test_console_reads_never_load_the_model_ledger(
             assert (await client.get(url)).status_code == 200
             assert not any("model_messages" in select for select in selects), url
 
-        selects.clear()
-        assert (await client.get(f"{base}/conversations/messages")).status_code == 200
-        [parts_read] = [s for s in selects if "model_messages.parts" in s]
-        assert "LIMIT" in parts_read
+        for url in (f"{base}/conversations/messages", f"{base}/detail"):
+            selects.clear()
+            transactions = 0
+            assert (await client.get(url)).status_code == 200
+            if url.endswith("/detail"):
+                assert transactions == 1
+                assert len(selects) <= 8
+            [parts_read] = [s for s in selects if "model_messages.parts" in s]
+            assert "LIMIT" in parts_read
+
+        selected = await client.get(
+            f"{base}/detail", params={"conversation_id": str(child.id)}
+        )
+        assert selected.status_code == 200
+        assert selected.json()["model"]["total"] == 0
+        assert selected.json()["unbound"] is None
+        assert (
+            selected.json()["usage"]
+            == (await client.get(f"{base}/conversations/{child.id}/usage")).json()
+        )
 
         selects.clear()
         search = await client.post(f"{base}/messages/search", json={"query": "triage"})

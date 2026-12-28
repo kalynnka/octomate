@@ -500,8 +500,10 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
   const reviewing = !mode && !nativeReadOnly && !ntOn && !selConversationId && Boolean(detail?.sendKey && reviews?.length)
   const followUp = running && canMessage
   const copy = mode ? GATEWAY_MODES[mode] : null
-  // The header keeps this fresh; here it is read, and asked again by a command.
-  const eligibility = useThreadOperations(selThreadId, false)
+  const [hidden, setHidden] = useState(false)
+  const findingCommand = !reviewing && !mode && !quote && !attachments.length && (ntOn || !!detail)
+    && !running && !hidden && composerText.startsWith('/')
+  const eligibility = useThreadOperations(selThreadId, findingCommand && !ntOn && !selConversationId && detail?.reads?.thread.status !== 'archived')
   const operations = eligibility.data
   const availability = mode ? operations?.[mode] : undefined
   const [form, patchForm, seedForm] = useGatewayForm(selThreadId, mode)
@@ -589,7 +591,6 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
   const { data: channels } = useChannels()
   const { data: routesData } = useRoutes()
   const newRoute = routesData?.routes.find((one) => one.id === ntRouteId)
-  const [hidden, setHidden] = useState(false)
   const commandsId = useId()
   // The agent's own commands answer on the surface the conversation is on, and
   // are only discovered once a line starts naming one.
@@ -603,7 +604,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
       : lastSes && operations?.source
         ? { agent_id: lastSes.agent, address: operations.source, conversation_id: lastSes.conversationId }
         : null
-  const catalog = useCommandCatalog(composerText.startsWith('/') ? context : null)
+  const catalog = useCommandCatalog(findingCommand ? context : null)
   const natives = context && catalog.data?.status === 'ready'
     ? catalog.data.descriptors.map((one) => nativeCommand(one, Boolean(context.conversation_id)))
       .sort((a, b) => a.name.localeCompare(b.name) || Number(Boolean(a.unavailable)) - Number(Boolean(b.unavailable)))
@@ -634,7 +635,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
         : !sessionRoute ? 'The runtime model is not available in the model catalog.'
           : sessionRoute.meta.efforts.length ? undefined : `${agentName} takes no effort levels.`,
   }
-  const line = !reviewing && !mode && !quote && !attachments.length && (ntOn || detail) && !running && !hidden ? readCommand(composerText, commands, closed) : null
+  const line = findingCommand ? readCommand(composerText, commands, closed) : null
   const pickedCommand = line?.phase === 'name' ? line.matches[0]?.command : line?.command
   const commandReason = pickedCommand?.unavailable ?? (pickedCommand && !pickedCommand.native ? closed[pickedCommand.name] : undefined)
   const canSubmit = (canSend || reviewing) && !uploadsBlocked && !commandReason && (!nativeReadOnly || Boolean(pickedCommand && !pickedCommand.native))
@@ -730,7 +731,6 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
     const missing = action === 'teleport' ? !change.destination : !change.agent
     seedForm(action, { ...change, menu: missing ? action === 'teleport' ? 'destination' : 'route' : change.menu ?? null })
     if (!missing) write('')
-    void eligibility.refetch()
     setGatewayMode({ threadId: selThreadId, action })
     draftInput.current?.focus()
   }

@@ -53,7 +53,7 @@ from pydantic import (
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
 
-from octomate.config import AttachmentConfig
+from octomate.config import FileConfig
 from octomate.managers.artifacts import ArtifactManager, ArtifactUnavailable
 from octomate.managers.files import CHUNK_SIZE, FileLimitExceeded
 from octomate.managers.gateway import OctomateSession
@@ -103,7 +103,7 @@ class ArtifactResult(BaseModel):
 
 @contextmanager
 def artifact_upload(
-    payload: ArtifactUpload, limits: AttachmentConfig
+    payload: ArtifactUpload, limits: FileConfig
 ) -> Generator[UploadFile]:
     """Bound explicit MCP uploads before handing their contents to storage."""
     content = payload["content"]
@@ -213,7 +213,7 @@ def artifacts_mcp(
         HTML uploads become HTML artifacts. Share the returned URL in a normal message;
         this tool does not send a message or grant other users access.
         """
-        with artifact_upload(file, manager.files.attachments) as uploaded:
+        with artifact_upload(file, manager.files.config) as uploaded:
             artifact = await manager.create(
                 await scope.owner(), title=title, file=uploaded
             )
@@ -308,7 +308,7 @@ def artifacts_mcp(
         Artifact identity stays stable; a replaced file receives a new download URL.
         """
         with (
-            artifact_upload(file, manager.files.attachments)
+            artifact_upload(file, manager.files.config)
             if file is not None
             else nullcontext() as uploaded
         ):

@@ -282,7 +282,7 @@ class InstalledMcpProvider(Provider):
     async def _list_tools(self) -> list[Tool]:
         try:
             scope = await self.resolve_session()
-        except (InactiveTurn, MissingIdentity):
+        except InactiveTurn, MissingIdentity:
             return []
 
         instances = await self.installations(scope)
@@ -386,7 +386,7 @@ class InstalledMcpProvider(Provider):
     async def _list_resources(self) -> list[Resource]:
         try:
             scope = await self.resolve_session()
-        except (InactiveTurn, MissingIdentity):
+        except InactiveTurn, MissingIdentity:
             return []
 
         async def discover(instance: Mcp) -> list[Resource]:

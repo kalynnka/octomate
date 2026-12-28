@@ -265,7 +265,7 @@ Host dependencies and shared operations for a reflex run.
 | `impulses` | `ObjectSendStream[Impulse]` | — | — |
 | `executor` | `str \| None` | `None` | — |
 | `origin` | `ChannelAddress \| None` | `None` | — |
-| `source` | `AsyncGenerator[ReactStreamEvent[ChannelOutput], None] \| None` | `None` | — |
+| `source` | `AsyncGenerator[ReactStreamEvent[ChannelOutput]] \| None` | `None` | — |
 | `channels` | `dict[str, ChannelTentacle[Any, Any]]` | — | — |
 | `agents` | `dict[str, AgentTentacle[Any, Any]]` | — | — |
 
@@ -483,7 +483,7 @@ async def drive(
     self,
     state: ReflexState,
     suspender: ReflexSuspender,
-    source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None],
+    source: AsyncGenerator[ReactStreamEvent[ChannelOutput]],
     external: bool = False,
 ) -> AgentRunResult[ChannelOutput] | RunEndedEvent
 ```

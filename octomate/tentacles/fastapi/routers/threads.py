@@ -19,17 +19,18 @@ from octomate.dependencies import (
     thread_manager,
 )
 from octomate.dependencies import nerves as nervous_system
-from octomate.managers.conversation import ConversationManager
+from octomate.managers.conversation import ConversationManager, ConversationNotFound
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.gateway import GatewayRefusal, OctomateSession
 from octomate.managers.invocation import InvocationManager
-from octomate.managers.thread import ThreadManager
+from octomate.managers.thread import ThreadDetail, ThreadManager
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.comments import CommentData
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import DeferredActionBatch
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
 from octomate.schemas.operations import ThreadOperations
+from octomate.schemas.pagination import DEFAULT_MESSAGE_PAGE_SIZE
 from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRunBrief
 from octomate.schemas.segments import ReplyData
@@ -199,10 +200,31 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
     ) -> list[Project]:
         """The saved selection, primary first; empty for an unbound chat."""
-        primary = await thread.project
-        if primary is None:
-            return []
-        return [primary, *(await thread.additional_projects)]
+        return thread.selected_projects
+
+    @router.get(
+        "/{thread_id}/detail",
+        response_model_exclude={"batches": {"__all__": {"requests"}}},
+    )
+    async def thread_detail(
+        thread_id: UUID7,
+        user: Annotated[User, Security(current_user, scopes=["api:read"])],
+        threads: Annotated[ThreadManager, Depends(thread_manager)],
+        conversation_id: UUID7 | None = None,
+        limit: Annotated[int, Query(ge=1, le=500)] = DEFAULT_MESSAGE_PAGE_SIZE,
+    ) -> ThreadDetail:
+        """Open a thread or child with the latest page of each applicable ledger."""
+        try:
+            detail = await threads.detail(
+                thread_id, user.id, conversation_id=conversation_id, limit=limit
+            )
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from error
+        except ConversationNotFound as error:
+            raise HTTPException(404, str(error)) from error
+        if detail is None:
+            raise HTTPException(404, "no thread")
+        return detail
 
     @router.get(
         "/{thread_id}/messages",
@@ -411,7 +433,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
         where its runtime supports them. Pending approval cards stay separate.
         """
         try:
-            conversation = await conversations.get(conversation_id)
+            conversation = await conversations.get(conversation_id, with_runs=False)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         thread = await controlled_thread(conversation.thread_id, threads, user)
@@ -535,7 +557,7 @@ def build_threads_router(channel: FastapiTentacle) -> APIRouter:
             batch = await deferred_actions.get_batch(batch_id)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        conversation = await conversations.get(batch.conversation_id)
+        conversation = await conversations.get(batch.conversation_id, with_runs=False)
         thread = await controlled_thread(conversation.thread_id, threads, user)
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")

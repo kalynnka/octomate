@@ -1,3 +1,4 @@
+import { threadDetail } from './threadDetail'
 import { expect, test, type WebSocketRoute } from '@playwright/test'
 
 for (const width of [1280, 390]) {
@@ -32,6 +33,7 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
       if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+      if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread) })
       if (path.endsWith('/thread-a')) return route.fulfill({ json: thread })
       if (path.endsWith('/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
@@ -184,6 +186,10 @@ for (const width of [1280, 390]) {
     await draft.press('Backspace')
     await expect(frame.getByText('First queued item', { exact: true })).toHaveCount(0)
     await expect(draft).toBeFocused()
+    const operations = page.waitForRequest('**/threads/thread-a/operations')
+    await draft.fill('/teleport')
+    await operations
+    await expect(page.getByRole('listbox', { name: 'Commands' }).getByRole('option')).toHaveAttribute('title', 'No destinations')
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     expect(errors).toEqual([])

@@ -57,7 +57,7 @@ def probe_cli(
             timeout=5,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return "check failed", b""
     match status.returncode:
         case 0:

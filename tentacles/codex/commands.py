@@ -117,7 +117,7 @@ class CodexCommands:
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         """Dispatch controls directly and stream only commands that start a run."""
         conversation = context.conversation
         catalog = await self.agent.discover_commands(context)

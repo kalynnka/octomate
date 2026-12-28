@@ -151,8 +151,8 @@ class DrivingTrait:
         return batch, response
 
     async def observe_run(
-        self, events: AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]
-    ) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]:
+        self, events: AsyncGenerator[ReactStreamEvent[RunOutputDataT]]
+    ) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT]]:
         """Collect a run to completion even when its observer closes or cancels.
 
         Agent harnesses opt in by wrapping their event generators with this
@@ -375,7 +375,7 @@ class NativeTrait:
                 data = await self.deps.files.read(
                     conversation.transcript_file_id, owner_id=key.user_id
                 )
-            except (ConversationNotFound, FileNotFoundError):
+            except ConversationNotFound, FileNotFoundError:
                 raise HTTPException(404, "No such transcript") from None
             return Response(data, media_type="application/jsonl")
 

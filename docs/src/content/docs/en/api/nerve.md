@@ -636,6 +636,27 @@ it, with the generic/unserializable members replaced by their wire forms.
 | `wire_event_adapter` | `TypeAdapter[WireEvent]` | `TypeAdapter(WireEvent, config=(ConfigDict(ser_json_bytes='base64', defer_build=True)))` | — |
 | `wire_event_batch_adapter` | `TypeAdapter[list[WireEvent]]` | `TypeAdapter(list[WireEvent], config=(ConfigDict(ser_json_bytes='base64', defer_build=True)))` | — |
 
+### `SubagentConversation`
+
+`pydantic-model`
+
+```python
+class SubagentConversation(BaseModel)
+```
+
+Owner-visible identity of a persisted child, without its runs or messages.
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `id` | `UUID7` | — | — |
+| `thread_id` | `UUID7` | — | — |
+| `parent_conversation_id` | `UUID7` | — | — |
+| `agent_tentacle_id` | `str` | — | — |
+| `subagent_id` | `str` | — | — |
+| `name` | `str \| None` | — | — |
+
 ### `SubagentStartedEvent`
 
 `pydantic-model`
@@ -655,6 +676,7 @@ draws it on a timeline of its own.
 | `invocation_id` | `str` | — | — |
 | `kind` | `SubagentActivityKind` | — | — |
 | `name` | `str` | — | — |
+| `conversation` | `SubagentConversation \| None` | `None` | — |
 
 ### `SubagentSettledEvent`
 
@@ -675,6 +697,7 @@ The child run finished; `response` is its accumulated reply text.
 | `status` | `SubagentActivityStatus` | — | — |
 | `detail` | `str \| None` | `None` | — |
 | `response` | `str` | `''` | — |
+| `conversation` | `SubagentConversation \| None` | `None` | — |
 
 ### `AgentMessageEvent`
 

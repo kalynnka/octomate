@@ -231,15 +231,15 @@ class Octomate(FastAPI):
         )
         self.projects = ProjectManager(volumes=self.volumes)
         self.workspaces = WorkspaceManager(projects=self.projects, volumes=self.volumes)
-        self.files = FileManager(
-            config=self.config.files,
-            attachments=self.config.attachments,
-        )
+        self.files = FileManager(config=self.config.files)
         self.conversations = ConversationManager(files=self.files)
+        self.deferred_actions = DeferredActionManager(nerve=self.nerves.events)
         self.threads = ThreadManager(
             users=self.users,
             files=self.files,
             projects=self.projects,
+            conversations=self.conversations,
+            deferred_actions=self.deferred_actions,
             nerve=self.nerves.events,
         )
         self.skills = SkillManager(files=self.files, http_client=self.http_client)
@@ -259,7 +259,6 @@ class Octomate(FastAPI):
             habitats=self.habitats,
             providers=self.providers,
         )
-        self.deferred_actions = DeferredActionManager(nerve=self.nerves.events)
         self.commands = CommandManager(
             invocations=self.invocations,
             tentacles=self.tentacles,
@@ -547,7 +546,7 @@ class Octomate(FastAPI):
         self.include_router(command_router)
         self.include_router(
             file_router,
-            max_body_size=self.files.attachments.max_http_body_size,
+            max_body_size=self.files.config.max_http_body_size,
         )
         self.include_router(habitat_router)
         self.include_router(mcp_router)

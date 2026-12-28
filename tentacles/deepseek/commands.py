@@ -72,7 +72,7 @@ class DeepseekCommands:
                     connection = await self.agent.ink.acquire(
                         session_id=conversation.external_id
                     )
-                except (AgentRunError, RuntimeError):
+                except AgentRunError, RuntimeError:
                     return CommandCatalog(
                         context=context,
                         status="unavailable",
@@ -138,7 +138,7 @@ class DeepseekCommands:
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         """Own direct feedback and any immediate native turn in one command."""
         # Imported locally to avoid a circular import with tentacles.deepseek.base.
         from tentacles.deepseek.base import DeepseekBridgeContext
@@ -233,7 +233,7 @@ class DeepseekCommands:
         context: CommandContext,
         execution: CommandExecutionValue,
         queue: asyncio.Queue[TurnFrame],
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         """Fence direct results by command ID, and record only an actual native turn.
 
         Immediate producers such as plan open their turn before command/done.

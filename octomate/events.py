@@ -88,6 +88,17 @@ SubagentActivityKind = Literal["commission", "whisper", "subagent"]
 SubagentActivityStatus = Literal["completed", "failed", "timed_out", "cancelled"]
 
 
+class SubagentConversation(BaseModel):
+    """Owner-visible identity of a persisted child, without its runs or messages."""
+
+    id: UUID7
+    thread_id: UUID7
+    parent_conversation_id: UUID7
+    agent_tentacle_id: str
+    subagent_id: str
+    name: str | None
+
+
 class SubagentStartedEvent(BaseModel):
     """An accomplice's run opened, named by the call that started it; a channel
     draws it on a timeline of its own."""
@@ -96,6 +107,7 @@ class SubagentStartedEvent(BaseModel):
     invocation_id: str
     kind: SubagentActivityKind
     name: str
+    conversation: SubagentConversation | None = None
 
 
 class SubagentSettledEvent(BaseModel):
@@ -106,6 +118,7 @@ class SubagentSettledEvent(BaseModel):
     status: SubagentActivityStatus
     detail: str | None = None
     response: str = ""
+    conversation: SubagentConversation | None = None
 
 
 class AgentMessageEvent(BaseModel):

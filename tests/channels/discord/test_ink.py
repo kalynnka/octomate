@@ -909,7 +909,7 @@ async def test_discord_stops_reading_only_the_oversized_attachment(
 ) -> None:
     channel = download_channel
     user = await a_registered_user("alice", profiles={channel.id: "100"})
-    channel.files.attachments.max_file_size = ByteSize(3)
+    channel.files.config.max_file_size = ByteSize(3)
     channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
 
     async def chunks(oversized: bool) -> AsyncIterator[bytes]:

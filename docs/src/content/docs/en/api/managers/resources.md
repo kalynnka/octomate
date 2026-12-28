@@ -495,6 +495,10 @@ Tracked files with pluggable content storage.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `CHUNK_SIZE` | — | `512 * 1024` | — |
+| `FRAME_WINDOW_LOG` | — | `23` | — |
+| `FRAME_SIZE` | — | `1 << FRAME_WINDOW_LOG` | — |
+| `frame_options` | `dict[int, int]` | `{zstd.CompressionParameter.compression_level: 3, zstd.CompressionParameter.window_log: FRAME_...` | — |
+| `compress_frame` | — | `partial(zstd.compress, options=frame_options)` | — |
 
 ### `FileLimitExceeded`
 
@@ -529,8 +533,8 @@ class FileManager(Manager, Locks[uuid.UUID])
 
 Keep file metadata in the database and contents in the injected OpenDAL operator.
 
-Every write gets a fresh ID and key; append extends an existing file. `get` returns
-metadata; `read` returns bytes. All lookups are scoped to the provider and owner.
+Every write gets a fresh ID. Identical uploads can share content within one
+owner and provider. Append separates shared content before changing it.
 Callers supply the authenticated owner's ID, never an unverified client claim.
 Omitting the owner accesses only unowned service files, not every user's files.
 
@@ -549,7 +553,6 @@ can leave extra bytes in storage; reads and appends reject a size mismatch.
 |---|---|---|---|
 | `provider` | `FileProviderName` | `'filesystem'` | — |
 | `storage` | `opendal.AsyncOperator` | `field(default_factory=(lambda: opendal.AsyncOperator('fs', root=(str((data_root() / 'files')....` | — |
-| `attachments` | `AttachmentConfig` | `field(default_factory=AttachmentConfig)` | — |
 | `config` | `FileConfig` | `field(default_factory=FileConfig)` | — |
 
 #### `too_many_attachments`
@@ -622,6 +625,14 @@ async def write(
 
 Store a file and link an optional prepared thumbnail in the same transaction.
 
+#### `persist`
+
+```python
+async def persist(self, session: AsyncSession, *uploads: File | None = ()) -> None
+```
+
+Insert a batch of uploads at the start of the caller's transaction.
+
 #### `upload`
 
 ```python
@@ -629,13 +640,14 @@ async def upload(
     self,
     file: UploadFile,
     owner_id: uuid.UUID | None = None,
+    compress: bool = False,
 ) -> AsyncGenerator[FileVariant]
 ```
 
 Upload content for metadata committed in the caller's transaction.
 
-The caller must add the yielded metadata and commit before leaving this
-context. If the block raises, delete the uploaded content.
+Call `persist` with the uploaded files and commit before leaving this
+context. Rollback removes only the new object.
 
 Filename comes from the upload; size is measured from its complete contents.
 An explicit MIME type takes precedence over filename-extension detection.
@@ -644,14 +656,27 @@ The filename must have no directories. Unrecognized MIME types use the
 base File metadata; content is not inspected to infer its format. The upload
 is rewound before reading and left open at EOF for its caller to close.
 
+#### `create_content`
+
+```python
+async def create_content(
+    self,
+    stored: FileVariant,
+    chunks: AsyncIterator[bytes],
+) -> AsyncGenerator[None]
+```
+
+Publish a new object only if the caller commits its metadata.
+
 #### `write_content`
 
 ```python
 async def write_content(
     self,
-    file: UploadFile,
+    stored: File,
     writer: opendal.file.AsyncFile,
-) -> int
+    chunks: AsyncIterator[bytes],
+) -> None
 ```
 
 Count the bytes written and close the writer before cleanup or publication.
@@ -698,6 +723,14 @@ that has validated the content may supply its MIME type. The caller must
 commit the yielded metadata, as with `upload`; a failed block deletes the
 copy. A concurrent append that changes the copied size invalidates the copy.
 
+#### `copy_content`
+
+```python
+async def copy_content(self, source: File, key: str) -> AsyncGenerator[None]
+```
+
+Keep a private copy only if the caller commits its new key.
+
 #### `partial_copy`
 
 ```python
@@ -716,6 +749,14 @@ Preserve the filename and owner with a fresh ID and storage key; callers
 may supply a validated MIME type. As with `copy`, the caller commits the
 yielded metadata and a failed block deletes the copy.
 
+#### `shared`
+
+```python
+async def shared(self, session: AsyncSession, file: File) -> bool
+```
+
+Check for another reference while holding the database write transaction.
+
 #### `append`
 
 ```python
@@ -725,6 +766,7 @@ async def append(
     file: BinaryIO,
     offset: int,
     owner_id: uuid.UUID | None = None,
+    transcript: bool = False,
 ) -> FileVariant
 ```
 
@@ -753,6 +795,18 @@ async def stored(
 ```
 
 Stream the committed prefix even if another caller appends during delivery.
+
+#### `content`
+
+```python
+async def content(
+    self,
+    stored: File,
+    end: int | None = None,
+) -> AsyncGenerator[AsyncIterator[bytes]]
+```
+
+Stream a verified object up to an exclusive logical byte offset.
 
 #### `dematerialize`
 
@@ -840,10 +894,13 @@ Start retention in the transaction that releases a file reference.
 #### `cleanup_candidates`
 
 ```python
-async def cleanup_candidates(self) -> AsyncGenerator[Sequence[File]]
+async def cleanup_candidates(
+    self,
+    include_transcripts: bool = False,
+) -> AsyncGenerator[Sequence[File]]
 ```
 
-Stream batches of expired, unreferenced uploads with their thumbnails.
+Stream expired files and their thumbnails, protecting current transcripts by default.
 
 #### `delete`
 
@@ -860,10 +917,10 @@ Apply foreign-key actions before deleting content and committing removal.
 ### `unreferenced_file`
 
 ```python
-def unreferenced_file() -> ColumnElement[bool]
+def unreferenced_file(include_transcripts: bool) -> ColumnElement[bool]
 ```
 
-Match uploads whose contents and thumbnail are free of retained references.
+Protect retained references, optionally releasing current transcript links.
 
 ### `upload_media_type`
 
@@ -878,6 +935,32 @@ Prefer the supplied MIME type and infer it from the name only when absent.
 ```python
 def thumbnail_media_type(file: UploadFile) -> str | None
 ```
+
+### `upload_chunks`
+
+```python
+async def upload_chunks(file: UploadFile) -> AsyncGenerator[bytes]
+```
+
+### `transcript_frames`
+
+```python
+async def transcript_frames(chunks: AsyncIterator[bytes]) -> AsyncGenerator[bytes]
+```
+
+Group upload or snapshot chunks into independently decodable frames.
+
+### `decompress_frames`
+
+```python
+async def decompress_frames(
+    chunks: AsyncIterator[bytes],
+    expected_size: int,
+    end: int | None = None,
+) -> AsyncGenerator[bytes]
+```
+
+Decode concatenated frames across arbitrary storage read boundaries.
 
 ### `prefetch`
 
@@ -972,7 +1055,7 @@ async def install_pack(
     self,
     owner_id: UUID7,
     name: str,
-    skills: list[AuthoredSkill],
+    skills: builtins.list[AuthoredSkill],
     source: SkillSource,
     description: str | None = None,
 ) -> SkillPack
@@ -983,7 +1066,7 @@ Publish all validated members together; any failure removes all uploads.
 #### `list_packs`
 
 ```python
-async def list_packs(self, owner_id: UUID7) -> list[SkillPack]
+async def list_packs(self, owner_id: UUID7) -> builtins.list[SkillPack]
 ```
 
 Read owned packs and member manifests without loading their file links.
@@ -991,7 +1074,7 @@ Read owned packs and member manifests without loading their file links.
 #### `list`
 
 ```python
-async def list(self, owner_id: UUID7) -> list[Skill]
+async def list(self, owner_id: UUID7) -> builtins.list[Skill]
 ```
 
 Read manifests without loading file links or accessing content storage.

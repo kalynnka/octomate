@@ -630,7 +630,7 @@ async def on_get_prompt(
 ```python
 def artifact_upload(
     payload: ArtifactUpload,
-    limits: AttachmentConfig,
+    limits: FileConfig,
 ) -> Generator[UploadFile]
 ```
 

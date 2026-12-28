@@ -97,6 +97,7 @@ class DeepseekHookIngest:
             thread.id,
             agent_tentacle_id=self.tailer.agent_tentacle_id,
             native=True,
+            with_runs=False,
         )
 
     def shutdown(self) -> None:

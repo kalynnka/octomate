@@ -258,7 +258,7 @@ async def iter_react_graph_events(
     start_node: StartTurn[ReactOutputT, ReactDepsT] | ResumeTurn[ReactOutputT, ReactDepsT],
     state: ReactState,
     deps: ReactDeps[ReactOutputT, ReactDepsT],
-) -> AsyncGenerator[ReactStreamEvent[ReactOutputT], None]
+) -> AsyncGenerator[ReactStreamEvent[ReactOutputT]]
 ```
 
 ## `tentacles.inkling.deferred`

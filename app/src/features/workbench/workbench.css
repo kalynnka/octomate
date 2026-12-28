@@ -173,7 +173,7 @@
   flex-grow: 1; opacity: 1; transition: none;
 }
 #trk-timeline [data-event="msg"] {
-  background-image: linear-gradient(90deg, transparent 34px, color-mix(in srgb, var(--color-accent) 6%, transparent) 60px, transparent);
+  background-image: linear-gradient(90deg, transparent 34px, rgb(var(--ce-ink) / .035) 60px, transparent);
 }
 .trk-timeline-match { white-space: normal; overflow-wrap: anywhere; color: var(--fg-2); }
 .trk-timeline-earlier { padding: 8px 0; border-bottom: 1px solid var(--line-divider); color: var(--fg-3); }

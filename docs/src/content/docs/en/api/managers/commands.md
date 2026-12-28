@@ -143,7 +143,7 @@ async def execute(
     interruption: Interruption | None = None,
     deferred_suspender: DeferredSuspender | None = None,
     capabilities: list[AgentCapability[DepsT]] | None = None,
-) -> AsyncGenerator[CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT], None]]
+) -> AsyncGenerator[CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT]]]
 ```
 
 Record and execute a delivery inside its successful `validate` scope.
@@ -181,7 +181,7 @@ async def dispatch(
     interruption: Interruption | None = None,
     deferred_suspender: DeferredSuspender | None = None,
     capabilities: list[AgentCapability[DepsT]] | None = None,
-) -> AsyncGenerator[CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT], None]]
+) -> AsyncGenerator[CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT]]]
 ```
 
 Own native dispatch through cleanup, then record its terminal outcome.

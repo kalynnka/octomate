@@ -104,7 +104,7 @@ def stream_turn(
     user_prompt: str | Sequence[UserContent] | None = None,
     output_type: OutputSpec[RunOutputDataT] | None = None,
     **options: Unpack[RunOptions[AgentDeps]] = {},
-) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]
+) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT]]
 ```
 
 Run the supplied prompt in this agent's conversation and workspace.
@@ -309,7 +309,7 @@ async def open_session(
     additional_directories: list[str] | None,
     mcp_servers: list[schema.HttpMcpServer],
     session_id: str | None = None,
-) -> NativeAcpSession[schema.NewSessionResponse | schema.LoadSessionResponse | schema.ResumeSessionResponse]
+) -> NativeAcpSession[schema.NewSessionResponse] | NativeAcpSession[schema.LoadSessionResponse] | NativeAcpSession[schema.ResumeSessionResponse]
 ```
 
 Create a new ACP session or reopen an existing one via load or resume.

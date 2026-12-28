@@ -17,6 +17,7 @@ import {
   fetchRoutes,
   fetchThread,
   fetchThreadBatches,
+  fetchThreadDetail,
   threadConversations,
   invalidateThreadConversations,
   modelMessagePage,
@@ -126,22 +127,35 @@ export const api = {
     return threadMetrics(conversations, usage ?? {})
   },
 
-  /**
-   * One thread, read as the relay shapes it: the row, the latest page of its own
-   * model messages and of the chat rows none of them carries, its conversations,
-   * its project, its action batches and what it cost. Seven requests in parallel
-   * rather than one fat payload — the two pages are the only large ones, and they
-   * come a page at a time.
-   */
+  /** Open with one snapshot. Subsequent catch-ups keep the pages already on screen. */
   async getThreadDetail(
     id: string, conversationId?: string, resume?: () => ThreadReads | undefined, mode: 'catch-up' | 'settle' = 'catch-up',
   ): Promise<ThreadDetail> {
     const previous = resume?.()
-    const settling = mode === 'settle' && !!previous
-    const lastModel = previous?.modelMessages.at(-1)
-    const lastChat = previous?.unbound.at(-1)
+    if (!previous) {
+      const snapshot = await fetchThreadDetail(id, conversationId)
+      if (!snapshot) throw new Error(`thread ${id} not found on the relay`)
+      const { model, unbound, ...metadata } = snapshot
+      queryClient.setQueryData(['opened-thread', id], metadata.thread)
+      queryClient.setQueryData(modelMessagePage(id, undefined, conversationId).queryKey, model)
+      queryClient.setQueryData(threadConversations(id).queryKey, metadata.conversations)
+      return liveThreadDetail({
+        ...metadata,
+        conversationId,
+        modelMessages: model.items.toReversed(),
+        unbound: unbound?.items.toReversed() ?? [],
+        cursors: {
+          model: model.has_more ? model.next_cursor : null,
+          unbound: unbound?.has_more ? unbound.next_cursor : null,
+        },
+        totals: { model: model.total, unbound: unbound?.total ?? 0 },
+      })
+    }
+    const settling = mode === 'settle'
+    const lastModel = previous.modelMessages.at(-1)
+    const lastChat = previous.unbound.at(-1)
     // Command outcomes are written back to their original rows.
-    const pending = previous?.unbound.find(row => row.kind === 'command' && !row.outcome)
+    const pending = previous.unbound.find(row => row.kind === 'command' && !row.outcome)
     const chatStart = pending ? { from: pending.id } : lastChat && { after: lastChat.id }
     const [thread, model, unbound, conversations, projects, batches, usage] = await Promise.all([
       fetchThread(id),

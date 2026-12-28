@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import builtins
 import hashlib
 import stat
 from contextlib import AsyncExitStack
@@ -152,7 +153,7 @@ class SkillManager(Manager):
         self,
         owner_id: UUID7,
         name: str,
-        skills: list[AuthoredSkill],
+        skills: builtins.list[AuthoredSkill],
         *,
         source: SkillSource,
         description: str | None = None,
@@ -196,14 +197,18 @@ class SkillManager(Manager):
                         )
                     )
                     pending.append((installed, path, task))
+            files = []
             for installed, path, task in pending:
-                installed.files[path] = task.result()
+                stored = task.result()
+                installed.files[path] = stored
+                files.append(stored)
             async with async_session() as session:
+                await self.files.persist(session, *files)
                 session.add(pack)
                 await session.commit()
         return pack
 
-    async def list_packs(self, owner_id: UUID7) -> list[SkillPack]:
+    async def list_packs(self, owner_id: UUID7) -> builtins.list[SkillPack]:
         """Read owned packs and member manifests without loading their file links."""
         async with async_session() as session:
             return list(
@@ -216,7 +221,7 @@ class SkillManager(Manager):
                 )
             )
 
-    async def list(self, owner_id: UUID7) -> list[Skill]:
+    async def list(self, owner_id: UUID7) -> builtins.list[Skill]:
         """Read manifests without loading file links or accessing content storage."""
         async with async_session() as session:
             return list(
