@@ -726,8 +726,8 @@ class CodexInk(AgentInk):
                 "npm_config_store_dir",
             )
         }
-        if habitat is not None and habitat.tmp_dir is not None:
-            shell_env["TMPDIR"] = str(habitat.tmp_dir)
+        if invocation.habitat.tmp_dir is not None:
+            shell_env["TMPDIR"] = str(invocation.habitat.tmp_dir)
         if shell_env:
             thread_config["shell_environment_policy"] = {"set": shell_env}
         if additional_dirs:

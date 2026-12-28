@@ -193,7 +193,7 @@ class ClaudeInk(AgentInk):
         """Build the SDK options, environment, and preset configuration for one turn."""
         managed = invocation.habitat.mode == "hosted"
         env = {
-            **invocation.habitat.environment,
+            **invocation.habitat.tool_environment,
             "CLAUDE_CODE_ENTRYPOINT": "cli",
             "CLAUDE_CODE_ENABLE_TASKS": "true",
             "CLAUDE_CODE_ENABLE_TODO_TOOLS": "true",

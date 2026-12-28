@@ -445,7 +445,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
     def workspace_capabilities(
         self, invocation: Invocation
     ) -> list[AgentCapability[AgentDeps]]:
-        """Allow edits to the projects and this thread's materialized attachments."""
+        """Allow edits to the projects and this thread's attachments and temporary files."""
         roots = [str(invocation.cwd), *map(str, invocation.additional_dirs)]
         for path in (invocation.attachments, invocation.habitat.tmp_dir):
             if path is not None:

@@ -595,10 +595,14 @@ async def test_sdk_ingest_claim_brackets_client_lifetime(
     workspace_enter = HostDirectory.claim
     workspace_exit = HostDirectory.discard
 
-    async def open_workspace(workspace: HostDirectory, *, ephemeral: bool) -> None:
+    async def open_workspace(
+        workspace: HostDirectory, *, ephemeral: bool, existing_only: bool = False
+    ) -> None:
         assert tentacle.driven_sessions == {}
         lifecycle.append("workspace-enter")
-        await workspace_enter(workspace, ephemeral=ephemeral)
+        await workspace_enter(
+            workspace, ephemeral=ephemeral, existing_only=existing_only
+        )
         assert tentacle.driven_sessions == {}
 
     async def close_workspace(

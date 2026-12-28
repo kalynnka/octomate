@@ -1938,9 +1938,13 @@ async def test_same_conversation_waits_with_both_workspaces_claimed(
         for event in FakeCodex.script:
             yield event
 
-    async def open_workspace(workspace: HostDirectory, *, ephemeral: bool) -> None:
+    async def open_workspace(
+        workspace: HostDirectory, *, ephemeral: bool, existing_only: bool = False
+    ) -> None:
         opened.append(workspace)
-        await workspace_enter(workspace, ephemeral=ephemeral)
+        await workspace_enter(
+            workspace, ephemeral=ephemeral, existing_only=existing_only
+        )
 
     # Signal the actual lock wait, rather than relying on task scheduling speed.
     lock = asyncio.Lock()
@@ -2105,10 +2109,14 @@ async def test_session_is_driven_before_turn_dispatch_and_released_afterward(
     workspace_enter = HostDirectory.claim
     workspace_exit = HostDirectory.discard
 
-    async def open_workspace(workspace: HostDirectory, *, ephemeral: bool) -> None:
+    async def open_workspace(
+        workspace: HostDirectory, *, ephemeral: bool, existing_only: bool = False
+    ) -> None:
         assert tentacle.driven_sessions == {}
         lifecycle.append("workspace-enter")
-        await workspace_enter(workspace, ephemeral=ephemeral)
+        await workspace_enter(
+            workspace, ephemeral=ephemeral, existing_only=existing_only
+        )
         assert tentacle.driven_sessions == {}
 
     async def close_workspace(

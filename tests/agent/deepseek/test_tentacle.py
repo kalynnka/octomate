@@ -1120,10 +1120,14 @@ async def test_driving_covers_runtime_cleanup_before_persistence_and_workspace_e
     original_record = conversations.record_agent_run
     observed: list[str] = []
 
-    async def claim(workspace: HostDirectory, *, ephemeral: bool) -> None:
+    async def claim(
+        workspace: HostDirectory, *, ephemeral: bool, existing_only: bool = False
+    ) -> None:
         assert tentacle.driven_sessions == {}
         observed.append("workspace.enter")
-        await original_claim(workspace, ephemeral=ephemeral)
+        await original_claim(
+            workspace, ephemeral=ephemeral, existing_only=existing_only
+        )
 
     async def discard(workspace: HostDirectory, *, ephemeral: bool) -> None:
         assert tentacle.driven_sessions == {}
@@ -1875,9 +1879,13 @@ async def test_concurrent_run_waits_with_both_workspaces_claimed(
     lock = asyncio.Lock()
     acquire = lock.acquire
 
-    async def claim(workspace: HostDirectory, *, ephemeral: bool) -> None:
+    async def claim(
+        workspace: HostDirectory, *, ephemeral: bool, existing_only: bool = False
+    ) -> None:
         claimed.append(workspace)
-        await claim_workspace(workspace, ephemeral=ephemeral)
+        await claim_workspace(
+            workspace, ephemeral=ephemeral, existing_only=existing_only
+        )
 
     async def acquire_lock() -> bool:
         if lock.locked():
