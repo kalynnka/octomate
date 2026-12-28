@@ -1167,7 +1167,7 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
 ) -> None:
     user = await a_user("alice", profiles={channel.id: "alice"})
     files = channel.files
-    files.attachments.max_files_per_message = 2
+    files.config.max_files_per_message = 2
     files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     downloads = channel.recording_ink.downloads
     uploads: list[UploadFile] = []
@@ -1274,7 +1274,7 @@ async def test_channel_checks_attachment_count_before_downloading(
 ) -> None:
     await a_user("alice", profiles={channel.id: "alice"})
     channel.config.attachment_policy = policy
-    channel.files.attachments.max_files_per_message = 1
+    channel.files.config.max_files_per_message = 1
     second = StoredFileData(file_id=uuid7()) if mixed else FileData(file="second.txt")
     event = MessageEvent(
         user_id="alice",
@@ -1305,7 +1305,7 @@ async def test_channel_skips_only_oversized_files_and_dispatches_the_message(
     with_text: bool,
 ) -> None:
     user = await a_user("alice", profiles={channel.id: "alice"})
-    channel.files.attachments.max_file_size = ByteSize(3)
+    channel.files.config.max_file_size = ByteSize(3)
     channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     oversized = download_response(b"123", b"4")
     oversized.headers.update({"content-length": "1", "content-type": "video/mp4"})
@@ -1364,7 +1364,7 @@ async def test_oversized_channel_preview_keeps_the_original(
     in_memory_engine: AsyncEngine,
 ) -> None:
     user = await a_user("alice", profiles={channel.id: "alice"})
-    channel.files.attachments.max_file_size = ByteSize(3)
+    channel.files.config.max_file_size = ByteSize(3)
     channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     original = download_response(b"123")
     channel.recording_ink.downloads["remote"] = original

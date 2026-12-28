@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { test, expect } from '@playwright/test'
 import type { ApiAgentRunBrief, ApiConversation, ApiModelMessage, ApiThread, ApiThreadMessage } from '../../src/lib/api/events'
 
@@ -71,6 +72,7 @@ test('turn dial shares timeline runs, shows wave shape and preview, bookmarks, a
       permission_modes: [], default_permission_mode: null, routes: [], driven_sessions: 0, native_sessions: 0,
     }] })
     if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+    if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, { conversations: [conversation], model: pageOf(modelMessages), unbound: pageOf(messages) }) })
     if (path === `/api/threads/${thread.id}`) return route.fulfill({ json: thread })
     if (path.endsWith(`/${thread.id}/conversations`)) return route.fulfill({ json: [conversation] })
     if (path.endsWith(`/${thread.id}/runs/briefs`)) {
@@ -246,6 +248,9 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
       permission_modes: [], default_permission_mode: null, routes: [], driven_sessions: 0, native_sessions: 0,
     }] })
     if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+    if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, {
+      conversations: [conversation], model: pageOf(page1ModelMessages, page1ModelMessages.length + page2ModelMessages.length, 'page-2'),
+    }) })
     if (path === `/api/threads/${thread.id}`) return route.fulfill({ json: thread })
     if (path.endsWith(`/${thread.id}/conversations`)) return route.fulfill({ json: [conversation] })
     if (path.endsWith(`/${thread.id}/runs/briefs`)) {
@@ -284,7 +289,7 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
   await expect(ticks).toHaveCount(4)
 
   // No briefs on initial load. The older page is buffered but not mounted.
-  const initialReads = ['?limit=40', '?cursor=page-2&limit=80']
+  const initialReads = ['?cursor=page-2&limit=80']
   await expect.poll(() => modelFetches).toEqual(initialReads)
   expect(briefFetches).toEqual([])
   await expect(page.locator('#pm-turn-1-a-msg')).toHaveCount(0)
@@ -422,6 +427,9 @@ test('long threads fold older runs into grouped dial ticks that lazily fetch onl
       permission_modes: [], default_permission_mode: null, routes: [], driven_sessions: 0, native_sessions: 0,
     }] })
     if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+    if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, {
+      conversations: [conversation], model: pageOf(page1, total * 2, 'page-2'),
+    }) })
     if (path === `/api/threads/${thread.id}`) return route.fulfill({ json: thread })
     if (path.endsWith(`/${thread.id}/conversations`)) return route.fulfill({ json: [conversation] })
     if (path.endsWith(`/${thread.id}/runs/briefs`)) {

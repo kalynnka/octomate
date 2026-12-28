@@ -424,6 +424,20 @@ async function threadRead<T>(id: string, suffix: string, request: ApiRequest = {
 
 export const fetchThread = (id: string) => threadRead<ApiThread>(id, '')
 
+export function fetchThreadDetail(id: string, conversationId?: string) {
+  const params = messageParams(undefined, MESSAGE_PAGE_SIZE)
+  if (conversationId) params.set('conversation_id', conversationId)
+  return threadRead<{
+    thread: ApiThread
+    conversations: ApiConversation[]
+    projects: ApiProject[]
+    batches: ApiDeferredBatch[]
+    usage: ApiUsage
+    model: ApiPage<ApiModelMessage>
+    unbound: ApiPage<ApiThreadMessage> | null
+  }>(id, `/detail?${params}`)
+}
+
 export async function searchTimeline(id: string, conversationId: string | undefined, query: string, before: string, cursor: string, signal: AbortSignal) {
   const page = await threadRead<ApiPage<ApiMessageSearchHit>>(id, '/messages/search', {
     method: 'POST', json: { conversation_id: conversationId, query, before, cursor }, signal,

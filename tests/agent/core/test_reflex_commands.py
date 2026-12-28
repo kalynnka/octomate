@@ -288,7 +288,7 @@ async def test_command_agent_stream_is_recorded_bound_and_delivered_without_anot
     result = AgentRunResult[ChannelOutput]("Command reply")
     agent.requires_runtime = True
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         session = app.gateway.get(conversation.id)
         assert session is not None
         assert agent.prepared_invocation is not None
@@ -367,7 +367,7 @@ async def test_command_defers_through_reflex_then_resumes_as_an_ordinary_agent_r
         ]
     )
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         assert isinstance(agent.suspender, ReflexSuspender)
         assert agent.suspender.decision is None
         if not defer_first:
@@ -427,7 +427,7 @@ async def test_command_teleport_before_first_event_continues_the_agent_run(
         },
     )
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         assert isinstance(agent.suspender, ReflexSuspender)
         assert agent.suspender.decision is None
         await agent.suspender.suspend(requests)
@@ -462,7 +462,7 @@ async def test_command_gateway_handoff_continues_on_the_receiving_agent(
     conversation = signal.context.conversation
     assert conversation is not None
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         session = app.gateway.get(conversation.id)
         assert session is not None
         session.decision = SummonDecision(
@@ -562,7 +562,7 @@ async def test_command_failure_closes_native_stream_before_releasing_guard(
     assert conversation is not None
     closed = asyncio.Event()
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         owner = asyncio.current_task()
         try:
             yield MessageSentEvent(segments=[TextSegment(data={"text": "Working"})])
@@ -638,7 +638,7 @@ async def test_a_commands_events_reach_its_trunkline_thread(
         ),
     )
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         yield AgentRunResultEvent(AgentRunResult("Done"))
 
     if model_run:

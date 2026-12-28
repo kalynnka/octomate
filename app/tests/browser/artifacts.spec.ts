@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { test, expect, type Page, type Frame, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -306,6 +307,7 @@ test('page refresh keeps an early-saved artifact after its originating tool card
     const path = new URL(route.request().url()).pathname
     if (path.includes('/artifacts/')) return route.fallback()
     if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+    if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, { model: pageOf([...messages].reverse()), unbound: pageOf([artifact]) }) })
     if (path === '/api/threads/thread') return route.fulfill({ json: thread })
     const items = path.endsWith('/conversations/messages') ? [...messages].reverse() : [artifact]
     if (path.endsWith('/messages')) return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: null } })
@@ -1537,7 +1539,14 @@ test('captured agent HTML supports source view and download', async ({ page }) =
   await page.goto('/work/artifacts/generated-report', { waitUntil: 'domcontentloaded' })
   const frame = page.frameLocator('iframe').frameLocator('iframe')
   await expect(frame.locator('#result')).toHaveText('Generated report')
-  await frame.getByRole('button', { name: 'Try report' }).click()
+  await expect(page.getByRole('status', { name: 'Loading artifact' })).toHaveCount(0)
+  // Playwright reports unscaled coordinates inside nested frames at fractional interface zoom.
+  const button = await frame.getByRole('button', { name: 'Try report' }).evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    return { x: (rect.left + rect.width / 2) / innerWidth, y: (rect.top + rect.height / 2) / innerHeight }
+  })
+  const bounds = (await page.locator('iframe').boundingBox())!
+  await page.mouse.click(bounds.x + button.x * bounds.width, bounds.y + button.y * bounds.height)
   await expect(frame.getByRole('button', { name: 'Clicked' })).toBeVisible()
   await page.getByRole('button', { name: 'View source' }).click()
   await expect(page.locator('.trk-html-source')).toHaveText(html)

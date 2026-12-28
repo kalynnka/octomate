@@ -297,7 +297,7 @@ class ReflexDeps:
     origin: ChannelAddress | None = (
         None  # Surface that owns the reflex and receives follow-ups.
     )
-    source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = (
+    source: AsyncGenerator[ReactStreamEvent[ChannelOutput]] | None = (
         None  # Attached event source for a native wake.
     )
 
@@ -737,7 +737,7 @@ class ReflexDeps:
         self,
         state: ReflexState,
         suspender: ReflexSuspender,
-        source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None],
+        source: AsyncGenerator[ReactStreamEvent[ChannelOutput]],
         *,
         external: bool = False,
     ) -> AgentRunResult[ChannelOutput] | RunEndedEvent:
@@ -804,7 +804,7 @@ class ReflexDeps:
                     else "completed",
                 )
             return result
-        except (asyncio.CancelledError, RunInterrupted):
+        except asyncio.CancelledError, RunInterrupted:
             failure = "cancelled"
             raise
         except Exception:
@@ -813,7 +813,7 @@ class ReflexDeps:
         finally:
             try:
                 await source.aclose()
-            except (asyncio.CancelledError, RunInterrupted):
+            except asyncio.CancelledError, RunInterrupted:
                 failure = "cancelled"
                 raise
             except Exception:

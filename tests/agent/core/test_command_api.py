@@ -1098,7 +1098,7 @@ async def test_http_stream_uses_native_wire_events_and_replays_only_completion(
 ) -> None:
     result = AgentRunResult[ChannelOutput]("Done")
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         await app.conversations.record_agent_run(
             conversation,
             result.run_id,
@@ -1209,7 +1209,7 @@ async def test_command_presents_a_persisted_reflex_approval(
         approvals=[ToolCallPart("write_file", {"path": "draft.txt"}, "write")]
     )
 
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         assert isinstance(agent.suspender, ReflexSuspender)
         approval = await agent.suspender.suspend(requests)
         if approval is not None:
@@ -1295,7 +1295,7 @@ async def test_http_execution_openapi_describes_intent_and_response_types(
     command_body: dict[str, JsonValue],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
+    async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         yield PartStartEvent(index=0, part=TextPart("Running"))
         yield PartDeltaEvent(index=0, delta=TextPartDelta(" command"))
         yield UnknownCustomEvent(name="command_progress", data={"progress": 1})

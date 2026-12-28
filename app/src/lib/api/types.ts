@@ -58,10 +58,12 @@ export interface NestedSession {
   depth: number
   title: string
   tag: string
-  /** it has a run still open; only a native subagent's run says so */
+  /** An open external run or a live start awaiting settlement. */
   running: boolean
   /** the runtime's identifier, shared with its ledger card */
   invocationId: string
+  /** A commission or whisper may address the same child by a new tool call. */
+  callId?: string
 }
 
 export type SessionKind = 'entry' | 'summon' | 'teleport' | 'ingest'

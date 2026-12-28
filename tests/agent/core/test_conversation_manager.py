@@ -541,6 +541,32 @@ async def test_subagents_lists_only_the_parents_own_hands() -> None:
     assert {hand.subagent_id for hand in hands} == {"repo-audit", "docs"}
 
 
+async def test_metadata_updates_skip_run_history(in_memory_engine: AsyncEngine) -> None:
+    manager = a_conversation_manager()
+    conversation = await manager.ensure(await a_thread(), agent_tentacle_id="claude")
+    await manager.record_agent_run(
+        conversation, "turn", [RawModelResponse(parts=[TextPart("saved")])]
+    )
+
+    queries = Mock()
+    event.listen(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    try:
+        await manager.set_external_id(conversation, "session")
+        await manager.set_permission_mode(conversation, "plan")
+        await manager.set_effort(conversation, "high")
+        await manager.grant_session_tool(conversation, "Bash")
+    finally:
+        event.remove(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    assert all("agent_runs" not in call.args[2] for call in queries.call_args_list)
+    assert all("model_messages" not in call.args[2] for call in queries.call_args_list)
+    stored = await manager.get(conversation.id)
+    assert stored.external_id == "session"
+    assert stored.permission_mode == "plan"
+    assert stored.effort == "high"
+    assert stored.allowed_tools == ["Bash"]
+    assert stored.runs[0].messages[0].message_text == "saved"
+
+
 async def test_permission_defaults_and_grant_round_trip() -> None:
     service = a_conversation_manager()
     convo = await service.ensure(await _thread(), agent_tentacle_id="claude")

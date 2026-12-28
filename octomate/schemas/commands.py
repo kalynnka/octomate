@@ -70,7 +70,7 @@ class CommandContext:
     effort: Annotated[str | None, Field(exclude=True)] = None
     discovery_error: Annotated[str | None, Field(exclude=True)] = None
 
-    def matches(self, other: "CommandContext") -> bool:
+    def matches(self, other: CommandContext) -> bool:
         """Whether a resolved context can reuse this context's catalog."""
         conversation = self.conversation
         other_conversation = other.conversation

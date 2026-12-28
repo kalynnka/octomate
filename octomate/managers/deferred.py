@@ -13,7 +13,7 @@ from pydantic_ai.tools import DeferredToolRequests
 from sqlalchemy import select, true
 from uuid_utils.compat import uuid7
 
-from octomate.database import async_session
+from octomate.database import AsyncSession, async_session
 from octomate.events import ActionBatchUpdatedEvent
 from octomate.managers.base import Manager
 from octomate.nerve import Impulse, Nerve
@@ -112,27 +112,38 @@ class DeferredActionManager(Manager):
     ) -> list[DeferredActionBatch]:
         """Pending batches and, for history readers, past approval decisions."""
         async with async_session() as session:
-            conversation_ids = select(Conversation["id"]).where(
-                Conversation["thread_id"] == thread_id
+            return await self.load_for_thread(
+                session, thread_id, include_decisions=include_decisions
             )
-            visible = DeferredActionBatch["status"] == "pending"
-            if include_decisions:
-                visible |= DeferredActionBatch["id"].in_(
-                    select(DeferredApproval["batch_id"]).where(
-                        DeferredApproval["status"].in_(("approved", "denied"))
-                    )
+
+    async def load_for_thread(
+        self,
+        session: AsyncSession,
+        thread_id: UUID7,
+        *,
+        include_decisions: bool = False,
+    ) -> list[DeferredActionBatch]:
+        conversation_ids = select(Conversation["id"]).where(
+            Conversation["thread_id"] == thread_id
+        )
+        visible = DeferredActionBatch["status"] == "pending"
+        if include_decisions:
+            visible |= DeferredActionBatch["id"].in_(
+                select(DeferredApproval["batch_id"]).where(
+                    DeferredApproval["status"].in_(("approved", "denied"))
                 )
-            # questions/approvals are lazy="selectin": the list query loads them
-            # in one batched pass, so no per-row loading is needed here.
-            batches = await session.list(
-                DeferredActionBatch,
-                limit=None,
-                order_bys=[DeferredActionBatch["id"]],
-                expressions=[
-                    DeferredActionBatch["conversation_id"].in_(conversation_ids),
-                    visible,
-                ],
             )
+        # questions/approvals are lazy="selectin": the list query loads them
+        # in one batched pass, so no per-row loading is needed here.
+        batches = await session.list(
+            DeferredActionBatch,
+            limit=None,
+            order_bys=[DeferredActionBatch["id"]],
+            expressions=[
+                DeferredActionBatch["conversation_id"].in_(conversation_ids),
+                visible,
+            ],
+        )
         return list(batches)
 
     async def get_batch(

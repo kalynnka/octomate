@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { ApiModelMessage, ApiThread, ApiThreadMessage } from '../../src/lib/api/events'
 
@@ -50,10 +51,11 @@ for (const width of [1280, 390]) {
       // Every API read stays in the fixture, away from the developer's backend.
       await page.route(url => url.pathname.startsWith('/api/'), async route => {
         const path = new URL(route.request().url()).pathname
-        if (mode === 'approval' && path.endsWith('/thread-a/batches')) return route.fulfill({ json: [{
+        const batches = mode === 'approval' ? [{
           id: 'batch', status: 'pending', questions: [], approvals: [{ id: 'action', kind: 'approval', status: 'pending',
             args: { tool_name: 'teleport', title: 'Assign project', description: 'Attach the project to this thread.' } }],
-        }] })
+        }] : []
+        if (path.endsWith('/thread-a/batches')) return route.fulfill({ json: batches })
         if (path.endsWith('/batches/batch/resolve')) return route.fulfill({ status: 202 })
         if (path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
         if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
@@ -61,8 +63,9 @@ for (const width of [1280, 390]) {
         if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
         if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
         if (path.endsWith('/thread-a/conversations/messages')) return route.fulfill({ json: { items: [current], total: 1, has_more: false, next_cursor: null } })
-        if (path.endsWith('/thread-a/messages')) {
+        if (path.endsWith('/thread-a/messages') || path.endsWith('/detail')) {
           const history = expanding && !nearBottom ? messages.slice(-1) : messages
+          if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, { batches, model: pageOf([current]), unbound: pageOf([...history].reverse()) }) })
           return route.fulfill({ json: { items: [...history].reverse(), total: history.length, has_more: false, next_cursor: null } })
         }
         if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
@@ -70,7 +73,7 @@ for (const width of [1280, 390]) {
         if (path === '/api/system/health') return route.fulfill({ json: { ok: true } })
         if (path === '/api/agents/permissions') return route.fulfill({ json: {} })
         if (['/api/system/channels', '/api/agents/routes', '/api/agents',
-          '/api/threads/thread-a/conversations', '/api/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
+          '/api/threads/thread-a/conversations'].includes(path)) return route.fulfill({ json: [] })
         return route.fulfill({ status: 404, json: { detail: 'Unmocked test API' } })
       })
       const errors: string[] = []

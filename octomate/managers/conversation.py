@@ -5,13 +5,20 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from operator import attrgetter
 from pathlib import Path
 from typing import ClassVar, Literal, TypeVar, cast
 
 from arcanus import Cursor, Page, RelationCollection
 from arcanus.criteria import Ordering
-from arcanus.materia.sqlalchemy import lazyload, noload, selectinload, undefer
+from arcanus.materia.sqlalchemy import (
+    lazyload,
+    noload,
+    raiseload,
+    selectinload,
+    undefer,
+)
 from fastapi import UploadFile
 from octomate_protocol.stream import TranscriptOffsets
 from pydantic import UUID7, AwareDatetime, NonNegativeInt, TypeAdapter, validate_call
@@ -54,7 +61,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import AgentRouteModelName
-from octomate.database import async_session
+from octomate.database import AsyncSession, async_session
 from octomate.managers.base import Locks, Manager
 from octomate.managers.files import FileManager, FileOffsetConflict
 from octomate.schemas.compactions import (
@@ -80,6 +87,7 @@ from octomate.schemas.thread import (
     ThreadLedger,
     ThreadMessage,
 )
+from octomate.schemas.user import UserProfile
 from octomate.types.compactions import (
     CompactionRewrite,
     CompactionSessionKey,
@@ -1050,6 +1058,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         name: str | None = None,
         parent_conversation_id: UUID7 | None = None,
         with_runs: bool = True,
+        with_run_messages: bool = True,
         native: bool = False,
     ) -> Conversation:
         """Resolve the conversation owned by `agent_tentacle_id` in `thread_id`,
@@ -1058,9 +1067,9 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         supply it. `subagent_id` narrows to one subagent's own context; empty is
         the agent's long-lived conversation in the thread. A subagent context
         names the conversation that spawned it, and only a subagent context may.
-        `with_runs` loads the run relationship, including each run's messages.
-        Disable it when only identity, permissions, or the native resume id is
-        needed. Effective context is loaded through get(..., with_messages=True).
+        Disable `with_runs` for identity or permissions alone. Tailers disable
+        `with_run_messages` to read run IDs and offsets without decoding history.
+        Effective context is loaded through get(..., with_messages=True).
 
         Native ingest sets `native=True` to resolve its uploaded thread's context.
         A native context belongs to one configured agent; another owner is refused.
@@ -1096,7 +1105,11 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 conversation = await session.one_or_none(
                     Conversation,
                     options=[
-                        lazyload(Conversation["runs"]),
+                        selectinload(Conversation["runs"]).raiseload(
+                            AgentRun["messages"]
+                        )
+                        if with_runs and not with_run_messages
+                        else lazyload(Conversation["runs"]),
                     ],
                     expressions=expressions,
                 )
@@ -1146,14 +1159,19 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             run.parent_tool_call_id = parent_tool_call_id
             await session.commit()
 
-    async def subagents(self, parent_conversation_id: UUID7) -> list[Conversation]:
-        """The subagent conversations spawned from `parent_conversation_id` — the
-        live accomplices a `whisper` can reach. Rows only; callers resolve a
-        chosen one through `ensure`."""
+    async def subagents(
+        self, parent_conversation_id: UUID7, *, with_run_messages: bool = True
+    ) -> list[Conversation]:
+        """Child conversations and runs, optionally omitting the runs' messages."""
         async with async_session() as session:
             rows = await session.list(
                 Conversation,
                 limit=None,
+                options=[]
+                if with_run_messages
+                else [
+                    selectinload(Conversation["runs"]).raiseload(AgentRun["messages"])
+                ],
                 expressions=[
                     Conversation["parent_conversation_id"] == parent_conversation_id
                 ],
@@ -1198,6 +1216,26 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         without the prompt's dressing. Without `conversation_id`, subagents stay
         out; selecting a conversation reads only its own messages.
         """
+        async with async_session() as session:
+            return await self.load_messages_page(
+                session,
+                thread_id,
+                cursor,
+                conversation_id=conversation_id,
+                limit=limit,
+                query=query,
+            )
+
+    async def load_messages_page(
+        self,
+        session: AsyncSession,
+        thread_id: UUID7,
+        cursor: str | None = None,
+        *,
+        limit: int | None,
+        conversation_id: UUID7 | None = None,
+        query: PagedCriteria[ModelMessage] | None = None,
+    ) -> Page[ModelRequest | ModelResponse]:
         if query is None:
             query = PagedCriteria[ModelMessage].model_validate({"cursor": cursor})
         scope = [
@@ -1206,29 +1244,35 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         ]
         bookmark = query.bookmark
         orders = query.orders(Ordering[ModelMessage])
-        async with async_session() as session:
-            rows = await session.list(
-                ModelMessage,
-                limit=None if limit is None else limit + 1,
-                offset=query.offset if query.cursor is None else None,
-                order_bys=orders,
-                options=[
-                    selectinload(ModelMessage["thread_messages"]).noload(
-                        ThreadMessage["model_messages"]
-                    )
-                ],
-                expressions=scope if bookmark is None else [*scope, bookmark],
-            )
-            total = await session.count(ModelMessage, expressions=scope)
-            # The polymorphic read materializes every row as one of the two.
-            page_rows = rows[:limit]
-            items = tuple(
-                row
-                for row in page_rows
-                if isinstance(row, ModelRequest | ModelResponse)
-            )
-            for item in items:
-                await item.thread_messages
+        rows = await session.list(
+            ModelMessage,
+            limit=None if limit is None else limit + 1,
+            offset=query.offset if query.cursor is None else None,
+            order_bys=orders,
+            options=[
+                selectinload(ModelMessage["thread_messages"]).noload(
+                    ThreadMessage["model_messages"]
+                ),
+                selectinload(ModelMessage["thread_messages"])
+                .joinedload(ThreadMessage["sender"])
+                .noload(UserProfile["user"]),
+            ],
+            expressions=scope if bookmark is None else [*scope, bookmark],
+        )
+        total = (
+            len(rows)
+            if query.cursor is None
+            and not query.offset
+            and (limit is None or len(rows) <= limit)
+            else await session.count(ModelMessage, expressions=scope)
+        )
+        # The polymorphic read materializes every row as one of the two.
+        page_rows = rows[:limit]
+        items = tuple(
+            row for row in page_rows if isinstance(row, ModelRequest | ModelResponse)
+        )
+        for item in items:
+            await item.thread_messages
         return Page(
             items=items,
             total=total,
@@ -1248,16 +1292,27 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         summed, or just the selected conversation's, including a subagent's.
         Only the usage column is read: summing a thread must not load its parts."""
         async with async_session() as session:
-            usages = await session.scalars(
-                select(ModelResponse["usage"]).where(
-                    ModelResponse["run_id"].in_(own_runs(thread_id, conversation_id)),
-                    ModelResponse["usage"].is_not(None),
-                )
+            return await self.load_usage(
+                session, thread_id, conversation_id=conversation_id
             )
-            return sum(
-                map(request_usage_adapter.validate_python, usages),
-                RequestUsage(),
+
+    async def load_usage(
+        self,
+        session: AsyncSession,
+        thread_id: UUID7,
+        *,
+        conversation_id: UUID7 | None = None,
+    ) -> RequestUsage:
+        usages = await session.scalars(
+            select(ModelResponse["usage"]).where(
+                ModelResponse["run_id"].in_(own_runs(thread_id, conversation_id)),
+                ModelResponse["usage"].is_not(None),
             )
+        )
+        return sum(
+            map(request_usage_adapter.validate_python, usages),
+            RequestUsage(),
+        )
 
     async def run_briefs(
         self,
@@ -1582,7 +1637,8 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
     ) -> ExternalAgentRun | None:
         """Reserve or complete a native turn without duplicating a driven run.
 
-        Empty input reserves its identity and can identify its spawning call.
+        Empty input reserves its identity and can identify its spawning call
+        without loading a previously recorded turn's messages.
         A stored end_offset marks a completed transcript; replay returns None.
         Completing an unfinished run replaces provisional messages atomically.
 
@@ -1594,12 +1650,17 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         )
         if driven is not None:
             return None
+        reserving = not messages and end_offset is None
         async with async_session() as session:
-            stored = await session.get(AgentRun, run_id)
+            stored = await session.get(
+                AgentRun,
+                run_id,
+                options=[raiseload(AgentRun["messages"])] if reserving else [],
+            )
             if stored is not None and not isinstance(stored, ExternalAgentRun):
                 return None
             if stored is not None:
-                if not messages and end_offset is None:
+                if reserving:
                     if (
                         parent_tool_call_id is not None
                         and stored.parent_tool_call_id != parent_tool_call_id
@@ -1978,6 +2039,9 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             stored_target.effort = origin.effort
             stored_target.allowed_tools = list(origin.allowed_tools)
             if transcript is not None:
+                transcript.expires_at = (
+                    datetime.now(UTC) + self.files.config.transcript_retention
+                )
                 session.add(transcript)
                 await session.flush()
                 stored_target.transcript_file_id = transcript.id
@@ -2049,37 +2113,50 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 raise ConversationConflict(str(conversation.id))
             if previous_id is not None and not replace:
                 return await self.files.append(
-                    previous_id, uploaded.file, offset=start, owner_id=owner_id
+                    previous_id,
+                    uploaded.file,
+                    offset=start,
+                    owner_id=owner_id,
+                    transcript=True,
                 )
             if start != 0:
                 raise FileOffsetConflict(0)
             async with (
-                self.files.upload(uploaded, owner_id=owner_id) as transcript,
+                self.files.upload(
+                    uploaded,
+                    owner_id=owner_id,
+                    compress=True,
+                ) as transcript,
                 async_session() as session,
             ):
-                session.add(transcript)
-                await session.flush()
-                stored = await session.get(
-                    Conversation,
-                    conversation.id,
-                    options=[lazyload(Conversation["runs"])],
+                transcript.expires_at = (
+                    datetime.now(UTC) + self.files.config.transcript_retention
                 )
-                if stored is None:
-                    raise ValueError(f"unknown conversation {conversation.id}")
+                await self.files.persist(session, transcript)
+                stored = await self.load_metadata(session, conversation.id)
                 if stored.transcript_file_id is not None:
                     await self.files.schedule_expiry(session, stored.transcript_file_id)
                 stored.transcript_file_id = transcript.id
                 await session.commit()
             return transcript
 
+    async def load_metadata(
+        self, session: AsyncSession, conversation_id: UUID7
+    ) -> Conversation:
+        """Load the conversation row for an update in the caller's transaction."""
+        stored = await session.get(
+            Conversation, conversation_id, options=[lazyload(Conversation["runs"])]
+        )
+        if stored is None:
+            raise ValueError(f"unknown conversation {conversation_id}")
+        return stored
+
     async def set_external_id(
         self, conversation: Conversation, external_id: str
     ) -> None:
         """Bind the runtime session, clearing its transcript reference when the ID changes."""
         async with async_session() as session:
-            stored = await session.get(Conversation, conversation.id)
-            if stored is None:
-                raise ValueError(f"unknown conversation {conversation.id}")
+            stored = await self.load_metadata(session, conversation.id)
             if (
                 stored.external_id != external_id
                 and stored.transcript_file_id is not None
@@ -2104,9 +2181,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         owning agent tentacle, which also updates its live runtime when supported.
         """
         async with async_session() as session:
-            stored = await session.get(Conversation, conversation.id)
-            if stored is None:
-                raise ValueError(f"unknown conversation {conversation.id}")
+            stored = await self.load_metadata(session, conversation.id)
             stored.permission_mode = mode
             await session.commit()
         conversation.permission_mode = mode
@@ -2121,9 +2196,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         None clears it and lets the runtime's own default decide.
         """
         async with async_session() as session:
-            stored = await session.get(Conversation, conversation.id)
-            if stored is None:
-                raise ValueError(f"unknown conversation {conversation.id}")
+            stored = await self.load_metadata(session, conversation.id)
             stored.effort = effort
             await session.commit()
         conversation.effort = effort
@@ -2140,13 +2213,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         if not named or conversation.name == named:
             return conversation
         async with self.lock(conversation.key), async_session() as session:
-            stored = await session.get(
-                Conversation,
-                conversation.id,
-                options=[lazyload(Conversation["runs"])],
-            )
-            if stored is None:
-                raise ValueError(f"unknown conversation {conversation.id}")
+            stored = await self.load_metadata(session, conversation.id)
             stored.name = named
             await session.commit()
         conversation.name = named
@@ -2162,11 +2229,14 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         fresh = await self.ensure(
             conversation.thread_id,
             agent_tentacle_id=conversation.agent_tentacle_id,
+            with_runs=False,
         )
         if tool_name in fresh.allowed_tools:
             return
         async with async_session() as session:
-            stored = await session.get(Conversation, fresh.id)
+            stored = await session.get(
+                Conversation, fresh.id, options=[lazyload(Conversation["runs"])]
+            )
             if stored is None:
                 return
             stored.allowed_tools = [*stored.allowed_tools, tool_name]

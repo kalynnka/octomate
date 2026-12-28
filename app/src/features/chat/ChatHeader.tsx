@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { useConsole } from '@/state/console'
+import { isWorkbenchEmpty, useConsole } from '@/state/console'
 import { SidebarToggle } from '@/features/workbench/SidebarToggle'
 import { useNestedSessions, useThreadOperations, useThreadSummary } from '@/lib/api/hooks'
 import { Icon } from '@/components/Icon'
@@ -14,11 +14,13 @@ const operations = {
 }
 type Operation = keyof typeof operations
 const operationOrder: Operation[] = ['teleport', 'summon']
+const operationDots = <span className="lt-fork-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>
 
 export function ChatHeader({ loading }: { loading: boolean }) {
   const conversationId = useConsole(s => s.selConversationId)
   const selThreadId = useConsole((s) => s.selThreadId)
   const selChannel = useConsole((s) => s.selChannel)
+  const empty = useConsole(isWorkbenchEmpty)
   const detail = useConsole((s) => s.detail)
   const ntOn = useConsole((s) => s.ntOn)
   const ntTitle = useConsole((s) => s.ntTitle)
@@ -30,13 +32,9 @@ export function ChatHeader({ loading }: { loading: boolean }) {
   const gatewayMode = useConsole((s) => s.gatewayMode)
   const { toggleTheme, setGatewayMode } = useConsole((s) => s.actions)
   const archived = detail?.reads?.thread.status === 'archived'
-  const eligibility = useThreadOperations(selThreadId, Boolean(selThreadId && detail && !archived && !ntOn && !running && !pending && !conversationId))
+  const eligibility = useThreadOperations(selThreadId, false)
   // The op the composer is expanded for, when it was opened on this thread.
   const expanded = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
-  const expand = (action: Operation) => {
-    void eligibility.refetch()
-    setGatewayMode({ threadId: selThreadId, action })
-  }
   const thread = useThreadSummary(selThreadId)
   const threadKey = detail?.key ?? (thread?.key || thread?.tag) ?? '—'
   const [choice, setChoice] = useState<Operation | null>(null)
@@ -56,21 +54,22 @@ export function ChatHeader({ loading }: { loading: boolean }) {
   const busyReason = pending ? `Wait for ${pending.action} to finish.` : running ? 'Wait for the current run to finish.' : undefined
   const threadReason = archived ? 'Restore the thread to use thread operations.'
     : conversationId ? 'Open the parent thread to use thread operations.' : ntOn || !detail ? 'Open an existing thread first.' : undefined
-  const loadingReason = eligibility.isError ? eligibility.error.message : !eligibility.data ? 'Checking available destinations…' : undefined
+  const checking = eligibility.isFetching
+  const loadingReason = checking ? 'Checking available destinations…' : eligibility.isError ? eligibility.error.message : undefined
   const unavailable: Record<Operation, string | undefined> = {
     // The relay's reason is the whole answer: an empty suggestion list leaves
     // an in-place Summon, or a destination found by browsing, still open.
-    teleport: threadReason ?? loadingReason ?? eligibility.data?.teleport.reason ?? undefined,
-    summon: threadReason ?? loadingReason ?? eligibility.data?.summon.reason ?? undefined,
+    teleport: threadReason ?? busyReason ?? loadingReason ?? eligibility.data?.teleport.reason ?? undefined,
+    summon: threadReason ?? busyReason ?? loadingReason ?? eligibility.data?.summon.reason ?? undefined,
   }
-  const operation = expanded ?? (choice && !unavailable[choice]
+  const operation = expanded ?? (choice && eligibility.data && !unavailable[choice]
     ? choice
     : operationOrder.find((value) => !unavailable[value]) ?? 'teleport')
   const selected = operations[operation]
-  const disabledReason = busyReason ?? unavailable[operation]
+  const disabledReason = unavailable[operation]
   const isDark = theme === 'dark' || (theme === 'auto' && sysDark)
   const selectedConversation = detail?.reads?.conversations.find(conversation => conversation.id === conversationId)
-  const { data: nested } = useNestedSessions(selThreadId, Boolean(selectedConversation?.subagent_id && !selectedConversation.name), false, 'latest')
+  const { data: nested } = useNestedSessions(selThreadId, Boolean(selectedConversation?.subagent_id && !selectedConversation.name), 'latest')
   const sessionTitle = selectedConversation?.parent_conversation_id === null
     ? detail?.sessions.find(session => session.conversationId === conversationId)?.route
     : nested.find(session => session.id === conversationId)?.title
@@ -105,8 +104,8 @@ export function ChatHeader({ loading }: { loading: boolean }) {
       </button>}
       <span className="trk-head-title">
         {loading && !title && <Skeleton label="Loading thread title" style={{ width: 'min(46%, 280px)' }} />}
-        {!selChannel && <span aria-hidden="true" style={{ ...mono(10, 700), color: 'var(--color-accent)' }}>//</span>}
-        {(selThreadId || !selChannel) && <TextSwap style={{ ...label(10, '.14em'), color: 'var(--fg-1)', minWidth: 0, maxWidth: '100%', ...ellipsis }}>
+        {empty && <span aria-hidden="true" style={{ ...mono(10, 700), color: 'var(--color-accent)' }}>//</span>}
+        {(selThreadId || empty) && <TextSwap style={{ ...label(10, '.14em'), color: 'var(--fg-1)', minWidth: 0, maxWidth: '100%', ...ellipsis }}>
           {selThreadId ? title : 'Threads'}
         </TextSwap>}
         {selThreadId && <button
@@ -145,15 +144,21 @@ export function ChatHeader({ loading }: { loading: boolean }) {
         <button
           type="button"
           aria-label={pending?.threadId === selThreadId ? pending.action === 'teleport' ? 'Teleporting' : 'Summoning' : selected.label}
+          aria-busy={checking}
           aria-disabled={Boolean(disabledReason)}
           aria-description={disabledReason}
           aria-pressed={expanded === operation}
           title={disabledReason ?? (expanded === operation ? 'Back to chat' : undefined)}
-          onClick={() => {
+          onClick={async () => {
             if (disabledReason) return
             setMenu(null)
-            if (expanded === operation) setGatewayMode(null)
-            else expand(operation)
+            if (expanded === operation) return setGatewayMode(null)
+            const result = await eligibility.refetch()
+            const state = useConsole.getState()
+            if (state.selThreadId !== selThreadId || state.selConversationId || state.running || state.gatewayPending) return
+            if (!state.detail || state.detail.reads?.thread.status === 'archived') return
+            if (!result.isSuccess || result.data[operation].reason) return setMenu({ threadId: selThreadId, kind: 'operations' })
+            setGatewayMode({ threadId: selThreadId, action: operation })
           }}
           className={disabledReason ? undefined : 'hov-teal-ghost'}
           style={{
@@ -166,23 +171,23 @@ export function ChatHeader({ loading }: { loading: boolean }) {
             position: 'relative', zIndex: 60,
           }}
         >
-          <span className="trk-operation-label">
+          {checking ? operationDots : <span className="trk-operation-label">
             <Icon name={operation === 'teleport' ? 'arrowRightLeft' : 'wandSparkles'} size={12} style={{ flexShrink: 0 }} />
             <span aria-label={pending?.threadId === selThreadId ? pending.action === 'teleport' ? 'Teleporting' : 'Summoning' : undefined}>
               <TextSwap>{pending?.threadId === selThreadId ? pending.action === 'teleport' ? 'Moving' : 'Summon' : selected.label}</TextSwap>
-              {pending?.threadId === selThreadId && <span className="lt-fork-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>}
+              {pending?.threadId === selThreadId && operationDots}
             </span>
-          </span>
+          </span>}
         </button>
         <button
           ref={trigger}
           type="button"
-          disabled={archived || Boolean(pending)}
+          disabled={archived || Boolean(pending) || (checking && !openMenu)}
           aria-label="Choose thread operation"
           aria-expanded={openMenu === 'operations'}
           aria-controls={openMenu === 'operations' ? menuId : undefined}
           onClick={() => {
-            if (!running && !ntOn && detail) void eligibility.refetch()
+            if (!openMenu && !busyReason && !threadReason) void eligibility.refetch()
             setMenu(openMenu === 'operations' ? null : { threadId: selThreadId, kind: 'operations' })
           }}
           className="hov-teal-ghost trk-head-operation-toggle"
@@ -210,7 +215,9 @@ export function ChatHeader({ loading }: { loading: boolean }) {
               boxShadow: 'var(--shadow-card)', zIndex: 60,
             }}
           >
-            {operationOrder.map((value) => (
+            {operationOrder.map((value) => checking ? (
+              <Skeleton key={value} label={`Checking ${operations[value].label}`} lines={3} style={{ padding: '14px 16px' }} />
+            ) : (
               <button
                 key={value}
                 type="button"
@@ -222,8 +229,7 @@ export function ChatHeader({ loading }: { loading: boolean }) {
                   setChoice(value)
                   setMenu(null)
                   // Picking an op goes straight to the composer it fills.
-                  if (!busyReason) return expand(value)
-                  trigger.current?.focus()
+                  setGatewayMode({ threadId: selThreadId, action: value })
                 }}
                 className={unavailable[value] ? undefined : 'hov-wash'}
                 style={{

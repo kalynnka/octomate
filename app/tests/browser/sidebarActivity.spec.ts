@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { ApiThread, ThreadOperations, WireEvent } from '../../src/lib/api/events'
 
@@ -126,12 +127,14 @@ for (const width of [1280, 390]) {
       }
       if (path === '/api/agents') return route.fulfill({ json: [{ id: 'inkling' }, { id: 'codex_acp' }] })
       if (path === '/api/system/channels') return route.fulfill({ json: [{ id: 'discord' }, { id: 'qq', kind: 'NapcatTentacle' }] })
-      const thread = threads.find(thread => path === `/api/threads/${thread.id}`)
-      if (thread) return route.fulfill({ json: thread })
-      if (path.endsWith('/native-10/messages')) return route.fulfill({ json: { items: [{
+      const thread = threads.find(thread => path === `/api/threads/${thread.id}` || path === `/api/threads/${thread.id}/detail`)
+      const prompt = [{
         kind: 'message', id: 'prompt', thread_id: 'native-10', happened_at: timestamp, created_at: timestamp,
         direction: 'inbound', actor_kind: 'human', segments: [], message_text: 'Please review the changes.',
-      }], total: 1, has_more: false, next_cursor: null } })
+      }]
+      if (thread && path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, { unbound: pageOf(thread.id === 'native-10' ? prompt : []) }) })
+      if (thread) return route.fulfill({ json: thread })
+      if (path.endsWith('/native-10/messages')) return route.fulfill({ json: pageOf(prompt) })
       if (path.endsWith('/conversations/messages') || path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path === '/api/projects') return route.fulfill({ json: { items: projects, has_more: false } })
       if (path === '/api/threads/older-result/status') {

@@ -328,7 +328,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 data = await self.files.read(
                     conversation.transcript_file_id, owner_id=key.user_id
                 )
-            except (ConversationNotFound, FileNotFoundError):
+            except ConversationNotFound, FileNotFoundError:
                 raise HTTPException(404, "No such transcript") from None
             return Response(data, media_type="application/jsonl")
 
@@ -479,8 +479,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         return set()
 
     async def observe_run(
-        self, events: AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]
-    ) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]:
+        self, events: AsyncGenerator[ReactStreamEvent[RunOutputDataT]]
+    ) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT]]:
         """Collect a run to completion even when its observer closes or cancels.
 
         Agent harnesses opt in by wrapping their event generators with this
@@ -745,7 +745,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self,
         signal: Signal,
         *,
-        source: AsyncGenerator[ReactStreamEvent[str], None] | None = None,
+        source: AsyncGenerator[ReactStreamEvent[str]] | None = None,
     ) -> None:
         """Dispatch one signal. An uploader waits for its turn before reading on."""
         match signal:
@@ -817,7 +817,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         origin: ChannelAddress,
         interruption: Interruption,
-        source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = None,
+        source: AsyncGenerator[ReactStreamEvent[ChannelOutput]] | None = None,
     ) -> ReflexGraphResult | None:
         """Execute the driven or native entry under this agent's thread ownership."""
         # Graph nodes depend on AgentTentacle; load them after this class exists.
@@ -930,7 +930,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[AgentOutputT], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[AgentOutputT]]:
         """Invoke a revalidated runtime entry without passing through chat triage.
 
         Direct controls yield one CommandOutcome without invoking `run`. Entries

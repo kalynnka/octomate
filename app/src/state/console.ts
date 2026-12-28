@@ -404,6 +404,7 @@ export interface ConsoleActions {
   selectThread(): Promise<void>
   selectThread(chId: string, thId: string, direction?: 'up' | 'down', conversationId?: string): Promise<void>
   resumeLiveUpdates(): Promise<void>
+  refreshSubagent(thId: string, conversationId: string): void
   refreshThreadProject(thId: string): Promise<void>
   refreshThreadStatus(ids: Set<string>, status: ApiThread['status']): Promise<void>
   findMessage(id: string, reveal?: boolean): Promise<ChatMessage | undefined>
@@ -640,6 +641,8 @@ const nowClock = () =>
  *  the relay files its messages under. */
 const operator = () => useAuth.getState().user?.name ?? 'operator'
 
+export const isWorkbenchEmpty = (s: ConsoleState) => !s.selThreadId && !s.selChannel
+
 export const detailKey = (threadId: string, conversationId?: string) => conversationId
   ? ['thread-detail', threadId, conversationId] : ['thread-detail', threadId]
 
@@ -752,6 +755,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       railFollower.position += added
       railFollower.target += added
     }
+    // An initial fill can precede the first scroll. Its timeline adjustment must not drive chat.
+    if (!railFollower) syncRails('chat')
   }
 
   /** Fold one more page onto the open thread — of the read holding the other back. */
@@ -912,7 +917,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // from anywhere else — the thread's own channel, another tab — into the
   // overlay. A run this console asked for streams over its own socket instead,
   // and the watch steps aside until that run ends.
-  let viewing: { thId: string; conversationId?: string; close: () => void } | undefined
+  let viewing: { connected: Promise<void>; thId: string; conversationId?: string; close: () => void; reload: () => Promise<void> } | undefined
   let interruptedTurn: { thId: string; items: Set<string> } | undefined
   // Pending while a watch the relay closed waits to be opened again.
   let rewatch: ReturnType<typeof setTimeout> | undefined
@@ -947,16 +952,13 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   /** Keep observed native turns in place when they settle. Driven turns also
    *  record inbound messages outside the stream, so they still read the ledger,
    *  as does a native turn whose opening was missed. The socket starts with what
-   *  a kick still awake has said since its last run ended. With `again` the thread
-   *  is read once the socket is held, and what was read or folded before gives way
-   *  to that read and the socket: a thread being opened is read while its socket
-   *  opens, and one already shown may have lost its socket. A watch the relay
-   *  closes is opened again that way shortly after. */
+   *  a kick still awake has said since its last run ended. Reconnects catch
+   *  up after subscribing so a turn cannot land between the read and the watch. */
   const watchOpen = async (thId = '', again?: 'catch-up' | 'refresh') => {
     clearTimeout(rewatch)
     if (thId && archived(thId)) thId = ''
     const conversationId = get().selConversationId
-    if (viewing?.thId === thId && viewing.conversationId === conversationId) return
+    if (viewing?.thId === thId && viewing.conversationId === conversationId) return viewing.connected
     if (interruptedTurn?.thId !== thId || conversationId) interruptedTurn = undefined
     if (viewing && !viewing.conversationId) setRunReady(viewing.thId, false)
     viewing?.close()
@@ -965,11 +967,6 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     // A run this console started already carries the thread; its end watches it again.
     if (!conversationId && streamingOn.has(thId)) return
     if (!conversationId) setRunReady(thId, false)
-    let socket: Awaited<ReturnType<typeof watchThread>> | undefined
-    const controller = new AbortController()
-    const watching = { thId, conversationId, close: () => controller.abort() }
-    // Reserve the watch before connecting so overlapping opens share it.
-    viewing = watching
     let fold: TurnFold | undefined
     const turnItems = new Set<string>()
     let restoring: Map<string, LedgerItem> | undefined
@@ -1022,19 +1019,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
     const onEvent = (event: WireEvent) => {
       if (!shown()) return
-      if (event.event_kind === 'subagent_started' || event.event_kind === 'subagent_settled') {
-        void invalidateThreadConversations(thId, 'active')
-      } else if (event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
+      if (event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
         void invalidateThreadConversations(thId)
         void invalidateThreadRunBriefs(thId)
         void queryClient.invalidateQueries({ queryKey: ['workspace-review', thId] })
       }
-      if (conversationId) {
-        if (event.event_kind === 'subagent_settled' || event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
-          void reload()
-        }
-        return
-      }
+      if (conversationId) return
       if (event.event_kind === 'run_ready') {
         setRunReady(thId, true)
         return
@@ -1113,8 +1103,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         restoring = undefined
       }
     }
-    try {
-      socket = await watchThread({ id: thId, replay }, onEvent, controller.signal)
+    const controller = new AbortController()
+    const connected = watchThread({ id: thId, replay }, onEvent, controller.signal).then(socket => {
       if (!shown()) {
         socket.close()
         return
@@ -1127,14 +1117,17 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         viewing = undefined
         rewatch = setTimeout(() => void actions.resumeLiveUpdates(), 2_000)
       })
-    } catch (error) {
+    }, error => {
       if (viewing !== watching) return
       viewing = undefined
       const reason = error instanceof Error ? error.message : String(error)
       actions.reportThreadError(thId, `live updates did not connect — ${reason}`)
-      return
-    }
-    if (again) await reload(again)
+    })
+    // Overlapping selections must both wait for the same subscription.
+    const watching = { thId, conversationId, connected, close: () => controller.abort(), reload: () => reload() }
+    viewing = watching
+    await connected
+    if (again && shown()) await reload(again)
   }
 
   /**
@@ -1219,7 +1212,6 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
       if (event.event_kind === 'run_ended') setRunReady(selId, false)
       received++
-      if (event.event_kind === 'subagent_started' || event.event_kind === 'subagent_settled') void invalidateThreadConversations(selId, 'active')
       if (event.event_kind === 'run_activity_changed' || event.event_kind === 'reflex_phase_changed') clearDots()
       if (event.event_kind === 'artifact_available') {
         clearDots()
@@ -1482,6 +1474,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const { selThreadId, ntOn } = get()
       if (selThreadId && !ntOn) await watchOpen(selThreadId, 'catch-up')
     },
+    refreshSubagent(thId, conversationId) {
+      if (viewing?.thId === thId && viewing.conversationId === conversationId) void viewing.reload()
+    },
     async refreshThreadStatus(ids, status) {
       for (const id of ids) {
         queryClient.removeQueries({ queryKey: ['thread-detail', id], fetchStatus: 'idle' })
@@ -1544,20 +1539,23 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const id = threadTabId(thId, conversationId)
       const tab = useWorkbench.getState().tabs.find(item => item.id === id)
       const draft = tab?.kind === 'thread' ? tab.draft : undefined
-      useWorkbench.getState().open(thId ? tab ?? { kind: 'thread', id, threadId: thId, channelId: chId, conversationId } : null)
+      const cached = thId ? queryClient.getQueryData<ThreadDetail>(detailKey(thId, conversationId)) : undefined
+      const channelId = chId || cached?.channel || ''
+      if (!thId) useWorkbench.getState().open(null)
+      else if (channelId) useWorkbench.getState().open(tab ?? { kind: 'thread', id, threadId: thId, channelId, conversationId })
       // A run still streaming into the thread left its overlay parked; it comes
       // back over the ledger it was built on, which a refetch would duplicate.
-      const resuming = !conversationId && parked.has(thId) && queryClient.getQueryData(detailKey(thId, conversationId)) !== undefined
+      const resuming = !conversationId && parked.has(thId) && !!cached
       clearTurnTimers()
       const leaving = get().selThreadId
       if (!get().selConversationId && (leaving !== thId || conversationId) && streamingOn.has(leaving)) parked.set(leaving, get().live)
       const live = conversationId ? [] : parked.get(thId) ?? draft?.live ?? []
       if (!conversationId) parked.delete(thId)
       set((s) => ({
-        selChannel: chId,
+        selChannel: channelId,
         selThreadId: thId,
         selConversationId: conversationId,
-        detail: thId ? queryClient.getQueryData<ThreadDetail>(detailKey(thId, conversationId)) ?? null : null,
+        detail: cached ?? null,
         running: !conversationId && streamingOn.has(thId),
         interruptingThreads: s.interruptingThreads.filter(id => id !== thId || streamingOn.has(thId)),
         ledgerN: LEDGER_PAGE,
@@ -1597,15 +1595,17 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         if (draft && !draft.ntRouteId) seedRoutePicker()
         return
       }
-      const watched = watchOpen(thId, 'catch-up')
-      if (resuming) return
-      // Read history while its live socket opens; a superseded selection cannot replace the current thread.
-      const opened = readThread(thId, conversationId).then(detail => {
-        if (selection !== threadSelection || get().selThreadId !== thId || get().selConversationId !== conversationId) return
-        showDetail(detail)
-        scrollChatBottom()
-      })
-      await Promise.all([opened, watched])
+      // Subscribe first so one snapshot covers everything before the live stream.
+      await watchOpen(thId)
+      if (resuming || selection !== threadSelection) return
+      const detail = await readThread(thId, conversationId)
+      if (selection !== threadSelection || get().selThreadId !== thId || get().selConversationId !== conversationId) return
+      if (!channelId && detail.channel) {
+        useWorkbench.getState().open(tab ?? { kind: 'thread', id, threadId: thId, channelId: detail.channel, conversationId })
+        set({ selChannel: detail.channel })
+      }
+      showDetail(detail)
+      scrollChatBottom()
     },
 
     async findMessage(id, reveal = false) {
@@ -1663,10 +1663,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     preloadOlder() {
       const s = get()
       if (!s.detail?.earlier || s.ledgerN + HISTORY_BATCH < s.detail.ledger.length) return
-      // Keep the opening request small. Once reading back, refill three chunks
-      // while two are still available, revealing one at a time.
-      const limit = s.ledgerN > LEDGER_PAGE ? HISTORY_BATCH + LEDGER_PAGE : HISTORY_BATCH
-      void pageBack(s.selThreadId, limit, 'preload')
+      void pageBack(s.selThreadId, HISTORY_BATCH, 'preload')
     },
 
     loadOlder() {

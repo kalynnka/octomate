@@ -137,7 +137,7 @@ function ThreadNest({ threadId, nestedCount, enabled, on, running, pick, childre
   const [chosen, setChosen] = useState<boolean>()
   const [all, setAll] = useState(false)
   const open = chosen ?? (on || running)
-  const { data: sessions, hasData, loading } = useNestedSessions(threadId, enabled && open, running, chosen ? 'history' : 'latest')
+  const { data: sessions, hasData, loading } = useNestedSessions(threadId, enabled && open, chosen ? 'history' : 'latest')
   const count = hasData ? sessions.length : nestedCount
   const earlier = all ? 0 : Math.max(0, count - NESTED_PAGE)
   return (

@@ -88,7 +88,8 @@ jobs:
       - uses: astral-sh/setup-uv@v10.0.1
         if: steps.release.outputs.prs_created == 'true'
         with:
-          version: "0.8.13"
+          version: "0.13.7"
+          python-version: "3.14"
       - name: Synchronize the release PR lockfile
         if: steps.release.outputs.prs_created == 'true'
         run: |

@@ -359,12 +359,15 @@ async def test_remove_tool_deletes_only_the_selected_member_and_its_files(
     for stored in files:
         with pytest.raises(FileNotFoundError):
             await host.files.get(stored.id, owner_id=owner.id)
-        assert not await host.files.storage.exists(stored.key)
+        assert await host.files.storage.exists(stored.key)
     for skill_id in retained:
         assert (
             await host.skills.read(owner.id, skill_id, "SKILL.md")
             == library.files["SKILL.md"]
         )
+        await host.skills.delete(owner.id, skill_id)
+    for stored in files:
+        assert not await host.files.storage.exists(stored.key)
 
 
 async def test_remove_tool_refuses_foreign_and_unknown_skills(

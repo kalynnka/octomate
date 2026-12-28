@@ -171,7 +171,7 @@ class ArtifactManager(Manager, Locks[UUID7]):
                         file_id=stored.id,
                         file=Relation(stored),
                     )
-            session.add(stored)
+            await self.files.persist(session, stored)
             session.add(artifact)
             await session.commit()
         return artifact
@@ -220,8 +220,7 @@ class ArtifactManager(Manager, Locks[UUID7]):
                         raise ValueError("HTML artifacts require text/html content")
                     case FileArtifact(), _:
                         artifact.file.value = stored
-                session.add(stored)
-                await session.flush()
+                await self.files.persist(session, stored)
                 artifact.file_id = stored.id
                 session.add(artifact)
                 await session.commit()

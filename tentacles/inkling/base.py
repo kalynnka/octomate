@@ -272,7 +272,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[InklingOutput], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[InklingOutput]]:
         if intent.command_id != "builtin:compact":
             yield CommandError(status="unknown", message="Unknown Inkling command.")
             return
@@ -894,7 +894,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
         spec: AgentSpecInput | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput], None]: ...
+    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput]]: ...
 
     @overload
     def iter_graph_events(
@@ -920,7 +920,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
         spec: AgentSpecInput | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput | RunOutputDataT], None]: ...
+    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput | RunOutputDataT]]: ...
 
     async def iter_graph_events(
         self,
@@ -945,10 +945,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
         spec: AgentSpecInput | None = None,
-    ) -> AsyncGenerator[
-        ReactStreamEvent[InklingOutput | RunOutputDataT],
-        None,
-    ]:
+    ) -> AsyncGenerator[ReactStreamEvent[InklingOutput | RunOutputDataT]]:
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         resolved_run_name = run_name or "react"

@@ -343,8 +343,8 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
     thumb = "https://files.slack.com/files-tmb/photo.jpg"
     if preview == "external":
         thumb = "https://files.slack.com.example.org/photo.jpg"
-    files.attachments.max_file_size = ByteSize(max(original.tell(), supplied.tell()))
-    files.attachments.generate_thumbnails = generate_thumbnails
+    files.config.max_file_size = ByteSize(max(original.tell(), supplied.tell()))
+    files.config.generate_thumbnails = generate_thumbnails
 
     async def chunks() -> AsyncGenerator[bytes]:
         if preview == "interrupted":
@@ -352,7 +352,7 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
             raise httpx2.ReadError("transfer interrupted")
         yield b"invalid" if preview == "unreadable" else supplied.getvalue()
         if preview == "oversized":
-            yield b"x" * files.attachments.max_file_size
+            yield b"x" * files.config.max_file_size
             pytest.fail("read past the preview limit")
 
     requests: list[str] = []

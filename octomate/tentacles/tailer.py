@@ -76,13 +76,13 @@ class TranscriptState:
         )
 
     async def next_turn(
-        self, source: AsyncGenerator[ReactStreamEvent[str], None]
-    ) -> AsyncGenerator[ReactStreamEvent[str], None] | None:
+        self, source: AsyncGenerator[ReactStreamEvent[str]]
+    ) -> AsyncGenerator[ReactStreamEvent[str]] | None:
         """Publish replay directly and return one live turn, or None at EOF."""
 
         async def turn_events(
             first: ReactStreamEvent[str],
-        ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+        ) -> AsyncGenerator[ReactStreamEvent[str]]:
             yield first
             async for event in source:
                 yield event
@@ -184,7 +184,7 @@ class NativeRun:
             if isinstance(text, TextContent)
             else None
         )
-        limits = self.threads.files.attachments
+        limits = self.threads.files.config
         # Each group of up to three bytes uses four Base64 characters.
         max_encoded_size = min(
             limits.max_message_size, 4 * ((limits.max_file_size + 2) // 3)

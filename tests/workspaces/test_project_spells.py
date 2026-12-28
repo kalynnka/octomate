@@ -24,7 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate import Octomate
 from octomate.database import async_session
 from octomate.managers import ThreadManager, UserManager
-from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayRefusal, OctomateSession
 from octomate.managers.mcp import McpManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -42,6 +41,7 @@ from tests.support.managers import (
     FakeThreadManager,
     a_project,
     a_registry,
+    a_thread_manager,
     a_workspace_manager,
     fixed_session,
 )
@@ -97,9 +97,7 @@ async def a_harness(
         ),
         root=tmp_path,
     )
-    threads = ThreadManager(
-        files=FileManager(), projects=workspaces.projects, nerve=Nerve(), users=users
-    )
+    threads = a_thread_manager(projects=workspaces.projects, nerve=Nerve(), users=users)
     thread = await threads.ensure(key, owner_id=profile.user_id)
     session = OctomateSession(
         nerves=Nerves(),

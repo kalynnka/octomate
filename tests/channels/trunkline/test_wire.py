@@ -170,11 +170,13 @@ def test_transport_events() -> None:
         SubagentStartedEvent(invocation_id="i1", kind="commission", name="probe")
     )
     assert started["event_kind"] == "subagent_started"
+    assert started["conversation"] is None
 
     settled = decode(
         SubagentSettledEvent(invocation_id="i1", status="completed", response="ok")
     )
     assert settled["event_kind"] == "subagent_settled"
+    assert settled["conversation"] is None
     assert settled["response"] == "ok"
 
     error = decode(RunErrorEvent(message="boom", trace_id="abc123"))

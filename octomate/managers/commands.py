@@ -458,9 +458,7 @@ class CommandManager(Manager):
         interruption: Interruption | None = None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: list[AgentCapability[DepsT]] | None = None,
-    ) -> AsyncGenerator[
-        CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT], None]
-    ]:
+    ) -> AsyncGenerator[CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT]]]:
         """Record and execute a delivery inside its successful `validate` scope.
 
         Validation and user preparation belong to the caller. Persist the receipt
@@ -580,9 +578,7 @@ class CommandManager(Manager):
         interruption: Interruption | None = None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: list[AgentCapability[DepsT]] | None = None,
-    ) -> AsyncGenerator[
-        CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT], None]
-    ]:
+    ) -> AsyncGenerator[CommandOutcome | AsyncGenerator[ReactStreamEvent[OutputT]]]:
         """Own native dispatch through cleanup, then record its terminal outcome."""
         context = validated.context
         interrupted = CommandError(
@@ -594,9 +590,9 @@ class CommandManager(Manager):
         completed = asyncio.Event()
 
         async def forward(
-            stream: AsyncGenerator[CommandOutcome | ReactStreamEvent[OutputT], None],
+            stream: AsyncGenerator[CommandOutcome | ReactStreamEvent[OutputT]],
             first_event: ReactStreamEvent[OutputT],
-        ) -> AsyncGenerator[ReactStreamEvent[OutputT], None]:
+        ) -> AsyncGenerator[ReactStreamEvent[OutputT]]:
             yield first_event
             async for event in stream:
                 if isinstance(event, CommandResult | CommandError):

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { skipToken, useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useConsole } from '@/state/console'
 import { fetchApiKeys, fetchProfileAuthorizations } from './auth'
 import { fetchAddresses, fetchCommandCatalog, fetchManagedProjects, fetchOpeningThreads, fetchThreadPage, runBrief, threadConversations, fetchThreadOperations, modelMessagePage, type ThreadPageFilters } from './client'
 import type { ApiPage, ApiThread, CommandContextBody } from './events'
 import { api } from './index'
-import { liveThreadSummary, nestedSessions, resolveSpawnNames, type UnnamedSpawn } from './live'
+import { liveThreadSummary, nestedSessions, resolveSpawnNames, type LiveSubagents, type UnnamedSpawn } from './live'
 
 export const useChannels = () =>
   useQuery({ queryKey: ['channels'], queryFn: api.listChannels, staleTime: Infinity })
@@ -96,15 +97,17 @@ export function useThreads(filters: ThreadPageFilters, projects: { id: string; o
   }
 }
 
-/** The sessions nested under one thread's sidebar row. A running thread spawns
- *  and settles them as it goes, so it is asked again while it runs. */
-export function useNestedSessions(threadId: string, enabled: boolean, running: boolean, lookup?: 'latest' | 'history') {
+/** One snapshot plus the owner's live child events, shared across all views. */
+export function useNestedSessions(threadId: string, enabled: boolean, lookup?: 'latest' | 'history') {
   const client = useQueryClient()
+  const opening = useConsole(state => state.selThreadId === threadId && !state.detail)
   const metadata = useQuery({
     ...threadConversations(threadId),
-    enabled,
+    enabled: enabled && !opening,
     retry: false,
-    refetchInterval: running ? 5_000 : false,
+  })
+  const live = useQuery<LiveSubagents>({
+    queryKey: ['live-subagents', threadId], queryFn: skipToken,
   })
   const targets = useMemo(() => {
     const rows = metadata.data ?? []
@@ -112,7 +115,7 @@ export function useNestedSessions(threadId: string, enabled: boolean, running: b
     const childIds = new Set(children.map(child => child.id))
     const missing: UnnamedSpawn[] = []
     for (const child of children) {
-      if (child.name) continue
+      if (child.name || live.data?.[child.id]) continue
       const parent = child.parent_conversation_id
       const scope = parent && childIds.has(parent) ? parent : undefined
       for (const run of child.runs) {
@@ -122,13 +125,12 @@ export function useNestedSessions(threadId: string, enabled: boolean, running: b
       }
     }
     return missing
-  }, [metadata.data])
+  }, [metadata.data, live.data])
   const searchHistory = lookup === 'history'
   const names = useQuery<Record<string, string>>({
     queryKey: ['subagent-titles', threadId, targets, searchHistory],
     enabled: enabled && !!lookup && targets.length > 0,
-    staleTime: running ? 5_000 : Infinity,
-    refetchInterval: query => running && lookup && targets.some(target => !query.state.data?.[target.id]) ? 5_000 : false,
+    staleTime: Infinity,
     queryFn: async ({ signal }) => {
       const titles: Record<string, string> = {}
       for (const scope of new Set(targets.map(target => target.scope))) {
@@ -139,7 +141,7 @@ export function useNestedSessions(threadId: string, enabled: boolean, running: b
           // Only explicit expansion may request older pages for legacy subagent names.
           const page = cursor && !searchHistory
             ? client.getQueryData(query.queryKey)
-            : await client.fetchQuery({ ...query, staleTime: running && !cursor ? 5_000 : Infinity })
+            : await client.fetchQuery({ ...query, staleTime: Infinity })
           if (!page) break
           pending = resolveSpawnNames(page.items, pending, titles)
           if (!page.has_more) break
@@ -149,8 +151,8 @@ export function useNestedSessions(threadId: string, enabled: boolean, running: b
       return titles
     },
   })
-  const data = useMemo(() => nestedSessions(metadata.data ?? [], names.data), [metadata.data, names.data])
-  return { data, hasData: metadata.data !== undefined, loading: metadata.isLoading, refetch: metadata.refetch }
+  const data = useMemo(() => nestedSessions(metadata.data ?? [], names.data, live.data), [metadata.data, names.data, live.data])
+  return { data, hasData: metadata.data !== undefined || !!live.data, loading: metadata.isLoading, refetch: metadata.refetch }
 }
 
 export function useThreadSummary(threadId: string) {
@@ -237,8 +239,7 @@ export const useMcpServers = () =>
 export const useMcpTentacles = () =>
   useQuery({ queryKey: ['mcp-tentacles'], queryFn: api.mcpTentacles, staleTime: 60_000 })
 
-/** What Teleport and Summon can do from one thread. The header keeps it fresh;
- *  the composer reads the same entry with `enabled` off. */
+/** The header and slash commands share the thread's on-demand gateway options. */
 export const useThreadOperations = (threadId: string, enabled: boolean) =>
   useQuery({
     queryKey: ['thread-operations', threadId],

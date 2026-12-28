@@ -12,6 +12,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
     UserMessage,
 )
+from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
 from octomate.events import (
@@ -20,6 +21,7 @@ from octomate.events import (
     SubagentStartedEvent,
 )
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.thread import ThreadManager
 from octomate.schemas.conversation import Conversation
 from tentacles.claude.adapter import ClaudeRunAccumulator, subagent_name
 
@@ -29,6 +31,8 @@ class DrivenSubagents:
     """A driven run's subagents, each kept as a run of its own child conversation."""
 
     conversations: ConversationManager
+    threads: ThreadManager
+    owner_id: UUID7 | None
     parent: Conversation
     cwd: Path
     # Open children, by the Agent call that spawned each.
@@ -131,3 +135,4 @@ class DrivenSubagents:
             external_id=agent_id,
             parent_tool_call_id=call_id,
         )
+        self.threads.publish_subagent(self.owner_id, conversation, status="completed")

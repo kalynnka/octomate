@@ -291,7 +291,7 @@ class AttachmentReader[MessageT]:
                 if upload is None:
                     return None
                 return await upload.read()
-        except (httpx2.HTTPError, httpx2.InvalidURL):
+        except httpx2.HTTPError, httpx2.InvalidURL:
             logger.warning("Could not download preview for message %s", self.message_id)
             return None
 
@@ -778,7 +778,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         attachments = AttachmentReader(
             ink=self.ink,
             message_id=str(event.message_id),
-            max_file_size=self.files.attachments.max_file_size,
+            max_file_size=self.files.config.max_file_size,
         )
 
         async def store_segment(segment: FileSegment, resource: FileData) -> None:

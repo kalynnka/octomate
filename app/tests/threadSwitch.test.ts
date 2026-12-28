@@ -111,7 +111,7 @@ test('clearing the thread hides workspace files and ignores late opens until the
   assert.equal(useWorkbench.getState().split, true)
 })
 
-test('a thread is shown while its socket opens, and read again once the socket is held', async () => {
+test('opening a thread reads one snapshot after the live socket is held', async () => {
   LiveSocket.autoOpen = false
   const id = 'opening-socket'
   let reads = 0
@@ -119,13 +119,12 @@ test('a thread is shown while its socket opens, and read again once the socket i
   mock.method(api, 'getThreadDetail', async () => ({ ...detail, key: id, msgCount: ++reads }))
   const switching = useConsole.getState().actions.selectThread('codex', id)
   const socket = await socketOn(`thread_id=${id}`)
-  for (let at = 0; at < 200 && useConsole.getState().detail?.key !== id; at++) await tick()
-  assert.equal(useConsole.getState().detail?.msgCount, 1)
-  assert.equal(reads, 1)
+  await tick()
+  assert.equal(reads, 0)
   socket.onopen?.()
   await switching
-  assert.equal(useConsole.getState().detail?.msgCount, 2)
-  assert.equal(reads, 2)
+  assert.equal(useConsole.getState().detail?.msgCount, 1)
+  assert.equal(reads, 1)
 })
 
 test('a turn that settles while the thread is being read has it read again', async () => {
@@ -764,7 +763,7 @@ test('a persisted usage read cannot update the thread selected while it was pend
   const metrics = mock.method(api, 'getThreadMetrics', () => reading)
   run.deliver({ event_kind: 'reflex_awake' }, result, { event_kind: 'reflex_asleep' })
   for (let at = 0; at < 200 && metrics.mock.callCount() < 1; at++) await tick()
-  assert.equal(getDetail.mock.callCount(), 2)
+  assert.equal(getDetail.mock.callCount(), 1)
   assert.equal(metrics.mock.callCount(), 1)
 
   await actions.selectThread('trunkline', 'other')
@@ -892,7 +891,7 @@ test('resuming live updates reconnects only the lost watch, reads the thread aga
   await actions.selectThread('codex', id)
   await actions.resumeLiveUpdates()
   assert.equal(LiveSocket.opened.length, 1)
-  assert.equal(read.mock.callCount(), 2)
+  assert.equal(read.mock.callCount(), 1)
   const old = LiveSocket.last()
   old.close()
   await tick()
@@ -900,7 +899,7 @@ test('resuming live updates reconnects only the lost watch, reads the thread aga
   await Promise.all([actions.resumeLiveUpdates(), actions.resumeLiveUpdates()])
   const { composer, ledgerN, open } = useConsole.getState()
   assert.deepEqual({ composer, ledgerN, open }, { composer: 'Unsent draft', ledgerN: 80, open: { tool: true } })
-  assert.equal(read.mock.callCount(), 3)
+  assert.equal(read.mock.callCount(), 2)
   assert.equal(LiveSocket.opened.length, 2)
   assert.deepEqual(LiveSocket.opened.map(socket => socket.closed), [true, false])
   LiveSocket.last().deliver({ event_kind: 'run_started', address: {
@@ -1236,7 +1235,7 @@ test('a re-streamed turn brings its subagent back, and the hand-back becomes its
   await useConsole.getState().actions.selectThread('claude', opening.key)
   const watching = await socketOn(`thread_id=${opening.key}`)
   const started = { event_kind: 'run_started', address: { channel_tentacle_id: 'claude', chat_type: 'thread', chat_id: opening.key, user_id: 'owner', channel_thread_id: null, shared: false } } as const
-  const spawned = { event_kind: 'subagent_started', invocation_id: 'a1', kind: 'subagent', name: 'general-purpose' } as const
+  const spawned = { event_kind: 'subagent_started', conversation: null, invocation_id: 'a1', kind: 'subagent', name: 'general-purpose' } as const
   const cards = () => useConsole.getState().live.flatMap((item) => item.kind === 'sub' ? [[item.invocationId, item.status, item.report]] : [])
   watching.deliver(started, spawned)
   assert.deepEqual(cards(), [['a1', 'running', undefined]])
@@ -1244,7 +1243,7 @@ test('a re-streamed turn brings its subagent back, and the hand-back becomes its
   watching.deliver(started, spawned, spawned)
   assert.deepEqual(cards(), [['a1', 'running', undefined]])
   watching.deliver(
-    { event_kind: 'subagent_settled', invocation_id: 'a1', status: 'completed', response: '' },
+    { event_kind: 'subagent_settled', conversation: null, invocation_id: 'a1', status: 'completed', response: '' },
     { event_kind: 'agent_message', message_id: 'handback', agent: { id: 'a1', name: 'general-purpose' }, text: 'two findings' },
   )
   assert.deepEqual(cards(), [['a1', 'completed', 'two findings']])
@@ -1444,6 +1443,15 @@ test('a child opens and reconnects its own ledger without folding its parent’s
   socket.deliver({ event_kind: 'part_start', index: 0, part: { part_kind: 'text', content: 'Parent answer' } })
   assert.deepEqual(useConsole.getState().live, [])
   assert.deepEqual(queryClient.getQueryData(['thread-detail', 'parent', 'child']), child)
+  const initialReads = read.mock.callCount()
+  actions.refreshSubagent('parent', 'sibling')
+  socket.deliver({ event_kind: 'subagent_settled', conversation: null, invocation_id: 'other', status: 'completed', response: '' })
+  await tick()
+  assert.equal(read.mock.callCount(), initialReads)
+  actions.refreshSubagent('parent', 'child')
+  await tick()
+  assert.equal(read.mock.callCount(), initialReads + 1)
+  assert.deepEqual(read.mock.calls.at(-1)?.arguments, ['parent', 'child'])
   socket.close()
   await tick()
   await actions.resumeLiveUpdates()

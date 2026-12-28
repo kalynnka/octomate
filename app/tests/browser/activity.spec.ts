@@ -1,3 +1,4 @@
+import { threadDetail } from './threadDetail'
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { ApiThread, ThreadOperations, WireEvent } from '../../src/lib/api/events'
 import type { LedgerItem } from '../../src/lib/api/types'
@@ -65,6 +66,7 @@ for (const width of [1280, 390]) {
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/threads') return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
+      if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(path.includes(first.id) ? first : second) })
       if (path === `/api/threads/${first.id}`) return route.fulfill({ json: first })
       if (path === `/api/threads/${second.id}`) return route.fulfill({ json: second })
       if (path.endsWith('/conversations/messages') || path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })

@@ -481,7 +481,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         )
         state.catchup_end = hello.catchup_end
 
-        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+        async def events() -> AsyncGenerator[ReactStreamEvent[str]]:
             async for key, message in lines:
                 async with contextlib.aclosing(
                     self.session_tailer.feed_remote(
@@ -516,7 +516,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         hello: StreamHello,
         state: TailState,
         offsets: dict[UUID7, int],
-    ) -> AsyncGenerator[tuple[str | None, StreamLine], None]:
+    ) -> AsyncGenerator[tuple[str | None, StreamLine]]:
         """Read stored history and validated upload frames in transcript order."""
         sender = state.sender
         conversation = state.conversation
@@ -852,7 +852,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[None]] | None = None,
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         """Dispatch controls directly and stream only commands that start a run."""
         conversation = context.conversation
         catalog = await self.discover_commands(context)
@@ -1736,7 +1736,7 @@ class CodexTentacle(AgentTentacle[str, None]):
         native_input: list[InputItem] | None = None,
         review: ReviewTarget | None = None,
         approval: ItemGuardianApprovalReviewCompletedNotification | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
         sdk_model = invocation.model_name
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)

@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { test, expect, type WebSocketRoute } from '@playwright/test'
@@ -48,6 +49,7 @@ for (const width of [1280, 390]) {
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+      if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, { model: pageOf([response, prefixedResponse]), unbound: pageOf([...prompts].reverse()) }) })
       if (path.endsWith('/threads/thread-a')) return route.fulfill({ json: thread })
       if (path.endsWith('/conversations/messages')) return route.fulfill({ json: { items: [response, prefixedResponse], total: 2, has_more: false, next_cursor: '' } })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [...prompts].reverse(), total: prompts.length, has_more: false, next_cursor: '' } })

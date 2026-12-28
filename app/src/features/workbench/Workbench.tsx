@@ -4,7 +4,7 @@ import { display, ellipsis, mono } from '@/components/text'
 import { AttachmentTab } from '@/features/chat/FilePreview'
 import { useNestedSessions, useThreadSummary } from '@/lib/api/hooks'
 import { useThreadActivity } from '@/state/activity'
-import { useConsole } from '@/state/console'
+import { isWorkbenchEmpty, useConsole } from '@/state/console'
 import { tabPane, threadTabId, useWorkbench, type GitSection, type Pane, type WorkbenchTab } from '@/state/workbench'
 import { FileIcon } from './FileIcon'
 import { WorkspaceDiff, WorkspaceSection } from './changes/WorkspaceDiff'
@@ -55,7 +55,7 @@ function ThreadTab({ tab, active, focusable, before, onClose }: {
   const activity = useThreadActivity(tab.threadId, tab.draft ? tab.id : tab.channelId === 'trunkline' ? thread?.key : undefined, !!tab.draft || thread?.archived === false)
   const liveRunning = useConsole(s => s.selThreadId === tab.threadId && s.running)
   const threadRunning = Boolean(activity) || liveRunning
-  const { data: nested } = useNestedSessions(tab.threadId, Boolean(tab.conversationId), threadRunning)
+  const { data: nested } = useNestedSessions(tab.threadId, Boolean(tab.conversationId))
   const running = threadRunning && (!tab.conversationId || nested.some(session => session.id === tab.conversationId && session.running))
   const preview = useWorkbench(s => s.previewThread === tab.id)
   const draftTitle = useConsole(s => s.selThreadId === tab.id ? s.ntTitle : tab.draft?.ntTitle)
@@ -79,7 +79,7 @@ function ThreadTab({ tab, active, focusable, before, onClose }: {
 
 export function Workbench({ children, opening }: { children: ReactNode; opening: boolean }) {
   const threadId = useConsole(s => s.selThreadId)
-  const empty = useConsole(s => !s.selChannel)
+  const empty = useConsole(isWorkbenchEmpty)
   const conversationId = useConsole(s => s.selConversationId)
   const tabs = useWorkbench(s => s.tabs)
   const watchErrors = useFileChanges(tabs)

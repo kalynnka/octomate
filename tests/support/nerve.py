@@ -48,7 +48,7 @@ from octomate.types.json import JsonObject
 
 
 async def publish_transcript(
-    state: TranscriptState, events: AsyncGenerator[ReactStreamEvent[str], None]
+    state: TranscriptState, events: AsyncGenerator[ReactStreamEvent[str]]
 ) -> None:
     """Read the decoded line on the test nerve without launching a reflex."""
     async with aclosing(events):

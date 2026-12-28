@@ -90,7 +90,7 @@ def transcript(tmp_path: Path) -> list[str]:
 
 async def uploaded(
     tailer: CodexTranscriptTailer, state: TailState, lines: list[str]
-) -> AsyncGenerator[ReactStreamEvent[str], None]:
+) -> AsyncGenerator[ReactStreamEvent[str]]:
     offset = state.offset
     for raw in lines:
         end = offset + len(raw.encode()) + 1
@@ -329,7 +329,7 @@ async def test_react_closes_source_before_finishing(
     tailer, state, _ = attached
     closed = False
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         nonlocal closed
         try:
             async with aclosing(uploaded(tailer, state, transcript)) as events:
@@ -356,7 +356,7 @@ async def test_react_handles_external_boundary_without_model_result(
     _, state, receiving = attached
     ended = RunEndedEvent(external=True, outcome=outcome)
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         yield RunStartedEvent(address=state.address, external=True)
         yield ended
 
@@ -436,7 +436,7 @@ async def test_drive_brackets_failure_on_first_source_read(
     _, suspender, _ = await deps.resources(react_context.state)
     closed = False
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         nonlocal closed
         try:
             initial = [item.event for item in held(receiving)]
@@ -472,7 +472,7 @@ async def test_drive_rejects_events_after_terminal_boundary(
 ) -> None:
     _, state, receiving = attached
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         yield RunEndedEvent(external=True, outcome="completed")
         yield RunStartedEvent(address=state.address, external=True)
 
@@ -509,7 +509,7 @@ async def test_drive_reports_source_cleanup_failure_before_ending(
 
     monkeypatch.setattr(react_context.deps.impulses, "send", fail_send)
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         try:
             yield AgentRunResultEvent(AgentRunResult(output="answer"))
         finally:
@@ -559,7 +559,7 @@ async def test_only_agent_shutdown_ends_an_attached_upload_normally(
     await app.threads.ensure(key, native=True, owner_id=state.sender.user_id)
     waiting = asyncio.Event()
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         yield RunStartedEvent(address=state.address, external=True)
         waiting.set()
         await asyncio.Future[None]()
@@ -610,7 +610,7 @@ async def test_signal_receiver_can_interrupt_an_attached_turn(
     async def stop() -> None:
         stopped.set()
 
-    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+    async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         yield RunStartedEvent(address=state.address, external=True)
         [control] = agent.reflexes[key].values()
         async with control.handling(stop):

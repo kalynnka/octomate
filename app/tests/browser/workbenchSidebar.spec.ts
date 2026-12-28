@@ -1,3 +1,4 @@
+import { threadDetail } from './threadDetail'
 import { expect, test } from '@playwright/test'
 import { decodeWorkspaceFrame, encodeWorkspaceFrame } from '../../src/lib/api/workspaceProtocol'
 
@@ -40,7 +41,9 @@ for (const width of [1440, 390]) {
       if (path.endsWith('/threads')) return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
       if (path.endsWith(first.id)) return route.fulfill({ json: first })
       if (path.endsWith(second.id)) return route.fulfill({ json: second })
-      if (path.endsWith('/projects')) return route.fulfill({ json: path.includes(second.id) ? [] : [{ id: 'project', name: 'kraken', root: '/volumes/projects/01a23fe5-e9cb-73d3-bd3e-fcf218bc9db5', enabled: true, description: null }] })
+      const projects = path.includes(second.id) ? [] : [{ id: 'project', name: 'kraken', root: '/volumes/projects/01a23fe5-e9cb-73d3-bd3e-fcf218bc9db5', enabled: true, description: null }]
+      if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(path.includes(second.id) ? second : first, { projects }) })
+      if (path.endsWith('/projects')) return route.fulfill({ json: projects })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
       if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/operations')) return route.fulfill({ json: {
