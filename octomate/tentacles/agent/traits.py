@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from octomate_protocol.stream import TranscriptKept, TranscriptOffsets
 from pydantic import UUID7
+from pydantic_ai.agent.abstract import RunOutputDataT
 from starlette.datastructures import Headers
 
 from octomate.managers.conversation import ConversationNotFound
@@ -26,7 +29,9 @@ from octomate.schemas.mcp import NativeAppCall
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
+from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
@@ -35,6 +40,99 @@ if TYPE_CHECKING:
     from octomate.managers.invocation import Invocation
     from octomate.managers.project import ProjectManager
     from octomate.managers.thread import ThreadManager
+    from octomate.signals import DeferredActionBatchResponse
+
+
+class DrivingTrait:
+    """External runtime driving, live deferral waiting, and detached run collection.
+
+    Composed onto agent tentacles that drive an external SDK runtime whose turns
+    stay open while awaiting human approvals/questions or observer detachment.
+    """
+
+    id: str
+
+    @cached_property
+    def pendings(self) -> dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]:
+        """In-flight human deferral waiters keyed by deferred action batch id."""
+        return {}
+
+    @cached_property
+    def driven_sessions(self) -> Counter[str]:
+        """Live runs holding each external runtime session on this agent."""
+        return Counter()
+
+    @cached_property
+    def run_tasks(self) -> set[asyncio.Task[None]]:
+        """Collectors registered by agent harnesses that opt into `observe_run`.
+
+        Created on first access. Participating harnesses drain these tasks
+        during shutdown; other harnesses do not need this registry.
+        """
+        return set()
+
+    @asynccontextmanager
+    async def driving(self, session_id: str) -> AsyncGenerator[None]:
+        """Count a driven runtime session through cleanup, interruption, or cancel."""
+        self.driven_sessions[session_id] += 1
+        try:
+            yield
+        finally:
+            self.driven_sessions[session_id] -= 1
+            if self.driven_sessions[session_id] == 0:
+                del self.driven_sessions[session_id]
+
+    async def observe_run(
+        self, events: AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]
+    ) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]:
+        """Collect a run to completion even when its observer closes or cancels.
+
+        Agent harnesses opt in by wrapping their event generators with this
+        method and draining `run_tasks` during shutdown. Inheriting it alone
+        does not change a harness's lifecycle.
+
+        Joining before leaving keeps the caller's gateway and other enclosing
+        resources available to the agent until its final notifications are recorded.
+        """
+        send, receive = anyio.create_memory_object_stream[
+            ReactStreamEvent[RunOutputDataT]
+        ](100)
+        errors: list[Exception | asyncio.CancelledError] = []
+
+        async def collect() -> None:
+            try:
+                async with aclosing(events):
+                    async for event in events:
+                        try:
+                            await send.send(event)
+                        except anyio.BrokenResourceError:
+                            # Only the observer is gone; keep ingesting the run.
+                            pass
+            except (Exception, asyncio.CancelledError) as error:
+                errors.append(error)
+            finally:
+                send.close()
+
+        task = asyncio.create_task(collect())
+        self.run_tasks.add(task)
+        try:
+            async with receive:
+                async for event in receive:
+                    yield event
+            if errors:
+                raise errors.pop()
+        finally:
+            receive.close()
+            try:
+                await complete_on_cancel(task)
+            finally:
+                self.run_tasks.discard(task)
+                for error in errors:
+                    logging.getLogger(type(self).__module__).error(
+                        "Agent %s run failed after observer detached",
+                        self.id,
+                        exc_info=error,
+                    )
 
 
 class NativeTrait:

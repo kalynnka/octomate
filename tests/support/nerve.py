@@ -40,7 +40,7 @@ from octomate.signals import (
     Signal,
     SummonSignal,
 )
-from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.agent import AgentTentacle, DrivingTrait
 from octomate.tentacles.channel import ChannelTentacle
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.tentacles.tailer import TranscriptState
@@ -258,8 +258,11 @@ async def kick_and_wait(
         if isinstance(signal, DeferredActionBatchResponse):
             batch = await octomate.deferred_actions.get_batch(signal.batch_id)
             if batch.response_mode != "resume":
-                pending = octomate.agents[batch.agent_tentacle_id].pendings.get(
-                    signal.batch_id
+                agent = octomate.agents[batch.agent_tentacle_id]
+                pending = (
+                    agent.pendings.get(signal.batch_id)
+                    if isinstance(agent, DrivingTrait)
+                    else None
                 )
                 async with octomate.nerves.events.subscribe(
                     ThreadTopic(ThreadKey.model_validate(batch.source_address))

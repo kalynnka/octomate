@@ -133,6 +133,7 @@ from octomate.telemetry import (
 from octomate.tentacles.agent import (
     AgentSpecInput,
     AgentTentacle,
+    DrivingTrait,
     NativeTrait,
     TranscriptTrait,
 )
@@ -184,7 +185,9 @@ INBOX_FRAMES = 256
 
 
 @dataclass
-class ClaudeTentacle(AgentTentacle[str, None], NativeTrait, TranscriptTrait):
+class ClaudeTentacle(
+    AgentTentacle[str, None], DrivingTrait, NativeTrait, TranscriptTrait
+):
     """Claude Agent SDK runner exposed as an Octomate agent tentacle.
 
     A run drives a `ClaudeSDKClient` over the CLI's stdio, a local subprocess
@@ -245,7 +248,6 @@ class ClaudeTentacle(AgentTentacle[str, None], NativeTrait, TranscriptTrait):
             **managers,
         )
         self.description = description or self.description
-        self.pendings = {}
         self.ink = ClaudeInk()
         self.inspection_lock = asyncio.Lock()
         # Per-session locks shared by the hook ingest and the transcript tailer, so a

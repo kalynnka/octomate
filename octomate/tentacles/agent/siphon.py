@@ -40,6 +40,7 @@ from octomate.signals import (
     StillAwake,
     SummonSignal,
 )
+from octomate.tentacles.agent.traits import DrivingTrait
 from octomate.tentacles.stream import ReactStreamEvent
 
 if TYPE_CHECKING:
@@ -142,7 +143,11 @@ class AgentSiphon:
                 batch = await agent.deferred_actions.get_batch(signal.batch_id)
                 origin = batch.source_address
                 if batch.response_mode != "resume":
-                    pending = agent.pendings.get(batch.id)
+                    pending = (
+                        agent.pendings.get(batch.id)
+                        if isinstance(agent, DrivingTrait)
+                        else None
+                    )
                     if pending is None:
                         thread = ThreadKey.model_validate(origin)
                         span = trace.get_current_span().get_span_context()

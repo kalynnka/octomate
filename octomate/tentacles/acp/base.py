@@ -74,7 +74,7 @@ from octomate.tentacles.acp.elicitation import AcpForm, AcpFormValidationError
 from octomate.tentacles.acp.history import AcpHistory
 from octomate.tentacles.acp.ink import AcpInk
 from octomate.tentacles.acp.workspace import workspace
-from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
+from octomate.tentacles.agent import AgentSpecInput, AgentTentacle, DrivingTrait
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.model import ModelCatalog, ModelMeta
@@ -89,7 +89,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class AcpAgentTentacle(AgentTentacle[str, None]):
+class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
     """Execute turns through an installed ACP harness.
 
     Outbound runs use the thread and conversation supplied by the reflex, with
@@ -129,7 +129,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         )
         self.provider_routes = {}
         self.ink = AcpInk()
-        self.pendings = {}
 
     async def __aenter__(self) -> Self:
         """Discover a harness catalog without prompting or creating Octomate history."""

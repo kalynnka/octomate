@@ -159,6 +159,7 @@ from octomate.telemetry import (
 from octomate.tentacles.agent import (
     AgentSpecInput,
     AgentTentacle,
+    DrivingTrait,
     NativeTrait,
     TranscriptTrait,
 )
@@ -237,7 +238,9 @@ codex_input_adapter = TypeAdapter(CodexInputRequest)
 
 
 @dataclass
-class CodexTentacle(AgentTentacle[str, None], NativeTrait, TranscriptTrait):
+class CodexTentacle(
+    AgentTentacle[str, None], DrivingTrait, NativeTrait, TranscriptTrait
+):
     """OpenAI Codex SDK runner exposed as an Octomate agent tentacle.
 
     Codex owns its conversation state through SDK threads. Octomate stores the
@@ -330,7 +333,6 @@ class CodexTentacle(AgentTentacle[str, None], NativeTrait, TranscriptTrait):
         self.live_turns = {}
         self.conversation_locks = SessionLocks()
         self.bridge_contexts = {}
-        self.pendings = {}
         self.session_locks = SessionLocks()
         self.session_tailer = CodexTranscriptTailer(
             self.conversations,

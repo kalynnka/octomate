@@ -84,6 +84,7 @@ from octomate.tentacles.agent import (
     AgentInk,
     AgentSpecInput,
     AgentTentacle,
+    DrivingTrait,
     NativeTrait,
 )
 from octomate.tentacles.channel import ChannelOutput
@@ -235,7 +236,7 @@ class FakeRunOptions(TypedDict):
 
 
 @dataclass
-class FakeAgent(AgentTentacle[FakeRunOutput, None], NativeTrait):
+class FakeAgent(AgentTentacle[FakeRunOutput, None], DrivingTrait, NativeTrait):
     """Stands in for an AgentTentacle. Because the react graph is short-circuited
     here, the fake itself honors the AgentTentacle contract: when its output is a
     DeferredToolRequests it invokes the supplied suspender, exactly as react would.

@@ -99,7 +99,12 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import agent_input_message_attributes, deepseek_logfire
-from octomate.tentacles.agent import AgentSpecInput, AgentTentacle, NativeTrait
+from octomate.tentacles.agent import (
+    AgentSpecInput,
+    AgentTentacle,
+    DrivingTrait,
+    NativeTrait,
+)
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
@@ -161,7 +166,7 @@ class DeepseekBridgeContext:
 
 
 @dataclass
-class DeepseekTentacle(AgentTentacle[str, None], NativeTrait):
+class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
     """WIP DeepSeek Harness (dsh) exposed as an Octomate agent tentacle.
 
     Owns a `dsh web` child with private extension configuration and shared
@@ -228,7 +233,6 @@ class DeepseekTentacle(AgentTentacle[str, None], NativeTrait):
         self.description = description or self.description
         self.ink = DeepseekInk(tentacle=self, commands=self.commands)
         self.bridge_contexts = {}
-        self.pendings = {}
         # Serializes turns per conversation: dsh queues a second prompt into a
         # live turn as steering, which would interleave two runs' frames.
         self.conversation_locks = SessionLocks()

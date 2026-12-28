@@ -8,13 +8,14 @@ from octomate.tentacles.agent.base import (
     AgentTentacle,
 )
 from octomate.tentacles.agent.siphon import AgentSiphon
-from octomate.tentacles.agent.traits import NativeTrait, TranscriptTrait
+from octomate.tentacles.agent.traits import DrivingTrait, NativeTrait, TranscriptTrait
 
 __all__ = [
     "AgentInk",
     "AgentSiphon",
     "AgentSpecInput",
     "AgentTentacle",
+    "DrivingTrait",
     "NativeTrait",
     "TranscriptTrait",
 ]
