@@ -14,7 +14,6 @@ import pytest
 from httpx2 import URL
 from logfire.testing import TestExporter
 from openai_codex import AsyncThread, CodexConfig
-from openai_codex.api import ApprovalMode, Sandbox
 from openai_codex.errors import CodexError, TransportClosedError
 from openai_codex.generated.v2_all import (
     ReviewTarget,
@@ -777,21 +776,16 @@ async def test_permission_updates_and_reviews_use_habitat_enforcement(
     await ink.set_permission_mode(
         "thread",
         conversation_id=conversation_id,
-        approval_mode=ApprovalMode.auto_review,
-        sandbox=Sandbox.workspace_write,
+        mode="auto_review",
     )
     ink.start_command = AsyncMock()
     await ink.start_turn(
         AsyncThread(client, "thread"),
         "review",
-        approval_mode=ApprovalMode.auto_review,
-        sandbox=Sandbox.workspace_write,
+        permission_mode="auto_review",
         cwd="/workspace",
         effort=None,
         model=None,
-        output_schema=None,
-        personality=None,
-        summary=None,
         review=ReviewTarget.model_validate({"type": "uncommittedChanges"}),
     )
     assert client._client.request.await_count == 2

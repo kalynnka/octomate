@@ -278,7 +278,7 @@ class CodexCommands:
             contextlib.AsyncExitStack() as resources,
         ):
             environment = await resources.enter_async_context(
-                self.agent.ink.workspace(invocation, permission_mode)
+                self.agent.ink.workspace(invocation, permission_mode=permission_mode)
             )
             gateway_url, api_key = await self.agent.driven_mcp(invocation)
             codex_thread, _ = await self.agent.ink.open_thread(

@@ -307,8 +307,9 @@ work is in, and the handoffs that say which agent owns it.
 | `key` | `ThreadKey` | — | — |
 | `latest_handoff` | `Handoff \| None` | — | — |
 | `nested_session_count` | `int` | — | — |
+| `active_conversation` | `Conversation \| None` | — | The handoff target on this thread, or its latest root before any handoff. |
 | `active_agent_tentacle_id` | `str \| None` | — | — |
-| `active_model` | `AgentRouteModelName \| None` | — | — |
+| `active_model` | `AgentRouteModelName \| None` | — | The active conversation's selection, including a reset to the default. |
 
 #### `kind_agrees_with_the_key`
 
@@ -370,7 +371,7 @@ on it.
 | `user_id` | `Annotated[str, Field(description="Requesting user's linked identity on this channel, copied f...` | — | — |
 | `channel_thread_id` | `Annotated[str \| None, Field(description='Platform thread ID, such as Slack thread_ts; never a...` | `None` | — |
 | `shared` | `Annotated[bool, Field(description="Whether people besides user_id can read this surface. Pres...` | `False` | — |
-| `metadata` | `Annotated[AddressMetadata, Field(description='Discovery hints, not address identity: inside i...` | `field(default_factory=AddressMetadata, compare=False)` | — |
+| `metadata` | `Annotated[AddressMetadata, Field(description='Discovery hints do not affect address identity....` | `field(default_factory=AddressMetadata, compare=False)` | — |
 | `key` | `ThreadKey` | — | — |
 | `group_id` | `str` | — | — |
 | `user_memory_key` | `str` | — | — |
@@ -453,6 +454,7 @@ history() reads the original run archive.
 | `parent_conversation_id` | `UUID7 \| None` | `Field(default=None, frozen=True, description="The conversation whose run spawned this subagen...` | — |
 | `name` | `str \| None` | `None` | — |
 | `status` | `str` | `'active'` | — |
+| `model` | `AgentRouteModelName \| None` | `Field(default=None, description="Explicit model route. Omit to inherit the user's default.")` | — |
 | `permission_mode` | `AgentPermissionMode \| None` | `Field(default=None, description="Approval posture this conversation's agent works under, in t...` | — |
 | `effort` | `str \| None` | `Field(default=None, description="Reasoning effort this conversation's runs ask for, one of th...` | — |
 | `allowed_tools` | `list[str]` | `Field(default_factory=list, description="Tools the user allowed for the life of this conversa...` | — |
@@ -579,6 +581,7 @@ sibling registration that the polymorphic result adapter discovers by `kind`.
 | `timestamp` | `AwareDatetime \| None` | `None` | — |
 | `role` | `Literal['user', 'assistant']` | `'assistant'` | — |
 | `message_text` | `str \| None` | `None` | — |
+| `metadata` | `Annotated[JsonObject \| None, Field(alias='meta')]` | `None` | — |
 | `thread_messages` | `RelationCollection[ThreadMessage \| ThreadCommand \| ThreadArtifact]` | `Relationships()` | — |
 
 ### `ModelRequest`
@@ -618,6 +621,7 @@ including what it delivered through `send`.
 | `id` | `Annotated[UUID7, Identity]` | `Field(default_factory=uuid7, frozen=True)` | — |
 | `compaction_id` | `UUID7 \| None` | `Field(default=None, description='Compaction that created or rewrote this message; None for or...` | — |
 | `timestamp` | `AwareDatetime` | `Field(default_factory=now_utc)` | — |
+| `request_timestamp` | `AwareDatetime \| None` | `field(default=None, compare=False, repr=False)` | — |
 | `metadata` | `Annotated[JsonObject \| None, Field(alias='meta')]` | `None` | — |
 | `workspace_ref` | `WorkspaceRef \| None` | `Field(default=None, description="The provider and identifier of the response's workspace, wit...` | — |
 | `history_digest` | `str \| None` | `Field(default=None, description='Digest of the response and preceding history used to validat...` | — |
@@ -919,10 +923,10 @@ Images can be embedded inline with `![alt](image_key)`; no separate file segment
 class ReplySegment(Segment)
 ```
 
-Reply to a previous message so the answer threads onto it. Set data.id
-to the target's message id — the `#msg:<id>` handle shown beside each message in
-the conversation. Put it first. The first reply sets the platform thread target.
-Delivery removes all reply segments from the body, including any quoted text.
+Quote a message only if its own header contains `#msg:<id>`. Put this
+segment first and copy the entire handle, including `#msg:`, into data.id.
+A history row ID or another message's handle cannot identify the target.
+Only the first reply sets the target. Reply segments are omitted from the body.
 
 **Fields**
 
@@ -930,6 +934,13 @@ Delivery removes all reply segments from the body, including any quoted text.
 |---|---|---|---|
 | `type` | `Literal['reply']` | `'reply'` | — |
 | `data` | `ReplyData` | — | — |
+| `platform_message_id` | `str` | — | — |
+
+#### `validate_target`
+
+```python
+def validate_target(self) -> Self
+```
 
 ### `QuoteSegment`
 

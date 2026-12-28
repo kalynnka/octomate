@@ -19,7 +19,7 @@ accomplice run simply never sees the tool.
 
 ```python
 @dataclass
-class AskCapability(AbstractCapability[None])
+class AskCapability(AbstractCapability[DepsT])
 ```
 
 Offers `ask_questions` — the deferred ask-the-user batch.
@@ -28,12 +28,12 @@ Offers `ask_questions` — the deferred ask-the-user batch.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `toolset` | `FunctionToolset[None] \| None` | `field(default=None, init=False, repr=False)` | — |
+| `toolset` | `FunctionToolset[DepsT] \| None` | `field(default=None, init=False, repr=False)` | — |
 
 #### `get_toolset`
 
 ```python
-def get_toolset(self) -> AbstractToolset[None] | None
+def get_toolset(self) -> AbstractToolset[DepsT] | None
 ```
 
 ## `tentacles.inkling.capabilities.todos`
@@ -52,7 +52,7 @@ Inkling's conversation-scoped task list.
 
 ```python
 @dataclass(kw_only=True)
-class TodoCapability(AbstractCapability[None])
+class TodoCapability(AbstractCapability[DepsT])
 ```
 
 Offer deferred todo tools bound to the conversation driving this run.
@@ -64,7 +64,7 @@ Offer deferred todo tools bound to the conversation driving this run.
 | `conversation_id` | `UUID7` | — | — |
 | `manager` | `TodoManager` | `field(default_factory=TodoManager)` | — |
 | `id` | `str \| None` | `'todos'` | — |
-| `description` | `str \| None` | `'Persisted task list for planning and tracking multi-step work.'` | — |
+| `description` | `str \| None` | `'Plan and track work with three or more steps across turns in this conversation.'` | — |
 | `defer_loading` | `bool` | `True` | — |
 
 #### `get_instructions`
@@ -76,7 +76,7 @@ def get_instructions(self) -> str
 #### `get_toolset`
 
 ```python
-def get_toolset(self) -> FunctionToolset[None]
+def get_toolset(self) -> FunctionToolset[DepsT]
 ```
 
 #### `wrap_run_event_stream`
@@ -84,7 +84,7 @@ def get_toolset(self) -> FunctionToolset[None]
 ```python
 async def wrap_run_event_stream(
     self,
-    ctx: RunContext[None],
+    ctx: RunContext[DepsT],
     stream: AsyncIterable[AgentStreamEvent],
 ) -> AsyncIterable[AgentStreamEvent]
 ```
@@ -219,7 +219,7 @@ ending the turn.
 
 ```python
 @dataclass
-class ToolFailureCapability(AbstractCapability[None])
+class ToolFailureCapability(AbstractCapability[DepsT])
 ```
 
 Report a failed tool to the model instead of ending the turn.
@@ -243,7 +243,7 @@ how many times one tool may break.
 ```python
 async def on_tool_execute_error(
     self,
-    ctx: RunContext[None],
+    ctx: RunContext[DepsT],
     call: ToolCallPart,
     tool_def: ToolDefinition,
     args: ValidatedToolArgs,
@@ -261,55 +261,15 @@ Persist accepted upstream compactions without changing their strategy.
 class SummarizingCompaction(BaseSummarizingCompaction[DepsT])
 ```
 
-#### `get_ordering`
+#### `compact_history`
 
 ```python
-def get_ordering(self) -> CapabilityOrdering
-```
-
-#### `before_model_request`
-
-```python
-async def before_model_request(
+async def compact_history(
     self,
     ctx: RunContext[DepsT],
-    request_context: ModelRequestContext,
-) -> ModelRequestContext
+    request: CompactionRequest,
+) -> CompactionResult | None
 ```
-
-### `CompactOnRequest`
-
-```python
-class CompactOnRequest(BaseCompactOnRequest[DepsT])
-```
-
-#### `get_ordering`
-
-```python
-def get_ordering(self) -> CapabilityOrdering
-```
-
-#### `before_model_request`
-
-```python
-async def before_model_request(
-    self,
-    ctx: RunContext[DepsT],
-    request_context: ModelRequestContext,
-) -> ModelRequestContext
-```
-
-### `record_compaction`
-
-```python
-async def record_compaction(
-    ctx: RunContext[DepsT],
-    before: ModelRequestContext,
-    after: ModelRequestContext,
-) -> ModelRequestContext
-```
-
-Archive accepted rewrites, restoring live context if persistence fails.
 
 ## `tentacles.inkling.capabilities.persistence`
 

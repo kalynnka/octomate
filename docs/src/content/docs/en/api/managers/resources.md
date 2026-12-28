@@ -550,6 +550,7 @@ can leave extra bytes in storage; reads and appends reject a size mismatch.
 | `provider` | `FileProviderName` | `'filesystem'` | — |
 | `storage` | `opendal.AsyncOperator` | `field(default_factory=(lambda: opendal.AsyncOperator('fs', root=(str((data_root() / 'files')....` | — |
 | `attachments` | `AttachmentConfig` | `field(default_factory=AttachmentConfig)` | — |
+| `config` | `FileConfig` | `field(default_factory=FileConfig)` | — |
 
 #### `too_many_attachments`
 
@@ -600,7 +601,7 @@ Return stored files in prompt order.
 ```python
 async def store_attachment(
     self,
-    file: UploadFile,
+    attachment: UploadFile,
     owner_id: uuid.UUID | None,
     preview: bytes | None = None,
 ) -> FileVariant
@@ -796,6 +797,7 @@ conversation visibility; a file ID is not a conversation access grant.
 @staticmethod
 def workspace_reference(
     path: str,
+    thread_id: uuid.UUID,
     workspace: Workspace,
     habitat: Habitat,
 ) -> HabitatFileData
@@ -827,6 +829,22 @@ Stream a live file from a mounted workspace, leaving the file in place.
 Paths are volume-relative, but only the selected checkout or the source
 thread's attachment directory is authorized for delivery.
 
+#### `schedule_expiry`
+
+```python
+async def schedule_expiry(self, session: AsyncSession, file_id: uuid.UUID) -> None
+```
+
+Start retention in the transaction that releases a file reference.
+
+#### `cleanup_candidates`
+
+```python
+async def cleanup_candidates(self) -> AsyncGenerator[Sequence[File]]
+```
+
+Stream batches of expired, unreferenced uploads with their thumbnails.
+
 #### `delete`
 
 ```python
@@ -838,6 +856,14 @@ async def delete(
 ```
 
 Apply foreign-key actions before deleting content and committing removal.
+
+### `unreferenced_file`
+
+```python
+def unreferenced_file() -> ColumnElement[bool]
+```
+
+Match uploads whose contents and thumbnail are free of retained references.
 
 ### `upload_media_type`
 

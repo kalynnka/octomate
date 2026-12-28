@@ -30,6 +30,7 @@ An API key for the configured endpoint.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `method` | `ProviderAuthType` | `'api_key'` | — |
 | `type` | `Literal['api_key']` | `'api_key'` | — |
 | `key` | `SecretStr` | — | — |
 
@@ -47,6 +48,7 @@ ChatGPT plan credentials tied to a registered OAuth client.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `method` | `ProviderAuthType` | `'oauth'` | — |
 | `type` | `Literal['chatgpt']` | `'chatgpt'` | — |
 | `client_id` | `str` | — | — |
 | `access_token` | `SecretStr` | — | — |
@@ -68,6 +70,7 @@ Codex subscription credentials tied to a ChatGPT account.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `method` | `ProviderAuthType` | `'oauth'` | — |
 | `type` | `Literal['codex']` | `'codex'` | — |
 | `account_id` | `str` | — | — |
 | `access_token` | `SecretStr` | — | — |
@@ -81,19 +84,27 @@ Codex subscription credentials tied to a ChatGPT account.
 class ProviderSettings(BaseModel)
 ```
 
-Group provider-level secret aliases with the selected authentication method.
+Model defaults and authentication settings shared by configured providers.
 
 **Fields**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `description` | `str \| None` | `None` | Public description shown in the provider list. |
+| `models` | `dict[ModelName, ModelMeta]` | — | Models keyed by exact provider model ID. Omit to use SDK discovery. |
+| `default_model` | `ModelName \| None` | `None` | Model ID from models. Defaults to the first configured entry. |
 
 #### `collect_auth_secrets`
 
 ```python
 @classmethod
 def collect_auth_secrets(cls, value: T) -> T | dict[str, JsonValue]
+```
+
+#### `validate_default_model`
+
+```python
+def validate_default_model(self) -> Self
 ```
 
 ### `OpenAIProviderConfig`
@@ -115,6 +126,7 @@ OpenAI credentials, endpoint and default model settings.
 | `auth` | `ProviderAuth \| None` | `None` | — |
 | `base_url` | `str \| None` | `None` | — |
 | `settings` | `OpenAIModelSettings` | — | — |
+| `api_format` | `ApiFormat` | — | — |
 
 #### `validate_auth`
 
@@ -136,6 +148,7 @@ DeepSeek credentials.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `api_format` | `ApiFormat` | `'openai-chat'` | — |
 | `name` | `ProviderName` | `'deepseek'` | — |
 | `type` | `Literal['deepseek']` | `'deepseek'` | — |
 | `auth` | `ApiKeyAuth \| None` | `None` | — |
@@ -154,6 +167,7 @@ Gemini via the Google Developer API (AI Studio).
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `api_format` | `ApiFormat` | `'gemini-generate-content'` | — |
 | `name` | `ProviderName` | `'gemini'` | — |
 | `type` | `Literal['gemini']` | `'gemini'` | — |
 | `auth` | `ApiKeyAuth \| None` | `None` | — |
@@ -174,6 +188,7 @@ JSON path, and when omitted Application Default Credentials are used.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `api_format` | `ApiFormat` | `'gemini-generate-content'` | — |
 | `name` | `ProviderName` | `'vertex'` | — |
 | `type` | `Literal['vertex']` | `'vertex'` | — |
 | `auth` | `None` | `None` | Vertex uses credentials_file or Application Default Credentials. |
@@ -195,6 +210,7 @@ Anthropic credentials, endpoint and default model settings.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `api_format` | `ApiFormat` | `'anthropic-messages'` | — |
 | `name` | `ProviderName` | `'anthropic'` | — |
 | `type` | `Literal['anthropic']` | `'anthropic'` | — |
 | `auth` | `ApiKeyAuth \| None` | `None` | — |
@@ -215,6 +231,7 @@ AWS Bedrock credentials, region and default model settings.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `api_format` | `ApiFormat` | `'converse'` | — |
 | `name` | `ProviderName` | `'bedrock'` | — |
 | `type` | `Literal['bedrock']` | `'bedrock'` | — |
 | `auth` | `ApiKeyAuth \| None` | `None` | — |

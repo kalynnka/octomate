@@ -408,20 +408,26 @@ class CodexInk(AgentInk):
     async def workspace(
         self,
         invocation: Invocation,
+        *,
         permission_mode: str | None = None,
+        sandbox: Sandbox | None = None,
     ) -> AsyncGenerator[TurnEnvironmentParams | None]:
         """Retain the harness while a run owns its workspace execution boundary."""
         if invocation.habitat.mode != "workspace":
             yield None
             return
-        _, sandbox = self.permission_preset(permission_mode)
+        resolved_sandbox = (
+            sandbox
+            if sandbox is not None
+            else self.permission_preset(permission_mode)[1]
+        )
         client = await self.pool.acquire(
             invocation.habitat,
             home=invocation.home,
             env=invocation.environment,
             provider=invocation.provider,
         )
-        async with execution(client, invocation, sandbox) as environment:
+        async with execution(client, invocation, resolved_sandbox) as environment:
             yield environment
 
     async def compaction_messages(
@@ -1447,6 +1453,7 @@ class CodexInk(AgentInk):
         *,
         permission_mode: str | None = None,
         interactive: bool = True,
+        sandbox: Sandbox | None = None,
         cwd: str,
         effort: str | None,
         model: str | None,
@@ -1455,9 +1462,11 @@ class CodexInk(AgentInk):
         environment: TurnEnvironmentParams | None = None,
     ) -> AsyncTurnHandle:
         client = await self.pool.acquire(thread_id=thread.id)
-        approval_mode, sandbox = self.permission_preset(
+        approval_mode, resolved_sandbox = self.permission_preset(
             permission_mode, interactive=interactive
         )
+        if sandbox is not None:
+            resolved_sandbox = sandbox
         personality = self.personality()
         summary = self.reasoning_summary()
         # Apply both axes every turn, including on warm threads after a mode change.
@@ -1479,7 +1488,7 @@ class CodexInk(AgentInk):
                     "cwd": cwd,
                     "approvalPolicy": policy.model_dump(mode="json"),
                     "approvalsReviewer": reviewer.value if reviewer else None,
-                    **self.execution_policy(client, sandbox),
+                    **self.execution_policy(client, resolved_sandbox),
                     **(
                         {
                             "environments": [
@@ -1512,7 +1521,7 @@ class CodexInk(AgentInk):
                     "input": inputs,
                     "approval_policy": policy,
                     "approvals_reviewer": reviewer,
-                    **self.execution_policy(client, sandbox),
+                    **self.execution_policy(client, resolved_sandbox),
                     "cwd": cwd,
                     "effort": sdk_effort,
                     "model": model,

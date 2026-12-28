@@ -76,6 +76,7 @@ class ActiveReflex
 | `ready` | `asyncio.Future[InvocationTopic]` | `field(default_factory=(asyncio.Future))` | — |
 | `asleep` | `asyncio.Future[KickOutcome]` | `field(default_factory=(asyncio.Future))` | — |
 | `owner_id` | `UUID7 \| None` | `None` | — |
+| `preferences` | `ResolvedPreferences \| None` | `field(default=None, repr=False)` | — |
 
 ### `ResponseTarget`
 
@@ -212,6 +213,7 @@ that thread from state and carry only transition discriminators.
 | `run_name` | `RunName` | `'react'` | — |
 | `decision` | `SummonDecision \| None` | `None` | — |
 | `selection` | `AgentRouteKey \| None` | `None` | — |
+| `preferences` | `ResolvedPreferences` | `field(init=False, repr=False)` | — |
 | `conversation_id` | `uuid.UUID \| None` | `None` | — |
 | `targets` | `dict[str, ResponseTarget]` | `field(default_factory=dict)` | — |
 | `summon_routes` | `list[AgentRoute]` | `field(default_factory=list)` | — |
@@ -257,6 +259,8 @@ Host dependencies and shared operations for a reflex run.
 | `workspaces` | `WorkspaceManager` | — | — |
 | `conversation_manager` | `ConversationManager` | — | — |
 | `action_manager` | `DeferredActionManager` | — | — |
+| `users` | `UserManager` | — | — |
+| `invocations` | `InvocationManager` | — | — |
 | `gateway` | `GatewayManager` | — | — |
 | `impulses` | `ObjectSendStream[Impulse]` | — | — |
 | `executor` | `str \| None` | `None` | — |
@@ -264,8 +268,6 @@ Host dependencies and shared operations for a reflex run.
 | `source` | `AsyncGenerator[ReactStreamEvent[ChannelOutput], None] \| None` | `None` | — |
 | `channels` | `dict[str, ChannelTentacle[Any, Any]]` | — | — |
 | `agents` | `dict[str, AgentTentacle[Any, Any]]` | — | — |
-| `gateway_agents` | `frozenset[str]` | — | The agents whose driven turns offer the gateway spells: each agent's own flag, settled at startup and read once. |
-| `available_routes` | `dict[str, list[AgentRoute]]` | — | — |
 
 #### `resolve_target`
 
@@ -338,10 +340,9 @@ Continue this reflex on its selected agent through the signal nerve.
 async def octomate_session(
     self,
     agent: AgentTentacle[Any, Any],
-    user_profile: UserProfile,
-    thread_id: UUID7 | None,
+    state: ReflexState,
+    channel_routes: dict[str, list[AgentRoute]],
     conversation_address: ChannelAddress,
-    conversation_id: uuid.UUID | None = None,
 ) -> OctomateSession | None
 ```
 
@@ -361,7 +362,8 @@ def resolve_agent(
     self,
     channel_id: str,
     agent_id: str | None,
-    model: AgentRouteModelName | None,
+    model: AgentRouteModelName | None = None,
+    preferences: ResolvedPreferences | None = None,
 ) -> AgentModelConfig
 ```
 

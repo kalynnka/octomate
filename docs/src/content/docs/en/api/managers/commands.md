@@ -46,6 +46,8 @@ Authorized command inputs, valid while the validation scope remains open.
 | `surface` | `Thread \| None` | — | — |
 | `profile` | `UserProfile` | — | — |
 | `descriptor` | `CommandDescriptor` | — | — |
+| `context` | `CommandContext` | — | — |
+| `prepared` | `ResolvedPreferences \| None` | `None` | — |
 
 ### `CommandManager`
 
@@ -70,6 +72,7 @@ discard its pending result. Discovery errors are explicit, never empty lists.
 | `probes` | `dict[CommandCatalogKey, asyncio.Task[CommandCatalog]]` | `{}` | — |
 | `tentacles` | `dict[str, Tentacle]` | `tentacles` | — |
 | `users` | `UserManager` | `users` | — |
+| `invocations` | `InvocationManager` | `invocations` | — |
 | `conversations` | `ConversationManager` | `conversations` | — |
 | `threads` | `ThreadManager` | `threads` | — |
 | `workspaces` | `WorkspaceManager` | `workspaces` | — |
@@ -114,6 +117,7 @@ async def validate(
     intent: CommandIntent,
     delivery_id: str,
     session: OctomateSession | None = None,
+    prepared: ResolvedPreferences | None = None,
 ) -> AsyncGenerator[ValidatedCommand | CommandOutcome]
 ```
 
@@ -133,7 +137,6 @@ a command. The guard remains held through the caller's runtime cleanup.
 async def execute(
     self,
     agent: AgentTentacle[OutputT, DepsT],
-    context: CommandContext,
     intent: CommandIntent,
     validated: ValidatedCommand,
     delivery_id: str,
@@ -155,13 +158,23 @@ receipt, run or thread is created, and retries are not deduplicated.
 Direct adapter failures become failed outcomes; stream errors and
 cancellation propagate to the caller.
 
+#### `fork`
+
+```python
+async def fork(
+    self,
+    agent: AgentTentacle[Any, Any],
+    intent: CommandIntent,
+    validated: ValidatedCommand,
+) -> CommandOutcome
+```
+
 #### `dispatch`
 
 ```python
 async def dispatch(
     self,
     agent: AgentTentacle[OutputT, DepsT],
-    context: CommandContext,
     intent: CommandIntent,
     validated: ValidatedCommand,
     receipt_id: uuid.UUID | None,
@@ -213,7 +226,10 @@ async def command_context(
     agent_id: Annotated[str, Body(min_length=1, description='The selected agent.')],
     address: Annotated[ChannelAddress, Body(description='The originating channel surface.')],
     user: Annotated[User, Depends(current_user)],
-    app: Annotated[Octomate, Depends(application)],
+    agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
+    channels: Annotated[dict[str, ChannelTentacle[Any, Any]], Depends(channel_tentacles)],
+    users: Annotated[UserManager, Depends(user_manager)],
+    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
     conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
     workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
@@ -231,7 +247,7 @@ before discovery, workspace lookup, or graph execution.
 ```python
 async def discover_commands(
     context: Annotated[CommandContext, Depends(command_context)],
-    app: Annotated[Octomate, Depends(application)],
+    agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
     refresh: Annotated[bool, Body(description='Rediscover rather than reuse a completed catalog.')] = False,
     prefix: Annotated[str, Body(description='Case-insensitive command-name prefix; omitted means the full catalog.')] = '',
 ) -> CommandCatalog

@@ -42,6 +42,48 @@ stamps their channel id and resolves ownership from the registry row.
 | `user_id` | `UUID7 \| None` | `Field(default=None, description='The registered owning User; None for ephemeral snapshots and...` | — |
 | `user` | `Relation[User \| None]` | `Field(default_factory=Relation, frozen=True, exclude=True, description='The optional register...` | — |
 
+### `HabitatPreferences`
+
+`pydantic-model`
+
+```python
+class HabitatPreferences(BaseModel)
+```
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `name` | `HabitatName` | — | — |
+| `mode` | `HabitatMode` | — | — |
+
+### `AgentPreferences`
+
+```python
+class AgentPreferences(ModelPreferences)
+```
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `permission_mode` | `Annotated[str, Field(min_length=1)]` | — | — |
+| `provider` | `ProviderName` | — | — |
+| `habitat` | `HabitatPreferences` | — | — |
+
+### `UserPreferences`
+
+```python
+class UserPreferences(TypedDict)
+```
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `agent` | `Annotated[str, Field(min_length=1)]` | — | — |
+| `agents` | `AgentPreferenceMap` | — | — |
+
 ### `User`
 
 ```python
@@ -58,6 +100,7 @@ A registered human across channels.
 | `username` | `str` | `Field(frozen=True, description='Stable username naming this human across sign-in and channels.')` | — |
 | `name` | `str` | `Field(default='', description='Canonical display name the agent uses for this human.')` | — |
 | `nickname` | `str \| None` | `Field(default=None, description='A shorter, casual name for this human.')` | — |
+| `preferences` | `UserPreferences` | `Field(default_factory=UserPreferences, exclude=True, repr=False, description='Private client ...` | — |
 | `password_hash` | `SecretStr \| None` | `Field(default=None, exclude=True, repr=False, description='Argon2id password hash; None until...` | — |
 | `profiles` | `RelationCollection[UserProfile]` | `Relationships(exclude=True)` | — |
 

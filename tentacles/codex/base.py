@@ -926,7 +926,7 @@ class CodexTentacle(
             )
             session = self.deps.gateway.get(conversation.id)
             environment = await resources.enter_async_context(
-                self.ink.workspace(invocation, permission_mode)
+                self.ink.workspace(invocation, permission_mode=permission_mode)
             )
             gateway_url, api_key = await self.driven_mcp(invocation)
             codex_thread, opened = await self.ink.open_thread(

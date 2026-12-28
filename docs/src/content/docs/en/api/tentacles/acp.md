@@ -46,11 +46,12 @@ Run outbound ACP providers through the agent interface.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `logger` | — | `logging.getLogger(__name__)` | — |
+| `SUPPORTED_OPTIONS` | `frozenset[str]` | `frozenset({'conversation_address', 'invocation', 'source_thread_message_ids', 'run_name', 'de...` | — |
 
 ### `AcpAgentTentacle`
 
 ```python
-class AcpAgentTentacle(AgentTentacle[str, None])
+class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait)
 ```
 
 Execute turns through an installed ACP harness.
@@ -69,78 +70,41 @@ validate the chosen model and effort again before submitting their prompt.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `type` | `str` | `'acp'` | — |
-| `in_process` | `bool` | `True` | — |
-| `config` | `AcpAgentConfig` | `config` | — |
+| `habitable` | `tuple[HabitatMode, ...]` | `('native', 'hosted')` | — |
+| `requires_os_sandbox` | `bool` | `True` | — |
+| `config` | `AcpAgentConfig` | — | — |
 | `ink` | `AcpInk` | `AcpInk()` | — |
-| `provider_permission_mode` | `str \| None` | `None` | — |
-| `gateway` | — | `config.gateway` | — |
-| `pendings` | — | `{}` | — |
-| `conversations` | — | `octomate.conversations` | — |
-| `workspaces` | — | `octomate.workspaces` | — |
-| `models` | — | `{}` | — |
-| `default_permission_mode` | `str \| None` | — | — |
+| `provider_routes` | `dict[ApiFormat, AcpProviderRoute \| None]` | `{}` | — |
 
-#### `run`
+#### `discover_models`
 
 ```python
-async def run(
-    self,
-    user_prompt: str | Sequence[UserContent] | None = None,
-    conversation_address: ChannelAddress,
-    invocation: Invocation,
-    source_thread_message_ids: Sequence[UUID7] | None = None,
-    run_name: str | None = None,
-    output_type: OutputSpec[RunOutputDataT] | None = None,
-    deferred_tool_results: DeferredToolResults | None = None,
-    deferred_suspender: DeferredSuspender | None = None,
-    model: Model | KnownModelName | str | None = None,
-    effort: str | None = None,
-    interactive: bool = True,
-    instructions: AgentInstructions[None] = None,
-    deps: None = None,
-    model_settings: AgentModelSettings[None] | None = None,
-    usage_limits: UsageLimits | None = None,
-    metadata: AgentMetadata[None] | None = None,
-    output_retries: int | None = None,
-    infer_name: bool = True,
-    toolsets: Sequence[AbstractToolset[None]] | None = None,
-    builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-    event_stream_handler: EventStreamHandler[None] | None = None,
-    capabilities: Sequence[AgentCapability[None]] | None = None,
-    spec: AgentSpecInput | None = None,
-) -> AgentRunResult[str | RunOutputDataT]
+async def discover_models(self) -> None
 ```
 
-Collect the same agent stream used by the reflex.
+Discover a harness catalog without prompting or creating Octomate history.
 
-#### `run_stream_events`
+#### `provider_route`
 
 ```python
-def run_stream_events(
+def provider_route(self, api_format: ApiFormat) -> AcpProviderRoute
+```
+
+#### `check_provider`
+
+```python
+def check_provider(self, name: str, mode: HabitatMode) -> ProviderConfig
+```
+
+#### `stream_turn`
+
+```python
+def stream_turn(
     self,
     user_prompt: str | Sequence[UserContent] | None = None,
-    conversation_address: ChannelAddress,
-    invocation: Invocation,
-    source_thread_message_ids: Sequence[UUID7] | None = None,
-    run_name: str | None = None,
     output_type: OutputSpec[RunOutputDataT] | None = None,
-    deferred_tool_results: DeferredToolResults | None = None,
-    deferred_suspender: DeferredSuspender | None = None,
-    model: Model | KnownModelName | str | None = None,
-    effort: str | None = None,
-    interactive: bool = True,
-    instructions: AgentInstructions[None] = None,
-    deps: None = None,
-    model_settings: AgentModelSettings[None] | None = None,
-    usage_limits: UsageLimits | None = None,
-    metadata: AgentMetadata[None] | None = None,
-    output_retries: int | None = None,
-    infer_name: bool = True,
-    toolsets: Sequence[AbstractToolset[None]] | None = None,
-    builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-    capabilities: Sequence[AgentCapability[None]] | None = None,
-    spec: AgentSpecInput | None = None,
-) -> ReactEventStream[str | RunOutputDataT]
+    **options: Unpack[RunOptions[AgentDeps]] = {},
+) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]
 ```
 
 Run the supplied prompt in this agent's conversation and workspace.
@@ -156,8 +120,6 @@ async def stream(
     source_message_ids: Sequence[UUID7] | None,
     run_name: str | None,
     suspender: DeferredSuspender | None,
-    model: str | None,
-    effort: str | None,
 ) -> AsyncGenerator[ReactStreamEvent[str]]
 ```
 
@@ -187,10 +149,10 @@ async def elicit(
 
 Answer a negotiated form on its live ACP request, preserving field types.
 
-#### `await_human`
+#### `collect_reply`
 
 ```python
-async def await_human(
+async def collect_reply(
     self,
     requests: DeferredToolRequests,
     suspender: DeferredSuspender,
@@ -270,7 +232,28 @@ Bind existing inbound messages and preserve partial replies on failure.
 
 ## `octomate.tentacles.acp.ink`
 
-ACP runtime session capabilities and prompt conversion.
+ACP runtime session capabilities, client connections, and prompt RPCs.
+
+### `AcpDiscovery`
+
+`dataclass`
+
+```python
+@dataclass(frozen=True)
+class AcpDiscovery
+```
+
+Catalog and capabilities advertised by an ACP provider during startup.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `identity` | `str \| None` | — | — |
+| `provider_routes` | `dict[ApiFormat, AcpProviderRoute \| None]` | — | — |
+| `permission_modes` | `tuple[PermissionMode, ...]` | — | — |
+| `permission_mode` | `str \| None` | — | — |
+| `catalog` | `ModelCatalog` | — | — |
 
 ### `AcpInk`
 
@@ -278,13 +261,74 @@ ACP runtime session capabilities and prompt conversion.
 class AcpInk(AgentInk)
 ```
 
-Adapt content to the connected agent's advertised ACP capabilities.
+Adapt content and protocol handshakes to the connected ACP harness.
 
 **Attributes**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `supports_session_fork` | `bool` | `False` | — |
+
+#### `discover`
+
+```python
+async def discover(
+    self,
+    provider: AcpProvider,
+    fallback_description: str,
+) -> AcpDiscovery
+```
+
+Probe a provider's identity, models, efforts, modes, and provider routes.
+
+#### `connect`
+
+```python
+async def connect(
+    self,
+    provider: AcpProvider,
+    handler: AcpClientHandler,
+    has_workspace: bool,
+    has_elicitation: bool,
+    habitat: Habitat | None = None,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    override: tuple[AcpProviderRoute, Provider[AsyncOpenAI] | Provider[AsyncAnthropic]] | None = None,
+) -> AsyncGenerator[NativeAcpClient]
+```
+
+Connect to an ACP harness advertising only the negotiated client features.
+
+#### `open_session`
+
+```python
+async def open_session(
+    self,
+    client: NativeAcpClient,
+    cwd: str,
+    additional_directories: list[str] | None,
+    mcp_servers: list[schema.HttpMcpServer],
+    session_id: str | None = None,
+) -> NativeAcpSession[schema.NewSessionResponse | schema.LoadSessionResponse | schema.ResumeSessionResponse]
+```
+
+Create a new ACP session or reopen an existing one via load or resume.
+
+#### `prompt`
+
+```python
+async def prompt(
+    self,
+    client: NativeAcpClient,
+    request: schema.PromptRequest,
+) -> schema.PromptResponse
+```
+
+#### `cancel`
+
+```python
+async def cancel(self, client: NativeAcpClient, session_id: str) -> None
+```
 
 #### `prepare_prompt`
 
@@ -330,7 +374,7 @@ A public thread's connection and active prompt state.
 | `settings_lock` | `asyncio.Lock` | `field(default_factory=(asyncio.Lock))` | — |
 | `prompt_scope` | `CancelScope \| None` | `None` | — |
 | `running` | `bool` | `False` | — |
-| `selection` | `AgentRouteKey` | — | Read the selected agent and model from the thread's recorded handoff. |
+| `selection` | `AgentRouteKey` | — | Read the selected agent and model from the active conversation. |
 
 ### `AcpBroker`
 
@@ -356,12 +400,26 @@ settle the graph before releasing session attachments.
 | `sender` | `UserProfile` | — | — |
 | `connection` | `Connection` | — | — |
 | `nerves` | `Nerves` | — | — |
+| `tentacles` | `dict[str, Tentacle]` | — | — |
+| `invocations` | `InvocationManager` | — | — |
+| `threads` | `ThreadManager` | — | — |
+| `conversations` | `ConversationManager` | — | — |
+| `projects` | `ProjectManager` | — | — |
+| `workspace_manager` | `WorkspaceManager` | — | — |
+| `users` | `UserManager` | — | — |
+| `deferred_actions` | `DeferredActionManager` | — | — |
 | `initialized` | `bool` | `False` | — |
 | `capabilities` | `schema.ClientCapabilities` | `field(default_factory=(lambda: schema.ClientCapabilities()))` | — |
 | `sessions` | `dict[str, AcpSession]` | `field(default_factory=dict)` | — |
 | `disconnected` | `bool` | `False` | — |
 | `closed` | `asyncio.Event` | `field(default_factory=(asyncio.Event))` | — |
-| `routes` | `dict[str, AgentRouteKey]` | — | — |
+| `agents` | `dict[str, AgentTentacle[Any, Any]]` | — | — |
+
+#### `routes`
+
+```python
+def routes(self, prepared: ResolvedPreferences) -> dict[str, AgentRouteKey]
+```
 
 #### `session`
 
@@ -372,9 +430,11 @@ def session(self, session_id: str) -> AcpSession
 #### `config_options`
 
 ```python
-async def config_options(
+def config_options(
     self,
     session: AcpSession,
+    routes: dict[str, AgentRouteKey],
+    modes: schema.SessionModeState | None,
 ) -> list[schema.SessionConfigOptionSelect | schema.SessionConfigOptionBoolean]
 ```
 
@@ -417,6 +477,7 @@ async def update(
 async def new_session(
     self,
     request: schema.NewSessionRequest,
+    prepared: ResolvedPreferences,
 ) -> schema.NewSessionResponse
 ```
 
@@ -428,13 +489,19 @@ async def workspaces(
     selection: AgentRouteKey,
     cwd: str,
     additional: list[str] | None,
+    prepared: ResolvedPreferences,
 ) -> tuple[Project, list[Project]]
 ```
 
 #### `select`
 
 ```python
-async def select(self, session: AcpSession, selection: AgentRouteKey) -> None
+async def select(
+    self,
+    session: AcpSession,
+    selection: AgentRouteKey,
+    prepared: ResolvedPreferences,
+) -> None
 ```
 
 #### `set_mode`
@@ -446,7 +513,11 @@ async def set_mode(self, session: AcpSession, mode: str) -> None
 #### `modes`
 
 ```python
-async def modes(self, session: AcpSession) -> schema.SessionModeState | None
+async def modes(
+    self,
+    session: AcpSession,
+    prepared: ResolvedPreferences,
+) -> schema.SessionModeState | None
 ```
 
 #### `reopen`
@@ -455,6 +526,7 @@ async def modes(self, session: AcpSession) -> schema.SessionModeState | None
 async def reopen(
     self,
     request: schema.LoadSessionRequest | schema.ResumeSessionRequest,
+    prepared: ResolvedPreferences,
 ) -> schema.LoadSessionResponse | schema.ResumeSessionResponse
 ```
 
@@ -469,7 +541,11 @@ Project the thread's original run archive and chat ledger into ACP history.
 #### `session_cwd`
 
 ```python
-async def session_cwd(self, thread: Thread) -> Path | PurePosixPath | None
+async def session_cwd(
+    self,
+    thread: Thread,
+    prepared: ResolvedPreferences,
+) -> Path | PurePosixPath | None
 ```
 
 #### `list_sessions`
@@ -478,6 +554,7 @@ async def session_cwd(self, thread: Thread) -> Path | PurePosixPath | None
 async def list_sessions(
     self,
     request: schema.ListSessionsRequest,
+    prepared: ResolvedPreferences,
 ) -> schema.ListSessionsResponse
 ```
 
@@ -583,6 +660,7 @@ async def stdio_connection(
     habitat: Habitat | None = None,
     cwd: str | None = None,
     env: dict[str, str] | None = None,
+    credential: ProxidCredential | None = None,
 ) -> AsyncGenerator[Connection]
 ```
 
@@ -680,6 +758,7 @@ does not itself register an Octomate thread or grant access to one.
 | `models` | `list[schema.SessionConfigSelectOption]` | — | Flatten the protocol's grouped or ungrouped model choices. |
 | `effort_option` | `schema.SessionConfigOptionSelect \| None` | — | The first advertised reasoning selector, using its semantic category. |
 | `efforts` | `tuple[str, ...]` | — | The current model's reasoning levels, in the provider's order. |
+| `recommended_effort` | `str \| None` | — | A session's current effort can carry over from the previous model. |
 
 #### `select_mode`
 
@@ -710,6 +789,24 @@ async def select_effort(self, connection: Connection, effort: str | None) -> Non
 Apply an explicit effort after model selection has refreshed its choices.
 
 Omitting effort preserves the provider session's current setting.
+
+### `AcpProviderRoute`
+
+`dataclass`
+
+```python
+@dataclass(frozen=True)
+class AcpProviderRoute
+```
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `api_format` | `ApiFormat` | — | — |
+| `slot` | `str` | — | — |
+| `protocol` | `str` | — | — |
+| `id_field` | `Literal['id', 'providerId']` | — | — |
 
 ### `NativeAcpClient`
 
@@ -748,6 +845,7 @@ async def connect(
     env: dict[str, str] | None = None,
     habitat: Habitat | None = None,
     cwd: str | None = None,
+    override: tuple[AcpProviderRoute, Provider[AsyncOpenAI] | Provider[AsyncAnthropic]] | None = None,
 ) -> AsyncGenerator[Self]
 ```
 
@@ -763,13 +861,36 @@ their stderr through the habitat. Stdout is exclusively protocol traffic.
 Exiting closes this connection and its process, including on failed
 initialization or cancellation. It does not delete provider sessions.
 
-#### `check_additional_directories`
+#### `provider_routes`
 
 ```python
-def check_additional_directories(self, directories: list[str] | None) -> None
+async def provider_routes(self) -> dict[ApiFormat, AcpProviderRoute | None]
 ```
 
-Reject required roots that the provider has not agreed to accept.
+Discover configurable routes without retaining the adapter's credentials.
+
+#### `set_provider`
+
+```python
+async def set_provider(
+    self,
+    route: AcpProviderRoute,
+    provider: Provider[AsyncOpenAI] | Provider[AsyncAnthropic],
+    credential: ProxidCredential | None,
+) -> None
+```
+
+#### `additional_directories`
+
+```python
+def additional_directories(
+    self,
+    directories: list[str] | None,
+    required: bool = True,
+) -> list[str] | None
+```
+
+Omit optional storage roots when unsupported, never selected projects.
 
 #### `new_session`
 
@@ -1196,7 +1317,7 @@ async def close(self) -> None
 
 ```python
 async def workspace(
-    habitat: Habitat,
+    habitat: Habitat | None,
     cwd: str,
     additional_dirs: tuple[str, ...] = (),
 ) -> AsyncGenerator[AcpWorkspace | None]

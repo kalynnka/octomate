@@ -373,6 +373,7 @@ Messages using channel routing or a caller-selected agent.
 | `trigger_message` | `ThreadMessage \| None` | `None` | — |
 | `agent_id` | `str \| None` | `None` | — |
 | `destination` | `ChannelAddress \| None` | `None` | — |
+| `agent_preferences` | `AgentPreferenceMap` | `field(default_factory=dict, repr=False, kw_only=True)` | — |
 | `event_kind` | `Literal['driven_awake_signal']` | `'driven_awake_signal'` | — |
 | `address` | `ChannelAddress` | — | — |
 
@@ -632,8 +633,8 @@ it, with the generic/unserializable members replaced by their wire forms.
 | `SubagentActivityKind` | — | `Literal['commission', 'whisper', 'subagent']` | — |
 | `SubagentActivityStatus` | — | `Literal['completed', 'failed', 'timed_out', 'cancelled']` | — |
 | `RunActivity` | — | `Literal['working', 'thinking', 'using_tools', 'writing', 'compacting']` | — |
-| `wire_event_adapter` | `TypeAdapter[WireEvent]` | `TypeAdapter(WireEvent, config=(ConfigDict(ser_json_bytes='base64')))` | — |
-| `wire_event_batch_adapter` | `TypeAdapter[list[WireEvent]]` | `TypeAdapter(list[WireEvent], config=(ConfigDict(ser_json_bytes='base64')))` | — |
+| `wire_event_adapter` | `TypeAdapter[WireEvent]` | `TypeAdapter(WireEvent, config=(ConfigDict(ser_json_bytes='base64', defer_build=True)))` | — |
+| `wire_event_batch_adapter` | `TypeAdapter[list[WireEvent]]` | `TypeAdapter(list[WireEvent], config=(ConfigDict(ser_json_bytes='base64', defer_build=True)))` | — |
 
 ### `SubagentStartedEvent`
 

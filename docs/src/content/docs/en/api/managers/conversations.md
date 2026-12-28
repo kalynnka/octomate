@@ -14,7 +14,7 @@ handoffs, and history search.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `RECAP_HEADER` | — | `'Recent messages in this chat. They are context and have been answered already — do not reply...` | — |
+| `RECAP_HEADER` | — | `'Use this recap as background only. Address the current messages together, taking later corre...` | — |
 | `TITLE_MAX` | — | `72` | — |
 
 ### `ThreadManager`
@@ -461,6 +461,44 @@ async def advance_cursor(
 
 Advance each mark independently, even when writes arrive out of order.
 
+#### `fork`
+
+```python
+async def fork(
+    self,
+    agent: AgentTentacle[Any, Any],
+    source: Conversation,
+    destination: ThreadKey,
+    sender: UserProfile,
+    workspaces: WorkspaceManager,
+    conversations: ConversationManager,
+    invocations: InvocationManager,
+    prepared: ResolvedPreferences,
+) -> Thread
+```
+
+Fork owned native or driven history onto an independent surface.
+
+Native imports use `fork_transcript`. Driven forks use Ink and
+copy the history, settings and project workspace, retaining the source
+session. The caller opens the destination and holds the runtime's turn
+guard while forking a driven conversation.
+
+#### `validate_fork`
+
+```python
+@staticmethod
+async def validate_fork(
+    agent: AgentTentacle[Any, Any],
+    source: Conversation,
+    sender: UserProfile,
+    catalog: ModelCatalog,
+) -> None
+```
+
+Refuse unusable native history before a destination is created,
+including a session last run on a model this agent does not serve.
+
 #### `record_fork`
 
 ```python
@@ -870,7 +908,10 @@ Native provenance cannot yet establish the effective context.
 
 ### `ConversationManager`
 
+`dataclass`
+
 ```python
+@dataclass(eq=False, kw_only=True)
 class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey])
 ```
 
@@ -882,6 +923,12 @@ chat log; the user-facing chat ledger is `ThreadManager`'s `ThreadMessage`
 rows. A thread owns one conversation per agent, so the identity is
 `(thread_id, agent_tentacle_id, subagent_id)`: every sender in a group thread
 keys to the same owning agent's conversation, regardless of who woke it.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `files` | `FileManager` | — | — |
 
 #### `get`
 
@@ -1113,6 +1160,7 @@ async def ensure(
     thread_id: UUID7,
     agent_tentacle_id: str,
     subagent_id: str = '',
+    model: AgentRouteModelName | None = None,
     name: str | None = None,
     parent_conversation_id: UUID7 | None = None,
     with_runs: bool = True,
@@ -1393,7 +1441,6 @@ async def store_transcript(
     uploaded: UploadFile,
     start: int,
     conversation: Conversation,
-    files: FileManager,
     owner_id: UUID7,
     replace: bool = False,
 ) -> FileVariant
@@ -1853,6 +1900,8 @@ translation.
 | `owner_id` | `UUID7` | `field(init=False)` | — |
 | `channels` | `dict[str, ChannelTentacle[Any, Any]]` | `field(default_factory=dict)` | — |
 | `agents` | `dict[str, AgentTentacle[Any, Any]] \| None` | `None` | — |
+| `invocations` | `InvocationManager \| None` | `field(default=None, kw_only=True)` | — |
+| `preferences` | `ResolvedPreferences \| None` | `field(default=None, kw_only=True)` | — |
 | `thread_id` | `UUID7 \| None` | `None` | — |
 | `conversation_address` | `ChannelAddress \| None` | `None` | — |
 | `conversation_id` | `UUID7 \| None` | `None` | — |
@@ -1870,16 +1919,6 @@ translation.
 | `operations` | `ThreadOperations` | — | Offer addresses and channel routes without introducing another target type. |
 | `summon_unavailable` | `str \| None` | — | Why this conversation cannot be handed to another agent where it is. |
 | `teleport_unavailable` | `str \| None` | — | Only a stored, owned history can be imported from a native runtime. |
-
-#### `commission_deps`
-
-```python
-def commission_deps(
-    self,
-) -> tuple[dict[str, AgentTentacle[Any, Any]], UUID7, ChannelAddress]
-```
-
-Require the core dependencies for running an accomplice.
 
 #### `owner`
 
@@ -1901,7 +1940,7 @@ async def run_accomplice(
     child: Conversation,
     run_name: str,
     prompt: str,
-    model: Model | str | None,
+    model: AgentRouteModelName | None,
     effort: str | None,
 ) -> str
 ```
@@ -1945,13 +1984,20 @@ requester's linked identity.
 
 A listed address is a suggestion: execution validates the one it is given.
 
-#### `is_compatible_agent`
+#### `can_carry_teleport`
 
 ```python
-def is_compatible_agent(self, agent_id: str) -> bool
+def can_carry_teleport(self, agent_id: str) -> bool
 ```
 
-A driven source keeps its agent; native history needs a matching importer.
+Whether a destination channel's `agent_id` can carry on this conversation
+after a teleport.
+
+Teleport keeps the source conversation's runtime rather than switching agents
+(that is Summon's role): a driven conversation requires the same agent on the
+destination channel, while a native CLI session also requires that agent to
+implement `TranscriptTrait` so its uploaded transcript can be imported into a
+driven session.
 
 #### `channel_profile`
 
@@ -2026,6 +2072,7 @@ async def send_attachments(
     self,
     target: ChannelAddress,
     segments: list[MessageSegment],
+    reply_to: str | None,
 ) -> DeliveryResult
 ```
 
@@ -2271,15 +2318,11 @@ Match the runtime's thread id only within the authenticated agent and owner.
 def available_routes(
     channels: dict[str, ChannelTentacle[Any, Any]],
     agents: dict[str, AgentTentacle[Any, Any]],
+    preferences: ResolvedPreferences | None = None,
 ) -> dict[str, list[AgentRoute]]
 ```
 
-What each channel can route to: every connected agent it exposes, each
-answering with its own discovered or configured model routes.
-
-The one computation behind both `ReflexDeps.available_routes` and the
-served gateway's ephemeral native session, so a driven turn and a native
-call cannot disagree about what a channel offers.
+Offer the selected providers' models in each channel's binding order.
 
 #### `driving`
 

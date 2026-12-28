@@ -118,7 +118,7 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
             (
                 "Base Contracts",
                 "/en/api/tentacles/base/",
-                "`Tentacle`, `AgentTentacle`, `AgentInk`, `ChannelTentacle`, `Chromo`, `ChannelInk`, `McpTentacle`, deferred & stream helpers",
+                "`Tentacle`, `AgentTentacle`, `AgentDeps`, `AgentInk`, `AgentSiphon`, `DrivingTrait`/`NativeTrait`/`TranscriptTrait`, `ChannelTentacle`, `Chromo`, `ChannelInk`, `McpTentacle`, deferred & stream helpers",
             ),
             (
                 "Feelers",
@@ -143,7 +143,9 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
         description="Core Tentacle, AgentTentacle, ChannelTentacle, McpTentacle, deferred action, streaming, and checklist contracts.",
         targets=(
             m("octomate.tentacles.base"),
-            m("octomate.tentacles.agent"),
+            m("octomate.tentacles.agent.base"),
+            m("octomate.tentacles.agent.siphon"),
+            m("octomate.tentacles.agent.traits"),
             m("octomate.tentacles.channel"),
             m("octomate.tentacles.mcp"),
             m("octomate.tentacles.deferred"),

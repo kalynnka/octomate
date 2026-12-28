@@ -61,6 +61,7 @@ The persisted cross-channel user registry and verified profile links.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `defaults` | `UserPreferences` | `UserPreferences(agents={})` | — |
 | `authorization_base_uri` | — | `authorization_base_uri` | — |
 | `authorization_lifetime` | — | `authorization_lifetime` | — |
 
@@ -68,6 +69,36 @@ The persisted cross-channel user registry and verified profile links.
 
 ```python
 async def get(self, user_id: UUID7) -> User | None
+```
+
+#### `saved_preferences`
+
+```python
+async def saved_preferences(self, user_id: UUID7 | None) -> UserPreferences
+```
+
+#### `overlay`
+
+```python
+def overlay(self, current: T, incoming: T) -> T
+```
+
+#### `preference`
+
+```python
+def preference(self, *layers: UserPreferences = ()) -> UserPreferences
+```
+
+Overlay saved settings and request overrides on a private copy of the defaults.
+
+#### `update_preferences`
+
+```python
+async def update_preferences(
+    self,
+    user_id: UUID7,
+    preferences: UserPreferences,
+) -> None
 ```
 
 #### `unlink_profile`
