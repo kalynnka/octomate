@@ -11,7 +11,7 @@ import acp
 import pytest
 from anyio import Path as AsyncPath
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from pydantic_ai import BinaryContent
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -70,6 +70,42 @@ def custom_provider(tmp_path: Path) -> AcpProvider:
                 "ACP_TEST_TEXT": "custom harness answer",
             },
         }
+    )
+
+
+def test_acp_profile_uses_the_selected_variable_for_any_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = AcpProvider(command="/opt/bin/runner", args=["my-agent", "--acp"])
+    config = AcpAgentConfig(
+        provider=provider, host_provider=True, host_profile_env="MY_AGENT_DIR"
+    )
+    monkeypatch.delenv("MY_AGENT_DIR", raising=False)
+    assert config.profile_path is None
+    monkeypatch.setenv("MY_AGENT_DIR", str(tmp_path / "custom"))
+    assert config.profile_path == tmp_path / "custom"
+    other = AcpAgentConfig(
+        provider=provider,
+        host_provider=True,
+        host_profile_env="MY_AGENT_DIR",
+        host_profile=tmp_path / "other",
+    )
+    assert other.profile_path == tmp_path / "other"
+    assert config.profile_path == tmp_path / "custom"
+    with pytest.raises(ValidationError, match="host_profile_env"):
+        AcpAgentConfig(provider=provider, host_profile_env="invalid name")
+
+
+@pytest.mark.parametrize("variable", ["HOME", "MY_AGENT_DIR"])
+def test_acp_host_profile_cannot_be_set_in_the_shared_environment(
+    variable: str,
+) -> None:
+    provider = AcpProvider(command="runner", env={variable: SecretStr("/shared")})
+    with pytest.raises(ValidationError, match="use host_profile"):
+        AcpAgentConfig(provider=provider, host_provider=True, host_profile_env=variable)
+    assert (
+        AcpAgentConfig(provider=provider, host_profile_env=variable).profile_path
+        is None
     )
 
 

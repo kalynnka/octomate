@@ -10,7 +10,7 @@ from unittest.mock import patch
 import httpx2
 import pytest
 from octomate_protocol.config import config_home
-from pydantic import HttpUrl
+from pydantic import HttpUrl, SecretStr
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -18,11 +18,13 @@ from desktop.host import DesktopServer, prepare_installation
 from octomate import Octomate
 from octomate.app import build_tentacle
 from octomate.config import (
+    AcpAgentConfig,
     ClaudeCodeConfig,
     CodexConfig,
     DeepseekConfig,
     OctomateConfig,
 )
+from octomate.config.acp import AcpProvider
 from octomate.config.agents import AgentConfig
 from octomate.config.agents.common import public_host_url
 from octomate.config.channels import FastapiChannelConfig
@@ -35,9 +37,12 @@ from octomate.managers.storages import HostStorageManager
 from octomate.schemas.habitat import HabitatScope
 from octomate.schemas.thread import ThreadKey
 from octomate.server import Server
+from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.providers import AgentProbeResult, HostProvider
 from tentacles.codex import CodexTentacle
+from tests.agent.acp.test_tentacle import custom_provider as custom_provider
+from tests.support.invocations import invocation_for
 from tests.support.users import a_user, auth_config
 
 
@@ -398,6 +403,83 @@ async def test_desktop_grants_only_the_local_owner_native_host_profiles(
                 assert (agent.ink.pool.config.env or {})["CODEX_HOME"] == str(
                     profiles[name]
                 )
+    await app.habitats["native"].close()
+
+
+@pytest.mark.parametrize("granted", [False, True])
+@pytest.mark.parametrize("dedicated", [False, True])
+async def test_acp_only_uses_the_granted_agent_profile_for_native_turns(
+    custom_provider: AcpProvider,
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    granted: bool,
+    dedicated: bool,
+) -> None:
+    home = tmp_path / "local-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    custom_provider.env["ACP_TEST_IDENTITY"] = SecretStr("0")
+    profile = tmp_path / "custom-profile"
+    if dedicated:
+        config = AcpAgentConfig(
+            provider=custom_provider,
+            host_provider=True,
+            host_profile=profile,
+            host_profile_env="MY_AGENT_DIR",
+        )
+    else:
+        config = AcpAgentConfig(provider=custom_provider, host_provider=True)
+    auth = auth_config()
+    auth.local.enabled = True
+    app = Octomate(config=OctomateConfig(auth=auth))
+    agent = app.connect(AcpAgentTentacle("custom", app, config=config, **app.managers))
+    log = tmp_path / "custom-requests.jsonl"
+    async with agent:
+        discovery = json.loads(log.read_text().splitlines()[0])
+        assert discovery["home"] == str(home)
+        assert discovery["custom_home"] == (str(profile) if dedicated else None)
+        parent, child = socket.socketpair()
+        with parent, child, patch.object(Server, "startup"):
+            server = DesktopServer(app, child, "alice")
+            await server.startup()
+        owner = await server.auth.local_owner()
+        assert owner is not None
+        user = owner if granted else await a_user("bob")
+        sender = await app.users.link_verified_profile(agent.id, user.username, user)
+        thread = await app.threads.ensure(
+            ThreadKey(
+                channel_tentacle_id=agent.id, chat_type="dm", chat_id=user.username
+            ),
+            owner_id=user.id,
+        )
+        address = thread.key.address(sender.channel_user_id)
+        for method in ("session/new", "session/load"):
+            async with invocation_for(
+                agent,
+                conversation_address=address,
+                thread_id=thread.id,
+                owner_id=user.id,
+            ) as invocation:
+                await agent.run(
+                    "hello",
+                    conversation_address=address,
+                    invocation=invocation,
+                    interactive=False,
+                )
+                records = [json.loads(line) for line in log.read_text().splitlines()]
+                assert method in {row["message"].get("method") for row in records}
+                launch = records[0]
+                assert invocation.home is not None
+                assert invocation.home != home
+                assert launch["home"] == str(
+                    home if granted and not dedicated else invocation.home
+                )
+                assert launch["custom_home"] == (
+                    str(profile) if granted and dedicated else None
+                )
+    assert "MY_AGENT_DIR" not in custom_provider.env
+    assert "HOME" not in custom_provider.env
     await app.habitats["native"].close()
 
 

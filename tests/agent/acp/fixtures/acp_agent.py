@@ -90,6 +90,7 @@ def main() -> None:
                         "cwd": os.getcwd(),
                         "home": os.environ.get("HOME"),
                         "codex_home": os.environ.get("CODEX_HOME"),
+                        "custom_home": os.environ.get("MY_AGENT_DIR"),
                     }
                 )
                 + "\n"
@@ -146,7 +147,11 @@ def main() -> None:
                                         "http": os.getenv("ACP_TEST_HTTP") != "0"
                                     },
                                 },
-                                "agentInfo": {"name": "scripted", "version": "1"},
+                                **(
+                                    {"agentInfo": {"name": "scripted", "version": "1"}}
+                                    if os.getenv("ACP_TEST_IDENTITY") != "0"
+                                    else {}
+                                ),
                                 **(
                                     {
                                         "authMethods": [

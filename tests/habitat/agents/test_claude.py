@@ -23,7 +23,7 @@ from claude_agent_sdk import (
 )
 from fastapi import UploadFile
 from opentelemetry import trace
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 from pydantic_ai import AgentRunResultEvent
 from pydantic_ai.messages import PartDeltaEvent
 from pydantic_ai.workspaces import LocalWorkspaceBackend
@@ -50,8 +50,10 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
+from octomate.telemetry import TraceEnvironment
 from octomate.types.json import JsonObject
 from tentacles.claude import ClaudeTentacle
+from tentacles.claude import base as claude_base
 from tentacles.claude.adapter import ClaudeRunAccumulator
 from tentacles.claude.transport import HabitatTransport
 from tests.agent.claude.test_native_fork import a_native_session
@@ -714,6 +716,8 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    exporter = TraceEnvironment("https://example.org/traces", SecretStr("test-token"))
+    monkeypatch.setattr(claude_base, "octomate_trace_environment", lambda: exporter)
     log = tmp_path / "protocol.jsonl"
     cli = tmp_path / "claude"
     cli.write_text(
@@ -741,6 +745,8 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
             assert env is not None
             assert "OCTOMATE_CLI_URL" not in env
             assert "OCTOMATE_CLI_TOKEN" not in env
+            assert exporter.as_env().keys().isdisjoint(env)
+            assert "CLAUDE_CODE_ENABLE_TELEMETRY" not in env
             if len(executions) == 1:
                 assert credential is not None
                 assert credential.key.get_secret_value() == "synthetic-private"
@@ -784,7 +790,9 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     host.habitats["native"].config = SbxHabitatConfig(
         executable=str(executable), image=IMAGE
     )
-    tentacle = ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
+    tentacle = ClaudeTentacle(
+        host, config=ClaudeCodeConfig(instrument=True), **host.managers
+    )
     owner = await a_user()
     address = ChannelAddress(
         channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"

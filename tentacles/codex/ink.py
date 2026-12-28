@@ -89,7 +89,6 @@ from octomate.managers.invocation import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.schemas.mcp import McpAppResource
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.telemetry import octomate_trace_environment
 from octomate.tentacles.agent import AgentInk
 from octomate.types.json import JsonObject
 from octomate.utils import acquire_in_thread
@@ -246,20 +245,13 @@ class CodexInk(AgentInk):
             self.cli_home = config.profile_path
             if config.host_profile is not None or self.cli_home.is_dir():
                 env["CODEX_HOME"] = str(self.cli_home)
-        overrides = (*config.runtime.config_overrides, *DRIVEN_CONFIG_OVERRIDES)
-        if config.instrument:
-            trace_environment = octomate_trace_environment()
-            if trace_environment is not None:
-                env.update(trace_environment.as_env())
-                overrides += (
-                    "otel.trace_exporter.otlp-http.endpoint="
-                    + json.dumps(trace_environment.endpoint),
-                    'otel.trace_exporter.otlp-http.protocol="binary"',
-                )
         sdk_runtime = CodexSdkConfig(
             codex_bin=config.runtime.codex_bin,
             launch_args_override=config.runtime.launch_args_override,
-            config_overrides=overrides,
+            config_overrides=(
+                *config.runtime.config_overrides,
+                *DRIVEN_CONFIG_OVERRIDES,
+            ),
             cwd=config.runtime.cwd,
             env=env,
             client_name=config.runtime.client_name,

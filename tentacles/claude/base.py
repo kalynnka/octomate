@@ -1351,7 +1351,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     "autoMemoryEnabled": True,
                 }
             )
-        if self.config.instrument:
+        if self.config.instrument and not managed:
             trace_environment = octomate_trace_environment()
             if trace_environment is not None:
                 env.update(trace_environment.as_env())

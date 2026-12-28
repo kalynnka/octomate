@@ -51,6 +51,7 @@ from octomate.events import (
     ActionBatchEvent,
     RunReadyEvent,
 )
+from octomate.habitat import NativeHabitat
 from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.reh import RehMcpGateway
@@ -78,7 +79,7 @@ from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.model import ModelCatalog, ModelMeta
-from octomate.types.providers import ApiFormat, HostProvider
+from octomate.types.providers import ApiFormat
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
@@ -150,6 +151,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 }
             }
         )
+        profile = self.config.profile_path
         with TemporaryDirectory(prefix="octomate-acp-") as cwd:
             async with NativeAcpClient.connect(
                 self.config.provider,
@@ -158,14 +160,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     protocol_version=acp.PROTOCOL_VERSION,
                     client_capabilities=discovery,
                 ),
+                env={self.config.host_profile_env: str(profile)} if profile else None,
             ) as client:
-                identity = client.initialization.agent_info
-                if identity:
-                    self.providers.discovered[self.id] = HostProvider(
-                        identity.name, available=True
-                    )
-                else:
-                    self.providers.discovered.pop(self.id, None)
                 self.provider_routes = await client.provider_routes()
                 session = await client.new_session(
                     schema.NewSessionRequest(cwd=cwd, mcp_servers=[])
@@ -190,9 +186,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         efforts=session.efforts,
                         default_effort=session.recommended_effort,
                     )
-                self.providers.register_models(
+                identity = client.initialization.agent_info
+                host = self.providers.register_models(
                     self.id, ModelCatalog(models, default_model=default)
                 )
+                host.name = identity.name if identity else None
+                host.available = identity is not None or self.config.host_provider
                 capabilities = client.initialization.agent_capabilities
                 if (
                     capabilities is not None
@@ -361,6 +360,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         ] = asyncio.Queue()
         session_id: str | None = None
         env = invocation.habitat.environment
+        if isinstance(invocation.habitat, NativeHabitat) and (
+            profile := invocation.habitat.host_profiles.get(self.id)
+        ):
+            env[self.config.host_profile_env] = str(profile)
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool

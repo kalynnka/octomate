@@ -20,7 +20,7 @@ from octomate.habitat import (
     NativeHabitat,
 )
 from octomate.habitat.base import Habitat
-from octomate.telemetry import codex_logfire
+from octomate.telemetry import codex_logfire, octomate_trace_environment
 from octomate.types.json import JsonObject
 from tentacles.codex.client import RequestHandler, SharedCodex
 
@@ -34,7 +34,8 @@ class CodexClientPool:
     """Own core discovery and clients scoped to a managed habitat or native user home."""
 
     core_client: SharedCodex
-    config: CodexConfig  # Launch settings before client-specific provider overrides.
+    config: CodexConfig  # Launch settings shared by all clients.
+    host_config: CodexConfig  # Host-side exporters can use the server's write token.
     # Indexed by habitat ID or native home, execution mode and provider.
     habitat_clients: dict[tuple[str, HabitatMode, str | None], SharedCodex]
     thread_routes: dict[
@@ -56,6 +57,18 @@ class CodexClientPool:
         provider: Provider[AsyncOpenAI] | None = None,
     ) -> None:
         self.config = config
+        if instrument and (exporter := octomate_trace_environment()) is not None:
+            config = replace(
+                config,
+                env={**(config.env or {}), **exporter.as_env()},
+                config_overrides=(
+                    *config.config_overrides,
+                    "otel.trace_exporter.otlp-http.endpoint="
+                    + json.dumps(exporter.endpoint),
+                    'otel.trace_exporter.otlp-http.protocol="binary"',
+                ),
+            )
+        self.host_config = config
         self.core_client = SharedCodex(
             config, handler=handler, instrument=instrument, provider=provider
         )
@@ -200,14 +213,15 @@ class CodexClientPool:
                 else PurePosixPath(env["HOME"]) / ".codex"
             )
             cwd = str(codex_home.parent)
+            guest = mode == "hosted"
+            config = self.config if guest else self.host_config
             overrides = (
-                *self.config.config_overrides,
+                *config.config_overrides,
                 f"sqlite_home={json.dumps(str(codex_home))}",
                 "features.memories=true",
                 "memories.generate_memories=true",
                 "memories.use_memories=true",
             )
-            guest = mode == "hosted"
             workspace = mode == "workspace"
             if not guest:
                 environments = anyio.Path(codex_home) / "environments.toml"
@@ -223,10 +237,10 @@ class CodexClientPool:
                         "its executor is provided by the habitat"
                     )
             config = replace(
-                self.config,
+                config,
                 cwd=cwd,
                 env={
-                    **(self.config.env or {}),
+                    **(config.env or {}),
                     **env,
                     "CODEX_EXEC_SERVER_URL": "none" if workspace else "",
                 },
