@@ -80,7 +80,6 @@ from octomate.schemas.segments import MessageSegment, TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.telemetry import inkling_logfire
 from octomate.tentacles.agent import (
-    AgentInk,
     AgentSpecInput,
     AgentTentacle,
     RunOptions,
@@ -102,7 +101,7 @@ from tentacles.inkling.deferred import (
     DeferredResolver,
     PostureResolver,
 )
-from tentacles.inkling.ink import InklingUploads
+from tentacles.inkling.ink import InklingInk, InklingUploads
 from tentacles.inkling.mcp import OctomateTools
 from tentacles.inkling.memory import HabitatMemoryStore
 from tentacles.inkling.naming import generate_name
@@ -202,7 +201,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
 
     config: InklingConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
 
-    ink: AgentInk = field(init=False)
+    ink: InklingInk = field(init=False)  # ty: ignore[incompatible-mutable-override]
     agent: Agent[None, InklingOutput] = field(init=False)
     injected_models: dict[AgentRouteModelName, Model | str] = field(
         init=False, repr=False
@@ -367,7 +366,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             config=config,
             **managers,
         )
-        self.ink = AgentInk()
+        self.ink = InklingInk()
         self.request_limit = request_limit
         self.injected_models = dict(models or {})
         self.naming_model = naming_model

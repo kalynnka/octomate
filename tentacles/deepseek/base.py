@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Unpack
-from uuid import uuid4
 
 from anyio.abc import ObjectSendStream
 from fastapi import (
@@ -116,20 +115,13 @@ from tentacles.deepseek.tailer import DeepseekEventTailer
 from tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
     CommandExecutionValue,
-    PermissionCatalog,
     PermissionPresetData,
     QuestionRequestedFrame,
     SessionAssistantFrame,
-    SessionCreateValue,
-    SessionProjectionsValue,
-    SessionPromptValue,
     StreamErrorFrame,
     history_entry_adapter,
     text_of,
     user_message_of,
-)
-from tentacles.deepseek.wire import (
-    ModelCatalog as DeepseekModelCatalog,
 )
 
 if TYPE_CHECKING:
@@ -221,7 +213,13 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
             **managers,
         )
         self.description = description or self.description
-        self.ink = DeepseekInk(tentacle=self, commands=self.commands)
+        self.ink = DeepseekInk(
+            agent_id=self.id,
+            config=config,
+            providers=self.providers,
+            commands=self.commands,
+            handler=self.answer_interaction,
+        )
         self.bridge_contexts = {}
         # Serializes turns per conversation: dsh queues a second prompt into a
         # live turn as steering, which would interleave two runs' frames.
@@ -770,12 +768,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
 
     async def discover_models(self) -> None:
         connection = await self.ink.acquire()
-        catalog = DeepseekModelCatalog.model_validate(
-            self.unwrap(
-                await connection.client.remote("models/catalog", {}),
-                "models/catalog",
-            )
-        )
+        catalog = await connection.models_catalog()
         for failure in catalog.failures:
             logger.warning(
                 "dsh provider %s model discovery failed: %s",
@@ -820,12 +813,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
 
     async def discover_permissions(self) -> None:
         connection = await self.ink.acquire()
-        catalog = PermissionCatalog.model_validate(
-            self.unwrap(
-                await connection.client.remote("permissionPresets/catalog", {}),
-                "permissionPresets/catalog",
-            )
-        )
+        catalog = await connection.permission_catalog()
         self.set_permission_catalog(catalog.options, catalog.default_preset)
 
     async def prepare(self) -> None:
@@ -970,31 +958,12 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
             answers.append(payload)
         return OkResult(value={"answers": answers})
 
-    @staticmethod
-    def unwrap(result: RpcResult, method: str) -> JsonValue:
-        """The business value, or the business failure as the run's failure —
-        exactly as dsh reported it. Carrier failures arrive here too, already
-        folded into the error branch by the client."""
-        if isinstance(result, ErrResult):
-            raise AgentRunError(
-                f"dsh {method} failed: {result.error.message} ({result.error.code})"
-            )
-        return result.value
-
     async def sync_session_name(
         self, conversation: Conversation, session_id: str
     ) -> None:
         try:
             connection = await self.ink.acquire(session_id=session_id)
-            value = self.unwrap(
-                await connection.client.remote(
-                    "session/projections", {"request": {"sessionId": session_id}}
-                ),
-                "session/projections",
-            )
-            if value is None:
-                return
-            name = SessionProjectionsValue.model_validate(value).values.title
+            name = await connection.session_title(session_id)
         except (AgentRunError, OSError, ValidationError):
             logger.warning(
                 "dsh session name lookup failed for %s", session_id, exc_info=True
@@ -1054,7 +1023,6 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
             session_id=conversation.external_id,
             mcp=mcp,
         )
-        client = connection.client
         if output_type is not None:
             raise ValueError(
                 "DeepseekTentacle does not support structured output: dsh's "
@@ -1130,20 +1098,10 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                     )
                 if not session_id:
                     # DSH creates the directory locally before resolving it through the FS plugin.
-                    create_payload: JsonObject = {
-                        "cwd": str(invocation.host_profile or run_cwd)
-                    }
-                    if self.config.agent_preset is not None:
-                        create_payload["agentPreset"] = self.config.agent_preset
-                    created = SessionCreateValue.model_validate(
-                        self.unwrap(
-                            await client.remote(
-                                "session/create", {"request": create_payload}
-                            ),
-                            "session/create",
-                        )
+                    session_id = await connection.create_session(
+                        cwd=str(invocation.host_profile or run_cwd),
+                        agent_preset=self.config.agent_preset,
                     )
-                    session_id = created.session_id
                     await self.conversations.set_external_id(conversation, session_id)
                     await self.ink.acquire(
                         invocation.habitat,
@@ -1181,37 +1139,16 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                     )
                     prompted = False
                     try:
-                        SessionPromptValue.model_validate(
-                            self.unwrap(
-                                await client.remote(
-                                    "session/prompt",
-                                    {
-                                        "request": {
-                                            "sessionId": session_id,
-                                            "requestId": str(uuid4()),
-                                            "mode": "queue",
-                                            "content": await self.ink.prepare_prompt(
-                                                client,
-                                                session_id,
-                                                prompt_text,
-                                                images,
-                                            ),
-                                        }
-                                    },
-                                ),
-                                "session/prompt",
-                            )
+                        await connection.prompt_session(
+                            session_id,
+                            await self.ink.prepare_prompt(
+                                connection.client, session_id, prompt_text, images
+                            ),
                         )
                         prompted = True
 
                         async def interrupt() -> None:
-                            self.unwrap(
-                                await client.remote(
-                                    "session/cancel",
-                                    {"request": {"sessionId": session_id}},
-                                ),
-                                "session/cancel",
-                            )
+                            await connection.cancel_session(session_id)
 
                         await resources.enter_async_context(
                             invocation.interruption.handling(interrupt)
@@ -1255,10 +1192,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                         self.bridge_contexts.pop(session_id, None)
                         if prompted and not accumulator.turn_ended:
                             with contextlib.suppress(Exception):
-                                await client.remote(
-                                    "session/cancel",
-                                    {"request": {"sessionId": session_id}},
-                                )
+                                await connection.cancel_session(session_id)
                         with contextlib.suppress(Exception):
                             await connection.unsubscribe(session_id)
 

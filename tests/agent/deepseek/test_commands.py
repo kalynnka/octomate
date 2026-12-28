@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import suppress
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -298,7 +297,8 @@ async def test_registry_notifications_invalidate_without_eager_reprobing(
     connection = await agent.ink.acquire()
     await connection.start(
         answer_interaction=agent.answer_interaction,
-        invalidate_commands=partial(agent.commands.invalidate, agent_id=agent.id),
+        commands=agent.commands,
+        agent_id=agent.id,
     )
     pump = connection.mux_task
     assert pump is not None
