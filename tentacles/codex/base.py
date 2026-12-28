@@ -29,7 +29,6 @@ from typing import (
     cast,
 )
 
-import anyio
 import yarl
 from anyio.abc import ObjectSendStream
 from fastapi import (
@@ -57,17 +56,15 @@ from openai_codex import (
     AsyncTurnHandle,
     InputItem,
 )
-from openai_codex.errors import InvalidRequestError, MethodNotFoundError
+from openai_codex.errors import InvalidRequestError
 from openai_codex.generated.v2_all import (
     AgentMessageThreadItem,
     ContextCompactionThreadItem,
-    GuardianApprovalReviewStatus,
     ItemCompletedNotification,
     ItemGuardianApprovalReviewCompletedNotification,
     McpToolCallThreadItem,
     ReviewTarget,
     ThreadItem,
-    ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
     TurnStartedNotification,
     TurnStatus,
@@ -85,7 +82,7 @@ from pydantic_ai.agent.abstract import (
 )
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import TextContent, ToolCallPart, UserContent
-from pydantic_ai.models import Model, parse_model_id
+from pydantic_ai.models import parse_model_id
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from rich.style import Style
@@ -114,10 +111,8 @@ from octomate.schemas.commands import (
     CommandCatalog,
     CommandContext,
     CommandDescriptor,
-    CommandError,
     CommandIntent,
     CommandOutcome,
-    CommandResult,
 )
 from octomate.schemas.conversation import (
     ChannelAddress,
@@ -128,7 +123,6 @@ from octomate.schemas.files import FileVariant, Jsonl
 from octomate.schemas.mcp import McpAppInvocation, McpAppResultMeta, NativeAppCall
 from octomate.schemas.messages import ModelResponse
 from octomate.schemas.runs import ExternalAgentRun
-from octomate.schemas.segments import TextSegment
 from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import UserProfile
 from octomate.streaming.files import FileTransferError, FileTransferSlot
@@ -153,16 +147,14 @@ from octomate.types.json import JsonObject
 from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.permissions import PermissionMode
 from tentacles.codex.adapter import (
-    CODEX_METADATA_SOURCE,
     CODEX_PROVIDER_NAME,
     CodexRunAccumulator,
     json_object_adapter,
 )
-from tentacles.codex.catalog import APP_COMMANDS
+from tentacles.codex.commands import CodexCommands
 from tentacles.codex.hooks import CodexHookInput
 from tentacles.codex.ingest import CodexHookIngest
 from tentacles.codex.ink import CodexInk
-from tentacles.codex.schemas import CodexCommandDescriptor
 from tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from tentacles.codex.transcript import SessionMetadata, rollout_line_adapter
 
@@ -247,6 +239,7 @@ class CodexTentacle(
     id: str = field(default=type, init=False)
     config: CodexConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     ink: CodexInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
+    commands: CodexCommands = field(init=False, repr=False)
     live_turns: dict[UUID7, AsyncTurnHandle] = field(default_factory=dict, init=False)
     conversation_locks: SessionLocks = field(default_factory=SessionLocks, init=False)
     bridge_contexts: dict[str, CodexBridgeContext] = field(
@@ -335,6 +328,7 @@ class CodexTentacle(
             handler=self.handle_sdk_request,
             commands=self.deps.commands,
         )
+        self.commands = CodexCommands(self)
 
     @cached_property
     def hook_router(self) -> APIRouter:
@@ -713,63 +707,12 @@ class CodexTentacle(
             return await conversations.get(target.id)
 
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
-        """List app actions and inspect skills without preparing a workspace or turn."""
-        conversation = context.conversation
-        catalog = CommandCatalog(
-            context=context,
-            status="ready",
-            descriptors={
-                descriptor.model_copy(
-                    update={
-                        "unavailable_reason": "Run this conversation in Codex before using this command."
-                    }
-                )
-                if descriptor.name in {"plan", "mcp", "compact"}
-                and (conversation is None or conversation.external_id is None)
-                else descriptor
-                for descriptor in APP_COMMANDS
-            },
-        )
-        if context.cwd is None or not await anyio.Path(context.cwd).is_dir():
-            catalog.limitations.append(
-                "Skills are discoverable after a conversation workspace exists."
-            )
-            return catalog
-        try:
-            entry = await self.ink.skills(context.cwd)
-        except MethodNotFoundError:
-            catalog.limitations.append(
-                "This Codex runtime does not support skill discovery."
-            )
-            return catalog
-        catalog.descriptors.update(
-            CodexCommandDescriptor(
-                id=f"skill:{skill.path.root}",
-                name=skill.name,
-                description=skill.description,
-                path=Path(skill.path.root),
-                scope=skill.scope,
-                plugin_id=skill.plugin_id,
-            )
-            for skill in entry.skills
-            if skill.enabled
-        )
-        catalog.limitations.extend(
-            f"{error.path}: {error.message}" for error in entry.errors
-        )
-        return catalog
+        return await self.commands.probe(context)
 
     def needs_invocation(self, descriptor: CommandDescriptor) -> bool:
-        return isinstance(descriptor, CodexCommandDescriptor) or descriptor.id in {
-            "builtin:init",
-            "builtin:approve",
-            "builtin:review",
-            "builtin:mcp",
-            "builtin:plan",
-            "builtin:compact",
-        }
+        return self.commands.needs_invocation(descriptor)
 
-    async def execute_command(
+    def execute_command(
         self,
         context: CommandContext,
         intent: CommandIntent,
@@ -778,231 +721,13 @@ class CodexTentacle(
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
-        """Dispatch controls directly and stream only commands that start a run."""
-        conversation = context.conversation
-        catalog = await self.discover_commands(context)
-        descriptors = {descriptor.id: descriptor for descriptor in catalog.descriptors}
-        descriptor = descriptors.get(intent.command_id)
-        if descriptor is None:
-            yield CommandError(
-                status="stale",
-                message="This command is no longer available; refresh commands.",
-            )
-            return
-        if descriptor.id in {
-            "builtin:status",
-            "builtin:mcp",
-            "builtin:plan",
-            "builtin:reasoning",
-            "builtin:compact",
-        }:
-            yield await self.command_control(context, intent, invocation=invocation)
-            return
-        if conversation is None:
-            raise ValueError("an agent command run requires a conversation")
-        review: ReviewTarget | None = None
-        approval: ItemGuardianApprovalReviewCompletedNotification | None = None
-        inputs: list[InputItem]
-        if isinstance(descriptor, CodexCommandDescriptor):
-            inputs = self.ink.skill_input(
-                descriptor.name, descriptor.path, intent.arguments
-            )
-            prompt = f"/{descriptor.name}"
-            if intent.arguments:
-                prompt += f" {intent.arguments}"
-        elif descriptor.id == "builtin:init":
-            if intent.arguments.strip():
-                yield CommandError(
-                    status="unsupported", message="/init takes no arguments."
-                )
-                return
-            prompt = (
-                "Inspect this workspace and create or update AGENTS.md with concise, "
-                "accurate instructions for agents working in this project. Use the "
-                "repository's actual build, test and style conventions. Preserve "
-                "existing project instructions that remain applicable."
-            )
-            inputs = self.ink.text_input(prompt)
-        elif descriptor.id == "builtin:approve":
-            review_id = intent.arguments.strip()
-            if any(char.isspace() for char in review_id):
-                yield CommandError(
-                    status="unsupported", message="Use /approve [review-id]."
-                )
-                return
-            try:
-                approval = await self.command_approval(conversation, review_id)
-            except ValueError as error:
-                yield CommandError(status="unavailable", message=str(error))
-                return
-            prompt = "Retry the action I just explicitly approved from the preceding automatic review."
-            inputs = self.ink.text_input(prompt)
-        elif descriptor.id == "builtin:review":
-            branch = intent.arguments.strip()
-            if branch and (
-                branch.startswith("-") or any(char.isspace() for char in branch)
-            ):
-                yield CommandError(
-                    status="unsupported", message="Use /review [branch]."
-                )
-                return
-            review = self.ink.review_target(branch)
-            prompt = f"/review {branch}" if branch else "/review"
-            inputs = []
-        else:
-            yield CommandError(
-                status="unavailable",
-                message=descriptor.unavailable_reason
-                or "This command is not supported.",
-            )
-            return
-        if invocation is None:
-            raise ValueError("This command requires a prepared invocation")
-        async with contextlib.aclosing(
-            self.observe_run(
-                self._iter_events(
-                    prompt,
-                    native_input=inputs,
-                    review=review,
-                    approval=approval,
-                    conversation_address=context.address,
-                    invocation=invocation,
-                    run_name=descriptor.name,
-                    deferred_suspender=deferred_suspender,
-                    capabilities=capabilities,
-                )
-            )
-        ) as events:
-            async for event in events:
-                yield event
-
-    async def command_control(
-        self,
-        context: CommandContext,
-        intent: CommandIntent,
-        *,
-        invocation: Invocation | None,
-    ) -> CommandOutcome:
-        """Apply native controls or Octomate-owned effort without a model run."""
-        argument = intent.arguments.strip()
-        conversation = context.conversation
-        if intent.command_id == "builtin:status":
-            if argument:
-                return CommandError(
-                    status="unsupported", message="/status takes no arguments."
-                )
-            text = (
-                f"Agent: {self.id}\nModel: {context.model or 'runtime default'}\n"
-                f"Permissions: {context.permission_mode or self.default_permission_mode}\n"
-                f"Effort: {context.effort or 'runtime default'}\n"
-                f"Conversation: {conversation.id if conversation else 'not created'}\n"
-                f"Workspace: {context.cwd or 'not created'}\n"
-                f"{await self.token_usage_status(conversation)}\n"
-                f"{await self.ink.account_status()}"
-            )
-            return CommandResult(segments=[TextSegment(data={"text": text})])
-        if conversation is None:
-            raise ValueError("this command requires a conversation")
-        if intent.command_id == "builtin:reasoning":
-            effort = context.effort
-            await self.deps.conversations.set_effort(conversation, effort)
-            text = f"Reasoning effort: {effort or 'default'}."
-            return CommandResult(segments=[TextSegment(data={"text": text})])
-        thread_id = conversation.external_id
-        if thread_id is None:
-            return CommandError(
-                status="unavailable",
-                message="Run this conversation in Codex before using this command.",
-            )
-        if intent.command_id in {"builtin:compact", "builtin:mcp"} and argument:
-            return CommandError(
-                status="unsupported",
-                message=f"/{intent.command_id.removeprefix('builtin:')} takes no arguments.",
-            )
-        if intent.command_id == "builtin:plan" and argument not in {
-            "",
-            "on",
-            "off",
-        }:
-            return CommandError(status="unsupported", message="Use /plan [on|off].")
-        if invocation is None:
-            raise ValueError("This command requires a prepared invocation")
-        model = invocation.model
-        if model is None and self.catalog.default_model is not None:
-            model = self.runtime_model(self.catalog.default_model)
-        if isinstance(model, Model):
-            model = model.model_name
-        permission_mode = conversation.permission_mode or invocation.permission_mode
-        async with (
-            self.conversation_locks.hold(str(conversation.id)),
-            contextlib.AsyncExitStack() as resources,
-        ):
-            environment = await resources.enter_async_context(
-                self.ink.workspace(invocation, permission_mode)
-            )
-            gateway_url, api_key = await self.driven_mcp(invocation)
-            codex_thread, _ = await self.ink.open_thread(
-                invocation=invocation,
-                thread_id=thread_id,
-                conversation_id=conversation.id,
-                gateway_url=gateway_url,
-                api_key=api_key,
-                model=model,
-                permission_mode=permission_mode,
-                environment=environment,
-            )
-            thread_id = codex_thread.id
-            await resources.enter_async_context(self.driving(thread_id))
-            if not self.config.ephemeral:
-                resources.push_async_callback(
-                    self.ink.release_thread, thread_id, conversation.id
-                )
-            if conversation.external_id != thread_id:
-                await self.deps.conversations.set_external_id(conversation, thread_id)
-                conversation = await self.deps.conversations.get(
-                    conversation.id, with_runs=False
-                )
-            if intent.command_id == "builtin:compact":
-                turn = await self.ink.start_command(thread_id)
-                completed = await turn.run()
-                if completed.status != TurnStatus.completed:
-                    return CommandError(
-                        status="failed",
-                        message=completed.error.message
-                        if completed.error
-                        else f"Codex compaction {completed.status.value}.",
-                    )
-                await self.capture_compactions(
-                    conversation,
-                    thread_id=thread_id,
-                    turn_id=completed.id,
-                    items=completed.items,
-                    trigger="manual",
-                    happened_at=datetime.fromtimestamp(completed.completed_at, UTC)
-                    if completed.completed_at is not None
-                    else None,
-                )
-                return CommandResult(
-                    segments=[
-                        TextSegment(data={"text": "Conversation context compacted."})
-                    ]
-                )
-            if intent.command_id == "builtin:mcp":
-                text = await self.ink.mcp_status(thread_id)
-                return CommandResult(segments=[TextSegment(data={"text": text})])
-            if model is None:
-                return CommandError(
-                    status="unavailable",
-                    message="Select a model before changing planning mode.",
-                )
-            await self.ink.set_plan_mode(
-                thread_id,
-                enabled=argument != "off",
-                model=model,
-                effort=invocation.effort,
-            )
-        text = f"Planning mode {'disabled' if argument == 'off' else 'enabled'} for subsequent turns."
-        return CommandResult(segments=[TextSegment(data={"text": text})])
+        return self.commands.execute(
+            context,
+            intent,
+            invocation=invocation,
+            deferred_suspender=deferred_suspender,
+            capabilities=capabilities,
+        )
 
     async def capture_compactions(
         self,
@@ -1041,101 +766,6 @@ class CodexTentacle(
                 await self.deps.conversations.record_native_memberships(
                     conversation, thread_id
                 )
-
-    async def token_usage_status(self, conversation: Conversation | None) -> str:
-        """Render the latest recorded native usage snapshot for this Codex session.
-
-        Native totals count all requests, including tool loops. The last request
-        and context capacity are separate from those cumulative totals. Copied
-        events from another native session do not describe this session's usage.
-        """
-        if conversation is None or conversation.external_id is None:
-            return "Token usage: not reported yet."
-        messages = await self.deps.conversations.history(conversation.id)
-        events = (
-            event
-            for message in reversed(messages)
-            if (metadata := message.metadata) is not None
-            and metadata.get("source") == CODEX_METADATA_SOURCE
-            and isinstance(recorded := metadata.get("events"), list)
-            for event in reversed(recorded)
-            if isinstance(event, dict)
-            and event.get("method") == "thread/tokenUsage/updated"
-        )
-        for event in events:
-            snapshot = ThreadTokenUsageUpdatedNotification.model_validate(
-                event["payload"]
-            )
-            if snapshot.thread_id != conversation.external_id:
-                continue
-            usage = snapshot.token_usage
-            total = usage.total
-            context = (
-                f"{usage.model_context_window:,} tokens"
-                if usage.model_context_window is not None
-                else "not reported"
-            )
-            return (
-                f"Token usage: {total.total_tokens:,} total "
-                f"({total.input_tokens:,} input, {total.output_tokens:,} output; "
-                f"{total.cached_input_tokens:,} cached input, "
-                f"{total.reasoning_output_tokens:,} reasoning output)\n"
-                f"Last request: {usage.last.total_tokens:,} tokens\n"
-                f"Context window: {context}"
-            )
-        return "Token usage: not reported yet."
-
-    async def command_approval(
-        self, conversation: Conversation, review_id: str
-    ) -> ItemGuardianApprovalReviewCompletedNotification:
-        """Select a recorded denial from the latest run, inside command validation.
-
-        A later run invalidates prior denials. Copied history cannot authorize a
-        fork's actions: both the native session and turn must match the saved run.
-        Multiple denials require an explicit review ID.
-        """
-        conversation = await self.deps.conversations.get(conversation.id)
-        run = conversation.latest_run
-        if run is None or run.native_session_id != conversation.external_id:
-            raise ValueError(
-                "No automatic-review denial is available from the latest run."
-            )
-        events = (
-            event
-            for message in run.messages
-            if (metadata := message.metadata) is not None
-            and metadata.get("source") == CODEX_METADATA_SOURCE
-            and isinstance(recorded := metadata.get("events"), list)
-            for event in recorded
-            if isinstance(event, dict)
-            and event.get("method") == "item/autoApprovalReview/completed"
-        )
-        denials: dict[str, ItemGuardianApprovalReviewCompletedNotification] = {}
-        for event in events:
-            review = ItemGuardianApprovalReviewCompletedNotification.model_validate(
-                event["payload"]
-            )
-            if (
-                review.thread_id == conversation.external_id
-                and review.turn_id == run.native_turn_id
-                and review.review.status == GuardianApprovalReviewStatus.denied
-            ):
-                denials[review.review_id] = review
-        if review_id:
-            if review_id not in denials:
-                raise ValueError(
-                    "That review is not a denial from this conversation's latest run."
-                )
-            return denials[review_id]
-        if len(denials) == 1:
-            return next(iter(denials.values()))
-        if not denials:
-            raise ValueError(
-                "No automatic-review denial is available from the latest run."
-            )
-        raise ValueError(
-            "Choose a denial with /approve <review-id>: " + ", ".join(denials)
-        )
 
     async def driven_mcp(
         self, invocation: Invocation

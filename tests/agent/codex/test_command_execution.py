@@ -852,7 +852,7 @@ async def test_status_reads_account_limits_without_a_conversation(
         ),
         response,
     ]
-    result = await agent.command_control(
+    result = await agent.commands.control(
         replace(context, conversation=None, cwd=None),
         CommandIntent(command_id="builtin:status"),
         invocation=None,
@@ -925,7 +925,7 @@ async def test_status_uses_latest_recorded_native_usage(
     request = agent.ink.pool.core_client._client.request
     assert isinstance(request, AsyncMock)
     request.side_effect = [GetAccountResponse(account=None, requires_openai_auth=True)]
-    result = await agent.command_control(
+    result = await agent.commands.control(
         replace(context, conversation=conversation),
         CommandIntent(command_id="builtin:status"),
         invocation=None,
@@ -968,7 +968,7 @@ async def test_status_does_not_invent_missing_quota_windows(
             {"rateLimits": {}, "rateLimitsByLimitId": {} if reported else None}
         ),
     ]
-    result = await agent.command_control(
+    result = await agent.commands.control(
         context, CommandIntent(command_id="builtin:status"), invocation=None
     )
     assert isinstance(result, CommandResult)
@@ -982,7 +982,7 @@ async def test_status_rejects_arguments_before_reading_account(
     request = agent.ink.pool.core_client._client.request
     assert isinstance(request, AsyncMock)
     request.reset_mock()
-    result = await agent.command_control(
+    result = await agent.commands.control(
         context,
         CommandIntent(command_id="builtin:status", arguments="extra"),
         invocation=None,

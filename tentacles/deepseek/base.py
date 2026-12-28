@@ -63,7 +63,6 @@ from octomate.config.habitat import HabitatMode
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
-    MessageSentEvent,
     RunReadyEvent,
 )
 from octomate.managers.invocation import Invocation
@@ -76,15 +75,11 @@ from octomate.schemas.commands import (
     CommandCatalog,
     CommandContext,
     CommandDescriptor,
-    CommandError,
     CommandIntent,
     CommandOutcome,
-    CommandResult,
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
-from octomate.schemas.habitat import HabitatScope
-from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.telemetry import agent_input_message_attributes, deepseek_logfire
 from octomate.tentacles.agent import (
@@ -104,7 +99,7 @@ from tentacles.deepseek.adapter import (
     DEEPSEEK_PROVIDER_NAME,
     DeepseekRunAccumulator,
 )
-from tentacles.deepseek.catalog import FORK_COMMAND, DeepseekCommandDescriptor
+from tentacles.deepseek.commands import DeepseekCommands
 from tentacles.deepseek.compactions import DeepseekCompactions
 from tentacles.deepseek.hooks import DeepseekHookInput
 from tentacles.deepseek.ingest import DeepseekHookIngest
@@ -113,14 +108,10 @@ from tentacles.deepseek.schema import DeepseekMcpConnection
 from tentacles.deepseek.tailer import DeepseekEventTailer
 from tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
-    CommandExecutionValue,
-    PermissionPresetData,
     QuestionRequestedFrame,
     SessionAssistantFrame,
     StreamErrorFrame,
     history_entry_adapter,
-    text_of,
-    user_message_of,
 )
 
 if TYPE_CHECKING:
@@ -183,6 +174,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
     id: str = field(default=type, init=False)
     config: DeepseekConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     ink: DeepseekInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
+    commands: DeepseekCommands = field(init=False, repr=False)
     bridge_contexts: dict[str, DeepseekBridgeContext] = field(
         default_factory=dict, init=False
     )
@@ -219,6 +211,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
             commands=self.deps.commands,
             handler=self.answer_interaction,
         )
+        self.commands = DeepseekCommands(self)
         self.bridge_contexts = {}
         # Serializes turns per conversation: dsh queues a second prompt into a
         # live turn as steering, which would interleave two runs' frames.
@@ -434,79 +427,12 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
         return bytes(data) if data is not None else None
 
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
-        """Read the live session's registry without creating a session or turn."""
-        conversation = context.conversation
-        if conversation is None or not conversation.external_id:
-            return CommandCatalog(
-                context=context,
-                status="unavailable",
-                message="DSH command discovery requires an existing native session.",
-            )
-        async with contextlib.AsyncExitStack() as resources:
-            if context.profile is None:
-                try:
-                    connection = await self.ink.acquire(
-                        session_id=conversation.external_id
-                    )
-                except (AgentRunError, RuntimeError):
-                    return CommandCatalog(
-                        context=context,
-                        status="unavailable",
-                        message="The DSH Remote connection is not running.",
-                    )
-            else:
-                name, mode = context.profile
-                manager = self.deps.habitats[name]
-                scope = HabitatScope(
-                    user_id=context.user_id, thread_id=conversation.thread_id
-                )
-                habitat = await resources.enter_async_context(
-                    manager.connect_profile(scope, mode)
-                )
-                if habitat is None or habitat.mounts["home"] is None:
-                    return CommandCatalog(
-                        context=context,
-                        status="unavailable",
-                        message="No DSH profile exists in the selected habitat.",
-                    )
-                connection = await self.ink.acquire(
-                    habitat,
-                    provider=self.deps.providers.get(context.provider),
-                    home=habitat.mounts["home"],
-                    env=habitat.environment,
-                    conversation_id=conversation.id,
-                )
-            entries = await connection.list_commands(conversation.external_id)
-        descriptors = {entry.id: entry for entry in entries}
-        descriptors["fork"] = descriptors.get("fork", FORK_COMMAND).model_copy(
-            update={
-                "unavailable_reason": FORK_COMMAND.unavailable_reason,
-                "unavailable_kind": "unsupported",
-            }
-        )
-        return CommandCatalog(
-            context=context,
-            status="ready",
-            descriptors={
-                entry.model_copy(
-                    update={
-                        "accepts_attachments": False,
-                        "unavailable_reason": "Download session logs in the DSH web UI."
-                        if entry.definition_id == "@deepseek-ai/dsh-session-log-export"
-                        else entry.unavailable_reason,
-                        "unavailable_kind": "unsupported"
-                        if entry.definition_id == "@deepseek-ai/dsh-session-log-export"
-                        else entry.unavailable_kind,
-                    }
-                )
-                for entry in descriptors.values()
-            },
-        )
+        return await self.commands.probe(context)
 
     def needs_invocation(self, descriptor: CommandDescriptor) -> bool:
-        return isinstance(descriptor, DeepseekCommandDescriptor)
+        return self.commands.needs_invocation(descriptor)
 
-    async def execute_command(
+    def execute_command(
         self,
         context: CommandContext,
         intent: CommandIntent,
@@ -515,207 +441,12 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
         deferred_suspender: DeferredSuspender | None = None,
         capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
-        """Own direct feedback and any immediate native turn in one command."""
-        conversation = context.conversation
-        if conversation is None or not conversation.external_id:
-            yield CommandError(
-                status="unavailable",
-                message="Start a DSH session before running commands.",
-            )
-            return
-        if intent.attachments:
-            yield CommandError(
-                status="unsupported",
-                message="DSH command attachments are not supported yet.",
-            )
-            return
-        catalog = await self.discover_commands(context)
-        descriptor = {entry.id: entry for entry in catalog.descriptors}.get(
-            intent.command_id
-        )
-        if not isinstance(descriptor, DeepseekCommandDescriptor):
-            yield CommandError(
-                status="stale", message="This command changed; refresh commands."
-            )
-            return
-        session_id = conversation.external_id
-        line = f"/{descriptor.name}"
-        if intent.arguments:
-            line += f" {intent.arguments}"
-        if invocation is None:
-            raise ValueError("This command requires a prepared invocation")
-        model = invocation.model_name
-        connection = await self.ink.acquire(
-            invocation.habitat,
-            provider=invocation.provider,
-            home=invocation.home,
-            env=invocation.environment,
-            cwd=str(invocation.cwd),
-            additional_dirs=tuple(map(str, invocation.additional_dirs)),
-            conversation_id=conversation.id,
-            session_id=session_id,
-        )
-        async with (
-            self.conversation_locks.hold(str(conversation.id)),
-            self.driving(session_id),
-            contextlib.AsyncExitStack() as resources,
-        ):
-            conversation = await self.deps.conversations.get(
-                conversation.id, with_runs=False
-            )
-            if await self.deps.conversations.latest_cwd(conversation.id) != Path(
-                invocation.cwd
-            ):
-                raise ValueError(
-                    "DeepSeek cannot resume a session in a different or unverified workspace"
-                )
-            permission_mode = conversation.permission_mode or invocation.permission_mode
-            if model is not None:
-                await connection.select_model(
-                    session_id,
-                    model,
-                    reasoning_effort=invocation.effort,
-                )
-            if permission_mode is not None:
-                await connection.set_permission_mode(session_id, permission_mode)
-            queue = await connection.subscribe(session_id)
-            resources.push_async_callback(connection.unsubscribe, session_id)
-            self.bridge_contexts[session_id] = DeepseekBridgeContext(
-                conversation=conversation,
-                session_allowed=set(conversation.allowed_tools),
-                interactive=True,
-                suspender=deferred_suspender,
-                frames=queue,
-            )
-            resources.callback(self.bridge_contexts.pop, session_id, None)
-            execution = await connection.execute_command(session_id, line)
-            if execution is None:
-                yield CommandError(
-                    status="stale",
-                    message="DSH no longer recognizes this command; refresh commands.",
-                )
-                return
-            async with contextlib.aclosing(
-                self.command_events(context, execution, queue)
-            ) as events:
-                async for event in events:
-                    yield event
-
-    async def command_events(
-        self,
-        context: CommandContext,
-        execution: CommandExecutionValue,
-        queue: asyncio.Queue[TurnFrame],
-    ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
-        """Fence direct results by command ID, and record only an actual native turn.
-
-        Immediate producers such as plan open their turn before command/done.
-        Waiting for that record also drains events buffered behind the HTTP reply.
-        Goal continuations need a longer lifecycle and are excluded from discovery.
-        """
-        conversation = context.conversation
-        assert conversation is not None
-        accumulator = DeepseekRunAccumulator(
-            conversation_id=conversation.id,
-            context_window=await self.deps.conversations.latest_context_window(
-                conversation.id
-            ),
-        )
-        assert conversation.external_id is not None
-        compactions = DeepseekCompactions(
-            self.deps.conversations, conversation, conversation.external_id
-        )
-        entered = False
-        settled = False
-        run_id = str(uuid7())
-        while not settled or (accumulator.turn_started and not accumulator.turn_ended):
-            frame = await queue.get()
-            if isinstance(frame, ActionBatchEvent | ActionBatchAnsweredEvent):
-                yield frame
-                continue
-            if isinstance(frame, StreamErrorFrame):
-                accumulator.turn_error = frame.error.message
-                break
-            if isinstance(frame, SessionAssistantFrame):
-                events = accumulator.consume_assistant_stream(frame)
-            else:
-                await compactions.consume(frame.event)
-                data = frame.event.data
-                if (
-                    isinstance(data, dict)
-                    and data.get("commandId") == execution.command_id
-                ):
-                    entered = entered or frame.event.type == "command/run"
-                    settled = settled or frame.event.type == "command/done"
-                if not entered:
-                    continue
-                if frame.event.type == "permission/preset":
-                    await self.deps.conversations.set_permission_mode(
-                        conversation,
-                        PermissionPresetData.model_validate(frame.event.data).preset,
-                    )
-                if (
-                    frame.event.type == "user/message"
-                    and (message := user_message_of(frame.event)) is not None
-                    and message.source.kind in {"user", "user-question-reply"}
-                ):
-                    accumulator.begin(text_of(message.content))
-                if (
-                    frame.event.type == "turn/start"
-                    and execution.result.text is not None
-                ):
-                    yield MessageSentEvent(
-                        segments=[TextSegment(data={"text": execution.result.text})]
-                    )
-                events = accumulator.consume(frame)
-            for event in events:
-                yield event
-        if accumulator.turn_started:
-            await self.deps.conversations.record_agent_run(
-                conversation,
-                run_id=run_id,
-                messages=accumulator.messages,
-                name="command",
-                model_name=accumulator.route.model
-                if accumulator.route is not None
-                else None,
-                context_window=accumulator.context_window,
-                context_used=accumulator.context_used,
-                permission_mode=conversation.permission_mode or context.permission_mode,
-                cwd=context.cwd,
-                external_id=conversation.external_id,
-                native_turn_id=(
-                    f"{conversation.external_id}:{accumulator.turn_number}"
-                    if accumulator.turn_number is not None
-                    else None
-                ),
-            )
-            await compactions.record_memberships()
-            if accumulator.turn_error or execution.result.kind == "error":
-                raise AgentRunError(
-                    accumulator.turn_error
-                    or execution.result.text
-                    or "DSH command failed."
-                )
-            yield AgentRunResultEvent(
-                accumulator.build_result(
-                    run_id=run_id, conversation_id=str(conversation.id)
-                )
-            )
-            return
-        await compactions.record_memberships()
-        if accumulator.turn_error or execution.result.kind == "error":
-            yield CommandError(
-                status="failed",
-                message=accumulator.turn_error
-                or execution.result.text
-                or "DSH command failed.",
-            )
-            return
-        yield CommandResult(
-            segments=[TextSegment(data={"text": execution.result.text})]
-            if execution.result.text is not None
-            else []
+        return self.commands.execute(
+            context,
+            intent,
+            invocation=invocation,
+            deferred_suspender=deferred_suspender,
+            capabilities=capabilities,
         )
 
     async def discover_models(self) -> None:

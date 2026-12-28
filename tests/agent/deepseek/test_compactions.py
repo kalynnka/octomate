@@ -224,7 +224,7 @@ async def test_driven_command_compaction_has_summary_without_a_model_run(
         queue.put_nowait(session_event("sess-1", raw))
     outcomes = [
         item
-        async for item in agent.command_events(
+        async for item in agent.commands.events(
             CommandContext(
                 agent_id=agent.id,
                 user_id=uuid7(),

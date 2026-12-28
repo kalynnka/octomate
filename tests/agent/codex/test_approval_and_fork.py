@@ -416,7 +416,7 @@ async def test_fork_copies_history_settings_and_preserves_source(
         assert context.cwd is not None
         assert (context.cwd / "work.txt").read_text() == "Shared project edit"
     with pytest.raises(ValueError, match="latest run"):
-        await agent.command_approval(copied, "review-1")
+        await agent.commands.approval(copied, "review-1")
     assert len(FakeCodex.turn_calls) == 1
     assert await deliver(agent, context, "fork") == outcome
     assert len(await agent.deps.threads.list_thread(user_id=context.user_id)) == len(
