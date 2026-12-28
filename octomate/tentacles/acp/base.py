@@ -11,13 +11,11 @@ from contextlib import (
     asynccontextmanager,
 )
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, ClassVar, Unpack
 
 import acp
 from acp import schema
 from acp.connection import StreamDirection, StreamEvent
-from acp.utils import notify_model, request_model
 from anyio import CancelScope
 from pydantic import UUID7, JsonValue
 from pydantic_ai import (
@@ -60,7 +58,6 @@ from octomate.tentacles.acp.adapter import json_value_adapter
 from octomate.tentacles.acp.client import (
     AcpProviderRoute,
     NativeAcpClient,
-    NativeAcpSession,
 )
 from octomate.tentacles.acp.elicitation import AcpForm, AcpFormValidationError
 from octomate.tentacles.acp.history import AcpHistory
@@ -73,7 +70,6 @@ from octomate.tentacles.agent import (
 )
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
-from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.providers import ApiFormat, HostProvider
 from octomate.utils import complete_on_cancel
 
@@ -139,78 +135,22 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
 
     async def discover_models(self) -> None:
         """Discover a harness catalog without prompting or creating Octomate history."""
-
-        async def handle(
-            method: str, params: JsonValue | None, notification: bool
-        ) -> JsonValue | None:
-            if notification:
-                return None
-            raise acp.RequestError.method_not_found(method)
-
-        # Request per-model recommendations only during discovery.
-        discovery = schema.ClientCapabilities(
-            field_meta={
-                "jetbrains": {
-                    "air": {"version": 1, "capabilities": ["recommendedValue"]}
-                }
-            }
+        discovered = await self.ink.discover(
+            self.config.provider,
+            fallback_description=self.description,
         )
-        with TemporaryDirectory(prefix="octomate-acp-") as cwd:
-            async with NativeAcpClient.connect(
-                self.config.provider,
-                handle,
-                schema.InitializeRequest(
-                    protocol_version=acp.PROTOCOL_VERSION,
-                    client_capabilities=discovery,
-                ),
-            ) as client:
-                identity = client.initialization.agent_info
-                if identity:
-                    self.providers.discovered[self.id] = HostProvider(
-                        identity.name, available=True
-                    )
-                else:
-                    self.providers.discovered.pop(self.id, None)
-                self.provider_routes = await client.provider_routes()
-                session = await client.new_session(
-                    schema.NewSessionRequest(cwd=cwd, mcp_servers=[])
-                )
-                self.set_permission_catalog(
-                    session.permission_modes, session.permission_mode
-                )
-                if session.model_option is None:
-                    descriptions = {"default": self.description}
-                    default = None
-                else:
-                    descriptions = {
-                        option.value: option.description or option.name
-                        for option in session.models
-                    }
-                    default = session.model_option.current_value
-                models = {}
-                for name, description in descriptions.items():
-                    await session.select_model(client.connection, name)
-                    models[name] = ModelMeta(
-                        description,
-                        efforts=session.efforts,
-                        default_effort=session.recommended_effort,
-                    )
-                self.providers.register_models(
-                    self.id, ModelCatalog(models, default_model=default)
-                )
-                capabilities = client.initialization.agent_capabilities
-                if (
-                    capabilities is not None
-                    and capabilities.session_capabilities is not None
-                    and capabilities.session_capabilities.close is not None
-                ):
-                    # Stop background session updates before closing the transport.
-                    await request_model(
-                        client.connection,
-                        acp.AGENT_METHODS["session_close"],
-                        schema.CloseSessionRequest(session_id=session.session_id),
-                        schema.CloseSessionResponse,
-                    )
+        if discovered.identity:
+            self.providers.discovered[self.id] = HostProvider(
+                discovered.identity, available=True
+            )
+        else:
+            self.providers.discovered.pop(self.id, None)
+        self.provider_routes = discovered.provider_routes
+        self.set_permission_catalog(
+            discovered.permission_modes,
+            discovered.permission_mode,
+        )
+        self.providers.register_models(self.id, discovered.catalog)
 
     def provider_route(self, api_format: ApiFormat) -> AcpProviderRoute:
         if api_format not in self.provider_routes:
@@ -336,26 +276,11 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
                 additional_dirs=tuple(map(str, invocation.writable_dirs)),
             ) as client_workspace,
             AsyncExitStack() as credentials,
-            NativeAcpClient.connect(
+            self.ink.connect(
                 self.config.provider,
                 handle,
-                schema.InitializeRequest(
-                    protocol_version=acp.PROTOCOL_VERSION,
-                    client_capabilities=schema.ClientCapabilities(
-                        plan=schema.PlanCapabilities(),
-                        fs=schema.FileSystemCapabilities(
-                            read_text_file=True, write_text_file=True
-                        )
-                        if client_workspace is not None
-                        else None,
-                        terminal=client_workspace is not None,
-                        elicitation=schema.ElicitationCapabilities(
-                            form=schema.ElicitationFormCapabilities()
-                        )
-                        if suspender is not None
-                        else None,
-                    ),
-                ),
+                has_workspace=client_workspace is not None,
+                has_elicitation=suspender is not None,
                 habitat=invocation.habitat
                 if invocation.habitat.mode == "hosted"
                 else None,
@@ -373,53 +298,16 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
             mcp_servers = await credentials.enter_async_context(
                 self.mcp_servers(client, invocation)
             )
+            native = await self.ink.open_session(
+                client,
+                cwd=str(invocation.cwd),
+                additional_directories=additional_directories,
+                mcp_servers=mcp_servers,
+                session_id=conversation.external_id,
+            )
+            session_id = native.session_id
             if conversation.external_id is None:
-                native = await client.new_session(
-                    schema.NewSessionRequest(
-                        cwd=str(invocation.cwd),
-                        additional_directories=additional_directories,
-                        mcp_servers=[*mcp_servers],
-                    )
-                )
-                session_id = native.session_id
                 await self.conversations.set_external_id(conversation, session_id)
-            else:
-                capabilities = client.initialization.agent_capabilities
-                session_id = conversation.external_id
-                response: schema.LoadSessionResponse | schema.ResumeSessionResponse
-                if capabilities is not None and capabilities.load_session:
-                    response = await request_model(
-                        client.connection,
-                        acp.AGENT_METHODS["session_load"],
-                        schema.LoadSessionRequest(
-                            session_id=session_id,
-                            cwd=str(invocation.cwd),
-                            additional_directories=additional_directories,
-                            mcp_servers=[*mcp_servers],
-                        ),
-                        schema.LoadSessionResponse,
-                    )
-                elif (
-                    capabilities is not None
-                    and capabilities.session_capabilities is not None
-                    and capabilities.session_capabilities.resume is not None
-                ):
-                    response = await request_model(
-                        client.connection,
-                        acp.AGENT_METHODS["session_resume"],
-                        schema.ResumeSessionRequest(
-                            session_id=session_id,
-                            cwd=str(invocation.cwd),
-                            additional_directories=additional_directories,
-                            mcp_servers=[*mcp_servers],
-                        ),
-                        schema.ResumeSessionResponse,
-                    )
-                else:
-                    raise ValueError("The ACP provider cannot reopen this conversation")
-                native = NativeAcpSession(
-                    self.config.provider, str(invocation.cwd), session_id, response
-                )
             if client_workspace is not None:
                 client_workspace.session_id = session_id
             model = invocation.model_name
@@ -514,7 +402,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
                 ]
             },
         )
-        batch = await self.await_human(
+        batch = await self.collect_reply(
             DeferredToolRequests(approvals=[call])
             if simple
             else DeferredToolRequests(calls=[call]),
@@ -555,7 +443,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
         if suspender is None:
             return schema.CancelElicitationResponse(action="cancel")
         form = AcpForm(request, self.id)
-        batch = await self.await_human(
+        batch = await self.collect_reply(
             DeferredToolRequests(
                 calls=[
                     ToolCallPart(
@@ -591,7 +479,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
             raise
         return schema.AcceptElicitationResponse(action="accept", content=content)
 
-    async def await_human(
+    async def collect_reply(
         self,
         requests: DeferredToolRequests,
         suspender: DeferredSuspender,
@@ -761,23 +649,12 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
                 updates.put_nowait(event)
 
         client.connection.add_observer(observe)
-        prompt = asyncio.create_task(
-            request_model(
-                client.connection,
-                acp.AGENT_METHODS["session_prompt"],
-                request,
-                schema.PromptResponse,
-            )
-        )
+        prompt = asyncio.create_task(self.ink.prompt(client, request))
         prompt.add_done_callback(lambda task: updates.put_nowait(None))
 
         async def interrupt() -> None:
             await sent.wait()
-            await notify_model(
-                client.connection,
-                acp.AGENT_METHODS["session_cancel"],
-                schema.CancelNotification(session_id=request.session_id),
-            )
+            await self.ink.cancel(client, request.session_id)
 
         failed = False
         handling = interruption.handling(interrupt)
@@ -809,11 +686,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
             assert history.request.metadata is not None
             history.request.metadata["stop_reason"] = "cancelled"
             with CancelScope(shield=True):
-                await notify_model(
-                    client.connection,
-                    acp.AGENT_METHODS["session_cancel"],
-                    schema.CancelNotification(session_id=request.session_id),
-                )
+                await self.ink.cancel(client, request.session_id)
                 await prompt
             raise
         except Exception as error:
@@ -821,11 +694,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
             assert history.request.metadata is not None
             history.request.metadata["error"] = str(error)
             if not prompt.done():
-                await notify_model(
-                    client.connection,
-                    acp.AGENT_METHODS["session_cancel"],
-                    schema.CancelNotification(session_id=request.session_id),
-                )
+                await self.ink.cancel(client, request.session_id)
                 await prompt
             raise
         else:
