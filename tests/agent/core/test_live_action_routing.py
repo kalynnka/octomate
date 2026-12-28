@@ -25,9 +25,7 @@ from octomate.tentacles.deferred import Interjections
 from octomate.types.deferred import DeferredResponseMode
 from tentacles.claude import ClaudeTentacle
 from tentacles.codex import CodexTentacle
-from tentacles.codex.base import CodexBridgeContext
 from tentacles.deepseek import DeepseekTentacle
-from tentacles.deepseek.base import DeepseekBridgeContext
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import a_thread
@@ -81,30 +79,11 @@ async def ask(
     requests = DeferredToolRequests(
         approvals=[ToolCallPart("shell", {"cmd": "pwd"}, "call-1")]
     )
-    suspender = a_suspender(agent, conversation)
-    if isinstance(agent, ClaudeTentacle):
-        return await agent._await_human(
-            requests, suspender=suspender, interjections=Interjections()
-        )
-    if isinstance(agent, CodexTentacle):
-        return await agent._await_human(
-            context=CodexBridgeContext(
-                conversation=conversation,
-                session_allowed=set(),
-                suspender=suspender,
-                interjections=Interjections(),
-            ),
-            requests=requests,
-        )
-    return await agent._await_human(
-        context=DeepseekBridgeContext(
-            conversation=conversation,
-            session_allowed=set(),
-            interactive=True,
-            suspender=suspender,
-            frames=asyncio.Queue(),
-        ),
-        requests=requests,
+    return await agent.await_human(
+        requests,
+        suspender=a_suspender(agent, conversation),
+        sink=Interjections(),
+        approval_timeout=agent.config.approval_timeout,
     )
 
 

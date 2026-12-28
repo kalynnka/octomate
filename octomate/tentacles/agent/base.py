@@ -580,6 +580,16 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             env=invocation.environment,
         )
 
+    async def relocate_session(
+        self, conversation: Conversation, invocation: Invocation
+    ) -> None:
+        """Move workspace-indexed runtime history for this conversation."""
+        await self.ink.relocate_session(
+            conversation.external_id,
+            cwd=invocation.cwd,
+            habitat=invocation.habitat,
+        )
+
     @property
     def supports_session_fork(self) -> bool:
         """Whether this harness implements independent runtime session creation."""

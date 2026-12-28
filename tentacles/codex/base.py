@@ -142,7 +142,6 @@ from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import UserProfile
-from octomate.signals import DeferredActionBatchResponse
 from octomate.streaming.files import FileTransferError, FileTransferSlot
 from octomate.telemetry import (
     agent_input_message_attributes,
@@ -163,7 +162,6 @@ from octomate.types.compactions import CompactionTrigger
 from octomate.types.json import JsonObject
 from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.permissions import PermissionMode
-from octomate.utils import complete_on_cancel
 from tentacles.codex.adapter import (
     CODEX_METADATA_SOURCE,
     CODEX_PROVIDER_NAME,
@@ -1306,42 +1304,6 @@ class CodexTentacle(
         await self.session_tailer.shutdown()
         self.bridge_contexts.clear()
 
-    async def _await_human(
-        self,
-        *,
-        context: CodexBridgeContext,
-        requests: DeferredToolRequests,
-    ) -> tuple[ActionBatchEvent, DeferredActionBatchResponse | None]:
-        if context.suspender is None:
-            raise RuntimeError(
-                "a Codex approval mid-turn needs a suspender to pause on"
-            )
-        # Waiting before the cards go up, so a quick answer cannot miss it.
-        batch_id: UUID7 = uuid7()
-        future: asyncio.Future[DeferredActionBatchResponse] = (
-            asyncio.get_running_loop().create_future()
-        )
-        self.pendings[batch_id] = future
-        try:
-            batch = await context.suspender.pause(requests, batch_id=batch_id)
-            context.interjections.interject(batch)
-            try:
-                response = await asyncio.wait_for(
-                    asyncio.shield(future), self.config.approval_timeout
-                )
-            except (TimeoutError, asyncio.CancelledError) as error:
-                await complete_on_cancel(
-                    self.deferred_actions.mark_batch(batch_id, "expired")
-                )
-                if isinstance(error, asyncio.CancelledError):
-                    raise
-                return batch, None
-        finally:
-            self.pendings.pop(batch_id, None)
-        await self.deferred_actions.resolve_batch(response)
-        context.interjections.interject(ActionBatchAnsweredEvent.of(response))
-        return batch, response
-
     async def handle_sdk_request(
         self, method: str, params: JsonObject | None
     ) -> JsonObject:
@@ -1426,9 +1388,8 @@ class CodexTentacle(
                     ),
                 )
             )
-        batch, response = await self._await_human(
-            context=context,
-            requests=DeferredToolRequests(
+        batch, response = await self.await_human(
+            DeferredToolRequests(
                 calls=[
                     ToolCallPart(
                         tool_name="codex_user_input",
@@ -1438,6 +1399,9 @@ class CodexTentacle(
                     )
                 ]
             ),
+            suspender=context.suspender,
+            sink=context.interjections,
+            approval_timeout=self.config.approval_timeout,
         )
         answers: JsonObject = {}
         if response is not None:
@@ -1472,9 +1436,11 @@ class CodexTentacle(
                 )
             ]
         )
-        batch, response = await self._await_human(
-            context=context,
-            requests=requests,
+        batch, response = await self.await_human(
+            requests,
+            suspender=context.suspender,
+            sink=context.interjections,
+            approval_timeout=self.config.approval_timeout,
         )
         action = next(iter(batch.approvals))
         approved = response is not None and bool(
@@ -1520,7 +1486,12 @@ class CodexTentacle(
             if isinstance(message, str)
             else {},
         )
-        batch, response = await self._await_human(context=context, requests=requests)
+        batch, response = await self.await_human(
+            requests,
+            suspender=context.suspender,
+            sink=context.interjections,
+            approval_timeout=self.config.approval_timeout,
+        )
         action = next(iter(batch.approvals))
         if response is not None and response.approvals.get(action.id, False):
             return {"action": "accept", "content": {}}
@@ -1546,9 +1517,11 @@ class CodexTentacle(
                 )
             ]
         )
-        batch, response = await self._await_human(
-            context=context,
-            requests=requests,
+        batch, response = await self.await_human(
+            requests,
+            suspender=context.suspender,
+            sink=context.interjections,
+            approval_timeout=self.config.approval_timeout,
         )
         if response is None:
             return {"action": "decline", "message": "The user did not answer."}

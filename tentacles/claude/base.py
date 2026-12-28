@@ -117,7 +117,6 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import UserProfile
-from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import (
     agent_input_message_attributes,
     claude_logfire,
@@ -137,7 +136,6 @@ from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject
 from octomate.types.model import ModelMeta
 from octomate.types.permissions import PermissionMode
-from octomate.utils import complete_on_cancel
 from tentacles.claude.adapter import ClaudeRunAccumulator
 from tentacles.claude.catalog import (
     CLAUDE_PERMISSION_MODES,
@@ -737,53 +735,6 @@ class ClaudeTentacle(
             )
             return await conversations.get(target.id)
 
-    async def _await_human(
-        self,
-        requests: DeferredToolRequests,
-        *,
-        suspender: DeferredSuspender | None,
-        interjections: Interjections[
-            Message | SubagentStartedEvent | SubagentSettledEvent
-        ],
-    ) -> tuple[ActionBatchEvent, DeferredActionBatchResponse | None]:
-        """Pause the run on a human through the graph's suspender, putting the
-        batch on this run's stream. The reply waiter
-        is registered before the cards go up, so a quick answer arriving through
-        the signal receiver cannot miss it. The Claude session stays open in-process
-        while this awaits, so the answer is not durable across an Octomate restart.
-
-        Returns `(batch, None)` if the wait exceeds `config.approval_timeout`; the
-        batch is marked expired and the caller denies the pending tool so the live
-        run unblocks."""
-        if suspender is None:
-            raise RuntimeError(
-                "a Claude approval mid-run needs a suspender to pause on"
-            )
-        batch_id: UUID7 = uuid7()
-        future: asyncio.Future[DeferredActionBatchResponse] = (
-            asyncio.get_running_loop().create_future()
-        )
-        self.pendings[batch_id] = future
-        try:
-            batch = await suspender.pause(requests, batch_id=batch_id)
-            interjections.interject(batch)
-            try:
-                response = await asyncio.wait_for(
-                    asyncio.shield(future), self.config.approval_timeout
-                )
-            except (TimeoutError, asyncio.CancelledError) as error:
-                await complete_on_cancel(
-                    self.deferred_actions.mark_batch(batch_id, "expired")
-                )
-                if isinstance(error, asyncio.CancelledError):
-                    raise
-                return batch, None
-        finally:
-            self.pendings.pop(batch_id, None)
-        await self.deferred_actions.resolve_batch(response)
-        interjections.interject(ActionBatchAnsweredEvent.of(response))
-        return batch, response
-
     async def host_catalog(self, *, refresh: bool = False) -> ClaudeServerInfo:
         """Read the host CLI's models and built-in commands once for all conversations."""
         async with self.inspection_lock:
@@ -1132,8 +1083,11 @@ class ClaudeTentacle(
                     )
                 ]
             )
-            batch, response = await self._await_human(
-                requests, suspender=deferred_suspender, interjections=interjections
+            batch, response = await self.await_human(
+                requests,
+                suspender=deferred_suspender,
+                sink=interjections,
+                approval_timeout=self.config.approval_timeout,
             )
             # `can_use_tool` fires per tool call, so we built the batch with a
             # single approval — this is that one action.
@@ -1197,8 +1151,11 @@ class ClaudeTentacle(
                     )
                 ]
             )
-            batch, response = await self._await_human(
-                requests, suspender=deferred_suspender, interjections=interjections
+            batch, response = await self.await_human(
+                requests,
+                suspender=deferred_suspender,
+                sink=interjections,
+                approval_timeout=self.config.approval_timeout,
             )
             answered = (
                 [
@@ -1255,7 +1212,7 @@ class ClaudeTentacle(
             hook_input: HookInput, tool_use_id: str | None, context: HookContext
         ) -> HookJSONOutput:
             if activity := ClaudeHookInput.model_validate(hook_input).subagent_activity:
-                interjections.interject(activity)
+                interjections.put_nowait(activity)
             return {}
 
         managed = invocation.habitat.mode == "hosted"

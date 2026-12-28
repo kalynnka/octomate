@@ -448,12 +448,13 @@ async def test_cancelled_deepseek_approval_expires_its_cards() -> None:
     manager = RecordingDeferredActions(batch=suspender.batch)
     octomate = interaction_octomate(manager)
     tentacle = _tentacle(FakeConversationManager(), octomate=octomate)
+    context = bridge_context(FakeConversation(thread_id=_THREAD), suspender)
     task = asyncio.create_task(
-        tentacle._await_human(
-            context=bridge_context(FakeConversation(thread_id=_THREAD), suspender),
-            requests=DeferredToolRequests(
-                approvals=[ToolCallPart("shell", {}, "edit")]
-            ),
+        tentacle.await_human(
+            DeferredToolRequests(approvals=[ToolCallPart("shell", {}, "edit")]),
+            suspender=context.suspender,
+            sink=context.frames,
+            approval_timeout=tentacle.config.approval_timeout,
         )
     )
     batch_id = await wait_for_pending(tentacle, suspender)

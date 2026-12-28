@@ -19,8 +19,11 @@ from fastapi.responses import JSONResponse, Response
 from octomate_protocol.stream import TranscriptKept, TranscriptOffsets
 from pydantic import UUID7
 from pydantic_ai.agent.abstract import RunOutputDataT
+from pydantic_ai.tools import DeferredToolRequests
 from starlette.datastructures import Headers
+from uuid_utils.compat import uuid7
 
+from octomate.events import ActionBatchAnsweredEvent, ActionBatchEvent
 from octomate.managers.conversation import ConversationNotFound
 from octomate.managers.files import FileOffsetConflict
 from octomate.schemas.auth import ApiKey
@@ -29,12 +32,17 @@ from octomate.schemas.mcp import NativeAppCall
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
+from octomate.tentacles.deferred import (
+    DeferredSuspender,
+    InterjectionSink,
+)
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
+    from octomate.managers.deferred import DeferredActionManager
     from octomate.managers.files import FileManager
     from octomate.managers.habitat import HabitatManager
     from octomate.managers.invocation import Invocation
@@ -51,6 +59,7 @@ class DrivingTrait:
     """
 
     id: str
+    deferred_actions: DeferredActionManager
 
     @cached_property
     def pendings(self) -> dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]:
@@ -81,6 +90,53 @@ class DrivingTrait:
             self.driven_sessions[session_id] -= 1
             if self.driven_sessions[session_id] == 0:
                 del self.driven_sessions[session_id]
+
+    async def await_human(
+        self,
+        requests: DeferredToolRequests,
+        *,
+        suspender: DeferredSuspender | None,
+        sink: InterjectionSink,
+        approval_timeout: float | None,
+    ) -> tuple[ActionBatchEvent, DeferredActionBatchResponse | None]:
+        """Pause a live run on human input and return `(batch, response)`.
+
+        Registers the waiter before presenting cards so an immediate reply
+        cannot miss it. Returns `(batch, None)` when the wait times out and
+        marks the batch expired so the caller can deny and unblock the run.
+        """
+        if suspender is None:
+            raise RuntimeError(
+                f"{self.id} approval mid-turn needs a suspender to pause on"
+            )
+        batch_id: UUID7 = uuid7()
+        future: asyncio.Future[DeferredActionBatchResponse] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self.pendings[batch_id] = future
+        batch: ActionBatchEvent | None = None
+        try:
+            batch = await suspender.pause(requests, batch_id=batch_id)
+            sink.put_nowait(batch)
+            response = await asyncio.wait_for(asyncio.shield(future), approval_timeout)
+        except TimeoutError:
+            if batch is None:
+                raise
+            await complete_on_cancel(
+                self.deferred_actions.mark_batch(batch_id, "expired")
+            )
+            return batch, None
+        except asyncio.CancelledError:
+            if batch is not None:
+                await complete_on_cancel(
+                    self.deferred_actions.mark_batch(batch_id, "expired")
+                )
+            raise
+        finally:
+            self.pendings.pop(batch_id, None)
+        await self.deferred_actions.resolve_batch(response)
+        sink.put_nowait(ActionBatchAnsweredEvent.of(response))
+        return batch, response
 
     async def observe_run(
         self, events: AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]
@@ -143,6 +199,7 @@ class NativeTrait:
     """
 
     id: str
+    deferred_actions: DeferredActionManager
     habitats: dict[str, HabitatManager]
     projects: ProjectManager
     threads: ThreadManager

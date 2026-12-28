@@ -89,7 +89,6 @@ from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.habitat import HabitatScope
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
-from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import agent_input_message_attributes, deepseek_logfire
 from octomate.tentacles.agent import (
     AgentTentacle,
@@ -103,7 +102,6 @@ from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject, JsonValue
 from octomate.types.model import ModelCatalog, ModelMeta
-from octomate.utils import complete_on_cancel
 from tentacles.deepseek.adapter import (
     DEEPSEEK_PROVIDER_NAME,
     DeepseekRunAccumulator,
@@ -881,7 +879,12 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                 )
             ]
         )
-        batch, response = await self._await_human(context=context, requests=requests)
+        batch, response = await self.await_human(
+            requests,
+            suspender=context.suspender,
+            sink=context.frames,
+            approval_timeout=self.config.approval_timeout,
+        )
         action = next(iter(batch.approvals))
         approved = response is not None and bool(
             response.approvals.get(action.id, False)
@@ -937,7 +940,12 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                 )
             ]
         )
-        batch, response = await self._await_human(context=context, requests=requests)
+        batch, response = await self.await_human(
+            requests,
+            suspender=context.suspender,
+            sink=context.frames,
+            approval_timeout=self.config.approval_timeout,
+        )
         if response is None:
             return ErrResult(
                 error=RpcError(code="cancelled", message="The user did not answer.")
@@ -961,40 +969,6 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                 payload["custom"] = answer
             answers.append(payload)
         return OkResult(value={"answers": answers})
-
-    async def _await_human(
-        self,
-        *,
-        context: DeepseekBridgeContext,
-        requests: DeferredToolRequests,
-    ) -> tuple[ActionBatchEvent, DeferredActionBatchResponse | None]:
-        if context.suspender is None:
-            raise RuntimeError("a dsh approval mid-turn needs a suspender to pause on")
-        # Waiting before the cards go up, so a quick answer cannot miss it.
-        batch_id: UUID7 = uuid7()
-        future: asyncio.Future[DeferredActionBatchResponse] = (
-            asyncio.get_running_loop().create_future()
-        )
-        self.pendings[batch_id] = future
-        try:
-            batch = await context.suspender.pause(requests, batch_id=batch_id)
-            context.frames.put_nowait(batch)
-            try:
-                response = await asyncio.wait_for(
-                    asyncio.shield(future), self.config.approval_timeout
-                )
-            except (TimeoutError, asyncio.CancelledError) as error:
-                await complete_on_cancel(
-                    self.deferred_actions.mark_batch(batch_id, "expired")
-                )
-                if isinstance(error, asyncio.CancelledError):
-                    raise
-                return batch, None
-        finally:
-            self.pendings.pop(batch_id, None)
-        await self.deferred_actions.resolve_batch(response)
-        context.frames.put_nowait(ActionBatchAnsweredEvent.of(response))
-        return batch, response
 
     @staticmethod
     def unwrap(result: RpcResult, method: str) -> JsonValue:
