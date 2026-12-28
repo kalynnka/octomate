@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { ApiThread, ApiThreadMessage, WireEvent } from '../../src/lib/api/events'
 
@@ -46,6 +47,10 @@ for (const { label, readingHistory, prompt, clickSend } of [
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+      if (path.endsWith('/detail')) {
+        historyReads++
+        return route.fulfill({ json: threadDetail(thread, { unbound: pageOf([...messages].reverse()) }) })
+      }
       if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/messages')) {
         historyReads++

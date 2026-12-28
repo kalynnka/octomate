@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { useConsole } from '@/state/console'
+import { isWorkbenchEmpty, useConsole } from '@/state/console'
 import { SidebarToggle } from '@/features/workbench/SidebarToggle'
 import { useNestedSessions, useThreadOperations, useThreadSummary } from '@/lib/api/hooks'
 import { Icon } from '@/components/Icon'
@@ -19,6 +19,7 @@ export function ChatHeader({ loading }: { loading: boolean }) {
   const conversationId = useConsole(s => s.selConversationId)
   const selThreadId = useConsole((s) => s.selThreadId)
   const selChannel = useConsole((s) => s.selChannel)
+  const empty = useConsole(isWorkbenchEmpty)
   const detail = useConsole((s) => s.detail)
   const ntOn = useConsole((s) => s.ntOn)
   const ntTitle = useConsole((s) => s.ntTitle)
@@ -105,8 +106,8 @@ export function ChatHeader({ loading }: { loading: boolean }) {
       </button>}
       <span className="trk-head-title">
         {loading && !title && <Skeleton label="Loading thread title" style={{ width: 'min(46%, 280px)' }} />}
-        {!selChannel && <span aria-hidden="true" style={{ ...mono(10, 700), color: 'var(--color-accent)' }}>//</span>}
-        {(selThreadId || !selChannel) && <TextSwap style={{ ...label(10, '.14em'), color: 'var(--fg-1)', minWidth: 0, maxWidth: '100%', ...ellipsis }}>
+        {empty && <span aria-hidden="true" style={{ ...mono(10, 700), color: 'var(--color-accent)' }}>//</span>}
+        {(selThreadId || empty) && <TextSwap style={{ ...label(10, '.14em'), color: 'var(--fg-1)', minWidth: 0, maxWidth: '100%', ...ellipsis }}>
           {selThreadId ? title : 'Threads'}
         </TextSwap>}
         {selThreadId && <button

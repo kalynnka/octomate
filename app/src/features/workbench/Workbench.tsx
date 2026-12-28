@@ -4,7 +4,7 @@ import { display, ellipsis, mono } from '@/components/text'
 import { AttachmentTab } from '@/features/chat/FilePreview'
 import { useNestedSessions, useThreadSummary } from '@/lib/api/hooks'
 import { useThreadActivity } from '@/state/activity'
-import { useConsole } from '@/state/console'
+import { isWorkbenchEmpty, useConsole } from '@/state/console'
 import { tabPane, threadTabId, useWorkbench, type GitSection, type Pane, type WorkbenchTab } from '@/state/workbench'
 import { FileIcon } from './FileIcon'
 import { WorkspaceDiff, WorkspaceSection } from './changes/WorkspaceDiff'
@@ -79,7 +79,7 @@ function ThreadTab({ tab, active, focusable, before, onClose }: {
 
 export function Workbench({ children, opening }: { children: ReactNode; opening: boolean }) {
   const threadId = useConsole(s => s.selThreadId)
-  const empty = useConsole(s => !s.selChannel)
+  const empty = useConsole(isWorkbenchEmpty)
   const conversationId = useConsole(s => s.selConversationId)
   const tabs = useWorkbench(s => s.tabs)
   const watchErrors = useFileChanges(tabs)

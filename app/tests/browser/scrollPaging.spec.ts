@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { test, expect } from '@playwright/test'
 import type { ApiConversation, ApiModelMessage, ApiThread } from '../../src/lib/api/events'
 
@@ -32,14 +33,14 @@ for (const width of [1280, 390]) {
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const url = new URL(route.request().url())
       const path = url.pathname
-      if (path.endsWith('/messages')) limits.add(url.searchParams.get('limit'))
+      if (path.endsWith('/messages') || path.endsWith('/detail')) limits.add(url.searchParams.get('limit'))
       if (path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [conversation] })
-      if (path.endsWith('/thread-a/conversations/messages')) {
+      if (path.endsWith('/thread-a/conversations/messages') || path.endsWith('/detail')) {
         if (url.searchParams.has('id')) {
           catchUps.push(url.searchParams)
           return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: 'filtered' } })
@@ -49,7 +50,8 @@ for (const width of [1280, 390]) {
         if (cursor === '80') await olderReady
         const end = Number(cursor)
         const size = Number(url.searchParams.get('limit'))
-        return route.fulfill({ json: { items: messages.slice(Math.max(0, end - size), end).reverse(), total: messages.length, has_more: end > size, next_cursor: String(end - size) } })
+        const model = pageOf(messages.slice(Math.max(0, end - size), end).reverse(), messages.length, end > size ? String(end - size) : '')
+        return route.fulfill({ json: path.endsWith('/detail') ? threadDetail(thread, { conversations: [conversation], model }) : model })
       }
       if (path.endsWith('/thread-a/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
@@ -73,8 +75,7 @@ for (const width of [1280, 390]) {
       await document.fonts.ready
       await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished))
     })
-    await expect.poll(() => catchUps.length).toBe(1)
-    expect(Object.fromEntries(catchUps[0])).toEqual({ id: '{"gt":"history-199"}', order_by: '+id', limit: '40' })
+    expect(catchUps).toEqual([])
     await expect.poll(() => cursors).toEqual(['200', '160'])
     await expect(latestButton).toBeHidden()
     expect([...limits]).toEqual(['40', '80'])
@@ -352,6 +353,9 @@ for (const width of [1280, 390]) {
     // tool result has no card until its call is loaded.
     const shortReads: string[] = []
     let latest = messages[119]
+    await page.route('**/thread-a/detail?*', route => route.fulfill({ json: threadDetail(thread, {
+      conversations: [conversation], model: pageOf([latest], 120, '119'),
+    }) }))
     await page.route('**/api/threads/thread-a/conversations/messages*', route => {
       const params = new URL(route.request().url()).searchParams
       const cursor = params.get('cursor')
@@ -364,6 +368,7 @@ for (const width of [1280, 390]) {
     await expect.poll(() => log.locator('.trk-agent-message').count()).toBeGreaterThan(1)
     expect(await log.locator('.trk-agent-message').count()).toBeLessThan(41)
     expect(shortReads).toEqual(['119'])
+    await expect.poll(() => rail.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
     await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
     latest = { ...latest, kind: 'request', parts: [{ part_kind: 'tool-return', tool_name: 'Read', tool_call_id: 'read', content: 'Done' }] }
     shortReads.length = 0
@@ -384,6 +389,9 @@ for (const width of [1280, 390]) {
       folded[750] = { ...folded[750], kind: 'request', parts: [{ part_kind: 'user-prompt', content: 'Check the results' }] }
       let releaseBackfill!: () => void
       const backfill = new Promise<void>(resolve => { releaseBackfill = resolve })
+      await page.route('**/thread-a/detail?*', route => route.fulfill({ json: threadDetail(thread, {
+        conversations: [conversation], model: pageOf(folded.slice(-40).reverse(), folded.length, '760'),
+      }) }))
       await page.route('**/thread-a/conversations/messages*', async route => {
         const params = new URL(route.request().url()).searchParams
         const end = params.has('id') ? 0 : Number(params.get('cursor') ?? folded.length)

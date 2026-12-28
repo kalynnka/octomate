@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { expect, test, type WebSocketRoute } from '@playwright/test'
 import type { WorkbenchTab } from '../../src/state/workbench'
 import { decodeWorkspaceFrame, encodeWorkspaceFrame } from '../../src/lib/api/workspaceProtocol'
@@ -73,14 +74,20 @@ for (const width of [1440, 390]) {
       if (path.endsWith(second.id)) return route.fulfill({ json: second })
       if (path.endsWith(third.id)) return route.fulfill({ json: third })
       if (path.endsWith(`/${third.id}/projects`)) return route.fulfill({ json: [] })
-      if (path.endsWith('/projects')) return route.fulfill({ json: [{ id: first.project_id, name: 'kraken', root: '/volumes/fixture', enabled: true, description: null }] })
+      const projects = [{ id: first.project_id, name: 'kraken', root: '/volumes/fixture', enabled: true, description: null }]
+      if (path.endsWith('/projects')) return route.fulfill({ json: projects })
       if (path.endsWith('/conversations/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
-      if (path.endsWith('/messages')) return route.fulfill({ json: { items: [{
+      const unbound = pageOf([{
         kind: 'message', id: '01a25e57-b53f-7d30-90fe-3e188beae5c0', thread_id: path.includes(first.id) ? first.id : second.id,
         platform_message_id: null, reply_id: '', happened_at: timestamp, created_at: timestamp,
         direction: 'inbound', actor_kind: 'human', agent_tentacle_id: null, sender: null, segments: [],
         message_text: 'Inspect the workspace files and keep the current conversation available while reviewing them.',
-      }], total: 1, has_more: false } })
+      }])
+      if (path.endsWith('/detail')) {
+        const thread = path.includes(first.id) ? first : path.includes(second.id) ? second : third
+        return route.fulfill({ json: threadDetail(thread, { projects: thread === third ? [] : projects, unbound }) })
+      }
+      if (path.endsWith('/messages')) return route.fulfill({ json: unbound })
       if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/operations')) return route.fulfill({ json: {
         source: null, barred: {}, teleport: { destinations: [], routes: {}, here: null, reason: 'No destinations' },

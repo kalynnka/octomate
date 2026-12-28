@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { ApiConversation, ApiModelMessage, ApiThread, WireEvent } from '../../src/lib/api/events'
 
@@ -25,6 +26,7 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
     id: 'spawn-message', run_id: 'turn', kind: 'response', timestamp, thread_messages: [],
     parts: [{ part_kind: 'tool-call', tool_name: 'Agent', tool_call_id: 'spawn', args: { description: 'Review the diff' } }],
   }]
+  const openingReads: string[] = []
   let metadataReads = 0
   let historyReads = 0
   let olderReads = 0
@@ -45,8 +47,13 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
     if (url.pathname.endsWith('/user')) user = socket
   })
   await page.route(url => url.pathname.startsWith('/api/'), route => {
-    const path = new URL(route.request().url()).pathname
+    const { pathname: path, searchParams } = new URL(route.request().url())
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner' } })
+    if (path.startsWith('/api/threads/') && !searchParams.has('cursor') && !path.endsWith('/operations')) openingReads.push(path)
+    if (path.endsWith('/other/detail')) return route.fulfill({ json: threadDetail(other) })
+    if (path.endsWith('/thread/detail')) return route.fulfill({ json: threadDetail(thread, {
+      conversations: [parent, child], model: pageOf([{ ...history[0], id: 'initial', run_id: 'unrelated' }], 2, 'older'),
+    }) })
     if (path.endsWith('/threads/thread')) return route.fulfill({ json: thread })
     if (path.endsWith('/threads/other')) return route.fulfill({ json: other })
     if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread, other], total: 2, has_more: false, next_cursor: '' } })
@@ -56,10 +63,13 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
       return route.fulfill({ json: [parent, child] })
     }
     if (path.endsWith('/threads/thread/conversations/messages')) {
-      historyReads++
-      const older = new URL(route.request().url()).searchParams.has('cursor')
+      if (searchParams.has('id')) {
+        return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
+      }
+      const older = searchParams.has('cursor')
       if (older) olderReads++
-      const items = older ? history : [{ ...history[0], run_id: 'unrelated' }]
+      else historyReads++
+      const items = [{ ...history[0], id: older ? 'earlier' : 'initial', run_id: 'unrelated' }]
       return route.fulfill({ json: { items, total: 2, has_more: !older, next_cursor: older ? null : 'older' } })
     }
     if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
@@ -79,8 +89,11 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
   activity!.send(JSON.stringify({ key: 'key:thread-key', event: { event_kind: 'run_activity_changed', activity: 'working' }, attention: false }))
   await expect(page.locator('[data-thread-id="thread"]')).toHaveAttribute('data-running')
   await expect(row).toContainText('subagent')
+  // Opening a chat preloads one older page. Child events must not fetch another.
+  if (selected) await expect.poll(() => olderReads).toBe(1)
   await page.clock.runFor(1_000)
   const initial = { metadataReads, historyReads }
+  if (selected) expect(openingReads).toEqual(['/api/threads/thread/detail'])
   await page.clock.fastForward(10_000)
   expect({ metadataReads, historyReads }).toEqual(initial)
 
@@ -95,6 +108,7 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
   await page.clock.fastForward(5_000)
   expect({ metadataReads, historyReads }).toEqual(initial)
 
+  if (selected) expect(openingReads).toEqual(['/api/threads/thread/detail'])
   if (selected) live!.send(JSON.stringify({ event_kind: 'reflex_asleep' } satisfies WireEvent))
   activity!.send(JSON.stringify({ key: 'key:thread-key', event: { event_kind: 'reflex_asleep' }, attention: false }))
   await expect(page.locator('[data-thread-id="thread"]')).not.toHaveAttribute('data-running')
@@ -102,6 +116,6 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
   const settled = { metadataReads, historyReads }
   await page.clock.fastForward(10_000)
   expect({ metadataReads, historyReads }).toEqual(settled)
-  expect(olderReads).toBe(0)
+  expect(olderReads).toBe(selected ? 1 : 0)
   expect(errors).toEqual([])
 })

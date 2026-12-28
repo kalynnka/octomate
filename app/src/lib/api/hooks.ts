@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { skipToken, useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useConsole } from '@/state/console'
 import { fetchApiKeys, fetchProfileAuthorizations } from './auth'
 import { fetchAddresses, fetchCommandCatalog, fetchManagedProjects, fetchOpeningThreads, fetchThreadPage, runBrief, threadConversations, fetchThreadOperations, modelMessagePage, type ThreadPageFilters } from './client'
 import type { ApiPage, ApiThread, CommandContextBody } from './events'
@@ -99,9 +100,10 @@ export function useThreads(filters: ThreadPageFilters, projects: { id: string; o
 /** One snapshot plus the owner's live child events, shared across all views. */
 export function useNestedSessions(threadId: string, enabled: boolean, lookup?: 'latest' | 'history') {
   const client = useQueryClient()
+  const opening = useConsole(state => state.selThreadId === threadId && !state.detail)
   const metadata = useQuery({
     ...threadConversations(threadId),
-    enabled,
+    enabled: enabled && !opening,
     retry: false,
   })
   const live = useQuery<LiveSubagents>({

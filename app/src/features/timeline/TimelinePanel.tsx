@@ -1,5 +1,5 @@
 import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { goLedgerTarget, syncRails, useConsole } from '@/state/console'
+import { goLedgerTarget, isWorkbenchEmpty, syncRails, useConsole } from '@/state/console'
 import { Icon } from '@/components/Icon'
 import { chipLabel, ellipsis, label, microSection, mono, serif } from '@/components/text'
 import { Disclose, Fold } from '@/components/Fold'
@@ -121,7 +121,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
   } = useThreadTimeline(!!query)
   const folds = useConsole((s) => s.tlFold)
   const tlFold = query ? searchFolds : folds
-  const empty = useConsole(s => !s.selChannel)
+  const empty = useConsole(isWorkbenchEmpty)
   const ntOn = useConsole((s) => s.ntOn)
   const ntStarted = useConsole((s) => s.ntStarted)
   const { toggleTimelineFold, revealLedgerUid, loadOlder } = useConsole((s) => s.actions)

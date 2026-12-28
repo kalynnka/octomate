@@ -1,3 +1,4 @@
+import { threadDetail } from './threadDetail'
 import { test, expect, type ElementHandle, type WebSocketRoute } from '@playwright/test'
 import type { ApiConversation, ApiProject, ApiThread, ThreadOperations, WireEvent } from '../../src/lib/api/events'
 
@@ -53,6 +54,10 @@ for (const streaming of [false, true]) {
       if (path === '/api/files/limits') return route.fulfill({ json: { max_files_per_message: 16, max_file_size: 100_000_000 } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+      if (path.endsWith('/detail')) {
+        historyReads++
+        return route.fulfill({ json: threadDetail(thread, { conversations: [conversation] }) })
+      }
       if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [conversation] })
       if (path.endsWith('/thread-a/operations')) return route.fulfill({ json: operations })

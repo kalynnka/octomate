@@ -1,3 +1,4 @@
+import { threadDetail } from './threadDetail'
 import { expect, test } from '@playwright/test'
 
 for (const reducedMotion of ['no-preference', 'reduce'] as const) {
@@ -22,11 +23,12 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
       if (path.endsWith('/threads')) return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
       if (path.endsWith(first.id)) return route.fulfill({ json: first })
       if (path.endsWith(second.id)) return route.fulfill({ json: second })
-      if (path.endsWith('/projects')) {
+      if (path.endsWith('/projects') || path.endsWith('/detail')) {
         if (path.includes(second.id)) await loading
-        return route.fulfill({ json: [{ id: path.includes(second.id) ? second.project_id : first.project_id,
+        const projects = [{ id: path.includes(second.id) ? second.project_id : first.project_id,
           name: path.includes(second.id) ? 'Trunkline' : 'Octomate',
-          root: path.includes(second.id) ? '/workspace/trunkline' : '/workspace/octomate', enabled: true, description: null }] })
+          root: path.includes(second.id) ? '/workspace/trunkline' : '/workspace/octomate', enabled: true, description: null }]
+        return route.fulfill({ json: path.endsWith('/detail') ? threadDetail(path.includes(second.id) ? second : first, { projects }) : projects })
       }
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
       if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })

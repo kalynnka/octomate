@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { readFileSync } from 'node:fs'
 import { pdfFixture } from './pdfFixture'
 import { test, expect, type Page, type Route, type WebSocketRoute } from '@playwright/test'
@@ -74,6 +75,7 @@ async function scenario(page: Page, options: {
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: options.viewerPath ?? '/artifacts', sandbox_origin: options.sandboxOrigin === undefined ? 'http://127.0.0.1:8765' : options.sandboxOrigin } })
     if (path === '/api/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
+    if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, { unbound: pageOf(messages) }) })
     if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
     if (path.endsWith('/thread-a/messages')) return route.fulfill({ json: { items: messages, total: messages.length, has_more: false, next_cursor: null } })
     if (path.endsWith('/conversations/messages') || path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })

@@ -105,14 +105,16 @@ function initializeHtml(sandboxOrigin) {
     if (message?.jsonrpc !== '2.0') return
     if (message.id === 'html-init' && message.result) {
       send('ui/notifications/initialized', {})
-      const resize = new ResizeObserver(() => {
+      const reportSize = () => {
         const body = document.body
         const bounds = body.getBoundingClientRect()
         const border = body.offsetHeight - body.clientHeight
         const height = bounds.top + Math.max(bounds.height, body.scrollHeight + border) + parseFloat(getComputedStyle(body).marginBottom)
         send('ui/notifications/size-changed', { height })
-      })
-      resize.observe(document.body, { box: 'border-box' })
+      }
+      // A collapsed frame can be throttled before the first resize callback.
+      reportSize()
+      new ResizeObserver(reportSize).observe(document.body, { box: 'border-box' })
     } else if (message.method === 'ui/resource-teardown') {
       window.parent.postMessage({ jsonrpc: '2.0', id: message.id, result: {} }, sandboxOrigin)
     }

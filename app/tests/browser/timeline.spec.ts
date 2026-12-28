@@ -1,3 +1,4 @@
+import { pageOf, threadDetail } from './threadDetail'
 import { test, expect } from '@playwright/test'
 import type { ApiConversation, ApiModelMessage, ApiThread, ApiThreadMessage } from '../../src/lib/api/events'
 
@@ -52,6 +53,7 @@ for (const width of [1280, 390]) {
         await threadsReady
         return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       }
+      if (path.endsWith('/detail')) return route.fulfill({ json: threadDetail(thread, { conversations: [conversation], model: pageOf([response]), unbound: pageOf([prompt]) }) })
       if (path === '/api/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [conversation] })
       if (path.endsWith('/thread-a/conversations/messages')) return route.fulfill({ json: { items: [response], total: 1, has_more: false, next_cursor: null } })
@@ -115,9 +117,11 @@ for (const width of [1280, 390]) {
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
     const panel = page.locator('#trk-trace-panel')
     await expect(panel).not.toHaveAttribute('data-folded')
+    await expect(toggle).toBeFocused()
     await page.keyboard.press('Space')
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
     await expect(panel).toHaveAttribute('data-folded')
+    await expect(toggle).toBeFocused()
     await page.keyboard.press('Enter')
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
     await expect(panel).not.toHaveAttribute('data-folded')
@@ -211,8 +215,9 @@ for (const width of [1280, 390]) {
     await expect(timeline.locator('[data-uid="reply.4"]')).toContainText('Use a ** b and *literal*. x ** y Read the guide & continue.')
     await expect(timeline.locator('[data-uid="reply.5"]')).toContainText('Read README.md')
     await expect(timeline.locator('[data-uid="reply.7"]')).toContainText('Ran code')
-    const markers = await timeline.evaluate(rail => ['reply.0', 'reply.1', 'reply.2', 'reply.5'].map(id => {
-      const row = rail.querySelector<HTMLElement>(`[data-uid="${id}"]`)!
+    const rows = timeline.locator(':is([data-uid="reply.0"], [data-uid="reply.1"], [data-uid="reply.2"], [data-uid="reply.5"])')
+    await expect(rows.locator(':scope > i')).toHaveCount(4)
+    const markers = await rows.evaluateAll(items => items.map(row => {
       const dot = row.querySelector<HTMLElement>(':scope > i')!
       const title = row.querySelector<HTMLElement>(':scope > div > span:nth-child(2)')!
       return { left: dot.offsetLeft, title: title.offsetLeft, color: getComputedStyle(dot).borderColor, style: getComputedStyle(title).fontStyle }
@@ -365,6 +370,9 @@ for (const width of [1280, 390]) {
           live: Array.from({ length: count }, (_, i) => ({ ...tool, uid: `live-${i}` })) })
       }, { count, returnToEnd })
       const gap = () => timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+      // The search jump left chat in history. Resume following before the live batch.
+      await page.locator('#trk-chatlog').evaluate(el => { el.scrollTop = el.scrollHeight })
+      await expect.poll(gap).toBeLessThan(2)
       await arrive(36)
       await expect(timeline.locator('[data-event="tool"]')).toHaveCount(37)
       await expect.poll(gap).toBeLessThan(2)
