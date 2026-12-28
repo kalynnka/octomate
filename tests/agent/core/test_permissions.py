@@ -43,7 +43,7 @@ async def test_permission_discovery_keeps_custom_names_and_descriptions(
     )
     host = Octomate()
     tentacle = DeepseekTentacle(
-        host, config=DeepseekConfig(permission_mode=configured), **host.managers
+        host, config=DeepseekConfig(permission_mode=configured), deps=host.managers
     )
     assert tentacle.default_permission_mode == configured
     async with tentacle:
@@ -79,7 +79,7 @@ async def test_permission_discovery_rejects_an_unavailable_default(
         {"value": {"options": options, "defaultPreset": "workspace-write"}}
     )
     host = Octomate()
-    tentacle = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
+    tentacle = DeepseekTentacle(host, config=DeepseekConfig(), deps=host.managers)
     with pytest.raises(ValueError, match="not one of deepseek's modes"):
         async with tentacle:
             pytest.fail("An unavailable default must fail startup")
@@ -94,7 +94,7 @@ async def test_permission_discovery_failure_is_not_replaced_with_a_fixed_catalog
         error=RpcError(code="unavailable", message="No permission service")
     )
     host = Octomate()
-    tentacle = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
+    tentacle = DeepseekTentacle(host, config=DeepseekConfig(), deps=host.managers)
     with pytest.raises(RuntimeError, match="No permission service"):
         async with tentacle:
             pytest.fail("Discovery errors must fail startup")

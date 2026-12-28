@@ -44,11 +44,11 @@ async def live_agent(
 ) -> AsyncGenerator[tuple[LiveAgent, Conversation]]:
     app = Octomate(tentacles={"im": FakeChannelTentacle()})
     if request.param == "claude":
-        agent = ClaudeTentacle(app, config=ClaudeCodeConfig(), **app.managers)
+        agent = ClaudeTentacle(app, config=ClaudeCodeConfig(), deps=app.managers)
     elif request.param == "codex":
-        agent = CodexTentacle(app, config=CodexConfig(), **app.managers)
+        agent = CodexTentacle(app, config=CodexConfig(), deps=app.managers)
     else:
-        agent = DeepseekTentacle(app, config=DeepseekConfig(), **app.managers)
+        agent = DeepseekTentacle(app, config=DeepseekConfig(), deps=app.managers)
     app.connect(agent)
     conversation = await app.conversations.ensure(
         await a_thread(), agent_tentacle_id=agent.id
@@ -193,7 +193,7 @@ async def test_missing_waiter_does_not_determine_response_routing(
 ) -> None:
     app = Octomate()
     await app.users.ensure_profile("im", UserProfile(channel_user_id="alice"))
-    agent = CodexTentacle(app, config=CodexConfig(), **app.managers)
+    agent = CodexTentacle(app, config=CodexConfig(), deps=app.managers)
     app.connect(agent)
     conversation = await app.conversations.ensure(
         await a_thread(), agent_tentacle_id=agent.id

@@ -80,6 +80,7 @@ from octomate.schemas.segments import MessageSegment, TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.telemetry import inkling_logfire
 from octomate.tentacles.agent import (
+    AgentDeps,
     AgentSpecInput,
     AgentTentacle,
     RunOptions,
@@ -119,7 +120,7 @@ from tentacles.inkling.workspace import (
 )
 
 if TYPE_CHECKING:
-    from octomate.base import Managers, Octomate
+    from octomate.base import Octomate
 
 logger = logging.getLogger(__name__)
 
@@ -193,7 +194,7 @@ class InklingDeferrals:
 
 
 @dataclass
-class InklingTentacle(AgentTentacle[InklingOutput, None]):
+class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
     """Inkling agent wrapper with pydantic-ai-style run entrypoints."""
 
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace")
@@ -202,17 +203,17 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     config: InklingConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
 
     ink: InklingInk = field(init=False)  # ty: ignore[incompatible-mutable-override]
-    agent: Agent[None, InklingOutput] = field(init=False)
+    agent: Agent[AgentDeps, InklingOutput] = field(init=False)
     injected_models: dict[AgentRouteModelName, Model | str] = field(
         init=False, repr=False
     )
     # Held on the tentacle, not baked into the Agent: every run decides what to
     # mount — an accomplice run gets none of them.
-    capabilities: list[AgentCapability[None]] = field(init=False)
+    capabilities: list[AgentCapability[AgentDeps]] = field(init=False)
     # The mounted capabilities that serve a run through a per-user copy instead of
     # themselves; held apart from `capabilities` so a run never mounts the unbound
     # original beside the copy.
-    user_scoped_capabilities: list[UserScopedCapability[None]] = field(init=False)
+    user_scoped_capabilities: list[UserScopedCapability[AgentDeps]] = field(init=False)
     deferred_resolver: DeferredResolver | None = None
     request_limit: int = 256
     # Separate auxiliary model; None follows the model chosen for the turn.
@@ -229,7 +230,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     )
 
     exit_stack: AsyncExitStack = field(init=False)
-    toolsets: list[AbstractToolset[None]] = field(init=False)
+    toolsets: list[AbstractToolset[AgentDeps]] = field(init=False)
     # Background MCP/agent warming, spawned by `__aenter__`; `__aexit__` settles it.
     warm_task: asyncio.Task[None] | None = field(init=False)
 
@@ -238,7 +239,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             return self.injected_models[name]
         for spec in self.config.models:
             if spec.name == name:
-                return self.providers.build_model(spec)
+                return self.deps.providers.build_model(spec)
         raise ValueError(f"unknown Inkling model {name!r}")
 
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
@@ -269,7 +270,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         *,
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[InklingOutput], None]:
         if intent.command_id != "builtin:compact":
             yield CommandError(status="unknown", message="Unknown Inkling command.")
@@ -307,7 +308,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         selected = self.catalog.select(self.id, context.model)
         if selected is None:
             raise ValueError("Compaction requires a model")
-        loaded = await self.conversations.get(
+        loaded = await self.deps.conversations.get(
             context.conversation.id, with_runs=False, with_messages=True
         )
         # The summary agent consumes message values, not ORM relationships.
@@ -320,6 +321,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 strategy,
                 conversation.messages,
                 model=self.runtime_model(selected),
+                deps=self.deps,
                 focus=intent.arguments or None,
                 usage=conversation.usage,
                 conversation_id=conversation.conversation_id,
@@ -327,7 +329,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             )
         changed = compacted != conversation.messages
         if changed:
-            await ConversationStore(self.conversations).record_compaction(
+            await ConversationStore(self.deps.conversations).record_compaction(
                 conversation, after=compacted, trigger="manual"
             )
         yield CommandResult(
@@ -348,23 +350,23 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         octomate: Octomate,
         *,
         config: InklingConfig,
-        agent: Agent[None, InklingOutput] | None = None,
+        deps: AgentDeps,
+        agent: Agent[AgentDeps, InklingOutput] | None = None,
         models: Mapping[AgentRouteModelName, Model | str] | None = None,
         naming_model: Model | str | None = None,
         name: str = "octomate-inkling",
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        toolsets: Sequence[AbstractToolset[AgentDeps]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         system_prompt: str = SYSTEM_PROMPT,
         deferred_resolver: DeferredResolver | None = None,
         description: str | None = None,
         request_limit: int = 256,
-        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=id,
             octomate=octomate,
             config=config,
-            **managers,
+            deps=deps,
         )
         self.ink = InklingInk()
         self.request_limit = request_limit
@@ -383,7 +385,8 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         self.description = description or self.description
         if models is None and agent is None:
             entries = (
-                (spec.name, self.providers.build_model(spec)) for spec in config.models
+                (spec.name, self.deps.providers.build_model(spec))
+                for spec in config.models
             )
         else:
             entries = self.injected_models.items()
@@ -404,7 +407,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 raise ValueError("InklingTentacle requires at least one model")
             agent = Agent(
                 default_model,
-                deps_type=type(None),
+                deps_type=AgentDeps,
                 name=name,
                 output_type=[str, list[MessageSegment], DeferredToolRequests],
                 toolsets=list(toolsets or []),
@@ -412,7 +415,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             )
         self.agent = agent
         self.deferred_resolver = deferred_resolver
-        self.providers.register_models(
+        self.deps.providers.register_models(
             self.id,
             ModelCatalog(
                 metadata,
@@ -427,7 +430,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     async def user_capabilities(
         self,
         profile: UserProfile,
-    ) -> list[AgentCapability[None]]:
+    ) -> list[AgentCapability[AgentDeps]]:
         # Concurrently: binding an integration can cold-build the user's MCP
         # session (connect + tools/list), so the cost is the slowest server
         # rather than the sum of them.
@@ -441,7 +444,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
 
     def workspace_capabilities(
         self, invocation: Invocation
-    ) -> list[AgentCapability[None]]:
+    ) -> list[AgentCapability[AgentDeps]]:
         """Allow edits to the projects and this thread's materialized attachments."""
         roots = [str(invocation.cwd), *map(str, invocation.additional_dirs)]
         if invocation.attachments is not None:
@@ -459,14 +462,14 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             if len(roots) > 1 and str(root) not in roots
             else []
         )
-        filesystem = FileSystem[None](
+        filesystem = FileSystem[AgentDeps](
             root_dir=root, allowed_patterns=patterns, read_only_patterns=[]
         )
         return [
-            HabitatWorkspace[None](invocation),
+            HabitatWorkspace[AgentDeps](invocation),
             *(
                 [
-                    Capability[None](
+                    Capability[AgentDeps](
                         id="dependency-environments",
                         instructions=InstructionPart(
                             invocation.habitat.environment_instruction,
@@ -479,7 +482,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             ),
             *(
                 [
-                    Capability[None](
+                    Capability[AgentDeps](
                         id="workspace-projects",
                         instructions=InstructionPart(
                             invocation.project_context, on_change="append"
@@ -489,11 +492,11 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 if invocation.project_context
                 else []
             ),
-            RepoContext[None](tools=("inventory_agent_context",)),
+            RepoContext[AgentDeps](tools=("inventory_agent_context",)),
             Toolset(ApprovalRequiredToolset(wrapped=filesystem.get_toolset())),
             Toolset(
                 ApprovalRequiredToolset(
-                    wrapped=Shell[None](
+                    wrapped=Shell[AgentDeps](
                         # A repo's own `AGENTS.md` reaches this agent as instructions,
                         # and now those instructions have a shell. The provider keys
                         # this process runs on are not the project's to spend.
@@ -524,14 +527,14 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         # reference for the tentacle's lifetime; the agent enter below reuses it
         # (reference-counted). Each server's own connect budget rides on its toolset
         # as `init_timeout`; this bound only keeps one stuck server warming forever.
-        servers: list[MCPToolset[None]] = []
+        servers: list[MCPToolset[AgentDeps]] = []
 
-        def collect(candidate: AbstractToolset[None]) -> None:
+        def collect(candidate: AbstractToolset[AgentDeps]) -> None:
             if isinstance(candidate, MCPToolset):
                 servers.append(candidate)
 
         async def warm_toolset(
-            toolset: AbstractToolset[None], servers: list[MCPToolset[None]]
+            toolset: AbstractToolset[AgentDeps], servers: list[MCPToolset[AgentDeps]]
         ) -> None:
             try:
                 with inkling_logfire.span(
@@ -558,7 +561,9 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                     exc_info=True,
                 )
 
-        warmable: list[tuple[AbstractToolset[None], list[MCPToolset[None]]]] = []
+        warmable: list[
+            tuple[AbstractToolset[AgentDeps], list[MCPToolset[AgentDeps]]]
+        ] = []
         for toolset in self.toolsets:
             servers.clear()
             toolset.apply(collect)
@@ -605,11 +610,11 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     ) -> Conversation:
         """Load the effective context Inkling passes to Pydantic AI."""
         if conversation_id is None:
-            owner = await self.conversations.ensure(
+            owner = await self.deps.conversations.ensure(
                 thread_id, agent_tentacle_id=self.id, with_runs=False
             )
             conversation_id = owner.id
-        conversation = await self.conversations.get(
+        conversation = await self.deps.conversations.get(
             conversation_id, with_runs=False, with_messages=True
         )
         self.check_conversation(conversation, thread_id=thread_id)
@@ -623,7 +628,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         invocation: Invocation,
         run_name: str | None = None,
         instructions: str | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
     ) -> AgentRunResult[InklingOutput]:
         """The subagent contract, inkling-shaped: on top of the base policy
         (addressed conversation, non-interactive), the run mounts the tentacle's
@@ -653,11 +658,11 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        **options: Unpack[RunOptions[None]],
+        **options: Unpack[RunOptions[AgentDeps]],
     ) -> AsyncGenerator[ReactStreamEvent[InklingOutput | RunOutputDataT], None]:
         # The tentacle's own capabilities ride every plain run.
         capabilities = [*self.capabilities, *(options.get("capabilities") or [])]
-        merged: RunOptions[None] = {**options, "capabilities": capabilities}
+        merged: RunOptions[AgentDeps] = {**options, "capabilities": capabilities}
         return self.iter_graph_events(
             user_prompt=user_prompt,
             output_type=output_type,
@@ -677,16 +682,16 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
         interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
+        instructions: AgentInstructions[AgentDeps] = None,
+        deps: AgentDeps | None = None,
+        model_settings: AgentModelSettings[AgentDeps] | None = None,
         usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
+        metadata: AgentMetadata[AgentDeps] | None = None,
         output_retries: int | None = None,
         infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        toolsets: Sequence[AbstractToolset[AgentDeps]] | None = None,
+        builtin_tools: Sequence[AgentNativeTool[AgentDeps]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         spec: AgentSpecInput | None = None,
     ) -> AsyncGenerator[ReactStreamEvent[InklingOutput], None]: ...
 
@@ -703,16 +708,16 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
         interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
+        instructions: AgentInstructions[AgentDeps] = None,
+        deps: AgentDeps | None = None,
+        model_settings: AgentModelSettings[AgentDeps] | None = None,
         usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
+        metadata: AgentMetadata[AgentDeps] | None = None,
         output_retries: int | None = None,
         infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        toolsets: Sequence[AbstractToolset[AgentDeps]] | None = None,
+        builtin_tools: Sequence[AgentNativeTool[AgentDeps]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         spec: AgentSpecInput | None = None,
     ) -> AsyncGenerator[ReactStreamEvent[InklingOutput | RunOutputDataT], None]: ...
 
@@ -728,16 +733,16 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
         interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
+        instructions: AgentInstructions[AgentDeps] = None,
+        deps: AgentDeps | None = None,
+        model_settings: AgentModelSettings[AgentDeps] | None = None,
         usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
+        metadata: AgentMetadata[AgentDeps] | None = None,
         output_retries: int | None = None,
         infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        toolsets: Sequence[AbstractToolset[AgentDeps]] | None = None,
+        builtin_tools: Sequence[AgentNativeTool[AgentDeps]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         spec: AgentSpecInput | None = None,
     ) -> AsyncGenerator[
         ReactStreamEvent[InklingOutput | RunOutputDataT],
@@ -788,7 +793,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 )
             )
         # The core owns the session; the agent receives only its MCP connection.
-        octomate_session = self.gateway.get(conversation.id)
+        octomate_session = self.deps.gateway.get(conversation.id)
         profile = (
             octomate_session.user_profile if octomate_session is not None else None
         )
@@ -799,7 +804,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             if octomate_session is None or octomate_session.conversation_id is None:
                 raise ValueError("Inkling MCP tools require a core-owned conversation")
             deployment = self.octomate.config
-            client: MCPToolset[None] = MCPToolset(
+            client: MCPToolset[AgentDeps] = MCPToolset(
                 str(
                     URL(
                         scheme="http",
@@ -826,11 +831,11 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             cancellation.cancel()
 
         permission_mode = invocation.permission_mode
-        graph_deps = ReactDeps[InklingOutput | RunOutputDataT, None](
+        graph_deps = ReactDeps[InklingOutput | RunOutputDataT, AgentDeps](
             agent=self.agent,
-            conversation_manager=self.conversations,
-            thread_manager=self.threads,
-            agent_deps=deps,
+            conversation_manager=self.deps.conversations,
+            thread_manager=self.deps.threads,
+            agent_deps=self.deps if deps is None else deps,
             cancellation_token=cancellation,
             choose_resolvers=InklingDeferrals(
                 interactive=interactive,
@@ -933,7 +938,9 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         model: Model | str,
     ) -> None:
         """Name prior context and the new prompt alongside the foreground graph."""
-        thread = await self.threads.get(conversation.thread_id, with_messages=False)
+        thread = await self.deps.threads.get(
+            conversation.thread_id, with_messages=False
+        )
         if thread is None:
             raise ValueError(f"unknown thread {conversation.thread_id}")
         if thread.kind in {"group", "dm"} and thread.parent_thread_id is None:
@@ -963,7 +970,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             )
             return
         title = " ".join(named.title.split()[:8])
-        await self.conversations.set_name(conversation, title)
+        await self.deps.conversations.set_name(conversation, title)
         if conversation.parent_conversation_id is not None:
             return
-        await self.threads.rename(thread, title)
+        await self.deps.threads.rename(thread, title)

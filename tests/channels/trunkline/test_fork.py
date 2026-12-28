@@ -359,7 +359,7 @@ async def test_native_teleport_imports_completed_history_before_resuming(
         )
         await far.probe()
         await a_linked_profile(app.users, "far", "alice", case.owner_id)
-    case.tentacle.providers.register_models(
+    case.tentacle.deps.providers.register_models(
         case.tentacle.id,
         ModelCatalog({"gpt-6-luna": ModelMeta()}, default_model="gpt-6-luna"),
     )
@@ -436,7 +436,7 @@ async def test_a_native_session_that_asks_to_carry_on_runs_where_it_lands(
     case: ForkCase, client: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = case.tentacle.octomate
-    case.tentacle.providers.register_models(
+    case.tentacle.deps.providers.register_models(
         case.tentacle.id,
         ModelCatalog(
             {"openai:gpt-6-luna": ModelMeta()}, default_model="openai:gpt-6-luna"
@@ -491,7 +491,7 @@ async def test_observed_teleport_resumes_at_destination_while_source_stays_live(
 ) -> None:
     agent = case.tentacle
     app = agent.octomate
-    agent.providers.register_models(
+    agent.deps.providers.register_models(
         agent.id, ModelCatalog({"gpt-6-luna": ModelMeta()}, default_model="gpt-6-luna")
     )
     runner = FakeAgent(id=agent.id)
@@ -570,7 +570,7 @@ async def test_a_native_session_with_a_prompt_answers_it_where_it_lands(
 ) -> None:
     """The prompt is the user's next message there, so the turn reads it with the
     import notice still waiting, as a message typed there would."""
-    case.tentacle.providers.register_models(
+    case.tentacle.deps.providers.register_models(
         case.tentacle.id,
         ModelCatalog(
             {"openai:gpt-6-luna": ModelMeta()}, default_model="openai:gpt-6-luna"
@@ -624,7 +624,7 @@ async def test_native_teleport_validates_history_before_opening_destination(
     message: str,
 ) -> None:
     app = case.tentacle.octomate
-    case.tentacle.providers.register_models(
+    case.tentacle.deps.providers.register_models(
         case.tentacle.id,
         ModelCatalog(
             {"gpt-6-sol" if invalid == "model" else "gpt-6-luna": ModelMeta()}

@@ -77,28 +77,34 @@ def build_tentacle(
                 id=id,
                 octomate=octomate,
                 config=tentacle_config,
-                **octomate.managers,
+                deps=octomate.managers,
             )
         case InklingConfig():
             with require_extra_deps("inkling", f"Tentacle {id!r}"):
                 from tentacles.inkling import build_inkling
 
-                return build_inkling(id, tentacle_config, octomate, **octomate.managers)
+                return build_inkling(
+                    id, tentacle_config, octomate, deps=octomate.managers
+                )
         case ClaudeCodeConfig():
             with require_extra_deps("claude", f"Tentacle {id!r}"):
                 from tentacles.claude import ClaudeTentacle
 
-            return ClaudeTentacle(octomate, config=tentacle_config, **octomate.managers)
+            return ClaudeTentacle(
+                octomate, config=tentacle_config, deps=octomate.managers
+            )
         case CodexConfig():
             with require_extra_deps("codex", f"Tentacle {id!r}"):
                 from tentacles.codex import CodexTentacle
 
-            return CodexTentacle(octomate, config=tentacle_config, **octomate.managers)
+            return CodexTentacle(
+                octomate, config=tentacle_config, deps=octomate.managers
+            )
         case DeepseekConfig():
             from tentacles.deepseek import DeepseekTentacle
 
             return DeepseekTentacle(
-                octomate, config=tentacle_config, **octomate.managers
+                octomate, config=tentacle_config, deps=octomate.managers
             )
         case SlackChannelConfig():
             with require_extra_deps("slack", f"Tentacle {id!r}"):

@@ -5,14 +5,14 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_access_token, get_http_headers
 
 from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.mcp.gateway import CLIENT_HEADER, CONVERSATION_HEADER
-from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.agent import AgentDeps, AgentTentacle
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
 
@@ -108,8 +108,13 @@ async def native_session(
     agent_tentacle_id: str,
     username: str,
 ) -> OctomateSession:
-    agent = tentacles.get(agent_tentacle_id)
-    if not isinstance(agent, AgentTentacle):
+    agents: dict[str, AgentTentacle[Any, AgentDeps]] = {
+        id: tentacle
+        for id, tentacle in tentacles.items()
+        if isinstance(tentacle, AgentTentacle)
+    }
+    agent = agents.get(agent_tentacle_id)
+    if agent is None:
         raise ToolError(
             f"{CLIENT_HEADER} names no configured agent: {agent_tentacle_id!r}."
         )
@@ -118,11 +123,6 @@ async def native_session(
         raise RuntimeError(
             f"the bearer verified as {username!r} but the registry holds no such user"
         )
-    agents = {
-        id: tentacle
-        for id, tentacle in tentacles.items()
-        if isinstance(tentacle, AgentTentacle)
-    }
     return OctomateSession(
         channel_routes=None,
         preferences=await invocations.prepare(profile.user_id, agents, {}),
@@ -139,5 +139,5 @@ async def native_session(
         native=True,
         threads=threads,
         workspaces=workspaces,
-        nerves=agent.nerves,
+        nerves=agent.deps.nerves,
     )

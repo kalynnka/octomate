@@ -107,7 +107,7 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
         config=AcpAgentConfig(
             provider=provider, habitat=AgentHabitatConfig(name="selected")
         ),
-        **host.managers,
+        deps=host.managers,
     )
     host.connect(agent)
     async with agent:
@@ -178,7 +178,7 @@ async def test_native_acp_reopens_the_same_session_with_the_current_provider(
             "custom",
             app,
             config=AcpAgentConfig(provider=custom_provider),
-            **app.managers,
+            deps=app.managers,
         )
     )
     (catalog,) = app.invocations.options(agent)["catalogs"]
@@ -322,7 +322,7 @@ async def test_acp_requires_unambiguous_format_and_slot(
             "custom",
             app,
             config=AcpAgentConfig(provider=custom_provider),
-            **app.managers,
+            deps=app.managers,
         )
     )
     saved = app.invocations.options(agent)["default"].copy()
@@ -354,7 +354,7 @@ async def test_acp_requires_unambiguous_format_and_slot(
             "deepseek",
         }
         other = app.connect(
-            AcpAgentTentacle("other", app, config=agent.config, **app.managers)
+            AcpAgentTentacle("other", app, config=agent.config, deps=app.managers)
         )
         assert other.config is agent.config
         with pytest.raises(ValueError, match="does not support openai-chat"):
@@ -394,7 +394,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
             "custom",
             app,
             config=AcpAgentConfig(provider=provider),
-            **app.managers,
+            deps=app.managers,
         )
     )
     user = await a_user("alice")
@@ -422,7 +422,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
             {"default"} if catalog == "none" else {"fast", "careful"}
         )
         assert agent.catalog.default_model == (None if catalog == "none" else "fast")
-        assert agent.catalog is agent.providers.models(agent.id)
+        assert agent.catalog is agent.deps.providers.models(agent.id)
         assert not isinstance(agent, NativeTrait)
         assert agent.routers() == ()
         async with async_session() as session:
@@ -538,7 +538,7 @@ async def test_required_roots_rejected_before_provider_session_request(
             "custom",
             app,
             config=AcpAgentConfig(provider=provider),
-            **app.managers,
+            deps=app.managers,
         )
     )
     user = await a_user("alice")
@@ -568,7 +568,7 @@ async def test_required_roots_rejected_before_provider_session_request(
                 thread.id,
                 conversation_address=thread.key.address(sender.channel_user_id),
             )
-            await agent.conversations.set_external_id(conversation, external_id)
+            await agent.deps.conversations.set_external_id(conversation, external_id)
         async with invocation_for(
             agent,
             conversation_address=thread.key.address(sender.channel_user_id),
@@ -612,7 +612,7 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
             "custom",
             app,
             config=AcpAgentConfig(provider=provider),
-            **app.managers,
+            deps=app.managers,
         )
     )
     user = await a_user("alice")
@@ -716,7 +716,7 @@ async def test_public_endpoint_drives_custom_harness(
             "custom",
             app,
             config=AcpAgentConfig(provider=custom_provider),
-            **app.managers,
+            deps=app.managers,
         )
     )
     app.connect(AcpChannelTentacle("entry", app))
@@ -804,7 +804,7 @@ async def test_harness_without_http_mcp(
             "custom",
             app,
             config=AcpAgentConfig(provider=provider, gateway=gateway),
-            **app.managers,
+            deps=app.managers,
         )
     )
     user = await a_user("alice")
@@ -877,7 +877,7 @@ async def agent(
             id="acp",
             octomate=app,
             config=AcpAgentConfig(provider=provider),
-            **app.managers,
+            deps=app.managers,
         )
     )
     sender = await app.users.link_verified_profile(tentacle.id, user.username, user)
@@ -1058,7 +1058,7 @@ async def test_negotiated_checklists_reach_the_stream_and_run_history(
     assert all(
         event.conversation_id == invocation.conversation.id for event in snapshots
     )
-    messages = await tentacle.conversations.history(invocation.conversation.id)
+    messages = await tentacle.deps.conversations.history(invocation.conversation.id)
     saved = messages[-1].metadata
     assert saved is not None
     assert isinstance(saved["updates"], list)
@@ -1210,7 +1210,7 @@ async def test_conversation_cannot_cross_threads(
     adapter_environment: dict[str, str],
 ) -> None:
     tentacle, sender, thread = agent
-    other = await tentacle.threads.ensure(
+    other = await tentacle.deps.threads.ensure(
         ThreadKey(
             channel_tentacle_id=tentacle.id,
             chat_type="thread",
@@ -1218,7 +1218,7 @@ async def test_conversation_cannot_cross_threads(
             channel_thread_id=uuid7().hex,
         )
     )
-    conversation = await tentacle.conversations.ensure(
+    conversation = await tentacle.deps.conversations.ensure(
         other.id, agent_tentacle_id=tentacle.id
     )
     with pytest.raises(ValueError, match="does not belong"):

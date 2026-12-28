@@ -63,7 +63,6 @@ from octomate.managers.gateway import OctomateSession
 from octomate.managers.invocation import Invocation
 from octomate.managers.project import ProjectManager
 from octomate.managers.workspaces import WorkspaceManager
-from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.triage import (
     DIRECT_TARGET,
@@ -74,6 +73,7 @@ from octomate.schemas.triage import (
     SummonDecision,
 )
 from octomate.tentacles.agent import (
+    AgentDeps,
     AgentInk,
     AgentTentacle,
     DrivingTrait,
@@ -109,7 +109,7 @@ def inkling_config(
     )
 
 
-def override_model[Output, Deps](
+def override_model[Output, Deps: AgentDeps](
     agent: AgentTentacle[Output, Deps],
     name: str,
     *,
@@ -124,7 +124,9 @@ def override_model[Output, Deps](
         models.setdefault(name, ModelMeta())
     if meta is not None:
         models[name] = meta
-    agent.providers.register_models(agent.id, replace(agent.catalog, models=models))
+    agent.deps.providers.register_models(
+        agent.id, replace(agent.catalog, models=models)
+    )
 
 
 def _teleport_requests(
@@ -201,13 +203,13 @@ class RecordedRun:
     effort: str | None = None
     conversation_id: UUID7 | None = None
     interactive: bool = True
-    instructions: AgentInstructions[None] = None
-    capabilities: list[AgentCapability[None]] = field(default_factory=list)
+    instructions: AgentInstructions[AgentDeps] = None
+    capabilities: list[AgentCapability[AgentDeps]] = field(default_factory=list)
     session: OctomateSession | None = None
 
 
 @dataclass
-class FakeAgent(AgentTentacle[FakeRunOutput, None], DrivingTrait, NativeTrait):
+class FakeAgent(AgentTentacle[FakeRunOutput, AgentDeps], DrivingTrait, NativeTrait):
     """Stands in for an AgentTentacle. Because the react graph is short-circuited
     here, the fake itself honors the AgentTentacle contract: when its output is a
     DeferredToolRequests it invokes the supplied suspender, exactly as react would.
@@ -222,12 +224,8 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None], DrivingTrait, NativeTrait):
     config: AgentConfig = field(default_factory=lambda: AgentConfig(type="fake"))
     description: str = "fake agent"
     octomate: Octomate = field(default_factory=Octomate)
-    nerves: Nerves = field(default_factory=Nerves)
-    conversations: ConversationManager = field(default_factory=a_conversation_manager)
-    projects: ProjectManager = field(
-        default_factory=lambda: ProjectManager(volumes=FakeVolumeManager())
-    )
-    workspaces: WorkspaceManager = field(init=False)
+    conversations: InitVar[ConversationManager | None] = None
+    projects: InitVar[ProjectManager | None] = None
     reception_output: ChannelOutput = "handled"
     reception_summon: SummonDecision | None = None
     reception_scheme: SchemeDecision | None = None
@@ -260,17 +258,21 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None], DrivingTrait, NativeTrait):
 
     def __post_init__(
         self,
+        conversations: ConversationManager | None,
+        projects: ProjectManager | None,
         metadata: Mapping[AgentRouteModelName, ModelMeta] | None,
     ) -> None:
-        managers = self.octomate.managers.copy()
-        managers["projects"] = self.projects
-        managers["conversations"] = self.conversations
-        super().__init__(self.id, self.octomate, config=self.config, **managers)
+        deps = replace(
+            self.octomate.managers,
+            conversations=conversations or a_conversation_manager(),
+            projects=projects or ProjectManager(volumes=FakeVolumeManager()),
+        )
+        super().__init__(self.id, self.octomate, config=self.config, deps=deps)
 
         default_meta = ModelMeta(
             self.description, efforts=("minimal", "low", "medium", "high", "xhigh")
         )
-        self.providers.register_models(
+        self.deps.providers.register_models(
             self.id,
             ModelCatalog(
                 {
@@ -289,17 +291,20 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None], DrivingTrait, NativeTrait):
 
     def adopt(self, workspaces: WorkspaceManager) -> None:
         """Use the graph's workspace manager when preparing test invocations."""
-        self.workspaces = workspaces
-        self.habitats = self.octomate.habitats
-        self.invocations = self.octomate.invocations
-        self.habitats["native"].workspaces = workspaces
+        self.deps = replace(
+            self.deps,
+            workspaces=workspaces,
+            habitats=self.octomate.habitats,
+            invocations=self.octomate.invocations,
+        )
+        self.deps.habitats["native"].workspaces = workspaces
 
     def stream_turn(
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        **options: Unpack[RunOptions[None]],
+        **options: Unpack[RunOptions[AgentDeps]],
     ) -> AsyncGenerator[ReactStreamEvent[FakeRunOutput | RunOutputDataT], None]:
         if output_type is not None:
             raise NotImplementedError("FakeAgent only supports scripted channel output")
@@ -453,11 +458,11 @@ async def emit_scripted_turn(
 
 def build_scripted_agent(
     turns: list[ScriptedTurn | str],
-) -> tuple[Agent[None, ScriptedOutput], ScriptedStream]:
+) -> tuple[Agent[AgentDeps, ScriptedOutput], ScriptedStream]:
     script = ScriptedStream(turns=turns)
-    agent: Agent[None, ScriptedOutput] = Agent(
+    agent: Agent[AgentDeps, ScriptedOutput] = Agent(
         FunctionModel(stream_function=script, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
         capabilities=[AskCapability()],
         system_prompt=SYSTEM_PROMPT,
@@ -465,7 +470,7 @@ def build_scripted_agent(
     return agent, script
 
 
-def build_non_stream_agent() -> Agent[None, ScriptedOutput]:
+def build_non_stream_agent() -> Agent[AgentDeps, ScriptedOutput]:
     def respond(
         messages: list[ModelMessage],
         info: AgentInfo,
@@ -474,7 +479,7 @@ def build_non_stream_agent() -> Agent[None, ScriptedOutput]:
 
     return Agent(
         FunctionModel(function=respond, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
         capabilities=[AskCapability()],
         system_prompt=SYSTEM_PROMPT,

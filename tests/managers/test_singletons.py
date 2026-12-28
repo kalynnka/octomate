@@ -1,11 +1,12 @@
 import asyncio
+from dataclasses import fields
 from typing import Annotated
 
 import httpx2
 from fastapi import Depends, FastAPI
 from uuid_utils.compat import uuid7
 
-from octomate.base import Managers, Octomate
+from octomate.base import Octomate
 from octomate.dependencies import (
     application,
     conversation_manager,
@@ -26,6 +27,7 @@ from octomate.managers.project import ProjectManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
+from octomate.tentacles.agent import AgentDeps
 
 
 def test_manager_construction_is_independent() -> None:
@@ -50,14 +52,14 @@ async def test_dependency_reuses_the_configured_manager_across_requests() -> Non
     @octomate.get("/manager")
     def get_manager(
         app: Annotated[Octomate, Depends(application)],
-        group: Annotated[Managers, Depends(managers)],
+        group: Annotated[AgentDeps, Depends(managers)],
         manager: Annotated[OAuthManager, Depends(oauth_manager)],
     ) -> int:
         assert app is octomate
         assert group is app.managers
-        assert group["oauth"] is manager
-        for name, instance in group.items():
-            assert instance is getattr(app, name)
+        assert group.oauth is manager
+        for item in fields(group):
+            assert getattr(group, item.name) is getattr(app, item.name)
         assert manager.users is octomate.users
         assert manager.lock(key) is lock
         return id(manager)

@@ -17,7 +17,7 @@ from octomate.telemetry import react_logfire
 
 
 @dataclass
-class ToolFailureCapability(AbstractCapability[None]):
+class ToolFailureCapability[DepsT](AbstractCapability[DepsT]):
     """Report a failed tool to the model instead of ending the turn.
 
     Pydantic AI ends a run when a tool raises anything but its own control-flow
@@ -37,7 +37,7 @@ class ToolFailureCapability(AbstractCapability[None]):
 
     async def on_tool_execute_error(
         self,
-        ctx: RunContext[None],
+        ctx: RunContext[DepsT],
         *,
         call: ToolCallPart,
         tool_def: ToolDefinition,

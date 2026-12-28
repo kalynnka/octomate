@@ -151,7 +151,7 @@ def _tentacle(
     config: ClaudeCodeConfig | None = None,
 ) -> ClaudeTentacle:
     host = host_with_conversations(conversations=conversations)
-    return ClaudeTentacle(host, config=config or ClaudeCodeConfig(), **host.managers)
+    return ClaudeTentacle(host, config=config or ClaudeCodeConfig(), deps=host.managers)
 
 
 async def test_a_registered_owners_run_points_package_managers_at_their_cache(
@@ -1217,9 +1217,9 @@ async def test_a_registered_gateway_mounts_the_in_process_server(
         channel_routes={},
         current_agent_id="claude",
         conversation_id=conversation.id,
-        users=tentacle.users,
-        threads=tentacle.threads,
-        workspaces=tentacle.workspaces,
+        users=tentacle.deps.users,
+        threads=tentacle.deps.threads,
+        workspaces=tentacle.deps.workspaces,
     )
 
     async with (
@@ -1351,9 +1351,9 @@ async def test_a_teleport_mid_run_interrupts_the_turn_and_ends_it_as_a_deferral(
         channel_routes={},
         current_agent_id="claude",
         conversation_id=conversation.id,
-        users=tentacle.users,
-        threads=tentacle.threads,
-        workspaces=tentacle.workspaces,
+        users=tentacle.deps.users,
+        threads=tentacle.deps.threads,
+        workspaces=tentacle.deps.workspaces,
     )
     BindingClaudeClient.session = session
     suspender = RecordingSuspender(agent_tentacle_id="claude")

@@ -108,7 +108,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             agent = CodexTentacle(
                 host,
                 config=CodexConfig(runtime=runtime, permission_mode="full_access"),
-                **host.managers,
+                deps=host.managers,
             )
         elif harness == "acp":
             executable = os.environ.get("CODEX_ACP_TEST_EXECUTABLE")
@@ -148,7 +148,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                         },
                     ),
                 ),
-                **host.managers,
+                deps=host.managers,
             )
         elif harness == "deepseek":
             executable = os.environ.get("DSH_TEST_EXECUTABLE")
@@ -207,7 +207,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                         "extra_args": ["--patch", str(patch)],
                     }
                 ),
-                **host.managers,
+                deps=host.managers,
             )
         else:
 
@@ -235,7 +235,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 host,
                 config=inkling_config("test", permission_mode="bypassPermissions"),
                 models={"test": FunctionModel(stream_function=respond)},
-                **host.managers,
+                deps=host.managers,
             )
         host.connect(agent)
         host.connect(

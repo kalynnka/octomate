@@ -51,9 +51,11 @@ class ForkCase:
     async def import_transcript(
         self, target: Conversation, *, owner_id: UUID
     ) -> Conversation:
-        thread = await self.tentacle.threads.get(target.thread_id, with_messages=False)
+        thread = await self.tentacle.deps.threads.get(
+            target.thread_id, with_messages=False
+        )
         assert thread is not None
-        async with self.tentacle.invocations.invoke(
+        async with self.tentacle.deps.invocations.invoke(
             self.tentacle,
             thread=thread,
             conversation=target,
@@ -74,13 +76,13 @@ async def case(
     home = tmp_path / "codex"
     runtime = RuntimeConfig(env={"CODEX_HOME": str(home)})
     tentacle = CodexTentacle(
-        octomate, config=CodexConfig(runtime=runtime), **octomate.managers
+        octomate, config=CodexConfig(runtime=runtime), deps=octomate.managers
     )
     octomate.connect(tentacle)
     client = await tentacle.ink.pool.acquire()
     client.transport.config = runtime
     # The model the native session ran, which its fork resumes on.
-    tentacle.providers.register_models(
+    tentacle.deps.providers.register_models(
         tentacle.id,
         ModelCatalog(
             {"openai:gpt-6-luna": ModelMeta()}, default_model="openai:gpt-6-luna"
@@ -239,7 +241,7 @@ async def test_fork_copies_only_completed_uploaded_history(
     assert imported.parent.stat().st_mode & 0o777 == 0o700
     assert case.fork.call_args.args[0] == import_id
     completed_id = json.loads(case.prefix.splitlines()[-1])["payload"]["turn_id"]
-    workspace = await tentacle.workspaces.resolve(
+    workspace = await tentacle.deps.workspaces.resolve(
         case.target.thread_id, None, case.owner_id
     )
     assert case.fork.call_args.kwargs["cwd"] == workspace.path

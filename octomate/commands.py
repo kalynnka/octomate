@@ -128,7 +128,9 @@ async def command_context(
     model = model or preferences.get("model")
     permission_mode = permission_mode or preferences.get("permission_mode")
     try:
-        catalog = agent.providers.models(agent.id, provider=preferences.get("provider"))
+        catalog = agent.deps.providers.models(
+            agent.id, provider=preferences.get("provider")
+        )
         model = catalog.select(agent.id, model)
         agent.check_permission_mode(permission_mode)
     except ValueError as error:

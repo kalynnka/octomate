@@ -95,7 +95,7 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
                     },
                 ),
             ),
-            **host.managers,
+            deps=host.managers,
         )
     )
     permission = AsyncMock(

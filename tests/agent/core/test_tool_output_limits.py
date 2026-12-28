@@ -85,7 +85,7 @@ def _tentacle() -> tuple[InklingTentacle, FakeConversationManager]:
         },
         toolsets=[FunctionToolset([dump_the_lot], id="dump")],
         capabilities=[limits],
-        **host.managers,
+        deps=host.managers,
     )
     return tentacle, conversations
 

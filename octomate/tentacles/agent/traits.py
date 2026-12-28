@@ -42,7 +42,7 @@ from uuid_utils.compat import uuid7
 from octomate.events import ActionBatchAnsweredEvent, ActionBatchEvent
 from octomate.managers.conversation import ConversationNotFound
 from octomate.managers.files import FileOffsetConflict
-from octomate.nerve import Impulse, Nerves
+from octomate.nerve import Impulse
 from octomate.schemas.auth import ApiKey
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.mcp import NativeAppCall
@@ -58,14 +58,9 @@ from octomate.types.json import JsonObject
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
-    from octomate.managers.conversation import ConversationManager
-    from octomate.managers.deferred import DeferredActionManager
-    from octomate.managers.files import FileManager
-    from octomate.managers.habitat import HabitatManager
     from octomate.managers.invocation import Invocation
-    from octomate.managers.project import ProjectManager
-    from octomate.managers.thread import ThreadManager
     from octomate.signals import DeferredActionBatchResponse
+    from octomate.tentacles.agent.base import AgentDeps
 
 
 class DrivingTrait:
@@ -76,7 +71,7 @@ class DrivingTrait:
     """
 
     id: str
-    deferred_actions: DeferredActionManager
+    deps: AgentDeps
 
     @cached_property
     def pendings(self) -> dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]:
@@ -140,18 +135,18 @@ class DrivingTrait:
             if batch is None:
                 raise
             await complete_on_cancel(
-                self.deferred_actions.mark_batch(batch_id, "expired")
+                self.deps.deferred_actions.mark_batch(batch_id, "expired")
             )
             return batch, None
         except asyncio.CancelledError:
             if batch is not None:
                 await complete_on_cancel(
-                    self.deferred_actions.mark_batch(batch_id, "expired")
+                    self.deps.deferred_actions.mark_batch(batch_id, "expired")
                 )
             raise
         finally:
             self.pendings.pop(batch_id, None)
-        await self.deferred_actions.resolve_batch(response)
+        await self.deps.deferred_actions.resolve_batch(response)
         sink.put_nowait(ActionBatchAnsweredEvent.of(response))
         return batch, response
 
@@ -216,12 +211,7 @@ class NativeTrait:
     """
 
     id: str
-    nerves: Nerves
-    habitats: dict[str, HabitatManager]
-    projects: ProjectManager
-    threads: ThreadManager
-    files: FileManager
-    conversations: ConversationManager
+    deps: AgentDeps
 
     def native_routers(self) -> tuple[APIRouter, ...]:
         routers: list[APIRouter] = []
@@ -253,10 +243,10 @@ class NativeTrait:
         if sender.user_id is None:
             raise HTTPException(403, "Native sessions require a registered owner")
         project = (
-            await self.projects.resolve(sender.user_id, Path(cwd)) if cwd else None
+            await self.deps.projects.resolve(sender.user_id, Path(cwd)) if cwd else None
         )
         try:
-            await self.threads.ensure(
+            await self.deps.threads.ensure(
                 ThreadKey(
                     channel_tentacle_id=self.id,
                     chat_type="thread",
@@ -316,7 +306,7 @@ class NativeTrait:
         try:
             async with (
                 self.observing(hello.session_id),
-                self.nerves.events.publish(address) as impulses,
+                self.deps.nerves.events.publish(address) as impulses,
             ):
                 await self.stream_attached(websocket, hello, sender, address, impulses)
         except WebSocketDisconnect:
@@ -355,12 +345,12 @@ class NativeTrait:
         ) -> Conversation:
             if not any(
                 manager.residenced(key.user_id, conversation_id)
-                for manager in self.habitats.values()
+                for manager in self.deps.habitats.values()
             ):
                 raise HTTPException(
                     404, "No active habitat invocation on that conversation"
                 )
-            conversation = await self.conversations.get(
+            conversation = await self.deps.conversations.get(
                 conversation_id, with_runs=False
             )
             if conversation.agent_tentacle_id != self.id:
@@ -374,7 +364,7 @@ class NativeTrait:
         ) -> Response:
             """Serve the authenticated owner's retained JSONL for this conversation."""
             try:
-                conversation = await self.conversations.get(
+                conversation = await self.deps.conversations.get(
                     conversation_id, with_runs=False
                 )
                 if (
@@ -382,7 +372,7 @@ class NativeTrait:
                     or conversation.transcript_file_id is None
                 ):
                     raise HTTPException(404, "No such transcript")
-                data = await self.files.read(
+                data = await self.deps.files.read(
                     conversation.transcript_file_id, owner_id=key.user_id
                 )
             except (ConversationNotFound, FileNotFoundError):
@@ -397,13 +387,13 @@ class NativeTrait:
         ) -> TranscriptOffsets:
             """Where each of the conversation's transcripts resumes. A subagent named
             for the first time gets its conversation here, and starts at zero."""
-            offsets = await self.conversations.transcript_offsets(
-                conversation, owner_id=key.user_id, provider=self.files.provider
+            offsets = await self.deps.conversations.transcript_offsets(
+                conversation, owner_id=key.user_id, provider=self.deps.files.provider
             )
             async with asyncio.TaskGroup() as tasks:
                 children = {
                     name: tasks.create_task(
-                        self.conversations.ensure(
+                        self.deps.conversations.ensure(
                             conversation.thread_id,
                             agent_tentacle_id=self.id,
                             subagent_id=name,
@@ -437,7 +427,7 @@ class NativeTrait:
             the harness's transcript contents are stored unchanged.
             """
             if transcript_id != conversation.id:
-                children = await self.conversations.subagents(conversation.id)
+                children = await self.deps.conversations.subagents(conversation.id)
                 child = next(
                     (
                         child
@@ -454,7 +444,7 @@ class NativeTrait:
             if not data.endswith(b"\n"):
                 raise HTTPException(422, "A transcript upload ends at a line break")
             try:
-                stored = await self.conversations.store_transcript(
+                stored = await self.deps.conversations.store_transcript(
                     UploadFile(
                         BytesIO(data),
                         filename=f"{conversation.external_id or conversation.id}.jsonl",

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
@@ -55,7 +56,7 @@ async def test_failed_child_keeps_its_parent_and_tool_call_links(
         host,
         config=inkling_config("scripted", gateway=False),
         models={"scripted": FunctionModel(stream_function=respond)},
-        **host.managers,
+        deps=host.managers,
     )
     host.connect(child)
     gate.agents = {child.id: child}
@@ -92,9 +93,9 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
     reset_fake_codex([])
     conversations = FakeConversationManager()
     child = _tentacle(conversations)
-    child.workspaces = RecordingWorkspaceManager()
+    child.deps = replace(child.deps, workspaces=RecordingWorkspaceManager())
     child.octomate.connect(child)
-    child.habitats["native"].workspaces = child.workspaces
+    child.deps.habitats["native"].workspaces = child.deps.workspaces
     gate, _, _, context = await _gate(
         agents={child.id: child}, conversations=conversations
     )

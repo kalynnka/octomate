@@ -70,13 +70,13 @@ async def a_driven_turn(
     tentacle: ClaudeTentacle | CodexTentacle | DeepseekTentacle | InklingTentacle
     if agent_id == "claude":
         tentacle = ClaudeTentacle(
-            octomate, config=ClaudeCodeConfig(), **octomate.managers
+            octomate, config=ClaudeCodeConfig(), deps=octomate.managers
         )
     elif agent_id == "codex":
-        tentacle = CodexTentacle(octomate, config=CodexConfig(), **octomate.managers)
+        tentacle = CodexTentacle(octomate, config=CodexConfig(), deps=octomate.managers)
     elif agent_id == "deepseek":
         tentacle = DeepseekTentacle(
-            octomate, config=DeepseekConfig(), **octomate.managers
+            octomate, config=DeepseekConfig(), deps=octomate.managers
         )
     else:
         tentacle = InklingTentacle(
@@ -84,7 +84,7 @@ async def a_driven_turn(
             octomate,
             config=inkling_config("test"),
             models={"test": TestModel()},
-            **octomate.managers,
+            deps=octomate.managers,
         )
     octomate.connect(tentacle)
     user = await a_user()

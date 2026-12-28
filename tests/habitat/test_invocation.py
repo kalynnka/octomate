@@ -676,7 +676,7 @@ async def test_codex_uses_the_selected_catalog_before_acquiring_a_runtime(
             }
         )
     )
-    agent = app.connect(CodexTentacle(app, config=CodexConfig(), **app.managers))
+    agent = app.connect(CodexTentacle(app, config=CodexConfig(), deps=app.managers))
     app.providers.register_models(
         agent.id,
         ModelCatalog(
@@ -966,7 +966,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             kind,
             app,
             config=AcpAgentConfig(provider=AcpProvider(command="unused")),
-            **app.managers,
+            deps=app.managers,
         )
     elif kind == "inkling":
         agent = InklingTentacle(
@@ -974,7 +974,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             app,
             config=inkling_config("test"),
             models={"test": TestModel()},
-            **app.managers,
+            deps=app.managers,
         )
     else:
         agent = FakeAgent(octomate=app)

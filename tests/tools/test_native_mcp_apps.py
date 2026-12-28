@@ -72,7 +72,7 @@ async def test_codex_app_capture_survives_upload_and_replay(
     native_turn: AppTurn, history_mode: str, case: str
 ) -> None:
     t = native_turn
-    agent = CodexTentacle(t.host, config=CodexConfig(), **t.host.managers)
+    agent = CodexTentacle(t.host, config=CodexConfig(), deps=t.host.managers)
     t.scope.current_agent_id = agent.id
     t.scope.agents = {agent.id: agent}
     t.host.config.artifacts.sandbox_origin = AnyHttpUrl("https://sandbox.example")
@@ -229,7 +229,7 @@ async def test_claude_only_links_an_owned_matching_tool_result(
     native_turn: AppTurn, case: str
 ) -> None:
     t = native_turn
-    agent = ClaudeTentacle(t.host, config=ClaudeCodeConfig(), **t.host.managers)
+    agent = ClaudeTentacle(t.host, config=ClaudeCodeConfig(), deps=t.host.managers)
     t.scope.current_agent_id = agent.id
     t.scope.agents = {agent.id: agent}
     meta: JsonObject = (

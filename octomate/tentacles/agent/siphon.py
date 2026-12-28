@@ -74,7 +74,7 @@ class AgentSiphon:
         self.resources = AsyncExitStack()
         signals = MemoryFiber[Signal]()
         self.resources.enter_context(
-            self.agent.nerves.signals.accept(AgentTopic(self.agent.id), signals)
+            self.agent.deps.nerves.signals.accept(AgentTopic(self.agent.id), signals)
         )
 
         async def cancel_reflexes() -> None:
@@ -137,10 +137,10 @@ class AgentSiphon:
                 return
             case AsleepSignal(invocation_id=invocation_id):
                 if invocation_id is not None:
-                    await agent.invocations.interrupt(agent.id, invocation_id)
+                    await agent.deps.invocations.interrupt(agent.id, invocation_id)
                 return
             case DeferredActionBatchResponse():
-                batch = await agent.deferred_actions.get_batch(signal.batch_id)
+                batch = await agent.deps.deferred_actions.get_batch(signal.batch_id)
                 origin = batch.source_address
                 if batch.response_mode != "resume":
                     pending = (
@@ -159,10 +159,10 @@ class AgentSiphon:
                             origin,
                             origin=thread,
                         )
-                        agent.nerves.events.deliver(
+                        agent.deps.nerves.events.deliver(
                             ChannelTopic(origin.channel_tentacle_id), impulse
                         )
-                        agent.nerves.events.deliver(ThreadTopic(thread), impulse)
+                        agent.deps.nerves.events.deliver(ThreadTopic(thread), impulse)
                     elif not pending.done():
                         pending.set_result(signal)
                     return
@@ -221,7 +221,7 @@ class AgentSiphon:
                 raise StillAwake()
             if isinstance(signal, CommandSignal):
                 refusal = CommandError(status="busy", message=str(StillAwake()))
-                async with agent.nerves.events.publish(origin) as events:
+                async with agent.deps.nerves.events.publish(origin) as events:
                     await events.send(
                         Impulse(
                             CommandOutcomeEvent(
@@ -252,8 +252,8 @@ class AgentSiphon:
         ):
             profile = signal.user_profile
         elif isinstance(signal, DeferredActionBatchResponse):
-            batch = await agent.deferred_actions.get_batch(signal.batch_id)
-            profile = await agent.users.profile(
+            batch = await agent.deps.deferred_actions.get_batch(signal.batch_id)
+            profile = await agent.deps.users.profile(
                 batch.source_address.channel_tentacle_id, batch.source_address.user_id
             )
             if profile is None:
@@ -265,17 +265,19 @@ class AgentSiphon:
         if isinstance(signal, DeferredActionBatchResponse | NativeGatewaySignal):
             while active := host.active_reflexes.get(thread):
                 await asyncio.shield(active.asleep)
-        async with agent.nerves.events.publish(source_address, retain=True) as impulses:
+        async with agent.deps.nerves.events.publish(
+            source_address, retain=True
+        ) as impulses:
             state = ReflexState(user_profile=profile, interruption=interruption)
             deps = ReflexDeps(
-                workspaces=agent.workspaces,
+                workspaces=agent.deps.workspaces,
                 tentacles=host.tentacles,
-                conversation_manager=agent.conversations,
-                thread_manager=agent.threads,
-                action_manager=agent.deferred_actions,
-                users=agent.users,
-                invocations=agent.invocations,
-                gateway=agent.gateway,
+                conversation_manager=agent.deps.conversations,
+                thread_manager=agent.deps.threads,
+                action_manager=agent.deps.deferred_actions,
+                users=agent.deps.users,
+                invocations=agent.deps.invocations,
+                gateway=agent.deps.gateway,
                 impulses=impulses,
                 executor=agent.id,
                 origin=origin,

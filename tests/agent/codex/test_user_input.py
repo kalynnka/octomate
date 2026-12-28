@@ -38,7 +38,7 @@ async def test_mcp_consent_rides_the_turn_and_returns_the_selected_answer(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(approval_timeout=0.01 if answer is None else 5),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     octomate.connect(tentacle)
     octomate.connect(

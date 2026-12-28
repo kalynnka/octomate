@@ -7,6 +7,7 @@ import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import AsyncExitStack, suppress
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import (
@@ -75,7 +76,7 @@ from octomate.utils import complete_on_cancel
 if TYPE_CHECKING:
     from fastapi import APIRouter
 
-    from octomate.base import Managers, Octomate
+    from octomate.base import Octomate
     from octomate.config.providers import ProviderConfig
     from octomate.managers.artifacts import ArtifactManager
     from octomate.managers.auth import AuthManager
@@ -98,6 +99,32 @@ if TYPE_CHECKING:
     from octomate.tentacles.deferred import DeferredSuspender
 
 type AgentSpecInput = JsonObject | AgentSpec
+
+
+@dataclass(frozen=True)
+class AgentDeps:
+    """Host managers injected into an `AgentTentacle` and carried as its default `AgentDepsT`."""
+
+    nerves: Nerves
+    commands: CommandManager
+    providers: ProviderRegistry
+    invocations: InvocationManager
+    habitats: dict[str, HabitatManager]
+    projects: ProjectManager
+    threads: ThreadManager
+    files: FileManager
+    conversations: ConversationManager
+    deferred_actions: DeferredActionManager
+    workspaces: WorkspaceManager
+    volumes: VolumeManager
+    users: UserManager
+    auth: AuthManager | None
+    oauth: OAuthManager
+    bearers: KnownBearers
+    mcp: McpManager
+    gateway: GatewayManager
+    skills: SkillManager
+    artifacts: ArtifactManager
 
 
 class RunOptions[AgentDepsT](TypedDict):
@@ -173,7 +200,7 @@ class AgentInk:
 # The tentacle's output type is whatever its builder's agent produces (a deferring
 # agent includes DeferredToolRequests in it); run-level output_type overrides are
 # generic over RunOutputDataT, mirroring pydantic-ai's own run signatures.
-class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
+class AgentTentacle[AgentOutputT, AgentDepsT: AgentDeps](Tentacle, ABC):
     """Base class for Octomate agents wrapping pydantic-ai run entrypoints."""
 
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native",)
@@ -186,26 +213,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     siphon: AgentSiphon  # Inbound nerve consumer and reflex supervisor.
 
     ink: AgentInk  # Runtime operations, including a no-op adapter for Octomate history.
-    nerves: Nerves
-    commands: CommandManager
-    providers: ProviderRegistry
-    invocations: InvocationManager
-    habitats: dict[str, HabitatManager]
-    projects: ProjectManager
-    threads: ThreadManager
-    files: FileManager
-    conversations: ConversationManager
-    deferred_actions: DeferredActionManager
-    workspaces: WorkspaceManager
-    volumes: VolumeManager
-    users: UserManager
-    auth: AuthManager | None
-    oauth: OAuthManager
-    bearers: KnownBearers
-    mcp: McpManager
-    gateway: GatewayManager
-    skills: SkillManager
-    artifacts: ArtifactManager
+    deps: AgentDepsT  # Host managers injected at construction and carried into runs.
     config: AgentConfig
 
     # Capability blurb the triage agent reads when routing to a reception agent.
@@ -221,31 +229,12 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         octomate: Octomate,
         *,
         config: AgentConfig,
-        **managers: Unpack[Managers],
+        deps: AgentDepsT,
     ) -> None:
         super().__init__(id=id, octomate=octomate)
         self.resources = AsyncExitStack()
         self.siphon = AgentSiphon(self)
-        self.nerves = managers["nerves"]
-        self.commands = managers["commands"]
-        self.providers = managers["providers"]
-        self.invocations = managers["invocations"]
-        self.habitats = managers["habitats"]
-        self.projects = managers["projects"]
-        self.threads = managers["threads"]
-        self.files = managers["files"]
-        self.conversations = managers["conversations"]
-        self.deferred_actions = managers["deferred_actions"]
-        self.workspaces = managers["workspaces"]
-        self.volumes = managers["volumes"]
-        self.users = managers["users"]
-        self.auth = managers["auth"]
-        self.oauth = managers["oauth"]
-        self.bearers = managers["bearers"]
-        self.mcp = managers["mcp"]
-        self.gateway = managers["gateway"]
-        self.skills = managers["skills"]
-        self.artifacts = managers["artifacts"]
+        self.deps = deps
         self.config = config
         self.default_permission_mode = config.permission_mode
         if self.permission_modes:
@@ -263,7 +252,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
 
     async def runtime_api_key(self, user_id: UUID7 | None) -> RuntimeApiKey | None:
         """Acquire the user's persisted credential shared by this agent's replicas."""
-        auth = self.auth
+        auth = self.deps.auth
         if user_id is None or auth is None:
             return None
         return await auth.runtime_api_key(
@@ -272,7 +261,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
 
     async def revoke_runtime_keys(self) -> None:
         """Explicitly revoke this agent's persisted credentials across all cores."""
-        auth = self.auth
+        auth = self.deps.auth
         if auth is None:
             return
         async with async_session() as session:
@@ -315,7 +304,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
 
     @property
     def catalog(self) -> ModelCatalog:
-        return self.providers.models(self.id)
+        return self.deps.providers.models(self.id)
 
     def routes(self, catalog: ModelCatalog) -> list[AgentRoute]:
         if self.closing:
@@ -358,7 +347,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 for future in list(self.pendings.values()):
                     future.cancel()
                 self.pendings.clear()
-            self.commands.invalidate(agent_id=self.id)
+            self.deps.commands.invalidate(agent_id=self.id)
 
         try:
             await self.resources.__aexit__(exc_type, exc_value, traceback)
@@ -366,7 +355,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             await complete_on_cancel(shutdown())
 
     def check_provider(self, name: str, mode: HabitatMode) -> ProviderConfig:
-        provider = self.providers.resolve(name, configured_only=True)
+        provider = self.deps.providers.resolve(name, configured_only=True)
         self.config.validate_provider(provider, mode)
         return provider
 
@@ -406,10 +395,12 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         attachment instead. The caller authorizes access before invoking it.
         """
         if conversation_id is None:
-            return await self.conversations.ensure(
+            return await self.deps.conversations.ensure(
                 thread_id, agent_tentacle_id=self.id, with_runs=False
             )
-        conversation = await self.conversations.get(conversation_id, with_runs=False)
+        conversation = await self.deps.conversations.get(
+            conversation_id, with_runs=False
+        )
         self.check_conversation(conversation, thread_id=thread_id)
         return conversation
 
@@ -434,8 +425,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         if effective is not None:
             self.check_permission_mode(effective)
             await self.apply_permission_mode(conversation, effective)
-        updated = await self.conversations.set_permission_mode(conversation, mode)
-        self.commands.invalidate(agent_id=self.id, conversation_id=conversation.id)
+        updated = await self.deps.conversations.set_permission_mode(conversation, mode)
+        self.deps.commands.invalidate(agent_id=self.id, conversation_id=conversation.id)
         return updated
 
     async def apply_permission_mode(
@@ -467,7 +458,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         hits. Prefix matching filters a copy by command name; it does not imply
         argument-value completion. Runtime adapters implement `probe_commands`.
         """
-        catalog = await self.commands.discover(self, context, refresh=refresh)
+        catalog = await self.deps.commands.discover(self, context, refresh=refresh)
         catalog.descriptors = {
             descriptor
             for descriptor in catalog.descriptors
@@ -642,14 +633,14 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         return result  # ty: ignore[unsound-return]
 
     async def subagent_run(
-        self: AgentTentacle[AgentOutputT, None],
+        self,
         user_prompt: str,
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
         run_name: str | None = None,
         instructions: str | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
     ) -> AgentRunResult[AgentOutputT]:
         """Run as a subagent: the subagent contract in one place, apart from
         `run()`'s general surface.

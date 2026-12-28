@@ -80,7 +80,6 @@ async def scenario(
 ) -> tuple[Octomate, ExecutingAgent, FakeChannelTentacle, CommandSignal]:
     app = Octomate()
     agent = app.connect(ExecutingAgent())
-    agent.commands = app.commands
     channel = app.connect(
         FakeChannelTentacle(
             octomate=app, config=ChannelConfig(type="fake", agents=[agent.id])

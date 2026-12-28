@@ -141,7 +141,7 @@ async def test_tentacles_start_after_api_lifespan_and_agents_before_channels() -
 
     class DiscoveringAgent(FakeAgent):
         async def __aenter__(self) -> Self:
-            self.providers.register_models(
+            self.deps.providers.register_models(
                 self.id,
                 ModelCatalog({"discovered": ModelMeta()}, default_model="discovered"),
             )

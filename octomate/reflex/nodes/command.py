@@ -44,7 +44,7 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         async with deps.finalizing(state):
             async with AsyncExitStack() as stack:
                 validated = await stack.enter_async_context(
-                    agent.commands.validate(
+                    agent.deps.commands.validate(
                         agent,
                         context,
                         self.signal.intent,
@@ -65,7 +65,7 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 )
                 state.interruption.check()
                 output = await stack.enter_async_context(
-                    agent.commands.execute(
+                    agent.deps.commands.execute(
                         agent,
                         self.signal.intent,
                         validated,

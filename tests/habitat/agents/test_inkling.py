@@ -30,6 +30,7 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
+from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.stream import ReactStreamEvent
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
@@ -150,9 +151,9 @@ async def test_approved_project_tools_run_in_the_habitat(
                 0: DeltaToolCall(name=tool, json_args=arguments, tool_call_id="work")
             }
 
-    agent: Agent[None, InklingOutput] = Agent(
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
         FunctionModel(stream_function=respond, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
     )
     tentacle = InklingTentacle(
@@ -160,7 +161,7 @@ async def test_approved_project_tools_run_in_the_habitat(
         app,
         config=inkling_config("scripted"),
         agent=agent,
-        **app.managers,
+        deps=app.managers,
     )
     address = ChannelAddress(
         channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
@@ -221,10 +222,11 @@ async def test_workspace_scope_closes_when_the_graph_fails(
     monkeypatch.setattr(SrtHabitat, "stop", stop)
 
     async def fail(
-        start_node: StartTurn[InklingOutput, None] | ResumeTurn[InklingOutput, None],
+        start_node: StartTurn[InklingOutput, AgentDeps]
+        | ResumeTurn[InklingOutput, AgentDeps],
         *,
         state: ReactState,
-        deps: ReactDeps[InklingOutput, None],
+        deps: ReactDeps[InklingOutput, AgentDeps],
     ) -> AsyncIterator[ReactStreamEvent[InklingOutput]]:
         assert deps.capabilities is not None
         capability = next(
@@ -237,11 +239,11 @@ async def test_workspace_scope_closes_when_the_graph_fails(
 
     monkeypatch.setattr("tentacles.inkling.base.iter_react_graph_events", fail)
     app = Octomate()
-    agent: Agent[None, InklingOutput] = Agent(
-        TestModel(), deps_type=type(None), output_type=[str, DeferredToolRequests]
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
+        TestModel(), deps_type=AgentDeps, output_type=[str, DeferredToolRequests]
     )
     tentacle = InklingTentacle(
-        "inkling", app, config=inkling_config("test"), agent=agent, **app.managers
+        "inkling", app, config=inkling_config("test"), agent=agent, deps=app.managers
     )
     thread = uuid7()
     invocation = Invocation(

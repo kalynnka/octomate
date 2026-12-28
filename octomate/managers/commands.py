@@ -35,7 +35,7 @@ from octomate.schemas.commands import (
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread, ThreadCommand, ThreadKey
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.agent import AgentDeps, AgentTentacle
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
 from octomate.tentacles.deferred import DeferredSuspender
@@ -448,7 +448,7 @@ class CommandManager(Manager):
                     )
 
     @asynccontextmanager
-    async def execute[OutputT, DepsT](
+    async def execute[OutputT, DepsT: AgentDeps](
         self,
         agent: AgentTentacle[OutputT, DepsT],
         intent: CommandIntent,
@@ -570,7 +570,7 @@ class CommandManager(Manager):
         )
 
     @asynccontextmanager
-    async def dispatch[OutputT, DepsT](
+    async def dispatch[OutputT, DepsT: AgentDeps](
         self,
         agent: AgentTentacle[OutputT, DepsT],
         intent: CommandIntent,

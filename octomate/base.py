@@ -13,7 +13,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache, partial
 from itertools import count
-from typing import Any, TypedDict, TypeVar
+from typing import Any, TypeVar
 
 import httpx2
 from fastapi import FastAPI, Request
@@ -60,7 +60,7 @@ from octomate.schemas.oauth import DirectHttpOAuthCallbackTransport
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import ProfileInfo, User
 from octomate.signals import AsleepSignal
-from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.agent import AgentDeps, AgentTentacle
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
 from octomate.tentacles.mcp import McpTentacle
@@ -121,29 +121,6 @@ def muted_log_style(tag: str) -> Style:
     hue = (zlib.crc32(tag.encode()) * GOLDEN_RATIO_CONJUGATE) % 1.0
     red, green, blue = colorsys.hsv_to_rgb(hue, 0.35, 0.85)
     return Style(color=Color.from_rgb(red * 255, green * 255, blue * 255))
-
-
-class Managers(TypedDict):
-    nerves: Nerves
-    commands: CommandManager
-    providers: ProviderRegistry
-    invocations: InvocationManager
-    habitats: dict[str, HabitatManager]
-    projects: ProjectManager
-    threads: ThreadManager
-    files: FileManager
-    conversations: ConversationManager
-    deferred_actions: DeferredActionManager
-    workspaces: WorkspaceManager
-    volumes: VolumeManager
-    users: UserManager
-    auth: AuthManager | None
-    oauth: OAuthManager
-    bearers: KnownBearers
-    mcp: McpManager
-    gateway: GatewayManager
-    skills: SkillManager
-    artifacts: ArtifactManager
 
 
 @dataclass(eq=False)
@@ -323,8 +300,8 @@ class Octomate(FastAPI):
             await super().__call__(scope, receive, send)
 
     @cached_property
-    def managers(self) -> Managers:
-        return Managers(
+    def managers(self) -> AgentDeps:
+        return AgentDeps(
             nerves=self.nerves,
             commands=self.commands,
             providers=self.providers,
@@ -382,11 +359,10 @@ class Octomate(FastAPI):
             if tentacle.octomate is not self:
                 if tentacle.catalog.models:
                     self.providers.register_models(tentacle.id, tentacle.catalog)
-                for name, manager in self.managers.items():
-                    setattr(tentacle, name, manager)
+                tentacle.deps = self.managers
             self.invocations.register(tentacle)
         tentacle.octomate = self
-        if isinstance(tentacle, AgentTentacle | ChannelTentacle):
+        if isinstance(tentacle, ChannelTentacle):
             tentacle.nerves = self.nerves
         tentacle.log_color = tentacle.brand_color or next(self.log_styles)
         self.tentacles[tentacle.id] = tentacle

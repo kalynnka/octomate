@@ -703,7 +703,7 @@ async def test_driven_names_are_persisted_and_revised_without_reading_turns(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     expected = None
     names = [None, "", "  ", " First name ", "修复会话名称", "修复会话名称", None, " "]
@@ -775,8 +775,8 @@ async def test_driven_title_for_unnamed_root(
     agent = _tentacle(a_conversation_manager())
     address = replace(KEY, chat_type="thread", channel_thread_id="task")
     owner = await a_user("alice")
-    thread_id = (await agent.threads.enter(address, owner_id=owner.id)).id
-    conversation = await agent.conversations.ensure(
+    thread_id = (await agent.deps.threads.enter(address, owner_id=owner.id)).id
+    conversation = await agent.deps.conversations.ensure(
         thread_id, agent_tentacle_id=agent.id
     )
     prompts = ["work", "continue"] if expected else ["work"]
@@ -789,8 +789,8 @@ async def test_driven_title_for_unnamed_root(
                     prompt, conversation_address=address, invocation=invocation
                 )
             assert result.output == "done"
-    conversation = await agent.conversations.get(conversation.id)
-    thread = await agent.threads.get(thread_id, with_messages=False)
+    conversation = await agent.deps.conversations.get(conversation.id)
+    thread = await agent.deps.threads.get(thread_id, with_messages=False)
     assert thread is not None
     assert thread.title == conversation.name == FakeCodex.thread_name == expected
     assert len(conversation.runs) == len(FakeCodex.turn_calls) == len(prompts)
@@ -825,7 +825,7 @@ async def test_driven_child_name_does_not_rename_parent_thread(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     async with (
         tentacle,
@@ -887,7 +887,7 @@ def _tentacle(
     return CodexTentacle(
         host,
         config=config or CodexConfig(permission_mode="auto_review"),
-        **host.managers,
+        deps=host.managers,
     )
 
 
@@ -1115,7 +1115,7 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     channel = FakeChannelTentacle(config=ChannelConfig(type="fake", agents=["codex"]))
     origin = ResponseTarget(channel_id="im", address=KEY)
@@ -1441,7 +1441,7 @@ async def test_user_approval_mode_bridges_sdk_requests_to_cards(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="user_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     octomate.connect(tentacle)
 
@@ -1495,7 +1495,7 @@ async def test_question_requests_bridge_to_cards() -> None:
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="user_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     octomate.connect(tentacle)
     tentacle.bridge_contexts["thread-1"] = codex_bridge_context(conversation, suspender)
@@ -1549,7 +1549,7 @@ async def test_an_mcp_tool_prompt_bridges_to_an_approval_card(approved: bool) ->
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="user_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     octomate.connect(tentacle)
     tentacle.bridge_contexts["thread-1"] = codex_bridge_context(
@@ -1611,7 +1611,7 @@ async def test_codex_approval_deny_and_timeout_paths() -> None:
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="user_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     octomate.connect(tentacle)
     tentacle.bridge_contexts["thread-1"] = codex_bridge_context(conversation, suspender)
@@ -1666,7 +1666,7 @@ async def test_codex_allow_session_auto_approves_the_next_request() -> None:
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="user_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     octomate.connect(tentacle)
     tentacle.bridge_contexts["thread-1"] = codex_bridge_context(conversation, suspender)
@@ -2368,15 +2368,17 @@ async def test_warm_thread_refreshes_instructions_and_access_on_project_changes(
     tentacle = _tentacle(FakeConversationManager())
     primary = a_project(tmp_path / "primary", owner_id=owner.id)
     extra = a_project(tmp_path / "extra", owner_id=owner.id)
-    tentacle.workspaces.projects = await a_registry(primary, extra)
-    thread = await tentacle.threads.ensure(
+    tentacle.deps.workspaces.projects = await a_registry(primary, extra)
+    thread = await tentacle.deps.threads.ensure(
         ThreadKey(channel_tentacle_id="im", chat_type="thread", chat_id="alice"),
         project=primary,
         owner_id=owner.id,
     )
     async with tentacle:
         for selected in ([], [extra], [extra], []):
-            thread = await tentacle.threads.set_additional_projects(thread, selected)
+            thread = await tentacle.deps.threads.set_additional_projects(
+                thread, selected
+            )
             FakeCodex.script = text_script("done", thread_id="thread-new")
             async with invocation_for(
                 tentacle,
@@ -2518,7 +2520,7 @@ async def test_native_identity_is_persisted_before_a_failed_first_turn(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
 
     def fail(thread_id: str) -> None:
@@ -2554,7 +2556,7 @@ async def test_concurrent_first_turns_share_the_persisted_native_identity(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     async with tentacle:
 
@@ -2731,7 +2733,7 @@ async def test_shared_client_reuses_keys_per_user(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     principals: dict[str, UUID7] = {}
     thread_ids: list[UUID7] = []
@@ -2874,7 +2876,7 @@ async def test_expired_user_key_is_replaced_once_and_applied_to_each_thread(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     profile = await a_kicker()
     assert profile.user_id is not None
@@ -3031,7 +3033,7 @@ async def test_cached_binding_reconfigures_a_changed_caller(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     async with tentacle:
         async with invocation_for(
@@ -3151,7 +3153,7 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode=permission_mode),
-        **octomate.managers,
+        deps=octomate.managers,
     )
 
     async with tentacle:
@@ -3410,7 +3412,7 @@ async def test_a_turn_kicked_by_an_unregistered_user_launches_clean(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
 
     async with (
@@ -3443,7 +3445,7 @@ async def test_an_mcp_wiring_flip_reloads_only_the_conversations_thread(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
 
     profile = await a_kicker()
@@ -3527,7 +3529,7 @@ async def test_a_registered_gateway_uses_the_default_served_endpoint(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
 
     async with (
@@ -3644,7 +3646,7 @@ async def test_a_teleport_mid_turn_interrupts_it_and_ends_it_as_a_deferral(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     suspender = RecordingSuspender(agent_tentacle_id="codex")
 
@@ -3772,7 +3774,7 @@ async def test_async_questions_continue_and_answers_resume_the_same_thread(
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     octomate.connect(tentacle)
     suspender = ReflexSuspender(

@@ -142,7 +142,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             models=[ModelConfig(name="scripted")],
         ),
         models={"scripted": model},
-        **host.managers,
+        deps=host.managers,
     )
     child = InklingTentacle(
         "child",
@@ -154,7 +154,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             models=[ModelConfig(name="scripted")],
         ),
         models={"scripted": model},
-        **host.managers,
+        deps=host.managers,
     )
     host.connect(child)
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -177,7 +178,7 @@ def test_registry_resolves_configured_models_without_building_clients() -> None:
 
 def test_connect_transfers_discovery_without_sharing_the_previous_host_login() -> None:
     agent = FakeAgent(id="local", injected_models={"work:basic": "basic"})
-    previous = agent.providers.discovered[agent.id]
+    previous = agent.deps.providers.discovered[agent.id]
     previous.name = "work"
     previous.available = True
 
@@ -307,10 +308,10 @@ async def test_named_providers_can_share_an_api_type(
     host = Octomate(config=config)
     agent = config.tentacles["inkling"]
     assert isinstance(agent, InklingConfig)
-    managers = host.managers.copy()
-    managers["providers"] = registry
-    inkling = build_inkling("inkling", agent, host, **managers)
-    assert inkling.providers is registry
+    inkling = build_inkling(
+        "inkling", agent, host, deps=replace(host.managers, providers=registry)
+    )
+    assert inkling.deps.providers is registry
     glm = inkling.runtime_model("glm:glm-5")
     work = inkling.runtime_model("work:glm-5")
     naming = inkling.naming_model
@@ -610,9 +611,12 @@ def test_inkling_derives_metadata_without_configured_claims() -> None:
     )
 
     host = Octomate()
-    managers = host.managers.copy()
-    managers["providers"] = make_registry()
-    tentacle = build_inkling("inkling", config, host, **managers)
+    tentacle = build_inkling(
+        "inkling",
+        config,
+        host,
+        deps=replace(host.managers, providers=make_registry()),
+    )
 
     assert tentacle.catalog.models["openai:gpt-5.2"].default_effort == "medium"
     assert tentacle.catalog.models["openai:gpt-5-mini"].default_effort == "xhigh"
@@ -724,9 +728,12 @@ def test_inkling_build_keeps_configured_icon(icon_url: str | None) -> None:
         {"models": [{"name": "openai:gpt-5.2"}], "icon_url": icon_url}
     )
     host = Octomate()
-    managers = host.managers.copy()
-    managers["providers"] = make_registry()
-    tentacle = build_inkling("inkling", config, host, **managers)
+    tentacle = build_inkling(
+        "inkling",
+        config,
+        host,
+        deps=replace(host.managers, providers=make_registry()),
+    )
     assert tentacle.info(tentacle.catalog).icon_url == icon_url
     config.icon_url = "/updated-agent.svg"
     assert tentacle.info(tentacle.catalog).icon_url == "/updated-agent.svg"
@@ -786,9 +793,9 @@ def test_inkling_naming_model_uses_registry_settings_without_adding_a_route(
         }
     )
     host = Octomate()
-    managers = host.managers.copy()
-    managers["providers"] = registry
-    tentacle = build_inkling("inkling", config, host, **managers)
+    tentacle = build_inkling(
+        "inkling", config, host, deps=replace(host.managers, providers=registry)
+    )
     assert list(tentacle.catalog.models) == ["test"]
     if not configured:
         assert tentacle.naming_model is None
@@ -827,9 +834,12 @@ def test_inkling_selects_responses_alongside_other_providers() -> None:
         }
     )
     host = Octomate()
-    managers = host.managers.copy()
-    managers["providers"] = make_registry()
-    tentacle = build_inkling("inkling", config, host, **managers)
+    tentacle = build_inkling(
+        "inkling",
+        config,
+        host,
+        deps=replace(host.managers, providers=make_registry()),
+    )
 
     assert tentacle.catalog.select(tentacle.id) == "deepseek:deepseek-chat"
     for configured in config.models:

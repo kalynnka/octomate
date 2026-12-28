@@ -449,7 +449,7 @@ class ReflexDeps:
             command_request_id=state.command_request_id,
         )
 
-        agent.nerves.signals.dispatch(AgentTopic(agent.id), signal)
+        agent.deps.nerves.signals.dispatch(AgentTopic(agent.id), signal)
         if active is not None:
             active.agent_id = agent.id
         state.dispatched = True
@@ -489,7 +489,7 @@ class ReflexDeps:
             threads=self.thread_manager,
             workspaces=self.workspaces,
             reflex=self,
-            nerves=agent.nerves,
+            nerves=agent.deps.nerves,
             native=native,
         )
         if state.conversation_id is not None:

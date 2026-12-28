@@ -468,7 +468,9 @@ async def test_a_driven_claude_run_records_where_it_dispatched(
     octomate = Octomate()
     octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     thread = await a_thread(octomate, "inky")
-    tentacle = ClaudeTentacle(octomate, config=ClaudeCodeConfig(), **octomate.managers)
+    tentacle = ClaudeTentacle(
+        octomate, config=ClaudeCodeConfig(), deps=octomate.managers
+    )
 
     async with (
         invocation_for(
@@ -505,7 +507,7 @@ async def test_a_driven_codex_run_records_where_it_dispatched() -> None:
     tentacle = CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
 
     async with (

@@ -85,7 +85,7 @@ async def recorded_context(
         )
     return replace(
         context,
-        conversation=await agent.conversations.get(context.conversation.id),
+        conversation=await agent.deps.conversations.get(context.conversation.id),
         cwd=invocation.workspace.path,
     )
 
@@ -123,7 +123,7 @@ async def test_approve_preserves_late_denial_and_records_one_retry(
     }
     assert len(FakeCodex.turn_calls) == 2
     assert context.conversation is not None
-    stored = await agent.conversations.get(context.conversation.id)
+    stored = await agent.deps.conversations.get(context.conversation.id)
     assert [run.name for run in stored.runs] == [None, "approve"]
     assert stored.permission_mode is None
     assert await deliver(agent, context, "approve") == outcome
@@ -278,10 +278,10 @@ async def test_failed_approval_retry_is_recorded_as_a_failed_run(
     with pytest.raises(AgentRunError, match="Retry failed"):
         await deliver(agent, context, "approve")
     assert context.conversation is not None
-    stored = await agent.conversations.get(context.conversation.id)
+    stored = await agent.deps.conversations.get(context.conversation.id)
     assert len(stored.runs) == 2
     assert stored.runs[-1].name == "approve"
-    receipt = await agent.threads.find_message(
+    receipt = await agent.deps.threads.find_message(
         stored.thread_id, "delivery-1", "inbound"
     )
     assert isinstance(receipt, ThreadCommand)
@@ -325,10 +325,10 @@ async def test_fork_copies_history_settings_and_preserves_source(
             async with async_session() as session:
                 session.add(project)
                 await session.commit()
-        source = await agent.threads.ensure(
+        source = await agent.deps.threads.ensure(
             address, project=project, owner_id=context.user_id
         )
-        await agent.threads.record_inbounds(
+        await agent.deps.threads.record_inbounds(
             [
                 MessageEvent(
                     tentacle_id="trunkline",
@@ -342,11 +342,11 @@ async def test_fork_copies_history_settings_and_preserves_source(
                 )
             ]
         )
-        await agent.threads.record_handoff(source, to_agent_tentacle_id=agent.id)
+        await agent.deps.threads.record_handoff(source, to_agent_tentacle_id=agent.id)
         context = replace(
             context,
             address=address,
-            conversation=await agent.conversations.ensure(
+            conversation=await agent.deps.conversations.ensure(
                 source.id, agent_tentacle_id=agent.id
             ),
         )
@@ -357,31 +357,34 @@ async def test_fork_copies_history_settings_and_preserves_source(
     if project_bound:
         assert context.cwd is not None
         (context.cwd / "work.txt").write_text("Uncommitted work")
-    await agent.conversations.set_effort(original, "high")
-    await agent.conversations.set_permission_mode(original, "user_review")
+    await agent.deps.conversations.set_effort(original, "high")
+    await agent.deps.conversations.set_permission_mode(original, "user_review")
     model = next(iter(agent.catalog.models))
     override_model(
         agent, model, meta=ModelMeta(description="Test model", efforts=("high",))
     )
     context = replace(context, model=model, permission_mode="user_review")
-    source_thread = await agent.threads.get(original.thread_id)
+    source_thread = await agent.deps.threads.get(original.thread_id)
     assert source_thread is not None
-    await agent.conversations.set_name(original, "Original conversation")
-    await agent.threads.record_handoff(
+    await agent.deps.conversations.set_name(original, "Original conversation")
+    await agent.deps.threads.record_handoff(
         source_thread, to_agent_tentacle_id=agent.id, to_model=context.model
     )
     existing_ids = {
-        thread.id for thread in await agent.threads.list_thread(user_id=context.user_id)
+        thread.id
+        for thread in await agent.deps.threads.list_thread(user_id=context.user_id)
     }
     outcome = await deliver(agent, context, "fork")
     assert isinstance(outcome, CommandResult)
-    threads = await agent.threads.list_thread(user_id=context.user_id)
+    threads = await agent.deps.threads.list_thread(user_id=context.user_id)
     [target] = [thread for thread in threads if thread.id not in existing_ids]
     assert target.title == "Original conversation"
-    target = await agent.threads.get(target.id)
+    target = await agent.deps.threads.get(target.id)
     assert target is not None
-    copied = await agent.conversations.ensure(target.id, agent_tentacle_id=agent.id)
-    source = await agent.conversations.get(original.id)
+    copied = await agent.deps.conversations.ensure(
+        target.id, agent_tentacle_id=agent.id
+    )
+    source = await agent.deps.conversations.get(original.id)
     assert copied.name == source.name == "Original conversation"
     assert source.external_id == "thread-new"
     assert copied.external_id == "thread-fork"
@@ -403,7 +406,7 @@ async def test_fork_copies_history_settings_and_preserves_source(
     assert target.project_id == source_thread.project_id
     if project_bound:
         target_cwd = (
-            await agent.workspaces.resolve(
+            await agent.deps.workspaces.resolve(
                 target.id, await target.project, context.user_id
             )
         ).path
@@ -416,7 +419,9 @@ async def test_fork_copies_history_settings_and_preserves_source(
         await agent.command_approval(copied, "review-1")
     assert len(FakeCodex.turn_calls) == 1
     assert await deliver(agent, context, "fork") == outcome
-    assert len(await agent.threads.list_thread(user_id=context.user_id)) == len(threads)
+    assert len(await agent.deps.threads.list_thread(user_id=context.user_id)) == len(
+        threads
+    )
     FakeCodex.script = text_script("Continued the fork", thread_id="thread-fork")
     async with invocation_for(
         agent,
@@ -432,8 +437,8 @@ async def test_fork_copies_history_settings_and_preserves_source(
             interactive=False,
         )
     assert FakeCodex.thread_calls[-1].thread_id == "thread-fork"
-    assert len((await agent.conversations.get(source.id)).runs) == 1
-    assert len((await agent.conversations.get(copied.id)).runs) == 2
+    assert len((await agent.deps.conversations.get(source.id)).runs) == 1
+    assert len((await agent.deps.conversations.get(copied.id)).runs) == 2
 
 
 async def test_fork_failure_leaves_source_and_publishes_no_destination(
@@ -448,10 +453,10 @@ async def test_fork_failure_leaves_source_and_publishes_no_destination(
     outcome = await deliver(agent, context, "fork")
     assert outcome.status == "failed"
     assert context.conversation is not None
-    source = await agent.conversations.get(context.conversation.id)
+    source = await agent.deps.conversations.get(context.conversation.id)
     assert source.external_id == "thread-new"
     assert len(source.runs) == 1
-    assert len(await agent.threads.list_thread(user_id=context.user_id)) == 1
+    assert len(await agent.deps.threads.list_thread(user_id=context.user_id)) == 1
     assert len(FakeCodex.turn_calls) == 1
 
 
@@ -459,15 +464,15 @@ async def test_fork_of_an_im_run_uses_the_authorized_parent_surface(
     execution: tuple[CodexTentacle, CommandContext, AsyncMock],
 ) -> None:
     agent, context, _ = execution
-    parent = await agent.threads.ensure(context.address, owner_id=context.user_id)
-    child = await agent.threads.open_sub_thread(parent, owner_id=context.user_id)
+    parent = await agent.deps.threads.ensure(context.address, owner_id=context.user_id)
+    child = await agent.deps.threads.open_sub_thread(parent, owner_id=context.user_id)
     assert child.parent_thread_id is not None
     context = replace(
         context,
-        conversation=await agent.conversations.ensure(
+        conversation=await agent.deps.conversations.ensure(
             child.id, agent_tentacle_id=agent.id
         ),
     )
     context = await recorded_context(agent, context)
     assert (await deliver(agent, context, "fork")).status == "completed"
-    assert len(await agent.threads.list_thread(user_id=context.user_id)) == 2
+    assert len(await agent.deps.threads.list_thread(user_id=context.user_id)) == 2

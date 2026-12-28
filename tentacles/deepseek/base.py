@@ -88,6 +88,7 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.telemetry import agent_input_message_attributes, deepseek_logfire
 from octomate.tentacles.agent import (
+    AgentDeps,
     AgentTentacle,
     DrivingTrait,
     NativeTrait,
@@ -123,7 +124,7 @@ from tentacles.deepseek.wire import (
 )
 
 if TYPE_CHECKING:
-    from octomate.base import Managers, Octomate
+    from octomate.base import Octomate
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +147,7 @@ class DeepseekBridgeContext:
 
 
 @dataclass
-class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
+class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait):
     """WIP DeepSeek Harness (dsh) exposed as an Octomate agent tentacle.
 
     Owns a `dsh web` child with private extension configuration and shared
@@ -201,21 +202,21 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
         octomate: Octomate,
         *,
         config: DeepseekConfig,
+        deps: AgentDeps,
         description: str | None = None,
-        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=self.id,
             octomate=octomate,
             config=config,
-            **managers,
+            deps=deps,
         )
         self.description = description or self.description
         self.ink = DeepseekInk(
             agent_id=self.id,
             config=config,
-            providers=self.providers,
-            commands=self.commands,
+            providers=self.deps.providers,
+            commands=self.deps.commands,
             handler=self.answer_interaction,
         )
         self.bridge_contexts = {}
@@ -224,16 +225,16 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
         self.conversation_locks = SessionLocks()
         self.session_locks = SessionLocks()
         self.session_tailer = DeepseekEventTailer(
-            self.conversations,
-            self.threads,
+            self.deps.conversations,
+            self.deps.threads,
             self.session_locks,
             agent_tentacle_id=self.id,
         )
         self.session_ingest = DeepseekHookIngest(
             self.session_tailer,
             self.session_locks,
-            conversations=self.conversations,
-            threads=self.threads,
+            conversations=self.deps.conversations,
+            threads=self.deps.threads,
         )
 
     @cached_property
@@ -246,8 +247,8 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
         The guard covers the websocket too: FastAPI runs router dependencies
         at the handshake, so a bad bearer is denied with the same 401 before
         any socket opens."""
-        verifier = hook_guard(self.bearers)
-        resolve_sender = hook_sender(self.users, self.id, verifier)
+        verifier = hook_guard(self.deps.bearers)
+        resolve_sender = hook_sender(self.deps.users, self.id, verifier)
         router = APIRouter(tags=[self.type], dependencies=[Depends(verifier)])
 
         @router.post("/hooks/deepseek", summary="dsh native-session hook pipe")
@@ -309,8 +310,8 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
             StreamWelcome(
                 conversation_id=conversation_id,
                 offsets=offsets,
-                max_file_size=self.files.attachments.max_file_size,
-                max_files_per_message=self.files.attachments.max_files_per_message,
+                max_file_size=self.deps.files.attachments.max_file_size,
+                max_files_per_message=self.deps.files.attachments.max_files_per_message,
             ).model_dump_json()
         )
 
@@ -370,7 +371,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                     isinstance(ref, InlineMedia)
                     for ref in entry.event.prompt_attachments
                 )
-                over_limit = count > self.files.attachments.max_files_per_message
+                over_limit = count > self.deps.files.attachments.max_files_per_message
                 files: dict[str, bytes] = {}
                 for key, size in sizes.items():
                     data = await self.receive_attachment(
@@ -409,7 +410,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
         self, websocket: WebSocket, key: str, size: int, *, discard: bool
     ) -> bytes | None:
         """Drain skipped files without buffering them so the next frame stays aligned."""
-        discard = discard or size > self.files.attachments.max_file_size
+        discard = discard or size > self.deps.files.attachments.max_file_size
         data = None if discard else bytearray()
         digest = hashlib.sha256()
         remaining = size
@@ -455,7 +456,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                     )
             else:
                 name, mode = context.profile
-                manager = self.habitats[name]
+                manager = self.deps.habitats[name]
                 scope = HabitatScope(
                     user_id=context.user_id, thread_id=conversation.thread_id
                 )
@@ -470,7 +471,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                     )
                 connection = await self.ink.acquire(
                     habitat,
-                    provider=self.providers.get(context.provider),
+                    provider=self.deps.providers.get(context.provider),
                     home=habitat.mounts["home"],
                     env=habitat.environment,
                     conversation_id=conversation.id,
@@ -512,7 +513,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
         *,
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
         """Own direct feedback and any immediate native turn in one command."""
         conversation = context.conversation
@@ -559,10 +560,10 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
             self.driving(session_id),
             contextlib.AsyncExitStack() as resources,
         ):
-            conversation = await self.conversations.get(
+            conversation = await self.deps.conversations.get(
                 conversation.id, with_runs=False
             )
-            if await self.conversations.latest_cwd(conversation.id) != Path(
+            if await self.deps.conversations.latest_cwd(conversation.id) != Path(
                 invocation.cwd
             ):
                 raise ValueError(
@@ -616,13 +617,13 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
         assert conversation is not None
         accumulator = DeepseekRunAccumulator(
             conversation_id=conversation.id,
-            context_window=await self.conversations.latest_context_window(
+            context_window=await self.deps.conversations.latest_context_window(
                 conversation.id
             ),
         )
         assert conversation.external_id is not None
         compactions = DeepseekCompactions(
-            self.conversations, conversation, conversation.external_id
+            self.deps.conversations, conversation, conversation.external_id
         )
         entered = False
         settled = False
@@ -649,7 +650,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                 if not entered:
                     continue
                 if frame.event.type == "permission/preset":
-                    await self.conversations.set_permission_mode(
+                    await self.deps.conversations.set_permission_mode(
                         conversation,
                         PermissionPresetData.model_validate(frame.event.data).preset,
                     )
@@ -670,7 +671,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
             for event in events:
                 yield event
         if accumulator.turn_started:
-            await self.conversations.record_agent_run(
+            await self.deps.conversations.record_agent_run(
                 conversation,
                 run_id=run_id,
                 messages=accumulator.messages,
@@ -741,7 +742,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                 )
         if not models:
             raise ValueError("DeepSeek Harness advertised no available models")
-        detected = self.providers.register_models(
+        detected = self.deps.providers.register_models(
             self.id,
             ModelCatalog(
                 models,
@@ -770,7 +771,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
     async def prepare(self) -> None:
         await self.discover_models()
         await self.discover_permissions()
-        self.commands.invalidate(agent_id=self.id)
+        self.deps.commands.invalidate(agent_id=self.id)
 
     async def teardown(self) -> None:
         self.session_ingest.shutdown()
@@ -830,7 +831,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
         )
         if approved and response is not None and response.allow_session:
             context.session_allowed.add(frame.tool_name)
-            await self.conversations.grant_session_tool(
+            await self.deps.conversations.grant_session_tool(
                 context.conversation,
                 frame.tool_name,
             )
@@ -922,13 +923,15 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
             return
         if not name or not name.strip():
             return
-        await self.conversations.set_name(conversation, name)
+        await self.deps.conversations.set_name(conversation, name)
         if conversation.parent_conversation_id is not None:
             return
-        thread = await self.threads.get(conversation.thread_id, with_messages=False)
+        thread = await self.deps.threads.get(
+            conversation.thread_id, with_messages=False
+        )
         if thread is None:
             raise ValueError(f"unknown thread {conversation.thread_id}")
-        await self.threads.rename(thread, name)
+        await self.deps.threads.rename(thread, name)
 
     async def _iter_events(
         self,
@@ -940,8 +943,8 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
         run_name: str | None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        instructions: AgentInstructions[AgentDeps] = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         deferred_suspender: DeferredSuspender | None = None,
     ) -> AsyncGenerator[ReactStreamEvent[str], None]:
         conversation = invocation.conversation
@@ -982,7 +985,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
 
         accumulator = DeepseekRunAccumulator(
             conversation_id=conversation.id,
-            context_window=await self.conversations.latest_context_window(
+            context_window=await self.deps.conversations.latest_context_window(
                 conversation.id
             ),
         )
@@ -1034,14 +1037,14 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                 self.conversation_locks.hold(str(conversation.id)),
                 contextlib.AsyncExitStack() as resources,
             ):
-                conversation = await self.conversations.get(
+                conversation = await self.deps.conversations.get(
                     conversation.id, with_runs=False
                 )
                 permission_mode = (
                     conversation.permission_mode or invocation.permission_mode
                 )
                 session_id = conversation.external_id
-                if session_id and await self.conversations.latest_cwd(
+                if session_id and await self.deps.conversations.latest_cwd(
                     conversation.id
                 ) != Path(invocation.cwd):
                     raise ValueError(
@@ -1053,7 +1056,9 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                         cwd=str(invocation.host_profile or run_cwd),
                         agent_preset=self.config.agent_preset,
                     )
-                    await self.conversations.set_external_id(conversation, session_id)
+                    await self.deps.conversations.set_external_id(
+                        conversation, session_id
+                    )
                     await self.ink.acquire(
                         invocation.habitat,
                         provider=invocation.provider,
@@ -1086,7 +1091,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                         frames=queue,
                     )
                     compactions = DeepseekCompactions(
-                        self.conversations, conversation, session_id
+                        self.deps.conversations, conversation, session_id
                     )
                     prompted = False
                     try:
@@ -1148,7 +1153,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                             await connection.unsubscribe(session_id)
 
                 run_id = str(uuid7())
-                recorded_run = await self.conversations.record_agent_run(
+                recorded_run = await self.deps.conversations.record_agent_run(
                     conversation,
                     run_id=run_id,
                     messages=accumulator.messages,
@@ -1171,7 +1176,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
                 )
                 await compactions.record_memberships()
                 await self.sync_session_name(conversation, session_id)
-        await self.threads.bind_prompt_sources(
+        await self.deps.threads.bind_prompt_sources(
             source_thread_message_ids,
             run_id=run_id,
             messages=recorded_run.messages if recorded_run is not None else None,
@@ -1191,7 +1196,7 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        **options: Unpack[RunOptions[None]],
+        **options: Unpack[RunOptions[AgentDeps]],
     ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
         return self.observe_run(
             self._iter_events(

@@ -122,7 +122,7 @@ async def test_driven_compaction_reads_its_summary_from_sdk_history(
         "compact_metadata": metadata,
     }
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    cwd = agent.workspaces.host_storage.temporary(conversation.thread_id).path
+    cwd = agent.deps.workspaces.host_storage.temporary(conversation.thread_id).path
     project = tmp_path / "projects" / project_key_for_directory(str(cwd))
     project.mkdir(parents=True)
     entries: list[JsonObject] = [
@@ -402,7 +402,9 @@ async def execution(
             octomate=app, config=ChannelConfig(type="fake", agents=["claude"])
         )
     )
-    agent = app.connect(ClaudeTentacle(app, config=ClaudeCodeConfig(), **app.managers))
+    agent = app.connect(
+        ClaudeTentacle(app, config=ClaudeCodeConfig(), deps=app.managers)
+    )
     await agent.discover_models()
     app.invocations.register(agent)
     client.reset_mock()
@@ -462,24 +464,24 @@ async def test_direct_commands_persist_receipts_and_native_session_without_model
     conversation = context.conversation
     assert conversation is not None
     # An existing history must survive clear/compact; the runtime owns its context.
-    await agent.conversations.record_agent_run(
+    await agent.deps.conversations.record_agent_run(
         conversation,
         run_id="previous",
         messages=[ModelRequest(parts=[UserPromptPart(content="Earlier work")])],
         external_id="previous-session",
     )
-    await agent.conversations.set_external_id(conversation, "previous-session")
-    conversation = await agent.conversations.get(conversation.id)
+    await agent.deps.conversations.set_external_id(conversation, "previous-session")
+    conversation = await agent.deps.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
     client.receive_response.side_effect = lambda: native_messages(streams[script])
     intent = CommandIntent(command_id=command)
     async with AsyncExitStack() as stack:
         validated = await stack.enter_async_context(
-            agent.commands.validate(agent, context, intent, delivery_id="direct")
+            agent.deps.commands.validate(agent, context, intent, delivery_id="direct")
         )
         assert isinstance(validated, tuple)
         outcome = await stack.enter_async_context(
-            agent.commands.execute(agent, intent, validated, delivery_id="direct")
+            agent.deps.commands.execute(agent, intent, validated, delivery_id="direct")
         )
         assert isinstance(outcome, CommandResult)
     expected = streams[script][-1]["result"]
@@ -491,7 +493,7 @@ async def test_direct_commands_persist_receipts_and_native_session_without_model
     client.query.assert_awaited_once_with(f"/{command}")
     assert options[-1].resume == "previous-session"
     assert options[-1].cwd == str(context.cwd)
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert stored.external_id == streams[script][-1]["session_id"]
     assert len(await stored.runs) == 1
     async with async_session() as session:
@@ -500,7 +502,7 @@ async def test_direct_commands_persist_receipts_and_native_session_without_model
     if compactions:
         assert compactions[0].conversation_id == conversation.id
         assert compactions[0].trigger == "manual"
-    receipt = await agent.threads.find_message(
+    receipt = await agent.deps.threads.find_message(
         conversation.thread_id, "direct", "inbound"
     )
     assert isinstance(receipt, ThreadCommand)
@@ -598,7 +600,7 @@ async def test_runs_apply_saved_effort(
     assert conversation is not None
     model = next(iter(agent.catalog.models))
     context = replace(context, model=model)
-    await agent.conversations.set_effort(conversation, "max" if saved else None)
+    await agent.deps.conversations.set_effort(conversation, "max" if saved else None)
     client.receive_response.side_effect = lambda: native_messages(streams["skill"])
     if command:
         intent = CommandIntent(command_id="fixture-review")
@@ -643,18 +645,18 @@ async def test_model_command_preserves_arguments_context_stream_and_history(
     conversation = context.conversation
     assert conversation is not None
     if resumed:
-        await agent.conversations.set_external_id(conversation, "prior-session")
-        conversation = await agent.conversations.get(conversation.id)
+        await agent.deps.conversations.set_external_id(conversation, "prior-session")
+        conversation = await agent.deps.conversations.get(conversation.id)
         context = replace(context, conversation=conversation)
     client.receive_response.side_effect = lambda: native_messages(streams["skill"])
     intent = CommandIntent(command_id="fixture-review", arguments=arguments)
     async with AsyncExitStack() as stack:
         validated = await stack.enter_async_context(
-            agent.commands.validate(agent, context, intent, delivery_id="model")
+            agent.deps.commands.validate(agent, context, intent, delivery_id="model")
         )
         assert isinstance(validated, tuple)
         stream = await stack.enter_async_context(
-            agent.commands.execute(agent, intent, validated, delivery_id="model")
+            agent.deps.commands.execute(agent, intent, validated, delivery_id="model")
         )
         assert isinstance(stream, AsyncGenerator)
         events = [event async for event in stream]
@@ -674,7 +676,7 @@ async def test_model_command_preserves_arguments_context_stream_and_history(
     assert options[-1].permission_mode == context.permission_mode
     assert options[-1].extra_args == {"thinking-display": "summarized"}
     client.get_server_info.assert_awaited_once_with()
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     [run] = await stored.runs
     assert run.native_session_id == streams["skill"][-1]["session_id"]
     assert any(
@@ -682,7 +684,7 @@ async def test_model_command_preserves_arguments_context_stream_and_history(
         for message in await run.messages
         for part in message.parts
     )
-    receipt = await agent.threads.find_message(
+    receipt = await agent.deps.threads.find_message(
         conversation.thread_id, "model", "inbound"
     )
     assert isinstance(receipt, ThreadCommand)
@@ -725,11 +727,13 @@ async def test_unknown_or_changed_commands_never_reach_query(
     intent = CommandIntent(command_id=command_id)
     async with AsyncExitStack() as stack:
         validated = await stack.enter_async_context(
-            agent.commands.validate(agent, context, intent, delivery_id="stale")
+            agent.deps.commands.validate(agent, context, intent, delivery_id="stale")
         )
         if isinstance(validated, tuple):
             outcome = await stack.enter_async_context(
-                agent.commands.execute(agent, intent, validated, delivery_id="stale")
+                agent.deps.commands.execute(
+                    agent, intent, validated, delivery_id="stale"
+                )
             )
         else:
             outcome = validated
@@ -757,11 +761,15 @@ async def test_abandoned_stream_closes_the_already_started_sdk_client(
     intent = CommandIntent(command_id="fixture-review")
     async with AsyncExitStack() as stack:
         validated = await stack.enter_async_context(
-            agent.commands.validate(agent, context, intent, delivery_id="abandoned")
+            agent.deps.commands.validate(
+                agent, context, intent, delivery_id="abandoned"
+            )
         )
         assert isinstance(validated, tuple)
         stream = await stack.enter_async_context(
-            agent.commands.execute(agent, intent, validated, delivery_id="abandoned")
+            agent.deps.commands.execute(
+                agent, intent, validated, delivery_id="abandoned"
+            )
         )
         assert isinstance(stream, AsyncGenerator)
         if consume:
@@ -770,7 +778,7 @@ async def test_abandoned_stream_closes_the_already_started_sdk_client(
     assert not agent.octomate.gateway.sessions
     assert client.__aenter__.await_count == client.__aexit__.await_count
     assert context.conversation is not None
-    receipt = await agent.threads.find_message(
+    receipt = await agent.deps.threads.find_message(
         context.conversation.thread_id, "abandoned", "inbound"
     )
     assert isinstance(receipt, ThreadCommand)
@@ -797,11 +805,13 @@ async def test_cancelling_before_first_model_event_closes_client(
         intent = CommandIntent(command_id="context")
         async with AsyncExitStack() as stack:
             validated = await stack.enter_async_context(
-                agent.commands.validate(agent, context, intent, delivery_id="cancelled")
+                agent.deps.commands.validate(
+                    agent, context, intent, delivery_id="cancelled"
+                )
             )
             assert isinstance(validated, tuple)
             await stack.enter_async_context(
-                agent.commands.execute(
+                agent.deps.commands.execute(
                     agent, intent, validated, delivery_id="cancelled"
                 )
             )
@@ -837,11 +847,11 @@ async def test_native_error_results_fail_receipts_and_keep_actual_model_history(
     intent = CommandIntent(command_id="fixture-review" if model_run else "context")
     async with AsyncExitStack() as stack:
         validated = await stack.enter_async_context(
-            agent.commands.validate(agent, context, intent, delivery_id="failed")
+            agent.deps.commands.validate(agent, context, intent, delivery_id="failed")
         )
         assert isinstance(validated, tuple)
         outcome = await stack.enter_async_context(
-            agent.commands.execute(agent, intent, validated, delivery_id="failed")
+            agent.deps.commands.execute(agent, intent, validated, delivery_id="failed")
         )
         if model_run:
             assert isinstance(outcome, AsyncGenerator)
@@ -851,9 +861,11 @@ async def test_native_error_results_fail_receipts_and_keep_actual_model_history(
             assert isinstance(outcome, CommandError)
             assert outcome.status == "failed"
     assert context.conversation is not None
-    stored = await agent.conversations.get(context.conversation.id)
+    stored = await agent.deps.conversations.get(context.conversation.id)
     assert len(await stored.runs) == int(model_run)
-    receipt = await agent.threads.find_message(stored.thread_id, "failed", "inbound")
+    receipt = await agent.deps.threads.find_message(
+        stored.thread_id, "failed", "inbound"
+    )
     assert isinstance(receipt, ThreadCommand)
     assert isinstance(receipt.outcome, CommandError)
     assert receipt.outcome.status == "failed"
@@ -873,11 +885,15 @@ async def test_missing_terminal_result_never_reports_success(
     intent = CommandIntent(command_id="context")
     async with AsyncExitStack() as stack:
         validated = await stack.enter_async_context(
-            agent.commands.validate(agent, context, intent, delivery_id="incomplete")
+            agent.deps.commands.validate(
+                agent, context, intent, delivery_id="incomplete"
+            )
         )
         assert isinstance(validated, tuple)
         outcome = await stack.enter_async_context(
-            agent.commands.execute(agent, intent, validated, delivery_id="incomplete")
+            agent.deps.commands.execute(
+                agent, intent, validated, delivery_id="incomplete"
+            )
         )
         assert isinstance(outcome, CommandError)
         assert outcome.status == "failed"
@@ -914,7 +930,7 @@ async def test_permission_updates_reach_live_client_and_next_run(
     ):
         await anext(events)
         assert conversation.id in agent.ink.live_clients
-        selected = await agent.conversations.get(conversation.id, with_runs=False)
+        selected = await agent.deps.conversations.get(conversation.id, with_runs=False)
         await agent.set_permission_mode(selected, mode)
         client.set_permission_mode.assert_awaited_once_with(
             mode or agent.default_permission_mode
@@ -923,7 +939,7 @@ async def test_permission_updates_reach_live_client_and_next_run(
         async for _ in events:
             pass
     assert not agent.ink.live_clients
-    stored = await agent.conversations.get(conversation.id, with_runs=False)
+    stored = await agent.deps.conversations.get(conversation.id, with_runs=False)
     assert stored.permission_mode == mode
     async with invocation_for(
         agent,
@@ -972,7 +988,7 @@ async def test_rejected_live_permission_update_does_not_save_the_selection(
         release.set()
         async for _ in events:
             pass
-    stored = await agent.conversations.get(conversation.id, with_runs=False)
+    stored = await agent.deps.conversations.get(conversation.id, with_runs=False)
     assert stored.permission_mode is None
 
 
@@ -986,13 +1002,13 @@ async def test_permission_selection_validates_owner_and_mode_before_runtime_acce
     assert conversation is not None
     with pytest.raises(ValueError, match="not one of"):
         await agent.set_permission_mode(conversation, "unknown")
-    foreign = await agent.conversations.ensure(
+    foreign = await agent.deps.conversations.ensure(
         conversation.thread_id, agent_tentacle_id="another"
     )
     with pytest.raises(ValueError, match="belongs to another agent"):
         await agent.set_permission_mode(foreign, "plan")
     client.set_permission_mode.assert_not_called()
-    stored = await agent.conversations.get(conversation.id, with_runs=False)
+    stored = await agent.deps.conversations.get(conversation.id, with_runs=False)
     assert stored.permission_mode is None
 
 
@@ -1026,7 +1042,7 @@ async def test_signal_interrupts_the_native_turn(
     client.__aexit__.assert_awaited()
     assert not agent.ink.live_clients
     assert context.conversation is not None
-    saved = await agent.conversations.get(context.conversation.id)
+    saved = await agent.deps.conversations.get(context.conversation.id)
     assert len(saved.runs) == 1
     assert saved.runs[0].messages
     external_id = saved.external_id
@@ -1038,6 +1054,6 @@ async def test_signal_interrupts_the_native_turn(
             "resume",
         ),
     )
-    resumed = await agent.conversations.get(saved.id)
+    resumed = await agent.deps.conversations.get(saved.id)
     assert len(resumed.runs) == 2
     assert resumed.external_id == external_id

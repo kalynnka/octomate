@@ -50,6 +50,7 @@ from octomate.schemas.user import HabitatPreferences, User
 from octomate.schemas.volumes import Volume
 from octomate.signals import AsleepSignal
 from octomate.tentacles.acp.channel import AcpChannelTentacle
+from octomate.tentacles.agent import AgentDeps
 from octomate.types.model import ModelCatalog, ModelMeta
 from tentacles.claude import ClaudeTentacle
 from tentacles.claude import ink as claude_ink
@@ -106,7 +107,7 @@ async def client(
                         )
                     ),
                 },
-                **app.managers,
+                deps=app.managers,
             )
         )
     app.connect(AcpChannelTentacle(id="bridge", octomate=app))
@@ -568,7 +569,7 @@ async def test_reopen_replays_only_delivered_content_in_order(
         yield "Tool finished"
 
     override_model(agent, "test", runtime=FunctionModel(stream_function=reply))
-    agent.capabilities.append(Toolset(FunctionToolset[None]([echo])))
+    agent.capabilities.append(Toolset(FunctionToolset[AgentDeps]([echo])))
     content: list[JsonValue] = [
         {"type": "text", "text": "Read this "},
         {"type": "resource_link", "uri": "file:///example.py", "name": "example.py"},
@@ -992,7 +993,7 @@ async def test_questions_resume_or_cancel_through_reflex(
             octomate=app,
             models={"test": model},
             capabilities=[AskCapability()],
-            **app.managers,
+            deps=app.managers,
         )
     )
     assert client.portal is not None
@@ -1079,7 +1080,7 @@ async def test_agent_permissions_and_cancellation(
         calls.append("echo")
         return "Tool answered"
 
-    toolset = FunctionToolset[None]([echo], requires_approval=True)
+    toolset = FunctionToolset[AgentDeps]([echo], requires_approval=True)
     script = ScriptedStream(
         turns=[ScriptedTurn("echo", {}, "tool-call"), "Tool finished"]
     )
@@ -1101,7 +1102,7 @@ async def test_agent_permissions_and_cancellation(
             octomate=app,
             models={"test": model},
             capabilities=[Toolset(toolset)],
-            **app.managers,
+            deps=app.managers,
         )
     )
     assert client.portal is not None
@@ -1315,7 +1316,7 @@ async def test_permission_config_and_empty_model_catalog(client: TestClient) -> 
     app = client.app
     assert isinstance(app, Octomate)
     for agent in app.agents.values():
-        agent.providers.register_models(agent.id, ModelCatalog({}))
+        agent.deps.providers.register_models(agent.id, ModelCatalog({}))
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         assert "No agent models" in str(
@@ -1419,9 +1420,9 @@ async def test_native_live_approval_returns_to_existing_run(
     assert isinstance(app, Octomate)
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", ApprovingClaudeClient)
     agent = app.connect(
-        ClaudeTentacle(app, config=ClaudeCodeConfig(gateway=False), **app.managers)
+        ClaudeTentacle(app, config=ClaudeCodeConfig(gateway=False), deps=app.managers)
     )
-    agent.providers.register_models(
+    agent.deps.providers.register_models(
         agent.id,
         ModelCatalog(
             {"anthropic:sonnet": ModelMeta()}, default_model="anthropic:sonnet"

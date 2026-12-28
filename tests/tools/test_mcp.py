@@ -9,6 +9,7 @@ from __future__ import annotations
 from base64 import urlsafe_b64encode
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import TracebackType
 
@@ -69,6 +70,7 @@ from octomate.schemas.oauth import (
 )
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.user import UserProfile
+from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.mcp import (
     BareMcpTentacle,
     OAuthMcpTentacle,
@@ -228,24 +230,22 @@ def an_inkling(
     octomate: Octomate,
     *,
     model: Model | None = None,
-    toolsets: Sequence[AbstractToolset[None]] = (),
+    toolsets: Sequence[AbstractToolset[AgentDeps]] = (),
 ) -> InklingTentacle:
     """An Inkling on `octomate`, its conversations kept in memory."""
-    agent: Agent[None, InklingOutput] = Agent(
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
         model or TestModel(),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         name="octomate-inkling",
         output_type=[str, list[MessageSegment], DeferredToolRequests],
         toolsets=list(toolsets),
     )
-    managers = octomate.managers.copy()
-    managers["conversations"] = FakeConversationManager()
     return InklingTentacle(
         "inkling",
         octomate,
         config=inkling_config("test"),
+        deps=replace(octomate.managers, conversations=FakeConversationManager()),
         agent=agent,
-        **managers,
     )
 
 
@@ -506,7 +506,7 @@ async def test_a_run_mounts_the_tentacles_for_its_octomate_session(
     assert "- tentacles: Discover and manage MCP tools" in instructions
 
 
-class SpyToolset(FunctionToolset[None]):
+class SpyToolset(FunctionToolset[AgentDeps]):
     """Counts how many times the agent enters/exits it, standing in for an MCP
     server's warm session without a real connection."""
 
@@ -527,7 +527,7 @@ class SpyToolset(FunctionToolset[None]):
         return None
 
 
-class FailingToolset(FunctionToolset[None]):
+class FailingToolset(FunctionToolset[AgentDeps]):
     """Stands in for a remote MCP server whose session fails to `initialize`,
     raising when the agent tries to open it during warm-up."""
 

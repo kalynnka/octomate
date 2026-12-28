@@ -19,6 +19,7 @@ from octomate.telemetry import (
     octomate_logfire,
     octomate_trace_environment,
 )
+from octomate.tentacles.agent import AgentDeps
 from octomate.types.json import JsonObject
 from tentacles.codex.telemetry import TracedCodexClient
 from tentacles.inkling import InklingTentacle
@@ -94,7 +95,7 @@ async def test_inkling_native_model_spans_keep_the_driving_trace(
 ) -> None:
     agent = Agent(
         TestModel(custom_output_text="done"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, list[MessageSegment], DeferredToolRequests],
     )
     agent.instrument = True
@@ -104,7 +105,7 @@ async def test_inkling_native_model_spans_keep_the_driving_trace(
         host,
         config=inkling_config("test"),
         agent=agent,
-        **host.managers,
+        deps=host.managers,
     )
 
     with use_span(NonRecordingSpan(SpanContext(101, 102, False, TraceFlags(1)))):

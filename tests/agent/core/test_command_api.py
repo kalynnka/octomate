@@ -167,7 +167,6 @@ async def app(
     user: User, agent: DiscoveringAgent, address: ChannelAddress
 ) -> AsyncGenerator[Octomate]:
     app = Octomate()
-    agent.commands = app.commands
     app.connect(agent)
     app.connect(FakeChannelTentacle(octomate=app))
     if address.channel_tentacle_id == "trunkline":
@@ -1359,7 +1358,6 @@ async def test_foreign_agent_conversation_is_rejected_before_discovery_or_execut
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     other = ExecutingAgent(id="other")
-    other.commands = app.commands
     app.connect(other)
     app.channels[address.channel_tentacle_id].config.agents.append(other.id)
     kick = Mock()

@@ -64,6 +64,7 @@ from octomate.tentacles.acp.history import AcpHistory
 from octomate.tentacles.acp.ink import AcpInk
 from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.agent import (
+    AgentDeps,
     AgentTentacle,
     DrivingTrait,
     RunOptions,
@@ -74,7 +75,7 @@ from octomate.types.providers import ApiFormat, HostProvider
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
-    from octomate.base import Managers, Octomate
+    from octomate.base import Octomate
     from octomate.config.providers import ProviderConfig
 
 
@@ -92,7 +93,7 @@ SUPPORTED_OPTIONS: frozenset[str] = frozenset(
 )
 
 
-class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
+class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
     """Execute turns through an installed ACP harness.
 
     Outbound runs use the thread and conversation supplied by the reflex, with
@@ -122,13 +123,13 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
         octomate: Octomate,
         *,
         config: AcpAgentConfig,
-        **managers: Unpack[Managers],
+        deps: AgentDeps,
     ) -> None:
         super().__init__(
             id=id,
             octomate=octomate,
             config=config,
-            **managers,
+            deps=deps,
         )
         self.provider_routes = {}
         self.ink = AcpInk()
@@ -140,17 +141,17 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
             fallback_description=self.description,
         )
         if discovered.identity:
-            self.providers.discovered[self.id] = HostProvider(
+            self.deps.providers.discovered[self.id] = HostProvider(
                 discovered.identity, available=True
             )
         else:
-            self.providers.discovered.pop(self.id, None)
+            self.deps.providers.discovered.pop(self.id, None)
         self.provider_routes = discovered.provider_routes
         self.set_permission_catalog(
             discovered.permission_modes,
             discovered.permission_mode,
         )
-        self.providers.register_models(self.id, discovered.catalog)
+        self.deps.providers.register_models(self.id, discovered.catalog)
 
     def provider_route(self, api_format: ApiFormat) -> AcpProviderRoute:
         if api_format not in self.provider_routes:
@@ -172,7 +173,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        **options: Unpack[RunOptions[None]],
+        **options: Unpack[RunOptions[AgentDeps]],
     ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
         """Run the supplied prompt in this agent's conversation and workspace."""
         if output_type is not None:
@@ -212,7 +213,9 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        sender = await self.users.profile(address.channel_tentacle_id, address.user_id)
+        sender = await self.deps.users.profile(
+            address.channel_tentacle_id, address.user_id
+        )
         if sender is None or invocation.owner_id is None:
             raise ValueError("Outbound ACP requires a registered user")
         updates: asyncio.Queue[
@@ -307,7 +310,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
             )
             session_id = native.session_id
             if conversation.external_id is None:
-                await self.conversations.set_external_id(conversation, session_id)
+                await self.deps.conversations.set_external_id(conversation, session_id)
             if client_workspace is not None:
                 client_workspace.session_id = session_id
             model = invocation.model_name
@@ -461,7 +464,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
             return schema.CancelElicitationResponse(action="cancel")
         decision = form.decision(batch)
         if decision in {"Decline", "Cancel"}:
-            await self.deferred_actions.mark_batch(
+            await self.deps.deferred_actions.mark_batch(
                 batch.id, "completed", completed=True
             )
             return (
@@ -470,12 +473,12 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
                 else schema.CancelElicitationResponse(action="cancel")
             )
         if decision != "Submit":
-            await self.deferred_actions.mark_batch(batch.id, "failed")
+            await self.deps.deferred_actions.mark_batch(batch.id, "failed")
             raise ValueError("Select Submit, Decline, or Cancel for the ACP form")
         try:
             content = form.content(batch)
         except ValueError:
-            await self.deferred_actions.mark_batch(batch.id, "failed")
+            await self.deps.deferred_actions.mark_batch(batch.id, "failed")
             raise
         return schema.AcceptElicitationResponse(action="accept", content=content)
 
@@ -509,7 +512,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
                     response = await future
                     future = asyncio.get_running_loop().create_future()
                     self.pendings[batch_id] = future
-                    batch = await self.deferred_actions.resolve_batch(
+                    batch = await self.deps.deferred_actions.resolve_batch(
                         response, finalize=form is None
                     )
                     complete = await self.review_response(
@@ -518,7 +521,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
             return batch
         except (TimeoutError, asyncio.CancelledError) as error:
             await complete_on_cancel(
-                self.deferred_actions.mark_batch(batch_id, "expired")
+                self.deps.deferred_actions.mark_batch(batch_id, "expired")
             )
             if isinstance(error, asyncio.CancelledError):
                 raise
@@ -544,17 +547,17 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
         if decision in {"Decline", "Cancel"}:
             return True
         if decision != "Submit":
-            await self.deferred_actions.publish_update(batch)
+            await self.deps.deferred_actions.publish_update(batch)
             return False
         try:
             form.content(batch)
         except AcpFormValidationError as error:
             control = max(batch.questions, key=lambda action: action.position)
-            await self.deferred_actions.review_questions(
+            await self.deps.deferred_actions.review_questions(
                 batch.id, errors=error.errors, reset=control.id
             )
             return False
-        await self.deferred_actions.submit_questions(batch.id)
+        await self.deps.deferred_actions.submit_questions(batch.id)
         return True
 
     @asynccontextmanager
@@ -587,7 +590,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
             return
         user_id = invocation.owner_id
         conversation_id = invocation.conversation.id
-        auth = self.auth
+        auth = self.deps.auth
         if auth is None or user_id is None:
             raise ValueError(
                 "ACP MCP access requires a registered user and authentication"
@@ -758,7 +761,7 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
                     for snapshot in history.checklists.values()
                 ],
             }
-        run = await self.conversations.record_agent_run(
+        run = await self.deps.conversations.record_agent_run(
             invocation.conversation,
             run_id,
             history.messages,
@@ -772,19 +775,19 @@ class AcpAgentTentacle(AgentTentacle[str, None], DrivingTrait):
             parent_tool_call_id=invocation.parent_tool_call_id,
         )
         assert run is not None
-        await self.threads.bind_prompt_sources(
+        await self.deps.threads.bind_prompt_sources(
             source_message_ids,
             run_id=run.id,
             messages=run.messages,
         )
         if failed and history.answer:
-            reply = await self.threads.record_outbound(
+            reply = await self.deps.threads.record_outbound(
                 address,
                 agent_tentacle_id=self.id,
                 segments=[TextSegment(data={"text": history.answer})],
                 sender=sender,
             )
-            await self.threads.bind_messages(
+            await self.deps.threads.bind_messages(
                 [reply.id],
                 run.messages[1].id,
                 kind="assistant_reply",

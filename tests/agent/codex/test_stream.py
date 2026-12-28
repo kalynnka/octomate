@@ -431,7 +431,7 @@ def stream_client(*, storage: Path | None = None) -> tuple[TestClient, CodexTent
         CodexTentacle(
             octomate,
             config=CodexConfig(permission_mode="auto_review"),
-            **octomate.managers,
+            deps=octomate.managers,
         )
     )
 
@@ -1106,7 +1106,7 @@ def test_a_session_already_used_by_the_sdk_streams_as_external() -> None:
             assert state.conversation.id != sdk.id
             assert state.conversation.agent_tentacle_id == tentacle.id
             uploaded_thread = client.portal.call(
-                tentacle.threads.get, state.conversation.thread_id
+                tentacle.deps.threads.get, state.conversation.thread_id
             )
             assert uploaded_thread is not None
             assert uploaded_thread.kind == "native_thread"

@@ -398,7 +398,9 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         agent = self.agents.get(agent_id)
         if agent is None or not separator:
             return
-        catalog = agent.providers.models(agent_id, provider=preferences.get("provider"))
+        catalog = agent.deps.providers.models(
+            agent_id, provider=preferences.get("provider")
+        )
         model = catalog.select(agent_id, name or None)
         conversation = await self.conversations.ensure(
             thread.id, agent_tentacle_id=agent_id

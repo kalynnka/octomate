@@ -57,7 +57,7 @@ async def app(
             config=inkling_config("test"),
             agent=agent,
             models={"test": agent.model},
-            **application.managers,
+            deps=application.managers,
         )
     )
     channel = application.connect(

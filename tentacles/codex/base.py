@@ -145,6 +145,7 @@ from octomate.telemetry import (
     codex_logfire,
 )
 from octomate.tentacles.agent import (
+    AgentDeps,
     AgentTentacle,
     DrivingTrait,
     NativeTrait,
@@ -174,7 +175,7 @@ from tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from tentacles.codex.transcript import SessionMetadata, rollout_line_adapter
 
 if TYPE_CHECKING:
-    from octomate.base import Managers, Octomate
+    from octomate.base import Octomate
     from octomate.managers.gateway import OctomateSession
 
 logger = logging.getLogger(__name__)
@@ -226,7 +227,7 @@ codex_input_adapter = TypeAdapter(CodexInputRequest)
 
 @dataclass
 class CodexTentacle(
-    AgentTentacle[str, None], DrivingTrait, NativeTrait, TranscriptTrait
+    AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait, TranscriptTrait
 ):
     """OpenAI Codex SDK runner exposed as an Octomate agent tentacle.
 
@@ -286,7 +287,7 @@ class CodexTentacle(
         self, conversation: Conversation, mode: str
     ) -> None:
         # A first run may have assigned its native ID since the caller loaded it.
-        current = await self.conversations.get(conversation.id, with_runs=False)
+        current = await self.deps.conversations.get(conversation.id, with_runs=False)
         if current.external_id is None:
             return
         await self.ink.set_permission_mode(
@@ -307,14 +308,14 @@ class CodexTentacle(
         octomate: Octomate,
         *,
         config: CodexConfig,
+        deps: AgentDeps,
         description: str | None = None,
-        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=self.id,
             octomate=octomate,
             config=config,
-            **managers,
+            deps=deps,
         )
         self.description = description or self.description
         self.live_turns = {}
@@ -322,17 +323,17 @@ class CodexTentacle(
         self.bridge_contexts = {}
         self.session_locks = SessionLocks()
         self.session_tailer = CodexTranscriptTailer(
-            self.conversations,
-            self.threads,
-            self.files,
+            self.deps.conversations,
+            self.deps.threads,
+            self.deps.files,
             self.session_locks,
             agent_tentacle_id=self.id,
         )
         self.session_ingest = CodexHookIngest(
             self.session_tailer,
             self.session_locks,
-            conversations=self.conversations,
-            threads=self.threads,
+            conversations=self.deps.conversations,
+            threads=self.deps.threads,
         )
         deployment = self.octomate.config
         self.ink = CodexInk(
@@ -347,7 +348,7 @@ class CodexTentacle(
                 path=OCTOMATE_MCP_PATH,
             ),
             handler=self.handle_sdk_request,
-            commands=self.commands,
+            commands=self.deps.commands,
         )
 
     @cached_property
@@ -359,8 +360,8 @@ class CodexTentacle(
         runs router dependencies at the handshake, so a bad bearer is denied with
         the same 401 before any socket opens. Both routes check the verified
         profile against the native session's owner before changing its state."""
-        verifier = hook_guard(self.bearers)
-        resolve_sender = hook_sender(self.users, self.id, verifier)
+        verifier = hook_guard(self.deps.bearers)
+        resolve_sender = hook_sender(self.deps.users, self.id, verifier)
         router = APIRouter(tags=[self.type], dependencies=[Depends(verifier)])
 
         @router.post(
@@ -472,7 +473,7 @@ class CodexTentacle(
                     raise FileTransferError(
                         "Uploaded rollout differs from its opening metadata"
                     )
-            stored = await self.conversations.store_transcript(
+            stored = await self.deps.conversations.store_transcript(
                 upload,
                 start,
                 conversation=conversation,
@@ -507,7 +508,7 @@ class CodexTentacle(
             if conversation.transcript_file_id is not None:
                 if sender.user_id is None:
                     raise FileTransferError("Stored transcripts require an owner")
-                slot.prefix = await self.files.read(
+                slot.prefix = await self.deps.files.read(
                     conversation.transcript_file_id, owner_id=sender.user_id
                 )
                 if hello.first_line and SessionMetadata.branches_from(
@@ -606,12 +607,12 @@ class CodexTentacle(
         """Read uploaded history and select its latest fully uploaded terminal turn."""
         if source.agent_tentacle_id != self.id or source.subagent_id:
             raise ValueError("Only root native Codex sessions can be forked here")
-        thread = await self.threads.get(source.thread_id, with_messages=False)
+        thread = await self.deps.threads.get(source.thread_id, with_messages=False)
         if thread is None or thread.kind != "native_thread":
             raise ValueError("Transcript imports require a tailed thread")
         if source.transcript_file_id is None or source.external_id is None:
             raise ValueError("Native Codex history has not been uploaded")
-        data = await self.files.read(source.transcript_file_id, owner_id=owner_id)
+        data = await self.deps.files.read(source.transcript_file_id, owner_id=owner_id)
         runs = sorted(
             (
                 run
@@ -670,7 +671,7 @@ class CodexTentacle(
         owner_id = invocation.owner_id
         if owner_id is None:
             raise ValueError("A native fork requires a registered owner")
-        conversations = self.conversations
+        conversations = self.deps.conversations
         async with conversations.lock(target.key):
             source = await conversations.get(source.id)
             target = await conversations.get(target.id, with_runs=False)
@@ -692,7 +693,7 @@ class CodexTentacle(
             if completed_run.end_offset is None:
                 raise ValueError("Completed Codex turn has no transcript offset")
             async with (
-                self.files.partial_copy(
+                self.deps.files.partial_copy(
                     source.transcript_file_id,
                     end=completed_run.end_offset,
                     owner_id=owner_id,
@@ -790,7 +791,7 @@ class CodexTentacle(
         *,
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str], None]:
         """Dispatch controls directly and stream only commands that start a run."""
         conversation = context.conversation
@@ -922,7 +923,7 @@ class CodexTentacle(
             raise ValueError("this command requires a conversation")
         if intent.command_id == "builtin:reasoning":
             effort = context.effort
-            await self.conversations.set_effort(conversation, effort)
+            await self.deps.conversations.set_effort(conversation, effort)
             text = f"Reasoning effort: {effort or 'default'}."
             return CommandResult(segments=[TextSegment(data={"text": text})])
         thread_id = conversation.external_id
@@ -1011,8 +1012,8 @@ class CodexTentacle(
                     self.ink.release_thread, thread_id, conversation.id
                 )
             if conversation.external_id != thread_id:
-                await self.conversations.set_external_id(conversation, thread_id)
-                conversation = await self.conversations.get(
+                await self.deps.conversations.set_external_id(conversation, thread_id)
+                conversation = await self.deps.conversations.get(
                     conversation.id, with_runs=False
                 )
             if intent.command_id == "builtin:compact":
@@ -1074,7 +1075,7 @@ class CodexTentacle(
                 continue
             if conversation.external_id != thread_id:
                 raise ValueError("Compaction belongs to a different native session")
-            await self.conversations.record_driven_compaction(
+            await self.deps.conversations.record_driven_compaction(
                 conversation,
                 native_session_id=thread_id,
                 native_compaction_id=item.id,
@@ -1083,7 +1084,7 @@ class CodexTentacle(
             )
             messages = await self.ink.compaction_messages(thread_id, turn_id, item.id)
             if messages:
-                await self.conversations.record_driven_compaction(
+                await self.deps.conversations.record_driven_compaction(
                     conversation,
                     native_session_id=thread_id,
                     native_compaction_id=item.id,
@@ -1091,7 +1092,7 @@ class CodexTentacle(
                     happened_at=happened_at,
                     messages=messages,
                 )
-                await self.conversations.record_native_memberships(
+                await self.deps.conversations.record_native_memberships(
                     conversation, thread_id
                 )
 
@@ -1104,7 +1105,7 @@ class CodexTentacle(
         """
         if conversation is None or conversation.external_id is None:
             return "Token usage: not reported yet."
-        messages = await self.conversations.history(conversation.id)
+        messages = await self.deps.conversations.history(conversation.id)
         events = (
             event
             for message in reversed(messages)
@@ -1147,7 +1148,7 @@ class CodexTentacle(
         fork's actions: both the native session and turn must match the saved run.
         Multiple denials require an explicit review ID.
         """
-        conversation = await self.conversations.get(conversation.id)
+        conversation = await self.deps.conversations.get(conversation.id)
         run = conversation.latest_run
         if run is None or run.native_session_id != conversation.external_id:
             raise ValueError(
@@ -1201,7 +1202,7 @@ class CodexTentacle(
 
     async def runtime_api_key(self, user_id: uuid.UUID | None) -> RuntimeApiKey | None:
         """Issue credentials only while the native runtime is available."""
-        if user_id is not None and self.auth is not None and not self.ink.running:
+        if user_id is not None and self.deps.auth is not None and not self.ink.running:
             raise RuntimeError("Codex runtime is not running")
         return await super().runtime_api_key(user_id)
 
@@ -1210,7 +1211,7 @@ class CodexTentacle(
 
     async def discover_models(self) -> None:
         catalog = await self.ink.models(
-            discover_provider=self.providers.host_provider(self.id) is not None
+            discover_provider=self.deps.providers.host_provider(self.id) is not None
         )
         models: dict[str, ModelMeta] = {}
         for model in catalog.models:
@@ -1229,7 +1230,7 @@ class CodexTentacle(
                 efforts,
                 default if default in efforts else None,
             )
-        detected = self.providers.register_models(
+        detected = self.deps.providers.register_models(
             self.id,
             ModelCatalog(
                 models,
@@ -1392,7 +1393,7 @@ class CodexTentacle(
         )
         if approved and response is not None and response.allow_session:
             context.session_allowed.add(tool_name)
-            await self.conversations.grant_session_tool(
+            await self.deps.conversations.grant_session_tool(
                 context.conversation,
                 tool_name,
             )
@@ -1595,13 +1596,15 @@ class CodexTentacle(
             name = await self.ink.sync_thread_name(codex_thread, suggested)
         if not name or not name.strip():
             return
-        await self.conversations.set_name(conversation, name)
+        await self.deps.conversations.set_name(conversation, name)
         if conversation.parent_conversation_id is not None:
             return
-        thread = await self.threads.get(conversation.thread_id, with_messages=False)
+        thread = await self.deps.threads.get(
+            conversation.thread_id, with_messages=False
+        )
         if thread is None:
             raise ValueError(f"unknown thread {conversation.thread_id}")
-        await self.threads.rename(thread, name)
+        await self.deps.threads.rename(thread, name)
 
     async def _iter_events(
         self,
@@ -1613,8 +1616,8 @@ class CodexTentacle(
         run_name: str | None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        instructions: AgentInstructions[AgentDeps] = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
         native_input: list[InputItem] | None = None,
@@ -1734,7 +1737,7 @@ class CodexTentacle(
             await resources.enter_async_context(
                 self.conversation_locks.hold(str(conversation.id))
             )
-            conversation = await self.conversations.get(
+            conversation = await self.deps.conversations.get(
                 conversation.id, with_runs=False
             )
             permission_mode = conversation.permission_mode or invocation.permission_mode
@@ -1750,8 +1753,10 @@ class CodexTentacle(
                 if permission_mode == "full_access" or not interactive
                 else None
             )
-            self.commands.invalidate(agent_id=self.id, conversation_id=conversation.id)
-            session = self.gateway.get(conversation.id)
+            self.deps.commands.invalidate(
+                agent_id=self.id, conversation_id=conversation.id
+            )
+            session = self.deps.gateway.get(conversation.id)
             environment = await resources.enter_async_context(
                 self.ink.workspace(invocation, sandbox)
             )
@@ -1784,8 +1789,10 @@ class CodexTentacle(
                     self.ink.release_thread, codex_thread_id, conversation.id
                 )
             if conversation.external_id != codex_thread_id:
-                await self.conversations.set_external_id(conversation, codex_thread_id)
-                conversation = await self.conversations.get(
+                await self.deps.conversations.set_external_id(
+                    conversation, codex_thread_id
+                )
+                conversation = await self.deps.conversations.get(
                     conversation.id, with_runs=False
                 )
             interjections = Interjections[Notification]()
@@ -1969,7 +1976,7 @@ class CodexTentacle(
                 )
 
             run_id = str(uuid7())
-            recorded_run = await self.conversations.record_agent_run(
+            recorded_run = await self.deps.conversations.record_agent_run(
                 conversation,
                 run_id=run_id,
                 messages=accumulator.messages,
@@ -1988,7 +1995,7 @@ class CodexTentacle(
             isinstance(item.root, ContextCompactionThreadItem)
             for item in completed_items
         ):
-            await self.conversations.record_native_memberships(
+            await self.deps.conversations.record_native_memberships(
                 conversation, codex_thread_id
             )
         if artifact_messages:
@@ -1999,13 +2006,13 @@ class CodexTentacle(
                 if isinstance(message, ModelResponse)
             }
             for item_id, message_ids in artifact_messages.items():
-                await self.threads.bind_messages(
+                await self.deps.threads.bind_messages(
                     message_ids,
                     responses[item_id].id,
                     kind="assistant_reply",
                     run_id=recorded_run.id,
                 )
-        await self.threads.bind_prompt_sources(
+        await self.deps.threads.bind_prompt_sources(
             source_thread_message_ids,
             run_id=run_id,
             messages=recorded_run.messages if recorded_run is not None else None,
@@ -2106,7 +2113,7 @@ class CodexTentacle(
             }
         )
         with BytesIO(resource.html.encode("utf-8")) as source:
-            stored = await self.files.write(
+            stored = await self.deps.files.write(
                 UploadFile(
                     source,
                     filename="widget.html",
@@ -2114,7 +2121,7 @@ class CodexTentacle(
                 ),
                 owner_id=session.user_profile.user_id,
             )
-        message = await self.threads.record_artifact(
+        message = await self.deps.threads.record_artifact(
             thread_id,
             McpAppArtifact(
                 owner_id=session.user_profile.user_id,
@@ -2176,10 +2183,10 @@ class CodexTentacle(
                     filename=reference.path.name,
                     headers=Headers({"content-type": "text/html; charset=utf-8"}),
                 )
-                stored = await self.files.write(
+                stored = await self.deps.files.write(
                     uploaded, owner_id=session.user_profile.user_id
                 )
-            message = await self.threads.record_artifact(
+            message = await self.deps.threads.record_artifact(
                 thread_id,
                 HtmlArtifact(
                     owner_id=session.user_profile.user_id,
@@ -2203,7 +2210,7 @@ class CodexTentacle(
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        **options: Unpack[RunOptions[None]],
+        **options: Unpack[RunOptions[AgentDeps]],
     ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT], None]:
         return self.observe_run(
             self._iter_events(
