@@ -7,10 +7,10 @@ import contextlib
 import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import TYPE_CHECKING, Self
+from uuid import uuid4
 
 import anyio
 import httpx2
@@ -21,6 +21,7 @@ from pydantic_ai.messages import BinaryContent
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 
+from octomate.config.agents import DeepseekConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
@@ -28,6 +29,7 @@ from octomate.events import (
 from octomate.habitat import ManagedHabitat
 from octomate.habitat.base import Habitat
 from octomate.managers.commands import CommandManager
+from octomate.providers import ProviderRegistry
 from octomate.tentacles.agent import AgentInk
 from octomate.types.json import JsonObject
 from tentacles.deepseek.catalog import (
@@ -40,20 +42,25 @@ from tentacles.deepseek.schema import DeepseekMcpConnection
 from tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
     CommandExecutionValue,
+    PermissionCatalog,
     QuestionRequestedFrame,
     RemoteCancellation,
     RemoteNotification,
     SessionAssistantFrame,
+    SessionCreateValue,
     SessionEventFrame,
+    SessionProjectionsValue,
+    SessionPromptValue,
     StreamErrorFrame,
     UploadReceipt,
+)
+from tentacles.deepseek.wire import (
+    ModelCatalog as DeepseekModelCatalog,
 )
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
     from pydantic_ai.providers import Provider
-
-    from tentacles.deepseek.base import DeepseekTentacle
 
 logger = logging.getLogger(__name__)
 upload_result_adapter = TypeAdapter(RpcResult)
@@ -124,7 +131,8 @@ class DeepseekConnection:
         self,
         *,
         answer_interaction: InteractionHandler,
-        invalidate_commands: Callable[[], None],
+        commands: CommandManager | None = None,
+        agent_id: str = "deepseek",
     ) -> None:
         """Open the event stream after the tentacle starts and authenticates DSH."""
         self.mux_socket = await self.client.open_mux()
@@ -132,7 +140,8 @@ class DeepseekConnection:
             self.pump_mux(
                 self.mux_socket,
                 answer_interaction=answer_interaction,
-                invalidate_commands=invalidate_commands,
+                commands=commands,
+                agent_id=agent_id,
             )
         )
 
@@ -163,7 +172,8 @@ class DeepseekConnection:
         socket: ClientConnection,
         *,
         answer_interaction: InteractionHandler,
-        invalidate_commands: Callable[[], None],
+        commands: CommandManager | None = None,
+        agent_id: str = "deepseek",
     ) -> None:
         """Route session frames and interactions from the shared Remote stream.
 
@@ -175,7 +185,8 @@ class DeepseekConnection:
                     isinstance(frame, RemoteNotification)
                     and frame.event == "commands/change"
                 ):
-                    invalidate_commands()
+                    if commands is not None:
+                        commands.invalidate(agent_id=agent_id)
                 elif isinstance(
                     frame, SessionEventFrame | SessionAssistantFrame | StreamErrorFrame
                 ):
@@ -203,7 +214,8 @@ class DeepseekConnection:
         except Exception:
             logger.exception("dsh Remote stream failed")
         finally:
-            invalidate_commands()
+            if commands is not None:
+                commands.invalidate(agent_id=agent_id)
             if not self.closing:
                 self.route_session_frame(
                     StreamErrorFrame(
@@ -249,14 +261,67 @@ class DeepseekConnection:
             )
         )
 
-    async def list_commands(self, session_id: str) -> list[DeepseekCommandDescriptor]:
-        """Inspect the exact receiving agent without creating or prompting a session."""
-        result = await self.client.remote("commands/list", {"agentId": session_id})
+    async def remote(self, method: str, params: JsonObject) -> JsonValue:
+        """Invoke a DSH Remote RPC and raise `AgentRunError` on business failures."""
+        result = await self.client.remote(method, params)
         if isinstance(result, ErrResult):
             raise AgentRunError(
-                f"dsh commands/list failed: {result.error.message} ({result.error.code})"
+                f"dsh {method} failed: {result.error.message} ({result.error.code})"
             )
-        return command_descriptors_adapter.validate_python(result.value)
+        return result.value
+
+    async def models_catalog(self) -> DeepseekModelCatalog:
+        return DeepseekModelCatalog.model_validate(
+            await self.remote("models/catalog", {})
+        )
+
+    async def permission_catalog(self) -> PermissionCatalog:
+        return PermissionCatalog.model_validate(
+            await self.remote("permissionPresets/catalog", {})
+        )
+
+    async def session_title(self, session_id: str) -> str | None:
+        value = await self.remote(
+            "session/projections", {"request": {"sessionId": session_id}}
+        )
+        if value is None:
+            return None
+        return SessionProjectionsValue.model_validate(value).values.title
+
+    async def create_session(self, *, cwd: str, agent_preset: str | None = None) -> str:
+        payload: JsonObject = {"cwd": cwd}
+        if agent_preset is not None:
+            payload["agentPreset"] = agent_preset
+        created = SessionCreateValue.model_validate(
+            await self.remote("session/create", {"request": payload})
+        )
+        return created.session_id
+
+    async def prompt_session(
+        self, session_id: str, content: list[JsonValue]
+    ) -> SessionPromptValue:
+        return SessionPromptValue.model_validate(
+            await self.remote(
+                "session/prompt",
+                {
+                    "request": {
+                        "sessionId": session_id,
+                        "requestId": str(uuid4()),
+                        "mode": "queue",
+                        "content": content,
+                    }
+                },
+            )
+        )
+
+    async def cancel_session(self, session_id: str) -> None:
+        await self.remote("session/cancel", {"request": {"sessionId": session_id}})
+
+    async def list_commands(self, session_id: str) -> list[DeepseekCommandDescriptor]:
+        """Inspect the exact receiving agent without creating or prompting a session."""
+        return command_descriptors_adapter.validate_python(
+            await self.remote("commands/list", {"agentId": session_id})
+        )
 
     async def set_permission_mode(self, session_id: str, mode: str) -> None:
         """Switch the session's sandbox and approval preset without opening a turn."""
@@ -290,11 +355,7 @@ class DeepseekConnection:
         }
         if reasoning_effort is not None:
             payload["reasoningEffort"] = reasoning_effort
-        result = await self.client.remote("session/selectModel", {"request": payload})
-        if isinstance(result, ErrResult):
-            raise AgentRunError(
-                f"dsh session/selectModel failed: {result.error.message} ({result.error.code})"
-            )
+        await self.remote("session/selectModel", {"request": payload})
 
     async def execute_command(
         self, session_id: str, line: str
@@ -304,25 +365,24 @@ class DeepseekConnection:
         None means no command matched. Matched success and command errors retain
         their native outcome and lifecycle identity; Remote failures raise.
         """
-        result = await self.client.remote(
+        value = await self.remote(
             "commands/execute",
             {"agentId": session_id, "line": line, "submittedAttachments": []},
         )
-        if isinstance(result, ErrResult):
-            raise AgentRunError(
-                f"dsh commands/execute failed: {result.error.message} ({result.error.code})"
-            )
-        if result.value is None:
+        if value is None:
             return None
-        return CommandExecutionValue.model_validate(result.value)
+        return CommandExecutionValue.model_validate(value)
 
 
 @dataclass
 class DeepseekInk(AgentInk):
     """Pool of owned DSH Web connections, one per habitat plus core discovery."""
 
-    tentacle: DeepseekTentacle = field(repr=False)
+    agent_id: str
+    config: DeepseekConfig = field(repr=False)
+    providers: ProviderRegistry = field(repr=False)
     commands: CommandManager = field(repr=False)
+    handler: InteractionHandler = field(repr=False)
     connections: dict[str, DeepseekConnection] = field(default_factory=dict, init=False)
     processes: dict[str, DeepseekProcess] = field(default_factory=dict, init=False)
     sessions: dict[str, DeepseekConnection] = field(default_factory=dict, init=False)
@@ -512,7 +572,7 @@ class DeepseekInk(AgentInk):
         if isinstance(habitat, ManagedHabitat):
             if env is None:
                 raise ValueError("A DSH habitat connection requires its environment")
-        config = self.tentacle.config
+        config = self.config
         process = DeepseekProcess(
             executable="dsh"
             if isinstance(habitat, ManagedHabitat) and habitat.mode == "hosted"
@@ -548,7 +608,7 @@ class DeepseekInk(AgentInk):
                 await connection.client.authenticate(process.launch_token)
             if not await connection.client.answering(
                 discover_providers=name == "core"
-                and self.tentacle.providers.host_provider(self.tentacle.id) is not None
+                and self.providers.host_provider(self.agent_id) is not None
             ):
                 raise RuntimeError(f"dsh reported {endpoint} but does not answer there")
 
@@ -557,13 +617,12 @@ class DeepseekInk(AgentInk):
             ) -> RpcResult | None:
                 if self.sessions.get(frame.session_id) is not connection:
                     return None
-                return await self.tentacle.answer_interaction(frame)
+                return await self.handler(frame)
 
             await connection.start(
                 answer_interaction=answer,
-                invalidate_commands=partial(
-                    self.commands.invalidate, agent_id=self.tentacle.id
-                ),
+                commands=self.commands,
+                agent_id=self.agent_id,
             )
         except BaseException:
             await connection.__aexit__()

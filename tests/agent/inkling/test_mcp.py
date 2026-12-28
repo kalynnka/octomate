@@ -33,6 +33,7 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.messages import ModelRequest
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.triage import AgentRoute
+from octomate.tentacles.agent import AgentDeps
 from octomate.types.model import ModelMeta
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
@@ -108,15 +109,17 @@ async def test_inkling_streams_local_todos_independently_of_mcp(
             yield "Done"
 
     model = FunctionModel(stream_function=respond, model_name="scripted")
-    agent: Agent[None, InklingOutput] = Agent(
-        model, output_type=[str, list[MessageSegment], DeferredToolRequests]
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
+        model,
+        deps_type=AgentDeps,
+        output_type=[str, list[MessageSegment], DeferredToolRequests],
     )
     inkling = InklingTentacle(
         "inkling",
         host,
         config=inkling_config("scripted"),
         agent=agent,
-        **host.managers,
+        deps=host.managers,
     )
     assert scope.thread_id is not None
     assert scope.conversation_address is not None
@@ -164,15 +167,17 @@ async def test_anonymous_inkling_run_does_not_mount_core_mcp_tools() -> None:
 
     host = host_with_conversations(conversations=FakeConversationManager())
     model = FunctionModel(stream_function=respond, model_name="scripted")
-    agent: Agent[None, InklingOutput] = Agent(
-        model, output_type=[str, list[MessageSegment], DeferredToolRequests]
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
+        model,
+        deps_type=AgentDeps,
+        output_type=[str, list[MessageSegment], DeferredToolRequests],
     )
     inkling = InklingTentacle(
         "inkling",
         host,
         config=inkling_config("scripted"),
         agent=agent,
-        **host.managers,
+        deps=host.managers,
     )
     scope = OctomateSession(
         user_profile=an_owned_profile(),
@@ -217,7 +222,7 @@ async def test_registered_inkling_run_requires_configured_authentication(
         host,
         config=inkling_config("test"),
         models={"test": TestModel()},
-        **host.managers,
+        deps=host.managers,
     )
     assert scope.thread_id is not None
     assert scope.conversation_address is not None
@@ -328,7 +333,7 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
         host,
         config=inkling_config("test", gateway=False),
         models={"test": FunctionModel(stream_function=report)},
-        **host.managers,
+        deps=host.managers,
     )
     host.connect(child)
     scope = replace(
@@ -385,8 +390,9 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
         return "Approved"
 
     model = FunctionModel(stream_function=respond)
-    agent: Agent[None, InklingOutput] = Agent(
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
         model,
+        deps_type=AgentDeps,
         output_type=[str, list[MessageSegment], DeferredToolRequests],
         capabilities=[Toolset(FunctionToolset([approve_step], requires_approval=True))],
     )
@@ -395,7 +401,7 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
         host,
         config=inkling_config("test", permission_mode="bypassPermissions"),
         agent=agent,
-        **host.managers,
+        deps=host.managers,
     )
     assert scope.thread_id is not None
     assert scope.conversation_address is not None

@@ -12,7 +12,7 @@ async def test_unregistered_agents_keep_overlapping_claims_until_the_last_releas
     None
 ):
     host = Octomate()
-    driver = ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
+    driver = ClaudeTentacle(host, config=ClaudeCodeConfig(), deps=host.managers)
 
     async def failed_run() -> None:
         async with driver.driving("session"):
@@ -35,7 +35,7 @@ async def test_every_agent_has_independent_driven_and_native_counters() -> None:
 
     assert agent.driven_sessions == {}
     assert agent.native_sessions == {}
-    async with agent.driving("session", native=True):
+    async with agent.observing("session"):
         assert agent.native_sessions == {"session": 1}
         assert agent.driven_sessions == {}
         async with agent.driving("session"):
@@ -52,11 +52,11 @@ async def test_native_counts_hold_overlapping_streams_until_the_last_release() -
     agent = FakeAgent()
 
     async def failed_stream() -> None:
-        async with agent.driving("session", native=True):
+        async with agent.observing("session"):
             assert agent.native_sessions == {"session": 2}
             raise RuntimeError("stream failed")
 
-    async with agent.driving("session", native=True):
+    async with agent.observing("session"):
         with pytest.raises(RuntimeError, match="stream failed"):
             await failed_stream()
         assert agent.native_sessions == {"session": 1}
@@ -68,15 +68,16 @@ async def test_native_counts_hold_overlapping_streams_until_the_last_release() -
 async def test_cancelled_task_releases_only_its_own_claim(native: bool) -> None:
     agent = FakeAgent()
     sessions = agent.native_sessions if native else agent.driven_sessions
+    claim = agent.observing if native else agent.driving
     entered = asyncio.Event()
     release = asyncio.Event()
 
     async def wait_in_session() -> None:
-        async with agent.driving("session", native=native):
+        async with claim("session"):
             entered.set()
             await release.wait()
 
-    async with agent.driving("session", native=native):
+    async with claim("session"):
         task = asyncio.create_task(wait_in_session())
         await entered.wait()
         assert sessions == {"session": 2}

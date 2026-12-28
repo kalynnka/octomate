@@ -81,7 +81,7 @@ async def scenario(
         )
     )
     agent = app.connect(
-        DeepseekTentacle(app, config=DeepseekConfig(type="deepseek"), **app.managers)
+        DeepseekTentacle(app, config=DeepseekConfig(type="deepseek"), deps=app.managers)
     )
     channel = app.connect(
         FakeChannelTentacle(
@@ -563,7 +563,9 @@ async def test_command_run_applies_selected_model_and_permissions(
         thread, to_agent_tentacle_id=agent.id, to_model=model
     )
     await agent.set_permission_mode(conversation, "danger-full-access")
-    await agent.conversations.set_effort(conversation, "max" if saved_effort else None)
+    await agent.deps.conversations.set_effort(
+        conversation, "max" if saved_effort else None
+    )
     assert not calls_of("commands/execute")
     signal = replace(
         signal,
@@ -618,7 +620,7 @@ async def test_dsh_permission_update_reaches_live_run_without_another_prompt(
         ) as events,
     ):
         await anext(events)
-        selected = await agent.conversations.get(conversation.id, with_runs=False)
+        selected = await agent.deps.conversations.get(conversation.id, with_runs=False)
         assert selected.external_id == "sess-1"
         await agent.set_permission_mode(selected, "danger-full-access")
         assert calls_of("commands/execute")[-1] == {
@@ -632,7 +634,7 @@ async def test_dsh_permission_update_reaches_live_run_without_another_prompt(
         FakeDeepseekApi.push("sess-1", turn_events("Done")[2:])
         async for _ in events:
             pass
-    stored = await agent.conversations.get(conversation.id, with_runs=False)
+    stored = await agent.deps.conversations.get(conversation.id, with_runs=False)
     assert stored.permission_mode == "danger-full-access"
     FakeDeepseekApi.turn_script = turn_events("Done")
     async with invocation_for(

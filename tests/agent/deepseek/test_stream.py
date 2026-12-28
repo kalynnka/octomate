@@ -73,7 +73,7 @@ async def db(in_memory_engine: AsyncEngine) -> None:
 def stream_client() -> tuple[TestClient, DeepseekTentacle]:
     octomate = Octomate(config=OctomateConfig(auth=auth_config()))
     tentacle = octomate.connect(
-        DeepseekTentacle(octomate, config=DeepseekConfig(), **octomate.managers)
+        DeepseekTentacle(octomate, config=DeepseekConfig(), deps=octomate.managers)
     )
 
     @asynccontextmanager
@@ -333,7 +333,7 @@ def test_excess_attachments_preserve_prompt_and_next_turn(
     provider_count: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, tentacle = stream_client()
-    tentacle.files.config.max_files_per_message = 1
+    tentacle.deps.files.config.max_files_per_message = 1
     feed = Mock(wraps=tentacle.session_tailer.feed_remote)
     monkeypatch.setattr(tentacle.session_tailer, "feed_remote", feed)
     first = "sha256:" + hashlib.sha256(b"one").hexdigest()
@@ -536,7 +536,7 @@ def test_a_session_already_used_by_the_sdk_streams_as_external() -> None:
             assert state.conversation.id != sdk.id
             assert state.conversation.agent_tentacle_id == tentacle.id
             uploaded_thread = client.portal.call(
-                tentacle.threads.get, state.conversation.thread_id
+                tentacle.deps.threads.get, state.conversation.thread_id
             )
             assert uploaded_thread is not None
             assert uploaded_thread.kind == "native_thread"

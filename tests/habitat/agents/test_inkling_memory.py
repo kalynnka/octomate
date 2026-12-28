@@ -34,6 +34,7 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
+from octomate.tentacles.agent import AgentDeps
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
@@ -84,9 +85,9 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
         else:
             yield "done"
 
-    agent: Agent[None, InklingOutput] = Agent(
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
         FunctionModel(stream_function=respond, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
     )
     tentacle = InklingTentacle(
@@ -94,7 +95,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
         app,
         config=inkling_config("scripted"),
         agent=agent,
-        **app.managers,
+        deps=app.managers,
     )
     for index, owner in enumerate([alice, alice, bob]):
         root = tmp_path / str(owner)

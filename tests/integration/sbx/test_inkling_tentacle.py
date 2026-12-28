@@ -24,6 +24,7 @@ from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
+from octomate.tentacles.agent import AgentDeps
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
@@ -104,9 +105,9 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
             case _:
                 yield "done"
 
-    agent: Agent[None, InklingOutput] = Agent(
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
         FunctionModel(stream_function=respond, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
     )
     tentacle = InklingTentacle(
@@ -114,7 +115,7 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
         host,
         config=inkling_config("scripted"),
         agent=agent,
-        **host.managers,
+        deps=host.managers,
     )
     reference = None
     boot = None
@@ -182,7 +183,7 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
     assert (project.root / "proof.txt").read_text() == "habitat-proof"
 
     peer = InklingTentacle(
-        "peer", host, config=inkling_config("test"), agent=agent, **host.managers
+        "peer", host, config=inkling_config("test"), agent=agent, deps=host.managers
     )
     async with invocation_for(
         peer, conversation_address=address, thread_id=thread.id, owner_id=owner.id

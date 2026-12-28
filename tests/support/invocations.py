@@ -68,7 +68,7 @@ async def invocation_for(
             conversation_id=conversation_id,
         )
     thread = (
-        await agent.threads.get(thread_id, with_messages=False)
+        await agent.deps.threads.get(thread_id, with_messages=False)
         if owner_id is not None
         else None
     )
@@ -84,7 +84,7 @@ async def invocation_for(
             async with async_session() as database:
                 database.add(thread)
                 await database.commit()
-    async with agent.invocations.invoke(
+    async with agent.deps.invocations.invoke(
         agent,
         model=model,
         effort=effort,

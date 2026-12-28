@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, ClassVar
 
 from pydantic import BaseModel, Field, HttpUrl
 
@@ -57,7 +57,7 @@ def probe_cli(
             timeout=5,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return "check failed", b""
     match status.returncode:
         case 0:
@@ -83,6 +83,10 @@ class AgentConfig(BaseModel):
     """What every agent tentacle's config block declares, whichever runtime it
     drives: the agent reads the same way everywhere — declared and enabled, or
     absent — and carries its own half of the gateway switch."""
+
+    singleton: ClassVar[bool] = (
+        True  # Must appear once under its own type as tentacle ID.
+    )
 
     type: str
     habitat: AgentHabitatConfig = Field(

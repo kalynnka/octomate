@@ -29,7 +29,6 @@ The core API endpoint known to an isolated execution environment.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `type` | `HabitatType` | — | — |
 | `core_address` | `HttpUrl` | `HttpUrl('http://127.0.0.1:8000')` | Core API origin (scheme, host and port), translated by the habitat for its network. Independent of core's listening host and port. |
 | `rpc_max_message_bytes` | `int` | `16 * 1024 * 1024` | Maximum bytes per inbound WebSocket message and per IPC payload on core's habitat RPC connections. |
 | `idle_timeout` | `float` | `60` | Seconds after the last invocation or workspace connection before releasing the habitat runtime; persistent storage is retained. |
@@ -48,8 +47,8 @@ Each harness runs directly on the host, inside its own sandbox.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `type` | `HabitatType` | `HabitatType.native` | — |
-| `provider` | `Literal['native']` | `'native'` | — |
+| `type` | `Literal['native']` | `'native'` | — |
+| `modes` | `tuple[Literal['native']]` | `('native',)` | — |
 | `reh_dir` | `Path \| None` | `None` | Service-installed VSCodium REH directory (version 1.143.17232 or newer). Required for workspace file connections; native agent execution does not need it. |
 
 ### `SrtHabitatConfig`
@@ -66,10 +65,10 @@ Owner-scoped host processes confined by the service-installed SRT runtime.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `type` | `HabitatType` | `HabitatType.workspace` | — |
-| `provider` | `Literal['srt']` | `'srt'` | — |
+| `type` | `Literal['srt']` | `'srt'` | — |
+| `modes` | `HabitatModes` | `('workspace', 'hosted')` | — |
 | `executable` | `str` | `'srt'` | The srt entry point from the @anthropic-ai/sandbox-runtime npm installation; its adjacent SDK is loaded with Node.js. |
-| `reh_dir` | `Path \| None` | `None` | Shared, service-installed VSCodium REH directory (version 1.143.17232 or newer) containing node and product.json, outside owner-writable storage. Required only when core opens an RPC connection; existing executor paths do not use it. |
+| `reh_dir` | `Path` | — | Shared, service-installed VSCodium REH directory (version 1.143.17232 or newer) containing node and product.json, outside owner-writable storage. |
 | `read_paths` | `list[Path]` | — | Additional trusted runtime paths readable by sandboxed processes. Never grant the core checkout, operator home or credential stores wholesale. |
 | `denied_domains` | `list[NetworkDomainPattern]` | — | Blocked proxy destinations: ASCII hostnames, *.example.com patterns (all strict subdomain depths), localhost, IPv4 or bracketed IPv6, optionally restricted by :port (1-65535). Unlisted destinations are allowed through the proxy. Direct host loopback access stays disabled. |
 
@@ -87,8 +86,8 @@ Each registered user's agents run in one persistent sbx VM.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `type` | `HabitatType` | `HabitatType.hosted` | — |
-| `provider` | `Literal['sbx']` | `'sbx'` | — |
+| `type` | `Literal['sbx']` | `'sbx'` | — |
+| `modes` | `HabitatModes` | `('hosted', 'workspace')` | — |
 | `executable` | `str` | `'sbx'` | — |
 | `version` | `Literal['0.51.0']` | `'0.51.0'` | — |
 | `image` | `str` | — | Immutable sandbox agent image reference, matching the host architecture. |

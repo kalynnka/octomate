@@ -44,17 +44,17 @@ def client_for(path: str, octomate: Octomate | None = None) -> TestClient:
     octomate = octomate or Octomate(config=OctomateConfig(auth=auth_config()))
     if path == CLAUDE_HOOK_PATH:
         tentacle = ClaudeTentacle(
-            octomate, config=ClaudeCodeConfig(), **octomate.managers
+            octomate, config=ClaudeCodeConfig(), deps=octomate.managers
         )
     elif path == CODEX_HOOK_PATH:
         tentacle = CodexTentacle(
             octomate,
             config=CodexConfig(permission_mode="auto_review"),
-            **octomate.managers,
+            deps=octomate.managers,
         )
     else:
         tentacle = DeepseekTentacle(
-            octomate, config=DeepseekConfig(), **octomate.managers
+            octomate, config=DeepseekConfig(), deps=octomate.managers
         )
 
     @asynccontextmanager
@@ -100,14 +100,14 @@ def test_the_api_token_is_accepted(path: str) -> None:
 
 def test_a_hook_router_mounts_before_any_user_registers() -> None:
     host = Octomate(config=OctomateConfig(auth=auth_config()))
-    tentacle = ClaudeTentacle(host, config=ClaudeCodeConfig(), **host.managers)
+    tentacle = ClaudeTentacle(host, config=ClaudeCodeConfig(), deps=host.managers)
     assert len(tentacle.routers()) == 2
 
 
 @pytest.mark.parametrize("token", ["wrong", SECRET.get_secret_value()])
 async def test_stream_authentication_has_its_own_database_context(token: str) -> None:
     app = Octomate(config=OctomateConfig(auth=auth_config()))
-    app.connect(ClaudeTentacle(app, config=ClaudeCodeConfig(), **app.managers))
+    app.connect(ClaudeTentacle(app, config=ClaudeCodeConfig(), deps=app.managers))
     user = await a_user()
     await a_api_key(user, SECRET.get_secret_value())
 

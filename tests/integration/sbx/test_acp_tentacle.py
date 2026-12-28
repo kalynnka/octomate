@@ -170,7 +170,7 @@ async def test_turns_stream_resume_and_use_guest_paths(
             "custom",
             host,
             config=AcpAgentConfig(provider=provider),
-            **host.managers,
+            deps=host.managers,
         )
     )
     owner = await a_user("acp-owner")

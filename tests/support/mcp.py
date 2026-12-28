@@ -27,6 +27,7 @@ from octomate.schemas.mcp import (
     McpInstallRequest,
 )
 from octomate.schemas.user import UserProfile
+from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.mcp import McpTentacle
 from octomate.types.json import JsonObject
 from tentacles.inkling import base as inkling_base
@@ -64,7 +65,7 @@ async def served_inkling_mcp(
 
     async with run_asgi_lifespan(lifespan_app) if lifespan else nullcontext():
 
-        class ServedMcp(MCPToolset[None]):
+        class ServedMcp(MCPToolset[AgentDeps]):
             def __init__(
                 self,
                 client: str,
@@ -161,11 +162,11 @@ def core_tool_capabilities(
     *,
     threads: ThreadManager | None = None,
     conversations: ConversationManager | None = None,
-) -> list[AgentCapability[None]]:
+) -> list[AgentCapability[AgentDeps]]:
     """Use the served tool definitions in model tests without an HTTP listener."""
     server = core_tool_server(session, threads=threads, conversations=conversations)
     return OctomateTools.capabilities(
-        MCPToolset(
+        MCPToolset[AgentDeps](
             Client(server),
             id="octomate",
             include_instructions=True,

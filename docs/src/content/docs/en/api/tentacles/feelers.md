@@ -73,7 +73,7 @@ with no live transport.
 | `logger` | — | `logging.getLogger(__name__)` | — |
 | `StreamBlockType` | — | `Literal['answer', 'thinking', 'tool_call', 'tool_result', 'subagent']` | — |
 | `StreamBlockStatus` | — | `Literal['streaming', 'done', 'error']` | — |
-| `SKIPPED_PLAN_TOOL_NAMES` | — | `frozenset({ASK_QUESTIONS_TOOL_NAME, DEFAULT_OUTPUT_TOOL_NAME, GatewayTool.SEND, GatewayTool.C...` | — |
+| `SKIPPED_PLAN_TOOL_NAMES` | — | `frozenset({ASK_QUESTIONS_TOOL_NAME, DEFAULT_OUTPUT_TOOL_NAME, GatewayTool.SEND.mcp_name, Gate...` | — |
 | `MAX_TASK_DETAIL_CHARS` | — | `2000` | — |
 
 ### `MarkdownChunker`
@@ -905,7 +905,7 @@ def split_reply(
 ```
 
 Take the first `ReplySegment` anywhere in the list as the reply target (its
-`data.id` is passed to the platform as `reply_to`); the body is the remaining
+platform message ID is passed to the platform as `reply_to`); the body is the remaining
 segments with every reply stripped out, so none renders as `[reply: …]` text.
 No reply segment leaves the list untouched.
 

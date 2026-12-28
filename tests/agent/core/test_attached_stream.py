@@ -539,9 +539,9 @@ async def test_attached_admission_preserves_an_existing_reflex(
     assert state.conversation is not None
     async with aclosing(uploaded(tailer, state, transcript)) as source:
         with pytest.raises(StillAwake):
-            await agent.sense(state.awake_signal, source=source)
+            await agent.siphon.sense(state.awake_signal, source=source)
     assert app.active_reflexes[key] is active
-    assert not agent.reflexes
+    assert not agent.siphon.reflexes
 
 
 @pytest.mark.parametrize("cancel", ["shutdown", "uploader", "reflex"])
@@ -572,9 +572,11 @@ async def test_only_agent_shutdown_ends_an_attached_upload_normally(
         async with agent:
             turn = await state.next_turn(events)
             assert turn is not None
-            upload = asyncio.create_task(agent.sense(state.awake_signal, source=turn))
+            upload = asyncio.create_task(
+                agent.siphon.sense(state.awake_signal, source=turn)
+            )
             await waiting.wait()
-            [reflex] = agent.reflexes[key]
+            [reflex] = agent.siphon.reflexes[key]
             match cancel:
                 case "uploader":
                     upload.cancel()
@@ -586,7 +588,7 @@ async def test_only_agent_shutdown_ends_an_attached_upload_normally(
         if cancel == "shutdown":
             await upload
         assert reflex.cancelled()
-        assert not agent.reflexes
+        assert not agent.siphon.reflexes
         assert key not in app.active_reflexes
         published = [item.event for item in held(live)]
         assert isinstance(published[-1], ReflexAsleepEvent)
@@ -612,7 +614,7 @@ async def test_signal_receiver_can_interrupt_an_attached_turn(
 
     async def source() -> AsyncGenerator[ReactStreamEvent[str]]:
         yield RunStartedEvent(address=state.address, external=True)
-        [control] = agent.reflexes[key].values()
+        [control] = agent.siphon.reflexes[key].values()
         async with control.handling(stop):
             app.nerves.signals.dispatch(AgentTopic(agent.id), AsleepSignal(thread=key))
             await stopped.wait()
@@ -625,8 +627,8 @@ async def test_signal_receiver_can_interrupt_an_attached_turn(
         aclosing(source()) as events,
     ):
         while turn := await state.next_turn(events):
-            await agent.sense(state.awake_signal, source=turn)
-        assert not agent.reflexes
+            await agent.siphon.sense(state.awake_signal, source=turn)
+        assert not agent.siphon.reflexes
         assert key not in app.active_reflexes
         assert [
             item.event.outcome
@@ -654,7 +656,7 @@ async def test_native_handoff_waits_for_attached_reflex_to_settle() -> None:
     )
     interruption = Interruption(requested=True)
     task = asyncio.create_task(
-        agent.reflex(signal, origin=address, interruption=interruption)
+        agent.siphon.reflex(signal, origin=address, interruption=interruption)
     )
     try:
         await asyncio.sleep(0)

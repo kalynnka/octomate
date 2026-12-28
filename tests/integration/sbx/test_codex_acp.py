@@ -100,7 +100,7 @@ async def test_codex_acp_tools_and_fresh_process_resume(
                         },
                     ),
                 ),
-                **host.managers,
+                deps=host.managers,
             )
         )
         sender = await host.users.link_verified_profile(agent.id, owner.username, owner)

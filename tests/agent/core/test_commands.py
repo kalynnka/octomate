@@ -388,7 +388,6 @@ async def test_default_hooks_are_unsupported_without_starting_a_turn(
 ) -> None:
     app = Octomate()
     agent = app.connect(FakeAgent())
-    agent.commands = app.commands
     user_id = uuid7()
     context = CommandContext(
         agent_id=agent.id,

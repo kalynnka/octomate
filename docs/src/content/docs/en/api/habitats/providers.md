@@ -17,6 +17,60 @@ class HabitatError(RuntimeError)
 
 An actionable failure safe to publish without guest or credential output.
 
+### `ProxidCredential`
+
+`dataclass`
+
+```python
+@dataclass(frozen=True, kw_only=True)
+class ProxidCredential
+```
+
+A process may use the placeholder only at the specified HTTPS endpoints.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `endpoints` | `tuple[HttpUrl, ...]` | — | — |
+| `key` | `SecretStr` | `field(repr=False)` | — |
+| `placeholder` | `str` | `field(default_factory=(secrets.token_urlsafe), init=False, repr=False)` | — |
+
+### `HostedHabitat`
+
+```python
+class HostedHabitat(Protocol)
+```
+
+Duplex process transport for an agent running inside the habitat.
+
+#### `resident`
+
+```python
+def resident(
+    self,
+    *command: str = (),
+    workdir: str,
+    env: dict[str, str] | None = None,
+    stderr: Callable[[str], None] | None = None,
+    credential: ProxidCredential | None = None,
+) -> AbstractAsyncContextManager[ByteStream]
+```
+
+### `PublishedHabitat`
+
+```python
+class PublishedHabitat(Protocol)
+```
+
+Expose a guest TCP service to core for the lifetime of the context.
+
+#### `publish`
+
+```python
+def publish(self, port: int) -> AbstractAsyncContextManager[str]
+```
+
 ### `Mounts`
 
 ```python
@@ -94,6 +148,7 @@ The execution environment core prepares for an agent invocation.
 | `type` | `HabitatType` | — | — |
 | `os_sandbox` | `bool` | `True` | — |
 | `config` | `HabitatConfig` | — | — |
+| `mode` | `HabitatMode` | — | — |
 | `host_path` | `Path` | — | — |
 | `reh` | `RehState` | `field(default_factory=RehState, init=False, repr=False)` | — |
 | `mounts` | `Mounts` | `field(default_factory=(lambda: Mounts(home=None, environments=None, attachments=None, working...` | — |
@@ -107,6 +162,22 @@ The execution environment core prepares for an agent invocation.
 | `reh_directory` | `PurePosixPath` | — | Location of the REH distribution inside this habitat. |
 | `reh_workdir` | `PurePosixPath` | — | Working directory used to launch the REH server. |
 | `idle_timeout` | `float` | — | Seconds to retain the runtime after its last invocation or connection. |
+
+#### `scope`
+
+```python
+def scope(
+    self,
+    cwd: Path,
+    additional_dirs: tuple[Path, ...] = (),
+    read_only: bool = False,
+    read_paths: tuple[Path, ...] = (),
+    state_paths: tuple[Path, ...] = (),
+    required_credentials: frozenset[PurePosixPath] = frozenset(),
+) -> AbstractAsyncContextManager[Self]
+```
+
+Reuse already accessible workspace directories without changing permissions.
 
 #### `workspace_backend`
 
@@ -178,7 +249,7 @@ Borrow the habitat-owned RPC client; callers must not close it.
 
 ```python
 @abstractmethod
-async def prepare_reh(self) -> RehPaths
+async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths
 ```
 
 Prepare REH runtime storage, optional persistent data and a Unix socket.
@@ -261,7 +332,7 @@ environment plus explicit env values. workdir is a path inside this habitat.
 
 ```python
 @dataclass(kw_only=True)
-class ManagedHabitat(Habitat)
+class ManagedHabitat(Habitat, ABC)
 ```
 
 One registered user's storage and managed execution lifetime.
@@ -270,10 +341,13 @@ One registered user's storage and managed execution lifetime.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `host_executables` | `bool` | `False` | — |
 | `shared_directories` | `tuple[str, ...]` | `('tree', 'projects', 'attachments', 'environments')` | — |
 | `name` | `str` | `'default'` | — |
 | `user_id` | `UUID7` | — | — |
+| `protected_paths` | `frozenset[PurePosixPath] \| None` | `None` | — |
 | `host_home` | `Path` | — | — |
+| `workspace_home` | `Path` | — | The host agent's private profile, outside the VM's writable mounts. |
 
 #### `prepare_profile`
 
@@ -286,6 +360,35 @@ def prepare_profile(self, volume: Volume) -> None
 ```python
 async def prepare(self, *volumes: Volume = ()) -> None
 ```
+
+#### `remove`
+
+```python
+async def remove(self) -> None
+```
+
+Release persistent runtime resources, if any, after stopping.
+
+#### `command_prefix`
+
+```python
+def command_prefix(self) -> list[str]
+```
+
+Launch confined commands from a host-side workspace plugin.
+
+#### `workspace_command`
+
+```python
+def workspace_command(
+    self,
+    command: tuple[str, ...],
+    cwd: str,
+    additional_dirs: tuple[str, ...] = (),
+) -> tuple[str, ...]
+```
+
+Confine a remote workspace tool to the invocation's selected projects.
 
 #### `workspace_backend`
 
@@ -308,6 +411,7 @@ async def resident(
     workdir: str,
     env: dict[str, str] | None = None,
     stderr: Callable[[str], None] | None = None,
+    credential: ProxidCredential | None = None,
 ) -> AsyncGenerator[ByteStream]
 ```
 
@@ -333,90 +437,6 @@ async def realpath(self, path: str) -> str
 ```
 
 Resolve in the habitat, retaining missing components for workspace guards.
-
-### `WorkspaceHabitat`
-
-`dataclass`
-
-```python
-@dataclass(kw_only=True)
-class WorkspaceHabitat(ManagedHabitat)
-```
-
-Owner storage with execution boundaries scoped to individual workspaces.
-
-**Attributes**
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `type` | `HabitatType` | `HabitatType.workspace` | — |
-| `protected_paths` | `frozenset[PurePosixPath]` | `frozenset()` | — |
-
-#### `scope`
-
-```python
-@abstractmethod
-def scope(
-    self,
-    cwd: Path,
-    additional_dirs: tuple[Path, ...] = (),
-    read_only: bool = False,
-    read_paths: tuple[Path, ...] = (),
-    state_paths: tuple[Path, ...] = (),
-    required_credentials: frozenset[PurePosixPath] = frozenset(),
-) -> AbstractAsyncContextManager[WorkspaceHabitat]
-```
-
-Prepare a workspace boundary and release its processes on context exit.
-
-#### `command_prefix`
-
-```python
-@abstractmethod
-def command_prefix(self) -> list[str]
-```
-
-Launch a scoped command from a host-side harness.
-
-Append a JSON object with cwd, read_only and trusted read_paths, then
-the command argv. The launcher owns confinement, stdio and cleanup;
-OCTOMATE_EXECUTE_ENV carries explicit command environment as JSON.
-Startup failures include the marker 'habitat-execution-start:'.
-
-### `HostedHabitat`
-
-`dataclass`
-
-```python
-@dataclass(kw_only=True)
-class HostedHabitat(ManagedHabitat)
-```
-
-An owner's environment capable of hosting complete agent harnesses.
-
-**Attributes**
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `type` | `HabitatType` | `HabitatType.hosted` | — |
-
-#### `remove`
-
-```python
-@abstractmethod
-async def remove(self) -> None
-```
-
-Delete the hosted runtime if present, preserving mounted volumes.
-
-#### `publish`
-
-```python
-@abstractmethod
-def publish(self, port: int) -> AbstractAsyncContextManager[str]
-```
-
-Expose a hosted TCP service to core for the owning context.
 
 ## `octomate.habitat.local`
 
@@ -459,10 +479,9 @@ Native agent execution with an on-demand host REH filesystem service.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `type` | `HabitatType` | `HabitatType.native` | — |
+| `type` | `HabitatType` | `'native'` | — |
 | `config` | `NativeHabitatConfig` | `field(default_factory=NativeHabitatConfig)` | — |
 | `host_path` | `Path` | `field(default_factory=(Path.cwd))` | — |
-| `runtime` | `TemporaryDirectory[str] \| None` | `field(default=None, init=False, repr=False)` | — |
 | `reh_directory` | `PurePosixPath` | — | — |
 | `id` | `str` | — | — |
 | `bootstrap` | — | `resident` | — |
@@ -470,7 +489,7 @@ Native agent execution with an on-demand host REH filesystem service.
 #### `prepare_reh`
 
 ```python
-async def prepare_reh(self) -> RehPaths
+async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths
 ```
 
 #### `workspace_backend`
@@ -625,15 +644,18 @@ SRT-confined host processes with persistent owner storage.
 
 ```python
 @dataclass(kw_only=True)
-class SrtHabitat(WorkspaceHabitat)
+class SrtHabitat(ManagedHabitat)
 ```
 
 **Attributes**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `type` | `HabitatType` | `'srt'` | — |
+| `host_executables` | `bool` | `True` | — |
 | `os_sandbox` | `bool` | `False` | — |
 | `config` | `SrtHabitatConfig` | — | — |
+| `protected_paths` | `frozenset[PurePosixPath] \| None` | `frozenset()` | — |
 | `additional_dirs` | `tuple[Path, ...]` | `field(default=(), kw_only=True)` | — |
 | `read_only` | `bool` | `False` | — |
 | `scratch` | `Path \| None` | `None` | — |
@@ -704,7 +726,7 @@ async def start_runtime(self) -> None
 #### `prepare_reh`
 
 ```python
-async def prepare_reh(self) -> RehPaths
+async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths
 ```
 
 #### `configure`
@@ -724,6 +746,7 @@ async def resident(
     workdir: str,
     env: dict[str, str] | None = None,
     stderr: Callable[[str], None] | None = None,
+    credential: ProxidCredential | None = None,
 ) -> AsyncGenerator[ByteStream]
 ```
 
@@ -736,6 +759,7 @@ async def bootstrap(
     workdir: str,
     env: dict[str, str] | None = None,
     stderr: Callable[[str], None] | None = None,
+    credential: ProxidCredential | None = None,
 ) -> AsyncGenerator[SocketStream]
 ```
 
@@ -879,13 +903,14 @@ CLI controls; the kit defines the sandbox itself.
 
 ```python
 @dataclass(kw_only=True)
-class SbxHabitat(HostedHabitat)
+class SbxHabitat(ManagedHabitat)
 ```
 
 **Attributes**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `type` | `HabitatType` | `'sbx'` | — |
 | `mount_path` | `PurePosixPath` | `PurePosixPath('/volumes')` | — |
 | `config` | `SbxHabitatConfig` | — | — |
 | `managed` | `bool` | `field(default=False, init=False)` | — |
@@ -956,10 +981,38 @@ Export the guest's own home and the shared workspace volumes.
 async def start_runtime(self) -> None
 ```
 
+#### `resident`
+
+```python
+async def resident(
+    self,
+    *command: str = (),
+    workdir: str,
+    env: dict[str, str] | None = None,
+    stderr: Callable[[str], None] | None = None,
+    credential: ProxidCredential | None = None,
+) -> AsyncGenerator[ByteStream]
+```
+
+Bind a unique placeholder for the lifetime of this guest process.
+
+#### `workspace_command`
+
+```python
+def workspace_command(
+    self,
+    command: tuple[str, ...],
+    cwd: str,
+    additional_dirs: tuple[str, ...] = (),
+) -> tuple[str, ...]
+```
+
+Run workspace tools in a fresh mount namespace inside the VM.
+
 #### `prepare_reh`
 
 ```python
-async def prepare_reh(self) -> RehPaths
+async def prepare_reh(self, stack: AsyncExitStack) -> RehPaths
 ```
 
 #### `bootstrap`

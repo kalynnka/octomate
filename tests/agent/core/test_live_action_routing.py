@@ -25,9 +25,7 @@ from octomate.tentacles.deferred import Interjections
 from octomate.types.deferred import DeferredResponseMode
 from tentacles.claude import ClaudeTentacle
 from tentacles.codex import CodexTentacle
-from tentacles.codex.base import CodexBridgeContext
 from tentacles.deepseek import DeepseekTentacle
-from tentacles.deepseek.base import DeepseekBridgeContext
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import a_thread
@@ -46,11 +44,11 @@ async def live_agent(
 ) -> AsyncGenerator[tuple[LiveAgent, Conversation]]:
     app = Octomate(tentacles={"im": FakeChannelTentacle()})
     if request.param == "claude":
-        agent = ClaudeTentacle(app, config=ClaudeCodeConfig(), **app.managers)
+        agent = ClaudeTentacle(app, config=ClaudeCodeConfig(), deps=app.managers)
     elif request.param == "codex":
-        agent = CodexTentacle(app, config=CodexConfig(), **app.managers)
+        agent = CodexTentacle(app, config=CodexConfig(), deps=app.managers)
     else:
-        agent = DeepseekTentacle(app, config=DeepseekConfig(), **app.managers)
+        agent = DeepseekTentacle(app, config=DeepseekConfig(), deps=app.managers)
     app.connect(agent)
     conversation = await app.conversations.ensure(
         await a_thread(), agent_tentacle_id=agent.id
@@ -81,30 +79,11 @@ async def ask(
     requests = DeferredToolRequests(
         approvals=[ToolCallPart("shell", {"cmd": "pwd"}, "call-1")]
     )
-    suspender = a_suspender(agent, conversation)
-    if isinstance(agent, ClaudeTentacle):
-        return await agent._await_human(
-            requests, suspender=suspender, interjections=Interjections()
-        )
-    if isinstance(agent, CodexTentacle):
-        return await agent._await_human(
-            context=CodexBridgeContext(
-                conversation=conversation,
-                session_allowed=set(),
-                suspender=suspender,
-                interjections=Interjections(),
-            ),
-            requests=requests,
-        )
-    return await agent._await_human(
-        context=DeepseekBridgeContext(
-            conversation=conversation,
-            session_allowed=set(),
-            interactive=True,
-            suspender=suspender,
-            frames=asyncio.Queue(),
-        ),
-        requests=requests,
+    return await agent.await_human(
+        requests,
+        suspender=a_suspender(agent, conversation),
+        sink=Interjections(),
+        approval_timeout=agent.config.approval_timeout,
     )
 
 
@@ -214,7 +193,7 @@ async def test_missing_waiter_does_not_determine_response_routing(
 ) -> None:
     app = Octomate()
     await app.users.ensure_profile("im", UserProfile(channel_user_id="alice"))
-    agent = CodexTentacle(app, config=CodexConfig(), **app.managers)
+    agent = CodexTentacle(app, config=CodexConfig(), deps=app.managers)
     app.connect(agent)
     conversation = await app.conversations.ensure(
         await a_thread(), agent_tentacle_id=agent.id

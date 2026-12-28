@@ -117,7 +117,7 @@ async def test_real_harness_drives_resumes_and_reads_native_history(
                 "extra_args": ["--patch", str(patch)],
             }
         ),
-        **octomate.managers,
+        deps=octomate.managers,
     )
     approvals: list[ApprovalRequestedFrame] = []
     questions: list[QuestionRequestedFrame] = []
@@ -350,7 +350,7 @@ async def test_real_harness_drives_resumes_and_reads_native_history(
     assert "OCTOMATE_DSH_TEST_TOKEN: synthetic\n" in credentials.read_text()
     restarted_host = Octomate()
     restarted = DeepseekTentacle(
-        restarted_host, config=tentacle.config, **restarted_host.managers
+        restarted_host, config=tentacle.config, deps=restarted_host.managers
     )
     monkeypatch.setattr(restarted, "answer_approval", approve)
     monkeypatch.setattr(restarted, "answer_questions", answer)

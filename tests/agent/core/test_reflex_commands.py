@@ -80,7 +80,6 @@ async def scenario(
 ) -> tuple[Octomate, ExecutingAgent, FakeChannelTentacle, CommandSignal]:
     app = Octomate()
     agent = app.connect(ExecutingAgent())
-    agent.commands = app.commands
     channel = app.connect(
         FakeChannelTentacle(
             octomate=app, config=ChannelConfig(type="fake", agents=[agent.id])
@@ -192,7 +191,9 @@ async def test_admission_refuses_a_participant_before_graph_side_effects(
         ),
     }
     with pytest.raises(PermissionError, match="Only the thread owner"):
-        await agent.reflex(signals[entry], origin=address, interruption=Interruption())
+        await agent.siphon.reflex(
+            signals[entry], origin=address, interruption=Interruption()
+        )
     after = await app.threads.get(before.id)
     assert after is not None
     assert after.owner_id == before.owner_id

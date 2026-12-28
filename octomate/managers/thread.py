@@ -110,6 +110,7 @@ from octomate.schemas.thread import (
     ThreadQuery,
 )
 from octomate.schemas.user import UserProfile
+from octomate.tentacles.agent import TranscriptTrait
 from octomate.types.conversations import ChatType
 from octomate.types.threads import ThreadStatus
 from octomate.utils import is_zh_char, separate_zh_chars
@@ -1414,6 +1415,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     target_conversation_id=target.id,
                 )
             else:
+                if not isinstance(agent, TranscriptTrait):
+                    raise NotImplementedError(
+                        f"Agent {agent.id!r} does not support conversation forking"
+                    )
                 await agent.fork_transcript(source, invocation)
         return await self.record_fork(
             source,
@@ -1434,6 +1439,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         including a session last run on a model this agent does not serve."""
         if sender.user_id is None:
             raise ValueError("A native fork requires a registered owner")
+        if not isinstance(agent, TranscriptTrait):
+            raise NotImplementedError(
+                f"Agent {agent.id!r} does not support conversation forking"
+            )
         _, completed = await agent.read_fork_transcript(source, owner_id=sender.user_id)
         model = completed.model_name
         if model is not None and catalog.resolve(model) is None:

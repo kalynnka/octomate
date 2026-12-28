@@ -7,7 +7,7 @@ When users run an agent CLI directly in their own terminal (`Claude Code`, `Code
 
 ## 1. Routes and authorization
 
-Expose your runtime's hook endpoints from `AgentTentacle.hook_router` (returned alongside `transcript_router` by `routers()`):
+Compose `NativeTrait` on your `AgentTentacle` and expose your runtime's hook endpoints from `hook_router` (`AgentTentacle.routers()` mounts `hook_router` alongside `transcript_router` automatically for `NativeTrait` agents):
 
 - Guard every hook and WebSocket endpoint with `hook_guard` (requiring the `hooks` API key scope) and resolve attribution with `hook_sender(..., self.id)`.
 - Authorize every session before altering state with `await self.authorize_native_session(session_id, sender, cwd=...)`, which calls `ThreadManager.ensure(..., native=True, owner_id=sender.user_id)`.
@@ -15,33 +15,19 @@ Expose your runtime's hook endpoints from `AgentTentacle.hook_router` (returned 
 
 ## 2. Transcript streaming & `TranscriptState.next_turn`
 
-After validating the WebSocket stream hello (including wire protocol version compatibility) and resolving the sender, construct the native `ChannelAddress` and hold `self.driving(hello.session_id, native=True)` alongside an open `Nerves.events` publisher for the lifetime of the connection:
-
-```python
-address = ChannelAddress(
-    channel_tentacle_id=self.id,
-    chat_type="thread",
-    chat_id=hello.session_id,
-    user_id=sender.channel_user_id,
-)
-async with (
-    self.driving(hello.session_id, native=True),
-    self.nerve.publish(address) as impulses,
-):
-    await self.stream_attached(websocket, hello, sender, address, impulses)
-```
+Point your WebSocket hook endpoint at `await self.stream_session(websocket, sender)` on `NativeTrait`. It accepts the socket, validates `StreamHello` and wire protocol compatibility, authorizes the native session, holds `self.observing(hello.session_id)` alongside an open `self.deps.nerves.events.publish(address)` publisher, and delegates to your `stream_attached(websocket, hello, sender, address, impulses)` method.
 
 Inside `stream_attached`, feed the tailer's event generator into `TranscriptState.next_turn(source)`:
 
 ```python
 while not self.closing and (turn := await state.next_turn(source)):
-    await self.sense(state.awake_signal, source=turn)
+    await self.siphon.sense(state.awake_signal, source=turn)
 ```
 
 Why this loop matters:
 
 - **Silent replay:** already-committed turns are replayed quietly through the connection publisher without waking a `Reflex` or notifying channels. An idle socket leaves the thread asleep.
-- **One live turn at a time:** each unfinished/live turn wakes a **native `Reflex`** (`self.sense(state.awake_signal, source=turn)`). Wait for that turn to settle before reading the next turn from the same stream.
+- **One live turn at a time:** each unfinished/live turn wakes a **native `Reflex`** (`self.siphon.sense(state.awake_signal, source=turn)`). Wait for that turn to settle before reading the next turn from the same stream.
 - **Disconnect ≠ completion:** a WebSocket drop provides no proof that the local CLI finished. Never emit a settlement event until the tailer commits the turn and binds its ledger rows.
 
 ## 3. Tailer & `ExternalAgentRun` bookkeeping
@@ -59,12 +45,12 @@ Keep all runtime-specific parsing, turn boundaries, and cursor math inside your 
 
 ## 4. Supporting native-history `Teleport`
 
-To let users `Teleport` a locally tailed session onto a server `Habitat`, implement two methods on your `AgentTentacle`:
+To let users `Teleport` a locally tailed session onto a server `Habitat`, compose `TranscriptTrait` on your `AgentTentacle` and implement its two methods:
 
 1. **`read_fork_transcript`**: returns the owner's uploaded transcript history up to its latest whole committed turn.
 2. **`fork_transcript`**: imports that transcript into the landed thread's empty conversation inside the destination `Habitat` as a resumable runtime session.
 
-The base `AgentTentacle.validate_fork` and `AgentTentacle.fork` handle ownership checks, source thread resolution, project resolution, and creating the landed thread. Validation must never create destinations or runtime sessions (`Awake` calls it before `Teleport` opens the target); the import step must still re-validate the transcript it consumes.
+`ThreadManager.validate_fork` and `ThreadManager.fork` handle ownership checks, source thread resolution, project resolution, and creating the landed thread. Validation must never create destinations or runtime sessions (`Awake` calls it before `Teleport` opens the target); the import step must still re-validate the transcript it consumes.
 
 ## 5. Companion CLI installer
 

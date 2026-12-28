@@ -20,6 +20,7 @@ and routers, plus the console log styling it dispatches to each tentacle.
 | `logger` | — | `logging.getLogger(__name__)` | — |
 | `TENTACLE_START_TIMEOUT` | — | `30.0` | — |
 | `GOLDEN_RATIO_CONJUGATE` | — | `0.618033988749895` | — |
+| `NAMED_ROUTE_GROUP` | — | `re.compile('\\(\\?P<[^>]+>')` | — |
 | `SHARED_LOG_STYLES` | `dict[str, Style]` | `{'main': Style(color='bright_white', bold=True), 'channel': Style(color='grey62', bold=True),...` | — |
 
 ### `Octomate`
@@ -41,28 +42,30 @@ Application host for shared services, tentacles, and routers.
 | `config` | `OctomateConfig` | `field(default_factory=OctomateConfig)` | — |
 | `oauth_encryption_key` | `SecretStr \| None` | `field(default=None, repr=False)` | — |
 | `http_client` | `httpx2.AsyncClient` | `field(init=False)` | — |
+| `providers` | `ProviderRegistry` | `field(init=False, repr=False)` | — |
 | `auth` | `AuthManager \| None` | `field(init=False)` | — |
 | `oauth` | `OAuthManager` | `field(init=False)` | — |
 | `mcp` | `McpManager` | `field(init=False)` | — |
 | `artifacts` | `ArtifactManager` | `field(init=False)` | — |
 | `users` | `UserManager` | `field(init=False)` | — |
+| `invocations` | `InvocationManager` | `field(init=False)` | — |
 | `files` | `FileManager` | `field(init=False)` | — |
 | `skills` | `SkillManager` | `field(init=False)` | — |
 | `bearers` | `KnownBearers` | `field(init=False)` | — |
 | `threads` | `ThreadManager` | `field(init=False)` | — |
-| `conversations` | `ConversationManager` | `field(default_factory=ConversationManager)` | — |
+| `conversations` | `ConversationManager` | `field(init=False)` | — |
 | `commands` | `CommandManager` | `field(init=False)` | — |
 | `deferred_actions` | `DeferredActionManager` | `field(init=False)` | — |
 | `gateway` | `GatewayManager` | `field(default_factory=GatewayManager)` | — |
+| `volumes` | `VolumeManager` | `field(init=False)` | — |
+| `projects` | `ProjectManager` | `field(init=False)` | — |
 | `workspaces` | `WorkspaceManager` | `field(init=False)` | — |
 | `nerves` | `Nerves` | `field(default_factory=Nerves)` | — |
 | `habitats` | `dict[str, HabitatManager]` | `field(init=False)` | — |
 | `tentacles` | `dict[str, Tentacle]` | `field(default_factory=dict)` | — |
 | `active_reflexes` | `dict[ThreadKey, ActiveReflex]` | `field(default_factory=dict, init=False)` | — |
-| `host_providers` | `list[ProviderOption]` | `field(default_factory=list, init=False, repr=False)` | — |
 | `log_styles` | `Iterator[Style]` | `field(default_factory=log_styles, init=False, repr=False)` | — |
-| `projects` | `ProjectManager` | — | The project registry owned by the workspace manager. |
-| `volumes` | `VolumeManager` | — | The volume registry shared with workspace preparation. |
+| `managers` | `AgentDeps` | — | — |
 | `agents` | `dict[str, AgentTentacle[Any, Any]]` | — | The tentacles that run turns, by id. |
 | `channels` | `dict[str, ChannelTentacle[Any, Any]]` | — | The tentacles that front a platform, by id. |
 | `fastmcp` | `StarletteWithLifespan` | — | — |
@@ -160,12 +163,42 @@ bold: libraries stay beneath the tentacles' saturated identity colors.
 def application(connection: HTTPConnection) -> Octomate
 ```
 
+### `registered_tentacles`
+
+```python
+def registered_tentacles(
+    app: Annotated[Octomate, Depends(application)],
+) -> dict[str, Tentacle]
+```
+
+### `agent_tentacles`
+
+```python
+def agent_tentacles(
+    app: Annotated[Octomate, Depends(application)],
+) -> dict[str, AgentTentacle[Any, Any]]
+```
+
+### `channel_tentacles`
+
+```python
+def channel_tentacles(
+    app: Annotated[Octomate, Depends(application)],
+) -> dict[str, ChannelTentacle[Any, Any]]
+```
+
 ### `http_client`
 
 ```python
 def http_client(
     app: Annotated[Octomate, Depends(application)],
 ) -> httpx2.AsyncClient
+```
+
+### `managers`
+
+```python
+def managers(app: Annotated[Octomate, Depends(application)]) -> AgentDeps
 ```
 
 ### `user_manager`
@@ -224,6 +257,14 @@ def artifact_manager(
 def workspace_manager(
     app: Annotated[Octomate, Depends(application)],
 ) -> WorkspaceManager
+```
+
+### `invocation_manager`
+
+```python
+def invocation_manager(
+    app: Annotated[Octomate, Depends(application)],
+) -> InvocationManager
 ```
 
 ### `habitat_managers`

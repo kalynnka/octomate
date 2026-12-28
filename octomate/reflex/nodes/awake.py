@@ -93,7 +93,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 return None
             if active.ready.done():
                 agent = deps.agent(active.agent_id)
-                agent.nerves.signals.dispatch(active.ready.result(), NudgeSignal())
+                agent.deps.nerves.signals.dispatch(active.ready.result(), NudgeSignal())
                 return None
 
             # React may have picked up the target in its final read.

@@ -6,12 +6,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.events import TodoSnapshotEvent
 from octomate.schemas.todos import TodoItem
+from octomate.tentacles.agent import AgentDeps
 from tentacles.inkling.capabilities.todos import TodoCapability
 from tests.support.managers import a_conversation_manager, a_thread
 
 
 @pytest.fixture
-async def todos(in_memory_engine: AsyncEngine) -> TodoCapability:
+async def todos(in_memory_engine: AsyncEngine) -> TodoCapability[AgentDeps]:
     conversation = await a_conversation_manager().ensure(
         await a_thread(), agent_tentacle_id="inkling"
     )
@@ -19,7 +20,7 @@ async def todos(in_memory_engine: AsyncEngine) -> TodoCapability:
 
 
 async def test_todos_survive_a_new_capability_in_the_same_conversation(
-    todos: TodoCapability,
+    todos: TodoCapability[AgentDeps],
 ) -> None:
     result = await todos.add_todo("Run tests", "Running tests")
     assert isinstance(result.metadata, TodoSnapshotEvent)
@@ -37,7 +38,7 @@ async def test_todos_survive_a_new_capability_in_the_same_conversation(
 
 
 async def test_status_change_returns_the_complete_checklist(
-    todos: TodoCapability,
+    todos: TodoCapability[AgentDeps],
 ) -> None:
     await todos.write_todos(
         [
@@ -58,7 +59,7 @@ async def test_status_change_returns_the_complete_checklist(
 
 
 async def test_write_todos_replaces_and_clears_the_checklist(
-    todos: TodoCapability,
+    todos: TodoCapability[AgentDeps],
 ) -> None:
     await todos.add_todo("Old", "Doing old")
     created = await todos.write_todos(
@@ -72,7 +73,9 @@ async def test_write_todos_replaces_and_clears_the_checklist(
     assert await todos.manager.list_todos(todos.conversation_id) == []
 
 
-async def test_removing_a_subtask_preserves_its_parent(todos: TodoCapability) -> None:
+async def test_removing_a_subtask_preserves_its_parent(
+    todos: TodoCapability[AgentDeps],
+) -> None:
     await todos.write_todos(
         [TodoItem(id="one", content="Build", active_form="Building")]
     )
@@ -89,7 +92,7 @@ async def test_removing_a_subtask_preserves_its_parent(todos: TodoCapability) ->
 
 
 async def test_dependencies_reject_cycles_and_block_unfinished_work(
-    todos: TodoCapability,
+    todos: TodoCapability[AgentDeps],
 ) -> None:
     await todos.write_todos(
         [

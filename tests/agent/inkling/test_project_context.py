@@ -43,6 +43,7 @@ from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User
+from octomate.tentacles.agent import AgentDeps
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
@@ -76,7 +77,7 @@ class Scripted:
     instructions: list[str] = field(default_factory=list)
     tools: list[list[str]] = field(default_factory=list)
 
-    def agent(self) -> Agent[None, InklingOutput]:
+    def agent(self) -> Agent[AgentDeps, InklingOutput]:
         async def respond(
             messages: list[ModelMessage], info: AgentInfo
         ) -> AsyncIterator[str]:
@@ -86,7 +87,7 @@ class Scripted:
 
         return Agent(
             FunctionModel(stream_function=respond, model_name="scripted"),
-            deps_type=type(None),
+            deps_type=AgentDeps,
             output_type=STR_OUTPUT,
             system_prompt=SYSTEM_PROMPT,
         )
@@ -124,7 +125,7 @@ async def inkling_run(octomate: Octomate, thread: Thread, scripted: Scripted) ->
             octomate,
             config=inkling_config("scripted"),
             agent=scripted.agent(),
-            **octomate.managers,
+            deps=octomate.managers,
         )
     assert isinstance(tentacle, InklingTentacle)
     async with invocation_for(
@@ -251,9 +252,9 @@ async def test_project_file_calls_defer_for_user_approval(tmp_path: Path) -> Non
             )
         }
 
-    agent: Agent[None, InklingOutput] = Agent(
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
         FunctionModel(stream_function=request_file, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=STR_OUTPUT,
         system_prompt=SYSTEM_PROMPT,
     )
@@ -262,7 +263,7 @@ async def test_project_file_calls_defer_for_user_approval(tmp_path: Path) -> Non
         octomate,
         config=inkling_config("scripted"),
         agent=agent,
-        **octomate.managers,
+        deps=octomate.managers,
     )
 
     async with invocation_for(
@@ -336,9 +337,9 @@ async def test_attachment_read_approval_and_thread_reentry(
                 assert "edited attachment" in results[-1]
             yield "done"
 
-    agent: Agent[None, InklingOutput] = Agent(
+    agent: Agent[AgentDeps, InklingOutput] = Agent(
         FunctionModel(stream_function=respond, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=STR_OUTPUT,
     )
     tentacle = InklingTentacle(
@@ -346,7 +347,7 @@ async def test_attachment_read_approval_and_thread_reentry(
         octomate,
         config=inkling_config("scripted"),
         agent=agent,
-        **octomate.managers,
+        deps=octomate.managers,
     )
     invocation_ids = set()
     for turn in range(2):
@@ -433,7 +434,7 @@ def test_every_capability_is_rooted_at_the_workspace(tmp_path: Path) -> None:
         host,
         config=inkling_config("scripted"),
         agent=Scripted().agent(),
-        **host.managers,
+        deps=host.managers,
     )
 
     local_workspace, repo_context, files, shell = tentacle.workspace_capabilities(

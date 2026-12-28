@@ -7,16 +7,16 @@ Beyond running a single turn, a production `AgentTentacle` must interrupt cleanl
 
 ## 1. Cooperative interruption (`AsleepSignal` & `Interruption`)
 
-`AgentTentacle.sense` receives `AsleepSignal` (addressed by `ThreadKey` or `invocation_id`) even while a `Reflex` is actively running, because `sensing` runs independently of the reflex task:
+`AgentSiphon.sense` receives `AsleepSignal` (addressed by `ThreadKey` or `invocation_id`) even while a `Reflex` is actively running, because `AgentSiphon.sensing` runs independently of the reflex task:
 
-- **Acquire an invocation with `self.inhabit(...)`:** registers the invocation's `Interruption` control in `self.invocations` and binds it to the `HabitatManager` invocation lifecycle.
+- **Acquire an invocation through `InvocationManager` (`self.deps.invocations`):** registers the invocation's `Interruption` control and binds it to the `HabitatManager` invocation lifecycle.
 - **Honor `Interruption` cooperatively:** attach your runtime's native stop hook (e.g., SDK cancel/interrupt call or cooperative cancellation token) to the `Interruption` control so `await control.request()` stops the runtime cleanly.
 - **Persist terminal state before exiting:** when interrupted by a user, keep collecting and persisting the terminal run state (`record_agent_run`) before reporting `RunInterrupted`, so the exact same conversation remains resumable on the next turn.
-- **Keep shutdown distinct from user interruption:** `AgentTentacle.__aexit__` sets `self.closing = True`, cancels remaining reflex tasks, and drains them *before* closing `self.resources` — ensure your subclass exits `super().__aexit__` while its native SDK client is still alive so draining reflexes can flush cleanly.
+- **Keep shutdown distinct from user interruption:** `AgentTentacle.__aexit__` exits `AgentSiphon` first (setting `self.closing = True`, cancelling and draining active reflex tasks), awaits any detached `DrivingTrait.run_tasks`, calls `teardown()`, exits `self.ink`, cancels any remaining `DrivingTrait.pendings`, and invalidates cached commands — so `self.ink` stays open until active reflexes finish flushing.
 
-### Observer detachment (`observe_run`)
+### Observer detachment (`DrivingTrait.observe_run`)
 
-If your harness continues finalizing notifications or writing session state briefly after a caller stops reading the event stream, wrap the generator with `self.observe_run(events)` and drain `self.run_tasks` during shutdown. This keeps enclosing gateway and habitat resources open until the collector finishes.
+If your harness continues finalizing notifications or writing session state briefly after a caller stops reading the event stream, compose `DrivingTrait` and wrap the generator with `self.observe_run(events)`. `AgentTentacle.__aexit__` automatically awaits `self.run_tasks` during shutdown, keeping enclosing gateway and habitat resources open until the collector finishes.
 
 ## 2. Session forking & relocation (`AgentInk`)
 

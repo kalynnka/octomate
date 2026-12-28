@@ -7,7 +7,7 @@ description: 将本地 CLI 会话接入 Octomate 的协议细节：hook_guard、
 
 ## 1. 路由与鉴权
 
-通过 `AgentTentacle.hook_router` 暴露运行时专属 Hook 路由（由 `routers()` 与 `transcript_router` 一并返回）：
+在 `AgentTentacle` 上组合 `NativeTrait`，并通过 `hook_router` 暴露运行时专属 Hook 路由（`AgentTentacle.routers()` 会为 `NativeTrait` Agent 自动一并返回 `hook_router` 与 `transcript_router`）：
 
 - 所有 Hook 与 WebSocket 入口均须经 `hook_guard` 校验（要求 API Key 具备 `hooks` 权限），并通过 `hook_sender(..., self.id)` 解析发送者归属。
 - 修改任何会话状态前先调用 `await self.authorize_native_session(session_id, sender, cwd=...)`，其内部会以 `ThreadManager.ensure(..., native=True, owner_id=sender.user_id)` 确保 `Thread` 归属当前用户。
@@ -15,33 +15,19 @@ description: 将本地 CLI 会话接入 Octomate 的协议细节：hook_guard、
 
 ## 2. Transcript 流与 `TranscriptState.next_turn`
 
-校验完 WebSocket 握手消息（含线协议版本兼容性）并解析发送者后，在 `Tentacle` 中构造原生 `ChannelAddress`，并在连接整个生命周期内持有 `self.driving(hello.session_id, native=True)` 与 `Nerves.events` 发布器：
-
-```python
-address = ChannelAddress(
-    channel_tentacle_id=self.id,
-    chat_type="thread",
-    chat_id=hello.session_id,
-    user_id=sender.channel_user_id,
-)
-async with (
-    self.driving(hello.session_id, native=True),
-    self.nerve.publish(address) as impulses,
-):
-    await self.stream_attached(websocket, hello, sender, address, impulses)
-```
+在 WebSocket Hook 入口中直接调用 `NativeTrait.stream_session(websocket, sender)`：它会自动完成握手与 `StreamHello` 线协议版本校验、调用 `authorize_native_session` 鉴权、在连接生命周期内持有 `self.observing(hello.session_id)` 与 `self.deps.nerves.events.publish(address)` 发布器，再回调子类的 `stream_attached(websocket, hello, sender, address, impulses)`。
 
 在 `stream_attached` 中将 Tailer 事件流交给 `TranscriptState.next_turn(source)`：
 
 ```python
 while not self.closing and (turn := await state.next_turn(source)):
-    await self.sense(state.awake_signal, source=turn)
+    await self.siphon.sense(state.awake_signal, source=turn)
 ```
 
 该循环保证了三项关键语义：
 
 - **静默回放**：已落盘的旧轮次只通过连接发布器静默处理，不会唤醒 `Reflex` 或打扰渠道。空闲连接与纯回放均保持 `Thread` 休眠。
-- **逐轮唤醒**：每个进行中或新产生的轮次唤醒一次 **Native `Reflex`**（`self.sense(state.awake_signal, source=turn)`）；必须等当前轮次收敛后再从同一条流读取下一轮。
+- **逐轮唤醒**：每个进行中或新产生的轮次唤醒一次 **Native `Reflex`**（`self.siphon.sense(state.awake_signal, source=turn)`）；必须等当前轮次收敛后再从同一条流读取下一轮。
 - **断线不等于结束**：WebSocket 断开不能证明本地 CLI 已完成。务必在 Tailer 落盘提交并绑定账本行之后才报告成功。
 
 ## 3. Tailer 与 `ExternalAgentRun` 记账
@@ -59,12 +45,12 @@ while not self.closing and (turn := await state.next_turn(source)):
 
 ## 4. 支持原生历史 `Teleport`
 
-要让用户能把本地跟踪中的会话直接 `Teleport` 到服务端 `Habitat`，在 `AgentTentacle` 上实现两个方法：
+要让用户能把本地跟踪中的会话直接 `Teleport` 到服务端 `Habitat`，在 `AgentTentacle` 上组合 `TranscriptTrait` 并实现两个方法：
 
 1. **`read_fork_transcript`**：返回拥有者已上传的历史内容，截止到最后一个完整已提交轮次。
 2. **`fork_transcript`**：将该 Transcript 导入目标 `Habitat` 中落地 `Thread` 的空 `Conversation`，生成可被运行时直接续跑的 Session。
 
-基类的 `validate_fork` 与 `fork` 负责所有权校验、源 `Thread` 与 `Project` 解析以及落地 `Thread` 创建。校验阶段绝不能提前创建目标或运行时 Session（`Awake` 会在 `Teleport` 打开目标前调用它）；导入阶段仍需再次校验所消费的历史内容。
+`ThreadManager.validate_fork` 与 `ThreadManager.fork` 负责所有权校验、源 `Thread` 与 `Project` 解析以及落地 `Thread` 创建。校验阶段绝不能提前创建目标或运行时 Session（`Awake` 会在 `Teleport` 打开目标前调用它）；导入阶段仍需再次校验所消费的历史内容。
 
 ## 5. 配套 CLI 安装器
 

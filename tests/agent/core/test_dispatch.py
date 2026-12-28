@@ -66,6 +66,7 @@ from octomate.schemas.triage import (
 )
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import DeferredActionBatchResponse, DrivenAwakeSignal
+from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.base import Tentacle
 from octomate.types.model import ModelMeta
 from tentacles.inkling import InklingTentacle
@@ -1257,16 +1258,16 @@ def _inkling(octomate: Octomate, stream_text: str) -> InklingTentacle:
         octomate,
         config=inkling_config("test", gateway=False),
         agent=cast(
-            Agent[None, InklingOutput],
+            Agent[AgentDeps, InklingOutput],
             Agent(
                 model,
-                deps_type=type(None),
+                deps_type=AgentDeps,
                 output_type=[str],
                 capabilities=[AskCapability()],
             ),
         ),
         models={"test": model},
-        **octomate.managers,
+        deps=octomate.managers,
     )
 
 

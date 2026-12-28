@@ -9,18 +9,26 @@ import logging
 import os
 import uuid
 from base64 import b64decode, b64encode
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from types import TracebackType
+from typing import TYPE_CHECKING, Self
 
 import anyio
 from fastmcp.apps.config import UI_MIME_TYPE
 from httpx2 import URL
 from octomate_protocol.gateway import GatewayTool
-from openai_codex import AsyncThread, AsyncTurnHandle, ImageInput, InputItem, TextInput
+from openai_codex import (
+    AsyncThread,
+    AsyncTurnHandle,
+    ImageInput,
+    InputItem,
+    SkillInput,
+    TextInput,
+)
 from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex._approval_mode import _approval_mode_settings
 from openai_codex._inputs import _normalize_run_input, _to_wire_input
@@ -30,6 +38,7 @@ from openai_codex.generated.v2_all import (
     ApprovalsReviewer,
     AskForApproval,
     AskForApprovalValue,
+    BaseBranchReviewTarget,
     ChatgptAccount,
     CollaborationMode,
     CommandGuardianApprovalReviewAction,
@@ -59,6 +68,7 @@ from openai_codex.generated.v2_all import (
     RateLimitSnapshot,
     ReasoningEffort,
     ReasoningSummary,
+    ReasoningSummaryValue,
     ResourceContent1,
     ReviewTarget,
     Settings,
@@ -71,6 +81,7 @@ from openai_codex.generated.v2_all import (
     ThreadUnsubscribeResponse,
     ThreadUnsubscribeStatus,
     TurnEnvironmentParams,
+    UncommittedChangesReviewTarget,
 )
 from pydantic import UUID7, AnyUrl, SecretStr, TypeAdapter, ValidationError
 from pydantic.alias_generators import to_snake
@@ -84,8 +95,11 @@ from octomate.habitat import (
     ManagedHabitat,
 )
 from octomate.habitat.base import Habitat
+from octomate.managers.commands import CommandManager
 from octomate.managers.invocation import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
+from octomate.mcp.server import octomate_instructions
+from octomate.schemas.auth import RuntimeApiKey
 from octomate.schemas.mcp import McpAppResource
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.telemetry import octomate_trace_environment
@@ -196,18 +210,93 @@ class ThreadBinding:
 class CodexInk(AgentInk):
     """Own reusable app-server clients and isolate SDK operations from the tentacle.
 
-    The tentacle supplies approval handling and a catalog invalidation callback;
-    the ink owns their processes, notification readers and native thread operations.
+    The tentacle supplies approval handling and command invalidation; the ink
+    owns their processes, notification readers and native thread operations.
     Conversation lookup and persistence remain with the tentacle.
     """
 
+    config: CodexConfig
     pool: CodexClientPool
     agent_id: str
     mcp_url: URL
     handler: RequestHandler
+    commands: CommandManager | None
     # TODO: Read applied MCP identity from the SDK when thread configuration is exposed.
     thread_bindings: dict[str, ThreadBinding]
     releasing: dict[str, anyio.Event]  # The writer is free only after thread/closed.
+
+    @staticmethod
+    def permission_preset(
+        permission_mode: str | None, *, interactive: bool = True
+    ) -> tuple[ApprovalMode | None, Sandbox]:
+        """Translate Octomate's permission posture into Codex approval and sandbox axes."""
+        sandbox = (
+            Sandbox.full_access
+            if permission_mode == "full_access"
+            else Sandbox.workspace_write
+        )
+        approval_mode = (
+            ApprovalMode.auto_review
+            if permission_mode == "auto_review"
+            else ApprovalMode.deny_all
+            if permission_mode == "full_access" or not interactive
+            else None
+        )
+        return approval_mode, sandbox
+
+    @staticmethod
+    def skill_input(name: str, path: Path, arguments: str = "") -> list[InputItem]:
+        inputs: list[InputItem] = [SkillInput(name=name, path=str(path))]
+        if arguments:
+            inputs.append(TextInput(arguments))
+        return inputs
+
+    @staticmethod
+    def text_input(text: str) -> list[InputItem]:
+        return [TextInput(text)]
+
+    @staticmethod
+    def review_target(branch: str = "") -> ReviewTarget:
+        return ReviewTarget(
+            BaseBranchReviewTarget(type="baseBranch", branch=branch)
+            if branch
+            else UncommittedChangesReviewTarget(type="uncommittedChanges")
+        )
+
+    def personality(self) -> Personality | None:
+        return (
+            Personality(self.config.personality)
+            if self.config.personality is not None
+            else None
+        )
+
+    def reasoning_summary(self) -> ReasoningSummary | None:
+        if self.config.summary is None:
+            return None
+        if self.config.summary == "none":
+            return ReasoningSummary("none")
+        return ReasoningSummary(ReasoningSummaryValue(self.config.summary))
+
+    def developer_instructions(
+        self, invocation: Invocation, *, instructions: str | None = None
+    ) -> str | None:
+        """Assemble run-level developer instructions from config, turn, and habitat."""
+        return (
+            "\n\n".join(
+                part
+                for part in (
+                    self.config.developer_instructions,
+                    instructions,
+                    invocation.project_context,
+                    invocation.habitat.environment_instruction,
+                    octomate_instructions()
+                    if self.config.gateway and invocation.habitat.mode == "hosted"
+                    else None,
+                )
+                if part
+            )
+            or None
+        )
 
     @staticmethod
     def prepare_prompt(prompt: Sequence[UserContent]) -> list[InputItem]:
@@ -232,10 +321,13 @@ class CodexInk(AgentInk):
         mcp_url: URL,
         handler: RequestHandler,
         provider: Provider[AsyncOpenAI] | None = None,
+        commands: CommandManager | None = None,
     ) -> None:
+        self.config = config
         self.handler = handler
         self.agent_id = agent_id
         self.mcp_url = mcp_url
+        self.commands = commands
         self.thread_bindings = {}
         self.releasing = {}
         env = dict(config.runtime.env or {})
@@ -293,12 +385,20 @@ class CodexInk(AgentInk):
             raise ValueError("Codex request belongs to no thread in this habitat")
         return await self.handler(method, params)
 
-    async def start(self, *, invalidate_commands: Callable[[str], None]) -> None:
-        await self.pool.start(
-            watch_notifications=partial(
-                self.watch_runtime, invalidate_commands=invalidate_commands
-            )
-        )
+    async def __aenter__(self) -> Self:
+        await self.start()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        await self.close()
+
+    async def start(self) -> None:
+        await self.pool.start(watch_notifications=self.watch_runtime)
 
     async def close(self) -> None:
         await self.pool.close()
@@ -308,19 +408,26 @@ class CodexInk(AgentInk):
     async def workspace(
         self,
         invocation: Invocation,
-        sandbox: Sandbox,
+        *,
+        permission_mode: str | None = None,
+        sandbox: Sandbox | None = None,
     ) -> AsyncGenerator[TurnEnvironmentParams | None]:
         """Retain the harness while a run owns its workspace execution boundary."""
         if invocation.habitat.mode != "workspace":
             yield None
             return
+        resolved_sandbox = (
+            sandbox
+            if sandbox is not None
+            else self.permission_preset(permission_mode)[1]
+        )
         client = await self.pool.acquire(
             invocation.habitat,
             home=invocation.home,
             env=invocation.environment,
             provider=invocation.provider,
         )
-        async with execution(client, invocation, sandbox) as environment:
+        async with execution(client, invocation, resolved_sandbox) as environment:
             yield environment
 
     async def compaction_messages(
@@ -403,15 +510,16 @@ class CodexInk(AgentInk):
             pending = None
         return []
 
-    async def watch_runtime(
-        self, client: SharedCodex, invalidate_commands: Callable[[str], None]
-    ) -> None:
+    async def watch_runtime(self, client: SharedCodex) -> None:
         """Invalidate catalogs and forget bindings for closed native threads."""
         try:
             while True:
                 notification = await client._client.next_notification()
-                if notification.method == "skills/changed":
-                    invalidate_commands(self.agent_id)
+                if (
+                    notification.method == "skills/changed"
+                    and self.commands is not None
+                ):
+                    self.commands.invalidate(agent_id=self.agent_id)
                 if (
                     isinstance(notification.payload, ThreadClosedNotification)
                     and await self.pool.acquire(
@@ -422,7 +530,8 @@ class CodexInk(AgentInk):
                     self.thread_bindings.pop(notification.payload.thread_id, None)
                     if closed := self.releasing.get(notification.payload.thread_id):
                         closed.set()
-                    invalidate_commands(self.agent_id)
+                    if self.commands is not None:
+                        self.commands.invalidate(agent_id=self.agent_id)
         except CodexError:
             if self.running and not client.transport.closing:
                 logger.warning("Codex runtime disconnected", exc_info=True)
@@ -430,7 +539,8 @@ class CodexInk(AgentInk):
             for thread_id in list(self.thread_bindings):
                 if await self.pool.acquire(thread_id=thread_id) is client:
                     self.thread_bindings.pop(thread_id, None)
-            invalidate_commands(self.agent_id)
+            if self.commands is not None:
+                self.commands.invalidate(agent_id=self.agent_id)
 
     async def skills(self, cwd: Path) -> SkillsListEntry:
         """Rescan native skills for one existing workspace."""
@@ -497,38 +607,43 @@ class CodexInk(AgentInk):
     async def open_thread(
         self,
         *,
+        invocation: Invocation,
         thread_id: str | None,
-        provider: Provider[AsyncOpenAI] | None = None,
-        habitat: Habitat | None = None,
-        home: Path | PurePosixPath | None = None,
-        env: dict[str, str] | None = None,
         conversation_id: uuid.UUID,
         gateway_url: str | None = None,
-        api_key_id: uuid.UUID | None,
-        mcp_bearer: SecretStr | None,
-        cwd: str,
-        approval_mode: ApprovalMode | None,
-        base_instructions: str | None,
-        developer_instructions: str | None,
-        ephemeral: bool | None,
+        api_key: RuntimeApiKey | None = None,
         model: str | None,
-        personality: Personality | None,
-        sandbox: Sandbox,
+        permission_mode: str | None,
+        interactive: bool = True,
+        instructions: str | None = None,
         environment: TurnEnvironmentParams | None = None,
-        additional_dirs: list[str] | None = None,
     ) -> tuple[AsyncThread, Thread]:
         """Reuse a loaded thread only while its workspace and MCP identity match."""
         if not self.running:
             raise RuntimeError("Codex runtime is not running")
+        approval_mode, sandbox = self.permission_preset(
+            permission_mode, interactive=interactive
+        )
+        base_instructions = self.config.base_instructions
+        developer_instructions = self.developer_instructions(
+            invocation, instructions=instructions
+        )
+        ephemeral = self.config.ephemeral
+        personality = self.personality()
+        cwd = str(invocation.cwd)
+        additional_dirs = list(map(str, invocation.writable_dirs))
+        api_key_id = api_key.runtime_nonce if api_key is not None else None
+        mcp_bearer = api_key.bearer if api_key is not None else None
+        env = invocation.environment
         source = (
             self.pool.thread_routes.get(thread_id) if thread_id is not None else None
         )
         client = await self.pool.acquire(
-            habitat,
-            home=home,
+            invocation.habitat,
+            home=invocation.home,
             env=env,
             thread_id=thread_id,
-            provider=provider,
+            provider=invocation.provider,
         )
         model_provider = client.provider_id
         local_servers = None
@@ -700,7 +815,6 @@ class CodexInk(AgentInk):
         await self.set_permission_mode(
             thread_id,
             conversation_id=conversation_id,
-            approval_mode=None,
             sandbox=Sandbox.read_only,
         )
         closed = self.releasing[thread_id] = anyio.Event()
@@ -1068,8 +1182,8 @@ class CodexInk(AgentInk):
         thread_id: str,
         *,
         conversation_id: uuid.UUID,
-        approval_mode: ApprovalMode | None,
-        sandbox: Sandbox,
+        mode: str | None = None,
+        sandbox: Sandbox | None = None,
     ) -> None:
         """Queue native permissions for a loaded thread owned by this conversation.
 
@@ -1082,6 +1196,10 @@ class CodexInk(AgentInk):
         binding = self.thread_bindings.get(thread_id)
         if binding is None or binding.conversation_id != conversation_id:
             return
+        if sandbox is None:
+            approval_mode, resolved_sandbox = self.permission_preset(mode)
+        else:
+            approval_mode, resolved_sandbox = None, sandbox
         approval_policy, reviewer = (
             _approval_mode_settings(approval_mode)
             if approval_mode is not None
@@ -1097,7 +1215,7 @@ class CodexInk(AgentInk):
                 "threadId": thread_id,
                 "approvalPolicy": approval_policy.model_dump(mode="json"),
                 "approvalsReviewer": reviewer.value if reviewer is not None else None,
-                **self.execution_policy(client, sandbox),
+                **self.execution_policy(client, resolved_sandbox),
             },
             response_model=ThreadSettingsUpdateResponse,
         )
@@ -1334,18 +1452,24 @@ class CodexInk(AgentInk):
         thread: AsyncThread,
         prompt: str | list[InputItem],
         *,
-        approval_mode: ApprovalMode | None,
-        sandbox: Sandbox,
+        permission_mode: str | None = None,
+        interactive: bool = True,
+        sandbox: Sandbox | None = None,
         cwd: str,
         effort: str | None,
         model: str | None,
-        output_schema: JsonObject | None,
-        personality: Personality | None,
-        summary: ReasoningSummary | None,
+        output_schema: JsonObject | None = None,
         review: ReviewTarget | None = None,
         environment: TurnEnvironmentParams | None = None,
     ) -> AsyncTurnHandle:
         client = await self.pool.acquire(thread_id=thread.id)
+        approval_mode, resolved_sandbox = self.permission_preset(
+            permission_mode, interactive=interactive
+        )
+        if sandbox is not None:
+            resolved_sandbox = sandbox
+        personality = self.personality()
+        summary = self.reasoning_summary()
         # Apply both axes every turn, including on warm threads after a mode change.
         policy, reviewer = (
             _approval_mode_settings(approval_mode)
@@ -1365,7 +1489,7 @@ class CodexInk(AgentInk):
                     "cwd": cwd,
                     "approvalPolicy": policy.model_dump(mode="json"),
                     "approvalsReviewer": reviewer.value if reviewer else None,
-                    **self.execution_policy(client, sandbox),
+                    **self.execution_policy(client, resolved_sandbox),
                     **(
                         {
                             "environments": [
@@ -1398,7 +1522,7 @@ class CodexInk(AgentInk):
                     "input": inputs,
                     "approval_policy": policy,
                     "approvals_reviewer": reviewer,
-                    **self.execution_policy(client, sandbox),
+                    **self.execution_policy(client, resolved_sandbox),
                     "cwd": cwd,
                     "effort": sdk_effort,
                     "model": model,

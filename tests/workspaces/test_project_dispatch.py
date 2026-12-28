@@ -79,7 +79,7 @@ async def a_thread(octomate: Octomate, chat_id: str, project: str = "") -> Threa
 def a_claude(octomate: Octomate) -> ClaudeTentacle:
     if isinstance(agent := octomate.agents.get(ClaudeTentacle.type), ClaudeTentacle):
         return agent
-    return ClaudeTentacle(octomate, config=ClaudeCodeConfig(), **octomate.managers)
+    return ClaudeTentacle(octomate, config=ClaudeCodeConfig(), deps=octomate.managers)
 
 
 async def claude_run(octomate: Octomate, thread: Thread) -> ClaudeAgentOptions:
@@ -106,7 +106,7 @@ def a_codex(octomate: Octomate) -> CodexTentacle:
     return CodexTentacle(
         octomate,
         config=CodexConfig(permission_mode="auto_review"),
-        **octomate.managers,
+        deps=octomate.managers,
     )
 
 

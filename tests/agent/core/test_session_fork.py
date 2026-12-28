@@ -30,7 +30,7 @@ async def test_fork_refuses_another_owners_destination(
         app,
         config=inkling_config("test"),
         models={"test": TestModel()},
-        **app.managers,
+        deps=app.managers,
     )
     app.connect(agent)
     owner = await a_user("alice", profiles={"trunkline": "alice"})
@@ -91,7 +91,7 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         app,
         config=inkling_config("test"),
         models={"test": TestModel()},
-        **app.managers,
+        deps=app.managers,
     )
     app.connect(agent)
     owner = await a_user(profiles={"trunkline": "owner"})

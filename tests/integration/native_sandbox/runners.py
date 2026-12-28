@@ -32,6 +32,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
 from octomate.schemas.conversation import ChannelAddress
+from octomate.tentacles.agent import AgentDeps
 from octomate.types.json import JsonObject
 from tentacles.claude import ClaudeTentacle
 from tentacles.codex import CodexTentacle
@@ -100,9 +101,9 @@ async def inkling_runner(
             str,
             DeferredToolRequests,
         ]
-        agent: Agent[None, InklingOutput] = Agent(
+        agent: Agent[AgentDeps, InklingOutput] = Agent(
             FunctionModel(stream_function=respond),
-            deps_type=type(None),
+            deps_type=AgentDeps,
             output_type=output,
         )
         tentacle = InklingTentacle(
@@ -110,7 +111,7 @@ async def inkling_runner(
             octomate,
             config=inkling_config("test", permission_mode="bypassPermissions"),
             agent=agent,
-            **octomate.managers,
+            deps=octomate.managers,
         )
         async with invocation_for(
             tentacle,
@@ -158,7 +159,7 @@ async def codex_runner(
             ),
         )
         tentacle = CodexTentacle(
-            octomate, config=CodexConfig(runtime=runtime), **octomate.managers
+            octomate, config=CodexConfig(runtime=runtime), deps=octomate.managers
         )
         octomate.connect(tentacle)
         async with tentacle:
@@ -223,7 +224,7 @@ async def claude_runner(
         tentacle = ClaudeTentacle(
             octomate,
             config=ClaudeCodeConfig(permission_mode="bypassPermissions"),
-            **octomate.managers,
+            deps=octomate.managers,
         )
         try:
 
@@ -331,7 +332,7 @@ async def deepseek_runner(
                 "extra_args": ["--patch", str(patch)],
             }
         ),
-        **octomate.managers,
+        deps=octomate.managers,
     )
 
     async def call(kind: Literal["shell", "file"], argument: str) -> ToolOutcome:

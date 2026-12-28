@@ -27,6 +27,7 @@ from pydantic_graph import End, Graph, GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
+from octomate import Octomate
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
 from octomate.managers import UserManager
@@ -37,6 +38,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest as OctomateModelRequest
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import MessageBinding, ThreadCursor, ThreadMessage
+from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.stream import ReactStreamEvent
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.capabilities.ask import AskCapability
@@ -134,20 +136,20 @@ def _deferred_requests() -> DeferredToolRequests:
 
 def _deps(
     *,
-    agent: Agent[None, ScriptedOutput] | None = None,
+    agent: Agent[AgentDeps, ScriptedOutput] | None = None,
     conversations: FakeConversationManager | None = None,
     resolver: StubResolver | None = None,
     suspender: StubSuspender | None = None,
     run_name: str = "react",
-) -> ReactDeps[ScriptedOutput, None]:
+) -> ReactDeps[ScriptedOutput, AgentDeps]:
     # The graph asks per deferral; a fixed stub is the same chain every time. No
     # stub leaves the hook itself absent, which is a different thing from a chain
     # that answers nothing.
     chain: list[DeferredResolver] = [] if resolver is None else [resolver]
     return ReactDeps(
-        agent=agent or cast("Agent[None, ScriptedOutput]", object()),
+        agent=agent or cast("Agent[AgentDeps, ScriptedOutput]", object()),
         conversation_manager=conversations or FakeConversationManager(),
-        agent_deps=None,
+        agent_deps=Octomate().managers,
         choose_resolvers=None if resolver is None else (lambda _conversation: chain),
         suspender=suspender,
         run_name=run_name,
@@ -155,8 +157,8 @@ def _deps(
 
 
 async def _ctx(
-    deps: ReactDeps[ScriptedOutput, None],
-) -> GraphRunContext[ReactState, ReactDeps[ScriptedOutput, None]]:
+    deps: ReactDeps[ScriptedOutput, AgentDeps],
+) -> GraphRunContext[ReactState, ReactDeps[ScriptedOutput, AgentDeps]]:
     return GraphRunContext(
         state=ReactState(
             conversation_address=_key(),
@@ -169,11 +171,11 @@ async def _ctx(
 
 
 def _graph(
-    start_node: ReactGraphInput[ScriptedOutput, None],
+    start_node: ReactGraphInput[ScriptedOutput, AgentDeps],
 ) -> Graph[
     ReactState,
-    ReactDeps[ScriptedOutput, None],
-    ReactGraphInput[ScriptedOutput, None],
+    ReactDeps[ScriptedOutput, AgentDeps],
+    ReactGraphInput[ScriptedOutput, AgentDeps],
     AgentRunResult[ScriptedOutput],
 ]:
     return build_react_graph(start_node)
@@ -201,7 +203,7 @@ async def test_start_turn_denies_only_unanswered_calls_on_new_prompt(
         )
     conversation = FakeConversation(messages=list(history))
     recorder = FakeConversationManager(store={(_THREAD, "inkling", ""): conversation})
-    node: StartTurn[ScriptedOutput, None] = StartTurn(user_prompt="hi")
+    node: StartTurn[ScriptedOutput, AgentDeps] = StartTurn(user_prompt="hi")
 
     nxt = await node.run(await _ctx(_deps(conversations=recorder)))
 
@@ -226,14 +228,14 @@ async def test_start_turn_without_new_prompt_leaves_deferrals_alone() -> None:
     silent = FakeConversationManager()
     ctx = await _ctx(_deps(conversations=silent))
     silent.ensured.clear()
-    nxt = await StartTurn[ScriptedOutput, None](user_prompt=None).run(ctx)
+    nxt = await StartTurn[ScriptedOutput, AgentDeps](user_prompt=None).run(ctx)
     assert isinstance(nxt, RunAgent)
     assert silent.ensured == []
     assert nxt.deferred_results is None
 
 
 async def test_resume_turn_requires_resolved_calls_or_approvals() -> None:
-    node: ResumeTurn[ScriptedOutput, None] = ResumeTurn(
+    node: ResumeTurn[ScriptedOutput, AgentDeps] = ResumeTurn(
         deferred_results=DeferredToolResults()
     )
     with pytest.raises(ValueError, match="at least one resolved call or approval"):
@@ -241,7 +243,7 @@ async def test_resume_turn_requires_resolved_calls_or_approvals() -> None:
 
     results = DeferredToolResults()
     results.calls["call_ask_1"] = ["Ada"]
-    nxt = await ResumeTurn[ScriptedOutput, None](deferred_results=results).run(
+    nxt = await ResumeTurn[ScriptedOutput, AgentDeps](deferred_results=results).run(
         await _ctx(_deps())
     )
     assert isinstance(nxt, RunAgent)
@@ -254,7 +256,7 @@ async def test_resolve_deferred_resolves_in_process_when_resolver_set() -> None:
     results.calls["call_ask_1"] = ["Ada"]
     resolver = StubResolver(results)
 
-    node: ResolveDeferred[ScriptedOutput, None] = ResolveDeferred(
+    node: ResolveDeferred[ScriptedOutput, AgentDeps] = ResolveDeferred(
         requests=requests, result=AgentRunResult(requests)
     )
     nxt = await node.run(await _ctx(_deps(resolver=resolver)))
@@ -281,7 +283,7 @@ async def test_resolve_deferred_asks_the_chooser_with_the_conversation_as_it_sta
         seen.append(each.permission_mode)
         return []
 
-    node: ResolveDeferred[ScriptedOutput, None] = ResolveDeferred(
+    node: ResolveDeferred[ScriptedOutput, AgentDeps] = ResolveDeferred(
         requests=_deferred_requests(), result=AgentRunResult(_deferred_requests())
     )
     deps = _deps(conversations=conversations)
@@ -304,7 +306,7 @@ async def test_resolve_deferred_suspends_when_the_chooser_declines_it() -> None:
     requests = _deferred_requests()
     run_result: AgentRunResult[ScriptedOutput] = AgentRunResult(requests)
 
-    node: ResolveDeferred[ScriptedOutput, None] = ResolveDeferred(
+    node: ResolveDeferred[ScriptedOutput, AgentDeps] = ResolveDeferred(
         requests=requests, result=run_result
     )
     nxt = await node.run(await _ctx(deps))
@@ -322,7 +324,7 @@ async def test_resolve_deferred_returns_the_requests_when_nothing_can_answer() -
     requests = _deferred_requests()
     run_result: AgentRunResult[ScriptedOutput] = AgentRunResult(requests)
 
-    node: ResolveDeferred[ScriptedOutput, None] = ResolveDeferred(
+    node: ResolveDeferred[ScriptedOutput, AgentDeps] = ResolveDeferred(
         requests=requests, result=run_result
     )
     nxt = await node.run(await _ctx(deps))
@@ -336,7 +338,7 @@ async def test_resolve_deferred_suspends_when_only_suspender_set() -> None:
     suspender = StubSuspender()
     run_result: AgentRunResult[ScriptedOutput] = AgentRunResult(requests)
 
-    node: ResolveDeferred[ScriptedOutput, None] = ResolveDeferred(
+    node: ResolveDeferred[ScriptedOutput, AgentDeps] = ResolveDeferred(
         requests=requests, result=run_result
     )
     nxt = await node.run(await _ctx(_deps(suspender=suspender)))
@@ -348,7 +350,7 @@ async def test_resolve_deferred_suspends_when_only_suspender_set() -> None:
 
 async def test_resolve_deferred_requires_a_hook() -> None:
     requests = _deferred_requests()
-    node: ResolveDeferred[ScriptedOutput, None] = ResolveDeferred(
+    node: ResolveDeferred[ScriptedOutput, AgentDeps] = ResolveDeferred(
         requests=requests, result=AgentRunResult(requests)
     )
     with pytest.raises(RuntimeError, match="resolver or suspender"):
@@ -365,7 +367,7 @@ async def test_suspender_event_is_forwarded_on_stream() -> None:
     deps = _deps(suspender=suspender)
     deps.event_send_stream = send
 
-    node: ResolveDeferred[ScriptedOutput, None] = ResolveDeferred(
+    node: ResolveDeferred[ScriptedOutput, AgentDeps] = ResolveDeferred(
         requests=requests, result=AgentRunResult(requests)
     )
     nxt = await node.run(await _ctx(deps))
@@ -547,7 +549,7 @@ async def test_run_agent_binds_request_sources_without_advancing_cursor(
         deps=ReactDeps(
             agent=agent,
             conversation_manager=conversations,
-            agent_deps=None,
+            agent_deps=Octomate().managers,
             thread_manager=thread_manager,
         ),
     )
@@ -633,7 +635,7 @@ async def test_deferred_resume_loop_skips_source_binding(
             deps=ReactDeps(
                 agent=agent,
                 conversation_manager=conversations,
-                agent_deps=None,
+                agent_deps=Octomate().managers,
                 thread_manager=thread_manager,
                 choose_resolvers=lambda _conversation: [resolver],
             ),
@@ -668,7 +670,7 @@ async def test_run_agent_streaming_sends_every_event_and_requires_result() -> No
     deps = _deps(agent=agent)
     deps.event_send_stream = send
 
-    node: RunAgent[ScriptedOutput, None] = RunAgent(user_prompt="hi")
+    node: RunAgent[ScriptedOutput, AgentDeps] = RunAgent(user_prompt="hi")
     nxt = await node.run(await _ctx(deps))
     await send.aclose()
 
@@ -693,7 +695,7 @@ async def test_run_agent_streaming_sends_every_event_and_requires_result() -> No
     silent_send, silent_receive = anyio.create_memory_object_stream[
         ReactStreamEvent[ScriptedOutput]
     ](100)
-    silent_deps = _deps(agent=cast("Agent[None, ScriptedOutput]", SilentAgent()))
+    silent_deps = _deps(agent=cast("Agent[AgentDeps, ScriptedOutput]", SilentAgent()))
     silent_deps.event_send_stream = silent_send
 
     with (
@@ -701,7 +703,7 @@ async def test_run_agent_streaming_sends_every_event_and_requires_result() -> No
         silent_receive,
         pytest.raises(RuntimeError, match="did not yield AgentRunResultEvent"),
     ):
-        await RunAgent[ScriptedOutput, None](user_prompt="hi").run(
+        await RunAgent[ScriptedOutput, AgentDeps](user_prompt="hi").run(
             await _ctx(silent_deps)
         )
 
@@ -714,9 +716,9 @@ async def test_iter_react_graph_events_reraises_graph_error_after_drain() -> Non
         raise RuntimeError("model boom")
         yield ""  # pragma: no cover - marks this an async generator
 
-    agent: Agent[None, ScriptedOutput] = Agent(
+    agent: Agent[AgentDeps, ScriptedOutput] = Agent(
         FunctionModel(stream_function=boom, model_name="scripted"),
-        deps_type=type(None),
+        deps_type=AgentDeps,
         output_type=[str, DeferredToolRequests],
         capabilities=[AskCapability()],
         system_prompt=SYSTEM_PROMPT,
