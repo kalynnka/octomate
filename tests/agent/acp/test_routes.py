@@ -367,7 +367,7 @@ async def test_closing_agent_is_skipped_only_for_implicit_selection(
 ) -> None:
     app = client.app
     assert isinstance(app, Octomate)
-    app.agents["first"].closing = True
+    app.agents["first"].siphon.closing = True
     async with async_session() as session:
         owner = await session.one(User, expressions=[User["username"] == "alice"])
     with client.websocket_connect("/api/acp") as socket:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import colorsys
 import logging
+import re
 import zlib
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -18,12 +19,13 @@ import httpx2
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import iter_route_contexts
 from fastmcp.server.http import StarletteWithLifespan
 from pydantic import SecretStr
 from rich.color import Color
 from rich.style import Style
 from starlette.middleware.cors import CORSMiddleware
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from octomate.config.base import OctomateConfig
@@ -72,6 +74,7 @@ logger = logging.getLogger(__name__)
 TENTACLE_START_TIMEOUT = 30.0
 
 GOLDEN_RATIO_CONJUGATE = 0.618033988749895
+NAMED_ROUTE_GROUP = re.compile(r"\(\?P<[^>]+>")
 
 
 def log_styles() -> Iterator[Style]:
@@ -391,7 +394,43 @@ class Octomate(FastAPI):
             self.mcp.tentacles[tentacle.id] = tentacle
         # Mount the tentacle's HTTP surface now that it is bound and registered — a
         # router builder like the Vercel one looks itself up in `self.channels`.
-        for router in tentacle.routers():
+        routers = tentacle.routers()
+        existing = {
+            (method, NAMED_ROUTE_GROUP.sub("(", ctx.path_regex.pattern)): ctx.path
+            for ctx in iter_route_contexts(self.routes)
+            for method in (
+                sorted(ctx.methods)
+                if ctx.methods
+                else ["WS"]
+                if isinstance(ctx.route, WebSocketRoute)
+                else ()
+            )
+        }
+        incoming = [
+            (method, NAMED_ROUTE_GROUP.sub("(", ctx.path_regex.pattern), ctx.path)
+            for router in routers
+            for ctx in iter_route_contexts(router.routes)
+            for method in (
+                sorted(ctx.methods)
+                if ctx.methods
+                else ["WS"]
+                if isinstance(ctx.route, WebSocketRoute)
+                else ()
+            )
+        ]
+        for method, pattern, path in incoming:
+            if (conflict := existing.get((method, pattern))) is not None:
+                self.tentacles.pop(tentacle.id, None)
+                if isinstance(tentacle, McpTentacle):
+                    self.mcp.tentacles.pop(tentacle.id, None)
+                if isinstance(tentacle, AgentTentacle):
+                    self.users.defaults["agents"].pop(tentacle.id, None)
+                raise ValueError(
+                    f"Tentacle {tentacle.id!r} route {method} {path} "
+                    f"conflicts with existing {method} {conflict}"
+                )
+            existing[(method, pattern)] = path
+        for router in routers:
             self.include_router(router)
         return tentacle
 

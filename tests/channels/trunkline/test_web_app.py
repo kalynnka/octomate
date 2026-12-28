@@ -1030,7 +1030,7 @@ async def test_closing_agent_stops_offering_prepared_routes() -> None:
     preferences = await app.invocations.prepare(None, app.agents, {})
     assert channel.routable_agents(preferences)
 
-    agent.closing = True
+    agent.siphon.closing = True
     info = agent.info(preferences.catalogs[agent.id])
     assert info.default_model is None
     assert info.routes == []

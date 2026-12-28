@@ -46,7 +46,7 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
-from octomate.config.acp import AcpAgentConfig, AcpChannelConfig
+from octomate.config.acp import AcpChannelConfig
 from octomate.config.agents import (
     AgentConfig,
     InklingConfig,
@@ -145,7 +145,7 @@ class OctomateConfig(BaseSettings):
         default_factory=dict,
         description="Tentacles keyed by deployment ID, with type selecting the implementation. "
         "The ID is shared by routing, channel profiles, and MCP installation. "
-        "Claude, Codex, and DeepSeek must use their type as the ID.",
+        "Built-in agent tentacles must use their type as the ID.",
     )
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     logfire: LogfireConfig = Field(default_factory=LogfireConfig)
@@ -186,23 +186,20 @@ class OctomateConfig(BaseSettings):
     def validate_unique_agent_runtimes(
         cls, tentacles: dict[str, TentacleConfigVariant]
     ) -> dict[str, TentacleConfigVariant]:
-        """CLI harness IDs match their types; other fixed-route runtimes are unique."""
-        fixed_harnesses = {"claude", "codex", "deepseek"}
+        """Built-in agents use their type as ID; inbound ACP is unique."""
         runtimes: set[str] = set()
         for tentacle_id, tentacle in tentacles.items():
-            if tentacle.type in fixed_harnesses and tentacle_id != tentacle.type:
+            if (
+                isinstance(tentacle, AgentConfig)
+                and tentacle.singleton
+                and tentacle_id != tentacle.type
+            ):
                 raise ValueError(
                     f"{tentacle.type!r} tentacle must use ID {tentacle.type!r}"
                 )
-            if tentacle_id in fixed_harnesses and tentacle.type != tentacle_id:
-                raise ValueError(
-                    f"tentacle ID {tentacle_id!r} is reserved for type {tentacle_id!r}"
-                )
-            if isinstance(tentacle, AcpAgentConfig):
-                continue
-            if isinstance(tentacle, AgentConfig | AcpChannelConfig):
-                if tentacle.type in runtimes:
-                    raise ValueError(f"duplicate tentacle runtime {tentacle.type!r}")
+            if isinstance(tentacle, AcpChannelConfig) and tentacle.type in runtimes:
+                raise ValueError(f"duplicate tentacle runtime {tentacle.type!r}")
+            if isinstance(tentacle, AcpChannelConfig):
                 runtimes.add(tentacle.type)
         return tentacles
 

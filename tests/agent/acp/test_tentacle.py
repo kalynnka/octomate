@@ -49,6 +49,7 @@ from octomate.signals import (
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.acp.client import AcpProvider
+from octomate.tentacles.agent import NativeTrait
 from tests.agent.acp.test_client import adapter_environment as adapter_environment
 from tests.agent.acp.test_routes import initialize, new_session, rpc
 from tests.habitat.test_contracts import IMAGE
@@ -421,7 +422,8 @@ async def test_custom_harness_discovers_selects_and_reopens(
         )
         assert agent.catalog.default_model == (None if catalog == "none" else "fast")
         assert agent.catalog is agent.providers.models(agent.id)
-        assert not agent.hook_router.routes
+        assert not isinstance(agent, NativeTrait)
+        assert agent.routers() == ()
         async with async_session() as session:
             assert not await session.list(Conversation)
             assert not await session.list(AgentRun)

@@ -1,0 +1,256 @@
+"""Optional concrete mixin traits composed onto `AgentTentacle` subclasses."""
+
+from __future__ import annotations
+
+import asyncio
+from abc import ABC, abstractmethod
+from collections import Counter
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from functools import cached_property
+from io import BytesIO
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+from octomate_protocol.stream import TranscriptKept, TranscriptOffsets
+from pydantic import UUID7
+from starlette.datastructures import Headers
+
+from octomate.managers.conversation import ConversationNotFound
+from octomate.managers.files import FileOffsetConflict
+from octomate.schemas.auth import ApiKey
+from octomate.schemas.conversation import Conversation
+from octomate.schemas.mcp import NativeAppCall
+from octomate.schemas.runs import ExternalAgentRun
+from octomate.schemas.thread import ThreadKey
+from octomate.schemas.user import UserProfile
+from octomate.types.json import JsonObject
+
+if TYPE_CHECKING:
+    from octomate.managers.conversation import ConversationManager
+    from octomate.managers.files import FileManager
+    from octomate.managers.habitat import HabitatManager
+    from octomate.managers.invocation import Invocation
+    from octomate.managers.project import ProjectManager
+    from octomate.managers.thread import ThreadManager
+
+
+class NativeTrait:
+    """External CLI hook, transcript upload, and native session observation surface.
+
+    Composed onto agent tentacles whose upstream CLI can run outside Octomate
+    and report back via `/hooks/{id}` and `/hooks/{id}/transcripts`.
+    """
+
+    id: str
+    habitats: dict[str, HabitatManager]
+    projects: ProjectManager
+    threads: ThreadManager
+    files: FileManager
+    conversations: ConversationManager
+
+    def native_routers(self) -> tuple[APIRouter, ...]:
+        routers: list[APIRouter] = []
+        if self.hook_router.routes:
+            routers.append(self.hook_router)
+        routers.append(self.transcript_router)
+        return tuple(routers)
+
+    @cached_property
+    def native_sessions(self) -> Counter[str]:
+        """Accepted native transcript streams currently attached to this agent."""
+        return Counter()
+
+    @asynccontextmanager
+    async def observing(self, session_id: str) -> AsyncGenerator[None]:
+        """Count an accepted native stream from handshake through stream cleanup."""
+        self.native_sessions[session_id] += 1
+        try:
+            yield
+        finally:
+            self.native_sessions[session_id] -= 1
+            if self.native_sessions[session_id] == 0:
+                del self.native_sessions[session_id]
+
+    async def authorize_native_session(
+        self, session_id: str, sender: UserProfile, *, cwd: str = ""
+    ) -> None:
+        """Authorize native hooks and streams before they alter session state."""
+        if sender.user_id is None:
+            raise HTTPException(403, "Native sessions require a registered owner")
+        project = (
+            await self.projects.resolve(sender.user_id, Path(cwd)) if cwd else None
+        )
+        try:
+            await self.threads.ensure(
+                ThreadKey(
+                    channel_tentacle_id=self.id,
+                    chat_type="thread",
+                    chat_id=session_id,
+                ),
+                project=project,
+                native=True,
+                owner_id=sender.user_id,
+            )
+        except PermissionError:
+            raise HTTPException(403, "Native session belongs to another user") from None
+
+    @cached_property
+    def hook_router(self) -> APIRouter:
+        """Harness-specific hook routes; empty when a native agent mounts none."""
+        return APIRouter(tags=[self.id])
+
+    @cached_property
+    def transcript_router(self) -> APIRouter:
+        """Transcript transfers bound to this agent's conversations and storage."""
+        # Hook dependencies import the application, which imports the agent package.
+        from octomate.tentacles.hooks import verify_hook_key
+
+        router = APIRouter(prefix=f"/hooks/{self.id}/transcripts", tags=[self.id])
+
+        async def active_conversation(
+            conversation_id: UUID7,
+            # FastAPI binds these router-local dependencies when registering the routes.
+            key: ApiKey = Depends(verify_hook_key),  # noqa: B008
+        ) -> Conversation:
+            if not any(
+                manager.residenced(key.user_id, conversation_id)
+                for manager in self.habitats.values()
+            ):
+                raise HTTPException(
+                    404, "No active habitat invocation on that conversation"
+                )
+            conversation = await self.conversations.get(
+                conversation_id, with_runs=False
+            )
+            if conversation.agent_tentacle_id != self.id:
+                raise HTTPException(404, "Conversation belongs to another agent")
+            return conversation
+
+        @router.get("/{conversation_id}", response_class=Response)
+        async def download_transcript(
+            conversation_id: UUID7,
+            key: ApiKey = Depends(verify_hook_key),  # noqa: B008
+        ) -> Response:
+            """Serve the authenticated owner's retained JSONL for this conversation."""
+            try:
+                conversation = await self.conversations.get(
+                    conversation_id, with_runs=False
+                )
+                if (
+                    conversation.agent_tentacle_id != self.id
+                    or conversation.transcript_file_id is None
+                ):
+                    raise HTTPException(404, "No such transcript")
+                data = await self.files.read(
+                    conversation.transcript_file_id, owner_id=key.user_id
+                )
+            except (ConversationNotFound, FileNotFoundError):
+                raise HTTPException(404, "No such transcript") from None
+            return Response(data, media_type="application/jsonl")
+
+        @router.post("/{conversation_id}/offsets")
+        async def transcript_offsets(
+            subagent_ids: list[str],
+            conversation: Conversation = Depends(active_conversation),  # noqa: B008
+            key: ApiKey = Depends(verify_hook_key),  # noqa: B008
+        ) -> TranscriptOffsets:
+            """Where each of the conversation's transcripts resumes. A subagent named
+            for the first time gets its conversation here, and starts at zero."""
+            offsets = await self.conversations.transcript_offsets(
+                conversation, owner_id=key.user_id, provider=self.files.provider
+            )
+            async with asyncio.TaskGroup() as tasks:
+                children = {
+                    name: tasks.create_task(
+                        self.conversations.ensure(
+                            conversation.thread_id,
+                            agent_tentacle_id=self.id,
+                            subagent_id=name,
+                            parent_conversation_id=conversation.id,
+                            with_runs=False,
+                        )
+                    )
+                    for name in set(subagent_ids).difference(offsets.subagents.values())
+                }
+            for name, child in children.items():
+                offsets.subagents[child.result().id] = name
+                offsets.offsets[child.result().id] = 0
+            return offsets
+
+        @router.post(
+            "/{conversation_id}",
+            response_model=TranscriptKept,
+            responses={409: {"model": TranscriptKept}},
+        )
+        async def upload_transcript(
+            offset: int,
+            transcript_id: UUID7,
+            request: Request,
+            conversation: Conversation = Depends(active_conversation),  # noqa: B008
+            key: ApiKey = Depends(verify_hook_key),  # noqa: B008
+        ) -> TranscriptKept | JSONResponse:
+            """Append complete transcript lines for the owner's active habitat invocation.
+
+            `transcript_id` names the conversation whose file this is: the invocation's
+            own, or one of its subagents'. The bytes must continue from `offset`, and
+            the harness's transcript contents are stored unchanged.
+            """
+            if transcript_id != conversation.id:
+                children = await self.conversations.subagents(conversation.id)
+                child = next(
+                    (
+                        child
+                        for child in children
+                        if child.id == transcript_id
+                        and child.agent_tentacle_id == self.id
+                    ),
+                    None,
+                )
+                if child is None:
+                    raise HTTPException(404, "No such subagent transcript")
+                conversation = child
+            data = await request.body()
+            if not data.endswith(b"\n"):
+                raise HTTPException(422, "A transcript upload ends at a line break")
+            try:
+                stored = await self.conversations.store_transcript(
+                    UploadFile(
+                        BytesIO(data),
+                        filename=f"{conversation.external_id or conversation.id}.jsonl",
+                        headers=Headers({"content-type": "application/jsonl"}),
+                    ),
+                    offset,
+                    conversation=conversation,
+                    owner_id=key.user_id,
+                )
+            except FileOffsetConflict as error:
+                return JSONResponse(
+                    TranscriptKept(size=error.size).model_dump(), status_code=409
+                )
+            return TranscriptKept(size=stored.size)
+
+        return router
+
+    def extract_mcp_app_call_identity(self, meta: JsonObject) -> NativeAppCall | None:
+        """Identify a native MCP App call when the harness supplies a stable identity."""
+        return None
+
+
+class TranscriptTrait(ABC):
+    """Native transcript inspection and import into a driven session."""
+
+    @abstractmethod
+    async def read_fork_transcript(
+        self, source: Conversation, *, owner_id: UUID7
+    ) -> tuple[bytes, ExternalAgentRun]:
+        """An owner's uploaded native history up to its latest whole turn, and that
+        turn — what a fork of it carries."""
+
+    @abstractmethod
+    async def fork_transcript(
+        self, source: Conversation, invocation: Invocation
+    ) -> Conversation:
+        """Import native history into the destination invocation's empty session."""

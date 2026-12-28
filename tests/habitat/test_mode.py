@@ -74,7 +74,7 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
                 "claude": {"type": "claude"},
                 "codex": {"type": "codex"},
                 "deepseek": {"type": "deepseek"},
-                "assistant": {
+                "inkling": {
                     "type": "inkling",
                     "models": [{"name": "openai:gpt-4.1-mini"}],
                 },
@@ -104,13 +104,13 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
         "codex": codex,
         "claude": claude,
         "deepseek": codex,
-        "assistant": inkling,
+        "inkling": inkling,
         "external": "native" if acp_habitat == "local" else claude,
     }
     assert AgentTentacle.habitable == ("native",)
     assert app.agents["codex"].habitable == ("native", "workspace", "hosted")
     assert app.agents["claude"].habitable == ("native", "hosted")
-    assert app.agents["assistant"].habitable == ("native", "workspace")
+    assert app.agents["inkling"].habitable == ("native", "workspace")
     assert app.agents["external"].habitable == ("native", "hosted")
     assert app.agents["deepseek"].habitable == app.agents["codex"].habitable
     assert OctomateConfig.model_validate_json(config.model_dump_json()) == config

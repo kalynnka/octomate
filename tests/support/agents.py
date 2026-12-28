@@ -80,7 +80,12 @@ from octomate.schemas.triage import (
     SchemeTarget,
     SummonDecision,
 )
-from octomate.tentacles.agent import AgentInk, AgentSpecInput, AgentTentacle
+from octomate.tentacles.agent import (
+    AgentInk,
+    AgentSpecInput,
+    AgentTentacle,
+    NativeTrait,
+)
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
@@ -230,7 +235,7 @@ class FakeRunOptions(TypedDict):
 
 
 @dataclass
-class FakeAgent(AgentTentacle[FakeRunOutput, None]):
+class FakeAgent(AgentTentacle[FakeRunOutput, None], NativeTrait):
     """Stands in for an AgentTentacle. Because the react graph is short-circuited
     here, the fake itself honors the AgentTentacle contract: when its output is a
     DeferredToolRequests it invokes the supplied suspender, exactly as react would.

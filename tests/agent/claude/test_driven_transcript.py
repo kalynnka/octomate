@@ -34,6 +34,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import FileVariant
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.user import User
+from octomate.tentacles.agent import NativeTrait
 from tentacles.claude import ClaudeTentacle
 from tentacles.codex import CodexTentacle
 from tentacles.deepseek import DeepseekTentacle
@@ -149,9 +150,9 @@ async def kept_bytes(
     return await octomate.files.read(stored.transcript_file_id, owner_id=user.id)
 
 
-@pytest.mark.parametrize("agent_id", ["claude", "codex", "deepseek", "inkling"])
+@pytest.mark.parametrize("agent_id", ["claude", "codex", "deepseek"])
 async def test_uploads_append_where_the_kept_bytes_end(
-    agent_id: Literal["claude", "codex", "deepseek", "inkling"],
+    agent_id: Literal["claude", "codex", "deepseek"],
 ) -> None:
     async with a_driven_turn(agent_id=agent_id) as (
         client,
@@ -509,6 +510,29 @@ async def test_upload_route_requires_its_connected_harness(agent_id: str) -> Non
     assert uploaded.status_code == 404
     stored = await octomate.conversations.get(conversation.id)
     assert stored.transcript_file_id is None
+
+
+async def test_agents_without_native_trait_mount_no_routes() -> None:
+    async with a_driven_turn(agent_id="inkling") as (
+        client,
+        octomate,
+        conversation,
+        _user,
+    ):
+        assert not isinstance(octomate.agents["inkling"], NativeTrait)
+        assert octomate.agents["inkling"].routers() == ()
+        url = f"/hooks/inkling/transcripts/{conversation.id}"
+        assert (
+            await client.post(f"{url}/offsets", json=[], headers=AUTH)
+        ).status_code == 404
+        assert (
+            await client.post(
+                url,
+                params={"offset": 0, "transcript_id": str(conversation.id)},
+                content=FIRST,
+                headers=AUTH,
+            )
+        ).status_code == 404
 
 
 async def test_a_tentacle_refuses_another_harness_conversation() -> None:

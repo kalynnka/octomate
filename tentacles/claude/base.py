@@ -130,7 +130,12 @@ from octomate.telemetry import (
     claude_logfire,
     octomate_trace_environment,
 )
-from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
+from octomate.tentacles.agent import (
+    AgentSpecInput,
+    AgentTentacle,
+    NativeTrait,
+    TranscriptTrait,
+)
 from octomate.tentacles.deferred import DeferredSuspender, Interjections
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
@@ -179,7 +184,7 @@ INBOX_FRAMES = 256
 
 
 @dataclass
-class ClaudeTentacle(AgentTentacle[str, None]):
+class ClaudeTentacle(AgentTentacle[str, None], NativeTrait, TranscriptTrait):
     """Claude Agent SDK runner exposed as an Octomate agent tentacle.
 
     A run drives a `ClaudeSDKClient` over the CLI's stdio, a local subprocess
@@ -199,9 +204,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
 
     type: ClassVar[str] = "claude"
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "hosted")
-    # A Claude run stays live in-process; `pending` (from `AgentTentacle`) parks a
-    # waiter per gated tool / question until the signal receiver delivers the response.
-    in_process: ClassVar[bool] = True
     # Claude's own orange, so its lines carry its identity in a console shared with
     # every other tentacle, instead of whatever hue the connection order landed on.
     brand_color: ClassVar[Style | None] = Style(color="#D97757", bold=True)
@@ -396,7 +398,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             return
         try:
             async with (
-                self.driving(hello.session_id, native=True),
+                self.observing(hello.session_id),
                 self.nerve.publish(address) as impulses,
             ):
                 await self.stream_attached(websocket, hello, sender, address, impulses)

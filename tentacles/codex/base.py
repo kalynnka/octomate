@@ -156,7 +156,12 @@ from octomate.telemetry import (
     agent_input_message_attributes,
     codex_logfire,
 )
-from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
+from octomate.tentacles.agent import (
+    AgentSpecInput,
+    AgentTentacle,
+    NativeTrait,
+    TranscriptTrait,
+)
 from octomate.tentacles.deferred import DeferredSuspender, Interjections
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
@@ -232,7 +237,7 @@ codex_input_adapter = TypeAdapter(CodexInputRequest)
 
 
 @dataclass
-class CodexTentacle(AgentTentacle[str, None]):
+class CodexTentacle(AgentTentacle[str, None], NativeTrait, TranscriptTrait):
     """OpenAI Codex SDK runner exposed as an Octomate agent tentacle.
 
     Codex owns its conversation state through SDK threads. Octomate stores the
@@ -251,9 +256,6 @@ class CodexTentacle(AgentTentacle[str, None]):
     type: ClassVar[str] = "codex"
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
     requires_os_sandbox: ClassVar[bool] = True
-    # Codex approvals/questions are answered in-process through SDK callbacks while
-    # the turn stays live. `pending` parks the card response futures.
-    in_process: ClassVar[bool] = True
     # OpenAI's own green, so Codex's lines read as Codex's in a console it shares
     # with every other tentacle.
     brand_color: ClassVar[Style | None] = Style(color="#10A37F", bold=True)
@@ -435,7 +437,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             return
         try:
             async with (
-                self.driving(hello.session_id, native=True),
+                self.observing(hello.session_id),
                 self.nerve.publish(address) as impulses,
             ):
                 await self.stream_attached(websocket, hello, sender, address, impulses)

@@ -55,7 +55,7 @@ from octomate.schemas.triage import (
 )
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import DrivenGatewaySignal, NativeGatewaySignal, SummonSignal
-from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.agent import AgentTentacle, TranscriptTrait
 from octomate.types.model import AgentRouteModelName
 from octomate.types.threads import NATIVE_CHANNEL_USER_ID
 from octomate.utils import complete_on_cancel
@@ -451,7 +451,7 @@ class OctomateSession:
         # with none takes no teleport from another one.
         carriers = {
             channel: [
-                route for route in offered if self.is_compatible_agent(route.agent_id)
+                route for route in offered if self.can_carry_teleport(route.agent_id)
             ]
             for channel, offered in self.routes.items()
         }
@@ -488,15 +488,23 @@ class OctomateSession:
             },
         )
 
-    def is_compatible_agent(self, agent_id: str) -> bool:
-        """A driven source keeps its agent; native history needs a matching importer."""
+    def can_carry_teleport(self, agent_id: str) -> bool:
+        """Whether a destination channel's `agent_id` can carry on this conversation
+        after a teleport.
+
+        Teleport keeps the source conversation's runtime rather than switching agents
+        (that is Summon's role): a driven conversation requires the same agent on the
+        destination channel, while a native CLI session also requires that agent to
+        implement `TranscriptTrait` so its uploaded transcript can be imported into a
+        driven session.
+        """
         if not self.native:
             return agent_id == self.current_agent_id
         agent = self.agents.get(agent_id) if self.agents is not None else None
         return (
             agent is not None
             and self.current_agent_id == agent.id
-            and type(agent).fork_transcript is not AgentTentacle.fork_transcript
+            and isinstance(agent, TranscriptTrait)
         )
 
     @property
@@ -1062,7 +1070,7 @@ class OctomateSession:
                 (
                     route
                     for route in self.routes.get(destination.channel_tentacle_id, [])
-                    if self.is_compatible_agent(route.agent_id)
+                    if self.can_carry_teleport(route.agent_id)
                 ),
                 None,
             )

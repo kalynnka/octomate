@@ -45,6 +45,7 @@ from octomate.mcp.apps import (
 )
 from octomate.mcp.dependencies import InactiveTurn, MissingIdentity, SessionResolver
 from octomate.schemas.mcp import Mcp, McpAppToolMeta, NativeAppCall
+from octomate.tentacles.agent import NativeTrait
 
 SEARCH_MCP_TOOLS = "mcp_search_tools"
 SEARCH_RESULTS: TypeAdapter[str | list[dict[str, JsonValue]]] = TypeAdapter(
@@ -163,9 +164,10 @@ class InstalledMcpProvider(Provider):
         request = get_context().request_context
         if request is None or not request.meta:
             return None
-        return scope.agents[scope.current_agent_id].extract_mcp_app_call_identity(
-            request.meta
-        )
+        agent = scope.agents[scope.current_agent_id]
+        if not isinstance(agent, NativeTrait):
+            return None
+        return agent.extract_mcp_app_call_identity(request.meta)
 
     def proxy_tool(self, instance: Mcp, tool: McpTool) -> Tool:
         key = WrappedToolKey(

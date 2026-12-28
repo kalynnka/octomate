@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
-from octomate.tentacles.agent.base import AgentInk, AgentSpecInput, AgentTentacle
+from octomate.tentacles.agent.base import (
+    AgentInk,
+    AgentSpecInput,
+    AgentTentacle,
+)
 from octomate.tentacles.agent.siphon import AgentSiphon
+from octomate.tentacles.agent.traits import NativeTrait, TranscriptTrait
 
 __all__ = [
     "AgentInk",
     "AgentSiphon",
     "AgentSpecInput",
     "AgentTentacle",
+    "NativeTrait",
+    "TranscriptTrait",
 ]

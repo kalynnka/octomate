@@ -751,7 +751,7 @@ def test_inkling_rejects_unknown_naming_provider() -> None:
         naming_model=ModelConfig(name="missing:small"),
     )
     with pytest.raises(ValidationError, match="missing:small"):
-        OctomateConfig(tentacles={"assistant": agent})
+        OctomateConfig(tentacles={"inkling": agent})
 
 
 @pytest.mark.parametrize("configured", [True, False])

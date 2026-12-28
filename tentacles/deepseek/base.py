@@ -99,7 +99,7 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import agent_input_message_attributes, deepseek_logfire
-from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
+from octomate.tentacles.agent import AgentSpecInput, AgentTentacle, NativeTrait
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
@@ -161,7 +161,7 @@ class DeepseekBridgeContext:
 
 
 @dataclass
-class DeepseekTentacle(AgentTentacle[str, None]):
+class DeepseekTentacle(AgentTentacle[str, None], NativeTrait):
     """WIP DeepSeek Harness (dsh) exposed as an Octomate agent tentacle.
 
     Owns a `dsh web` child with private extension configuration and shared
@@ -190,9 +190,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
     type: ClassVar[str] = "deepseek"
     requires_publishing: ClassVar[bool] = True
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "workspace", "hosted")
-    # dsh approvals/questions are answered in-process through mux frames while
-    # the turn stays live. `pending` parks the card response futures.
-    in_process: ClassVar[bool] = True
     # DeepSeek's own blue, so dsh's lines read as dsh's in a shared console.
     brand_color: ClassVar[Style | None] = Style(color="#4D6BFE", bold=True)
     default_icon_url: ClassVar[URL | None] = URL("/agent-icons/deepseek.svg")
@@ -322,7 +319,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             return
         try:
             async with (
-                self.driving(hello.session_id, native=True),
+                self.observing(hello.session_id),
                 self.nerve.publish(address) as impulses,
             ):
                 await self.stream_attached(websocket, hello, sender, address, impulses)
