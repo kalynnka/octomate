@@ -258,7 +258,7 @@ async def iter_react_graph_events(
     start_node: StartTurn[ReactOutputT, ReactDepsT] | ResumeTurn[ReactOutputT, ReactDepsT],
     state: ReactState,
     deps: ReactDeps[ReactOutputT, ReactDepsT],
-) -> AsyncGenerator[ReactStreamEvent[ReactOutputT], None]
+) -> AsyncGenerator[ReactStreamEvent[ReactOutputT]]
 ```
 
 ## `tentacles.inkling.deferred`
@@ -379,6 +379,8 @@ Inkling's core tools over the authenticated MCP endpoint.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `json_object_adapter` | — | `TypeAdapter(JsonObject)` | — |
+| `GATEWAY_TOOLS` | — | `frozenset((tool.mcp_name) for tool in GatewayTool)` | — |
+| `HISTORY_MCP_TOOLS` | — | `frozenset(map(history_tool, HISTORY_TOOLS))` | — |
 
 ### `Accomplices`
 
@@ -428,23 +430,17 @@ def abandon(self, status: SubagentActivityStatus) -> list[AgentStreamEvent]
 ### `OctomateTools`
 
 ```python
-class OctomateTools(Toolset[None])
+class OctomateTools(Toolset[DepsT])
 ```
 
 Preserve Inkling's approval, deferral and subagent display behavior over MCP.
-
-#### `get_instructions`
-
-```python
-def get_instructions(self) -> str
-```
 
 #### `wrap_run_event_stream`
 
 ```python
 async def wrap_run_event_stream(
     self,
-    ctx: RunContext[None],
+    ctx: RunContext[DepsT],
     stream: AsyncIterable[AgentStreamEvent],
 ) -> AsyncIterable[AgentStreamEvent]
 ```
@@ -454,7 +450,7 @@ async def wrap_run_event_stream(
 ```python
 @staticmethod
 async def call(
-    ctx: RunContext[None],
+    ctx: RunContext[CallDepsT],
     call_tool: CallToolFunc,
     name: str,
     arguments: dict[str, JsonValue],
@@ -465,7 +461,10 @@ async def call(
 
 ```python
 @classmethod
-def capabilities(cls, client: MCPToolset[None]) -> list[AgentCapability[None]]
+def capabilities(
+    cls: type[OctomateTools[DepsT]],
+    client: MCPToolset[DepsT],
+) -> list[AgentCapability[DepsT]]
 ```
 
-Keep the existing tool names and deferred discovery groups.
+Expose the gateway immediately and defer the other MCP groups.

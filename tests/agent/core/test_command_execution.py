@@ -40,6 +40,7 @@ from octomate.schemas.thread import Thread, ThreadCommand, ThreadMessage
 from octomate.schemas.user import HabitatPreferences, User, UserProfile
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.signals import CommandSignal
+from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
@@ -69,7 +70,7 @@ class ExecutingAgent(DiscoveringAgent):
     ] = "direct"
     stream_closed: bool = False
     suspender: DeferredSuspender | None = None
-    capabilities: Sequence[AgentCapability[None]] | None = None
+    capabilities: Sequence[AgentCapability[AgentDeps]] | None = None
     session: OctomateSession | None = None
     requires_runtime: bool = False
     prepared_invocation: Invocation | None = None
@@ -85,7 +86,7 @@ class ExecutingAgent(DiscoveringAgent):
         *,
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[ChannelOutput]]:
         async with async_session() as session:
             self.receipts = list(await session.list(ThreadCommand, limit=None))
@@ -592,7 +593,7 @@ async def test_stream_owns_guard_until_cleanup_and_forwards_run_hooks(
         workspaces=app.workspaces,
     )
     suspender = RecordingSuspender()
-    capabilities: list[AgentCapability[None]] = []
+    capabilities: list[AgentCapability[AgentDeps]] = []
     with pytest.raises(asyncio.CancelledError) if cancel else nullcontext():
         intent = CommandIntent(command_id="skill")
         async with AsyncExitStack() as stack:
@@ -1055,8 +1056,8 @@ async def test_core_keeps_command_workspace_until_adapter_cleanup(
     )
     command = CommandIntent(command_id="skill")
     preferences = await app.invocations.prepare(context.user_id, {agent.id: agent}, {})
-    lookup = Mock(wraps=agent.providers.models)
-    monkeypatch.setattr(agent.providers, "models", lookup)
+    lookup = Mock(wraps=agent.deps.providers.models)
+    monkeypatch.setattr(agent.deps.providers, "models", lookup)
     async with app.commands.validate(
         agent, context, command, delivery_id="runtime-command", prepared=preferences
     ) as validated:

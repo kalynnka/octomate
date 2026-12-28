@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from fastapi import APIRouter
 from fastapi.routing import APIWebSocketRoute, iter_route_contexts
 from mcp.server.streamable_http import StreamableHTTPServerTransport
 from pydantic import ValidationError
@@ -44,7 +45,9 @@ from octomate.config.trunkline import TrunklineConfig
 from octomate.schemas.agent import AgentChoice
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
+from octomate.tentacles.base import Tentacle
 from octomate.tentacles.github import GithubTentacle
+from octomate.types.json import JsonObject
 from octomate.types.model import ModelMeta
 from tentacles.claude.base import ClaudeTentacle
 from tentacles.codex.base import CodexTentacle
@@ -154,12 +157,12 @@ def test_tentacles_preserve_types_ids_and_serialization() -> None:
         tentacles={
             "codex": CodexConfig(),
             "claude": ClaudeCodeConfig(enabled=False),
-            "assistant": InklingConfig(models=[ModelConfig(name="openai:gpt-4o")]),
+            "inkling": InklingConfig(models=[ModelConfig(name="openai:gpt-4o")]),
             "bridge": AcpChannelConfig(),
         }
     )
     serialized = config.model_dump(mode="json")
-    assert list(serialized["tentacles"]) == ["codex", "claude", "assistant", "bridge"]
+    assert list(serialized["tentacles"]) == ["codex", "claude", "inkling", "bridge"]
     assert serialized["tentacles"]["claude"]["type"] == "claude"
     assert serialized["tentacles"]["claude"]["enabled"] is False
     assert not {"agents", "channels", "mcp"} & serialized.keys()
@@ -180,29 +183,30 @@ def test_tentacles_reject_duplicate_acp_channels(enabled: bool) -> None:
         )
 
 
-@pytest.mark.parametrize("runtime", ["claude", "codex", "deepseek"])
+@pytest.mark.parametrize(
+    ("runtime", "payload"),
+    [
+        ("claude", {"type": "claude"}),
+        ("codex", {"type": "codex"}),
+        ("deepseek", {"type": "deepseek"}),
+        ("inkling", {"type": "inkling", "models": [{"name": "openai:gpt-4o"}]}),
+    ],
+)
 @pytest.mark.parametrize("enabled", [True, False])
-def test_cli_harness_ids_are_fixed(runtime: str, enabled: bool) -> None:
-    config = OctomateConfig.model_validate(
-        {"tentacles": {runtime: {"type": runtime, "enabled": enabled}}}
-    )
+def test_agent_ids_are_fixed(runtime: str, payload: JsonObject, enabled: bool) -> None:
+    entry = {**payload, "enabled": enabled}
+    config = OctomateConfig.model_validate({"tentacles": {runtime: entry}})
     assert config.tentacles[runtime].type == runtime
     with pytest.raises(ValidationError, match=f"must use ID '{runtime}'"):
-        OctomateConfig.model_validate(
-            {"tentacles": {"coding": {"type": runtime, "enabled": enabled}}}
-        )
+        OctomateConfig.model_validate({"tentacles": {"coding": entry}})
     with pytest.raises(ValidationError, match=f"must use ID '{runtime}'"):
         OctomateConfig.model_validate(
             {
                 "tentacles": {
-                    runtime: {"type": runtime},
-                    "second": {"type": runtime, "enabled": enabled},
+                    runtime: payload,
+                    "second": entry,
                 }
             }
-        )
-    with pytest.raises(ValidationError, match=f"ID '{runtime}' is reserved"):
-        OctomateConfig.model_validate(
-            {"tentacles": {runtime: {"type": "acp", "enabled": enabled}}}
         )
 
 
@@ -1504,6 +1508,90 @@ def test_native_tentacles_use_their_type_as_id_and_connect_once(
         host.connect(other.agents[runtime])
     assert host.agents == {runtime: agent}
     assert host.routes == routes
+
+
+def test_connect_rejects_conflicting_tentacle_and_core_routes() -> None:
+    class RoutedTentacle(Tentacle):
+        def __init__(self, id: str, octomate: Octomate, router: APIRouter) -> None:
+            super().__init__(id=id, octomate=octomate)
+            self.router = router
+
+        def routers(self) -> tuple[APIRouter, ...]:
+            return (self.router,)
+
+    host = Octomate()
+
+    first = APIRouter()
+
+    @first.post("/hooks/shared/{item_id}")
+    async def first_http(item_id: str) -> dict[str, str]:
+        return {"id": item_id}
+
+    @first.websocket("/hooks/shared/stream")
+    async def first_ws() -> None:
+        return None
+
+    host.connect(RoutedTentacle("alpha", host, first))
+
+    # Same path with a different HTTP method does not conflict.
+    different_method = APIRouter()
+
+    @different_method.get("/hooks/shared/{other_id}")
+    async def read_http(other_id: str) -> dict[str, str]:
+        return {"id": other_id}
+
+    host.connect(RoutedTentacle("reader", host, different_method))
+
+    # Same HTTP method and matching path pattern fails fast naming both sides.
+    http_clash = APIRouter()
+
+    @http_clash.post("/hooks/shared/{different_name}")
+    async def clash_http(different_name: str) -> dict[str, str]:
+        return {"id": different_name}
+
+    before_routes = list(host.routes)
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"Tentacle 'beta' route POST /hooks/shared/\{different_name\} "
+            r"conflicts with existing POST /hooks/shared/\{item_id\}"
+        ),
+    ):
+        host.connect(RoutedTentacle("beta", host, http_clash))
+    assert "beta" not in host.tentacles
+    assert host.routes == before_routes
+
+    # Same WebSocket path fails fast naming both sides.
+    ws_clash = APIRouter()
+
+    @ws_clash.websocket("/hooks/shared/stream")
+    async def clash_ws() -> None:
+        return None
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"Tentacle 'gamma' route WS /hooks/shared/stream "
+            r"conflicts with existing WS /hooks/shared/stream"
+        ),
+    ):
+        host.connect(RoutedTentacle("gamma", host, ws_clash))
+    assert "gamma" not in host.tentacles
+    assert host.routes == before_routes
+
+    # Colliding with a built-in route fails fast naming both sides.
+    core_clash = APIRouter()
+
+    @core_clash.get("/docs")
+    async def clash_docs() -> dict[str, str]:
+        return {}
+
+    with pytest.raises(
+        ValueError,
+        match=r"Tentacle 'delta' route GET /docs conflicts with existing GET /docs",
+    ):
+        host.connect(RoutedTentacle("delta", host, core_clash))
+    assert "delta" not in host.tentacles
 
 
 @pytest.mark.parametrize("agent_type", ["codex", "claude", "deepseek", "acp_agent"])

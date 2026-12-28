@@ -53,7 +53,7 @@ from octomate.schemas.volumes import Volume
 from octomate.telemetry import TraceEnvironment
 from octomate.types.json import JsonObject
 from tentacles.claude import ClaudeTentacle
-from tentacles.claude import base as claude_base
+from tentacles.claude import ink as claude_ink
 from tentacles.claude.adapter import ClaudeRunAccumulator
 from tentacles.claude.transport import HabitatTransport
 from tests.agent.claude.test_native_fork import a_native_session
@@ -717,7 +717,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     exporter = TraceEnvironment("https://example.org/traces", SecretStr("test-token"))
-    monkeypatch.setattr(claude_base, "octomate_trace_environment", lambda: exporter)
+    monkeypatch.setattr(claude_ink, "octomate_trace_environment", lambda: exporter)
     log = tmp_path / "protocol.jsonl"
     cli = tmp_path / "claude"
     cli.write_text(
@@ -791,7 +791,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         executable=str(executable), image=IMAGE
     )
     tentacle = ClaudeTentacle(
-        host, config=ClaudeCodeConfig(instrument=True), **host.managers
+        host, config=ClaudeCodeConfig(instrument=True), deps=host.managers
     )
     owner = await a_user()
     address = ChannelAddress(
@@ -857,7 +857,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         await tentacle.revoke_runtime_keys()
         await host.habitats["native"].close()
     assert [event.result.output for event in results] == ["Approved"]
-    stored = await tentacle.conversations.get(invocation.conversation.id)
+    stored = await tentacle.deps.conversations.get(invocation.conversation.id)
     assert stored.external_id == "scripted-session"
     assert len(executions) == 3
     assert executions[0][0] == "claude"

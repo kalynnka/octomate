@@ -127,8 +127,8 @@ The authenticated upload and its position in the root transcript.
 ```python
 async def next_turn(
     self,
-    source: AsyncGenerator[ReactStreamEvent[str], None],
-) -> AsyncGenerator[ReactStreamEvent[str], None] | None
+    source: AsyncGenerator[ReactStreamEvent[str]],
+) -> AsyncGenerator[ReactStreamEvent[str]] | None
 ```
 
 Publish replay directly and return one live turn, or None at EOF.

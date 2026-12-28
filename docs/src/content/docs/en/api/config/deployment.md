@@ -33,25 +33,6 @@ behaviour `octomate.default.yaml` and `octomate.yaml` had between them.
 |---|---|---|---|
 | `DEFAULTS_DIR` | — | `Path(__file__).parent / 'defaults'` | — |
 
-### `AttachmentConfig`
-
-`pydantic-model`
-
-```python
-class AttachmentConfig(BaseModel)
-```
-
-File transfer limits for this deployment.
-
-**Fields**
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `max_http_body_size` | `ByteSize` | `ByteSize(210000000)` | Maximum upload request size including multipart framing, in bytes. |
-| `max_file_size` | `ByteSize` | `ByteSize(100000000)` | Maximum size in bytes of an incoming attachment or supplied thumbnail. Transcripts and generated files are excluded. |
-| `max_message_size` | `ByteSize` | `ByteSize(200000000)` | Maximum size in bytes of one Base64 payload embedded in a message. Raw files and pre-uploaded references are excluded. |
-| `max_files_per_message` | `PositiveInt` | `16` | Maximum number of distinct attachments referenced by one message. |
-
 ### `OctomateConfig`
 
 ```python
@@ -67,7 +48,7 @@ environment validate into.
 |---|---|---|---|
 | `host` | `IPvAnyAddress` | `IPv4Address('127.0.0.1')` | — |
 | `port` | `Annotated[int, Field(ge=1, le=65535)]` | `8000` | — |
-| `attachments` | `AttachmentConfig` | `Field(default_factory=AttachmentConfig)` | — |
+| `files` | `FileConfig` | `Field(default_factory=FileConfig)` | — |
 | `artifacts` | `ArtifactConfig` | `Field(default_factory=ArtifactConfig, description='Shared artifact viewer path and isolated b...` | — |
 | `tentacles` | `dict[str, TentacleConfigVariant]` | `Field(default_factory=dict, description='Tentacles keyed by deployment ID, with type selectin...` | — |
 | `logging` | `LoggingConfig` | `Field(default_factory=LoggingConfig)` | — |
@@ -76,13 +57,6 @@ environment validate into.
 | `oauth` | `OAuthConfig` | `Field(default_factory=OAuthConfig)` | — |
 | `auth` | `AuthConfig \| None` | `Field(default=None, description='Local account credentials; required to sign in to Trunkline.')` | — |
 | `habitats` | `dict[HabitatName, HabitatConfig]` | `Field(default_factory=(lambda: dict[HabitatName, HabitatConfig](native=(NativeHabitatConfig()...` | — |
-
-#### `reject_service_habitat`
-
-```python
-@classmethod
-def reject_service_habitat(cls, value: T) -> T
-```
 
 #### `validate_agent_habitats`
 
@@ -100,7 +74,7 @@ def validate_unique_agent_runtimes(
 ) -> dict[str, TentacleConfigVariant]
 ```
 
-CLI harness IDs match their types; other fixed-route runtimes are unique.
+Built-in agents use their type as ID; inbound ACP is unique.
 
 #### `validate_model_providers`
 

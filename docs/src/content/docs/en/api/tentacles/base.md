@@ -107,10 +107,77 @@ Preserve tentacle ANSI colors while Rich renders each exception once.
 def render_message(self, record: logging.LogRecord, message: str) -> Text
 ```
 
-## `octomate.tentacles.agent`
+## `octomate.tentacles.agent.base`
 
 The agent tentacle base: pydantic-ai-style run entrypoints, subagent runs, and
 the session bookkeeping every runtime shares.
+
+### `AgentDeps`
+
+`dataclass`
+
+```python
+@dataclass(frozen=True)
+class AgentDeps
+```
+
+Host managers injected into an `AgentTentacle` and carried as its default `AgentDepsT`.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `nerves` | `Nerves` | — | — |
+| `commands` | `CommandManager` | — | — |
+| `providers` | `ProviderRegistry` | — | — |
+| `invocations` | `InvocationManager` | — | — |
+| `habitats` | `dict[str, HabitatManager]` | — | — |
+| `projects` | `ProjectManager` | — | — |
+| `threads` | `ThreadManager` | — | — |
+| `files` | `FileManager` | — | — |
+| `conversations` | `ConversationManager` | — | — |
+| `deferred_actions` | `DeferredActionManager` | — | — |
+| `workspaces` | `WorkspaceManager` | — | — |
+| `volumes` | `VolumeManager` | — | — |
+| `users` | `UserManager` | — | — |
+| `auth` | `AuthManager \| None` | — | — |
+| `oauth` | `OAuthManager` | — | — |
+| `bearers` | `KnownBearers` | — | — |
+| `mcp` | `McpManager` | — | — |
+| `gateway` | `GatewayManager` | — | — |
+| `skills` | `SkillManager` | — | — |
+| `artifacts` | `ArtifactManager` | — | — |
+
+### `RunOptions`
+
+```python
+class RunOptions(TypedDict)
+```
+
+Keyword options shared by `run()`, `run_stream_events()`, and `stream_turn()`.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `conversation_address` | `ChannelAddress` | — | — |
+| `invocation` | `Invocation` | — | — |
+| `source_thread_message_ids` | `NotRequired[Sequence[UUID7] \| None]` | — | — |
+| `run_name` | `NotRequired[str \| None]` | — | — |
+| `deferred_tool_results` | `NotRequired[DeferredToolResults \| None]` | — | — |
+| `deferred_suspender` | `NotRequired[DeferredSuspender \| None]` | — | — |
+| `interactive` | `NotRequired[bool]` | — | — |
+| `instructions` | `NotRequired[AgentInstructions[AgentDepsT]]` | — | — |
+| `deps` | `NotRequired[AgentDepsT \| None]` | — | — |
+| `model_settings` | `NotRequired[AgentModelSettings[AgentDepsT] \| None]` | — | — |
+| `usage_limits` | `NotRequired[UsageLimits \| None]` | — | — |
+| `metadata` | `NotRequired[AgentMetadata[AgentDepsT] \| None]` | — | — |
+| `output_retries` | `NotRequired[int \| None]` | — | — |
+| `infer_name` | `NotRequired[bool]` | — | — |
+| `toolsets` | `NotRequired[Sequence[AbstractToolset[AgentDepsT]] \| None]` | — | — |
+| `builtin_tools` | `NotRequired[Sequence[AgentNativeTool[AgentDepsT]] \| None]` | — | — |
+| `capabilities` | `NotRequired[Sequence[AgentCapability[AgentDepsT]] \| None]` | — | — |
+| `spec` | `NotRequired[AgentSpecInput \| None]` | — | — |
 
 ### `AgentInk`
 
@@ -119,6 +186,10 @@ class AgentInk
 ```
 
 Runtime session operations, independent of conversation persistence.
+
+An ink is an async context manager: the owning tentacle opens it before
+preparing models and closes it after draining active runs. The default
+implementation holds no long-lived resources.
 
 **Attributes**
 
@@ -166,41 +237,21 @@ Base class for Octomate agents wrapping pydantic-ai run entrypoints.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `habitable` | `tuple[HabitatMode, ...]` | `('native',)` | — |
+| `requires_os_sandbox` | `bool` | `False` | — |
+| `requires_publishing` | `bool` | `False` | — |
+| `default_icon_url` | `URL \| None` | `None` | — |
 | `resources` | `AsyncExitStack` | `AsyncExitStack()` | — |
-| `nerves` | `Nerves` | `nerves` | — |
-| `signals` | `MemoryFiber[Signal] \| None` | `None` | — |
-| `sensing_task` | `asyncio.Task[None] \| None` | `None` | — |
-| `closing` | `bool` | `False` | — |
-| `reflexes` | `dict[ThreadKey, dict[asyncio.Task[ReflexGraphResult \| None], Interruption]]` | `{}` | — |
-| `invocations` | `dict[UUID7, Interruption]` | `{}` | — |
+| `siphon` | `AgentSiphon` | `AgentSiphon(self)` | — |
 | `ink` | `AgentInk` | — | — |
-| `commands` | `CommandManager` | `commands` | — |
-| `projects` | `ProjectManager` | `projects` | — |
-| `threads` | `ThreadManager` | `threads` | — |
-| `files` | `FileManager` | `files` | — |
-| `conversations` | `ConversationManager` | — | — |
-| `workspaces` | `WorkspaceManager` | — | — |
-| `auth` | `AuthManager \| None` | `auth` | — |
-| `habitats` | `HabitatManager` | `habitats` | — |
-| `config` | `AgentConfig \| None` | `None` | — |
-| `hook_router` | `APIRouter` | — | Harness-specific hook routes; empty for agents without hook endpoints. |
-| `transcript_router` | `APIRouter` | — | Transcript transfers bound to this agent's conversations and storage. |
+| `deps` | `AgentDepsT` | `deps` | — |
+| `config` | `AgentConfig` | `config` | — |
 | `description` | `str` | `'General-purpose agent for handling user requests.'` | — |
-| `model_meta` | `Mapping[AgentRouteModelName, ModelMeta]` | `MappingProxyType({})` | — |
-| `gateway` | `bool` | `True` | — |
-| `default_icon_url` | `str \| None` | `None` | — |
-| `icon_url` | `str \| None` | — | — |
-| `info` | `AgentInfo` | — | — |
-| `driven_sessions` | `Counter[str]` | — | Live runs holding each external runtime session on this agent. |
-| `native_sessions` | `Counter[str]` | — | Accepted native transcript streams currently attached to this agent. |
-| `run_tasks` | `set[asyncio.Task[None]]` | — | Collectors registered by agent harnesses that opt into `observe_run`. Created on first access. Participating harnesses drain these tasks during shutdown; other harnesses do not need this registry. |
-| `routes` | `list[AgentRoute]` | — | Every served model, using discovered or configured routing metadata. |
-| `default_model` | `str \| None` | — | Configured first model, replaced by discovery with the harness's default. |
-| `in_process` | `bool` | `False` | — |
-| `pendings` | `dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]` | — | — |
 | `permission_modes` | `tuple[PermissionMode, ...]` | `()` | — |
-| `default_permission_mode` | `str \| None` | — | The posture this agent's conversations run under when they declare none — its configured default, in its own vocabulary. A row's NULL is not "no posture", it is "nothing said here"; this is what decides instead, and it is what the console reports for such a row rather than showing a blank. None only for an agent that answers to no posture at all. |
-| `models` | `dict[AgentRouteModelName, Model \| str]` | — | — |
+| `default_permission_mode` | `str \| None` | `config.permission_mode` | — |
+| `closing` | `bool` | — | Whether this agent's siphon is shutting down active reflexes. |
+| `icon_url` | `URL \| None` | — | — |
+| `catalog` | `ModelCatalog` | — | — |
 | `supports_session_fork` | `bool` | — | Whether this harness implements independent runtime session creation. |
 
 #### `routers`
@@ -208,19 +259,6 @@ Base class for Octomate agents wrapping pydantic-ai run entrypoints.
 ```python
 def routers(self) -> tuple[APIRouter, ...]
 ```
-
-#### `authorize_native_session`
-
-```python
-async def authorize_native_session(
-    self,
-    session_id: str,
-    sender: UserProfile,
-    cwd: str = '',
-) -> None
-```
-
-Authorize native hooks and streams before they alter session state.
 
 #### `runtime_api_key`
 
@@ -238,82 +276,59 @@ async def revoke_runtime_keys(self) -> None
 
 Explicitly revoke this agent's persisted credentials across all cores.
 
-#### `observe_run`
+#### `info`
 
 ```python
-async def observe_run(
-    self,
-    events: AsyncGenerator[ReactStreamEvent[RunOutputDataT], None],
-) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT], None]
+def info(self, catalog: ModelCatalog) -> AgentInfo
 ```
 
-Collect a run to completion even when its observer closes or cancels.
-
-Agent harnesses opt in by wrapping their event generators with this
-method and draining `run_tasks` during shutdown. Inheriting it alone
-does not change a harness's lifecycle.
-
-Joining before leaving keeps the caller's gateway and other enclosing
-resources available to the agent until its final notifications are recorded.
-
-#### `driving`
+#### `runtime_model`
 
 ```python
-async def driving(
-    self,
-    session_id: str,
-    native: bool = False,
-) -> AsyncGenerator[None]
+def runtime_model(self, name: AgentRouteModelName) -> Model | str
 ```
 
-Count a driven runtime session or an accepted native stream.
+Translate a resolved route into the model argument accepted by this SDK.
 
-Driven runs hold the count through cleanup, including interruption or
-cancellation. Native streams hold it from their accepted handshake
-through stream cleanup.
-
-#### `build_routes`
+#### `routes`
 
 ```python
-def build_routes(self) -> list[AgentRoute]
+def routes(self, catalog: ModelCatalog) -> list[AgentRoute]
 ```
 
-#### `resolve_model`
+#### `prepare`
 
 ```python
-def resolve_model(
-    self,
-    model: AgentRouteModelName | None = None,
-) -> AgentRouteModelName | None
+async def prepare(self) -> None
 ```
 
-Preserve an omitted model; resolve exact or unambiguous model names.
+Prepare models, permissions, or warm resources before the siphon starts.
 
-#### `served_model`
+#### `teardown`
 
 ```python
-def served_model(self, name: str) -> str | None
+async def teardown(self) -> None
 ```
 
-The catalog entry a stored model name means: the entry itself, or, for
-a name saved without its provider, the one entry it can be. None when this
-agent serves no such model.
+Release agent-specific state after active runs drain and before ink closes.
+
+#### `check_provider`
+
+```python
+def check_provider(self, name: str, mode: HabitatMode) -> ProviderConfig
+```
 
 #### `check_permission_mode`
 
 ```python
-def check_permission_mode(self, mode: str) -> None
+def check_permission_mode(
+    self,
+    mode: str | None,
+    catalog: tuple[PermissionMode, ...] | None = None,
+) -> None
 ```
 
-Reject selections absent from this tentacle's current catalog.
-
-#### `check_effort`
-
-```python
-def check_effort(self, model: AgentRouteModelName | None, effort: str) -> None
-```
-
-Reject a level the route for `model` does not support.
+Validate a selection against the active or incoming catalog.
 
 #### `check_conversation`
 
@@ -346,22 +361,6 @@ agent. Runs and messages remain unloaded. An agent driving an attached
 external session overrides this method to resolve and validate that
 attachment instead. The caller authorizes access before invoking it.
 
-#### `resolve_effort`
-
-```python
-async def resolve_effort(
-    self,
-    conversation: Conversation,
-    model: AgentRouteModelName | None,
-    effort: str | None = None,
-) -> str | None
-```
-
-Validate the run's override or stored effort against its selected model.
-
-With no explicit model, use the conversation's last reported model, then
-the harness's catalog default for a conversation that has not run yet.
-
 #### `set_permission_mode`
 
 ```python
@@ -369,6 +368,7 @@ async def set_permission_mode(
     self,
     conversation: Conversation,
     mode: str | None,
+    default: str | None = None,
 ) -> Conversation
 ```
 
@@ -397,7 +397,7 @@ async def discover_models(self) -> None
 
 Refresh models and metadata once the harness connection is ready.
 
-Harnesses call this during entry and install results with set_model_catalog.
+Harnesses register their discoveries with the provider registry during entry.
 Agents with config-supplied catalogs keep their existing models and metadata.
 
 #### `discover_commands`
@@ -430,60 +430,6 @@ runtime needs a session before it can discover entries, report unavailable
 and explain that prerequisite; do not silently create one. Adapters with
 no discovery API retain this explicit unsupported result.
 
-#### `inhabit`
-
-```python
-async def inhabit(
-    self,
-    thread: Thread,
-    conversation: Conversation,
-    owner_id: UUID7 | None,
-    interruption: Interruption | None = None,
-) -> AsyncGenerator[Invocation]
-```
-
-Own invocation resources and expose its harness stop control while active.
-
-#### `sensing`
-
-```python
-async def sensing(self, signals: MemoryFiber[Signal]) -> None
-```
-
-Receive signals, apply controls and live answers, and start reflexes.
-
-#### `sense`
-
-```python
-async def sense(
-    self,
-    signal: Signal,
-    source: AsyncGenerator[ReactStreamEvent[str], None] | None = None,
-) -> None
-```
-
-Dispatch one signal. An uploader waits for its turn before reading on.
-
-#### `reflex`
-
-```python
-async def reflex(
-    self,
-    signal: AwakeSignal,
-    origin: ChannelAddress,
-    interruption: Interruption,
-    source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = None,
-) -> ReflexGraphResult | None
-```
-
-Execute the driven or native entry under this agent's thread ownership.
-
-#### `relax`
-
-```python
-def relax(self, task: asyncio.Task[ReflexGraphResult | None]) -> None
-```
-
 #### `needs_invocation`
 
 ```python
@@ -495,24 +441,6 @@ Whether this command runs in a workspace and habitat.
 A direct control can still need them; streamed output is not the test.
 The default unsupported adapter needs none.
 
-#### `inhabit_command`
-
-```python
-def inhabit_command(
-    self,
-    context: CommandContext,
-    descriptor: CommandDescriptor,
-    thread: Thread | None,
-    interruption: Interruption | None = None,
-) -> AbstractAsyncContextManager[Invocation | None]
-```
-
-Select the resource context the reflex enters for this command.
-
-Creating the context does not acquire resources. Core enters it with the
-validated thread and turn owner, then closes it after command consumption.
-A command that needs none yields None without preparation.
-
 #### `execute_command`
 
 ```python
@@ -523,7 +451,7 @@ async def execute_command(
     invocation: Invocation | None,
     deferred_suspender: DeferredSuspender | None = None,
     capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[AgentOutputT], None]
+) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[AgentOutputT]]
 ```
 
 Invoke a revalidated runtime entry without passing through chat triage.
@@ -548,15 +476,17 @@ unknown command into a normal model prompt. Authorization, current
 catalog validation and delivery deduplication belong to the host caller;
 these adapter hooks do not establish any of them.
 
-#### `set_model_catalog`
+#### `set_permission_catalog`
 
 ```python
-def set_model_catalog(
+def set_permission_catalog(
     self,
-    models: dict[str, Model | str],
-    model_meta: dict[str, ModelMeta],
+    modes: tuple[PermissionMode, ...],
+    default: str | None = None,
 ) -> None
 ```
+
+Install the harness modes and prefer an explicit operator default.
 
 #### `user_capabilities`
 
@@ -569,14 +499,6 @@ async def user_capabilities(
 
 Build capabilities whose credentials belong to this run's user.
 
-#### `extract_mcp_app_call_identity`
-
-```python
-def extract_mcp_app_call_identity(self, meta: JsonObject) -> NativeAppCall | None
-```
-
-Identify a native MCP App call when the harness supplies a stable identity.
-
 #### `resumed_prompt`
 
 ```python
@@ -588,105 +510,39 @@ back: what the graph resolved the deferral with, spoken as its next prompt
 — the sentence of a deferral the graph performed itself, or a person's
 answers and verdicts on a batch they came back to.
 
-#### `fork`
+#### `fork_session`
 
 ```python
-async def fork(
+async def fork_session(
     self,
     source: Conversation,
-    destination: ThreadKey,
-    sender: UserProfile,
-    model: AgentRouteModelName | None = None,
-) -> Thread
+    invocation: Invocation,
+) -> str | None
 ```
 
-Fork owned native or driven history onto an independent surface.
+Fork the runtime session using the destination invocation's resources.
 
-Native imports use `fork_transcript`. Driven forks use Ink and
-copy the history, settings and project workspace, retaining the source
-session. The caller opens the destination and holds the runtime's turn
-guard while forking a driven conversation.
-
-#### `validate_fork`
+#### `relocate_session`
 
 ```python
-async def validate_fork(self, source: Conversation, sender: UserProfile) -> None
-```
-
-Refuse unusable native history before a destination is created,
-including a session last run on a model this agent does not serve.
-
-#### `read_fork_transcript`
-
-```python
-async def read_fork_transcript(
+async def relocate_session(
     self,
-    source: Conversation,
-    owner_id: UUID7,
-) -> tuple[bytes, ExternalAgentRun]
+    conversation: Conversation,
+    invocation: Invocation,
+) -> None
 ```
 
-An owner's uploaded native history up to its latest whole turn, and that
-turn — what a fork of it carries.
-
-#### `fork_transcript`
-
-```python
-async def fork_transcript(
-    self,
-    source: Conversation,
-    target: Conversation,
-    owner_id: UUID7,
-    cwd: Path,
-) -> Conversation
-```
-
-Import an owner's native history into the empty `target`, as a session
-this runtime resumes in `cwd`.
-
-#### `run_project`
-
-```python
-async def run_project(self, thread_id: UUID7, owner_id: UUID7) -> Project | None
-```
-
-The project a run in this thread is in, or None when it is in none.
-
-The thread is where a project is bound, and every conversation belongs to
-one, so this is the whole of "which project is this run in" — asked of the
-thread each run rather than copied onto the conversation. Reading the
-thread is what this adds; judging what it names is the registry's, and is
-`ProjectManager.of`.
+Move workspace-indexed runtime history for this conversation.
 
 #### `run`
 
 ```python
-@abstractmethod
 async def run(
     self,
     user_prompt: str | Sequence[UserContent] | None = None,
-    conversation_address: ChannelAddress,
-    invocation: Invocation,
-    source_thread_message_ids: Sequence[UUID7] | None = None,
-    run_name: str | None = None,
     output_type: OutputSpec[RunOutputDataT] | None = None,
-    deferred_tool_results: DeferredToolResults | None = None,
-    deferred_suspender: DeferredSuspender | None = None,
-    model: Model | KnownModelName | str | None = None,
-    effort: str | None = None,
-    interactive: bool = True,
-    instructions: AgentInstructions[AgentDepsT] = None,
-    deps: AgentDepsT | None = None,
-    model_settings: AgentModelSettings[AgentDepsT] | None = None,
-    usage_limits: UsageLimits | None = None,
-    metadata: AgentMetadata[AgentDepsT] | None = None,
-    output_retries: int | None = None,
-    infer_name: bool = True,
-    toolsets: Sequence[AbstractToolset[AgentDepsT]] | None = None,
-    builtin_tools: Sequence[AgentNativeTool[AgentDepsT]] | None = None,
     event_stream_handler: EventStreamHandler[AgentDepsT] | None = None,
-    capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-    spec: AgentSpecInput | None = None,
+    **options: Unpack[RunOptions[AgentDepsT]] = {},
 ) -> AgentRunResult[AgentOutputT | RunOutputDataT]
 ```
 
@@ -696,15 +552,13 @@ Run the agent for an Octomate conversation.
 
 ```python
 async def subagent_run(
-    self: AgentTentacle[AgentOutputT, None],
+    self,
     user_prompt: str,
     conversation_address: ChannelAddress,
     invocation: Invocation,
     run_name: str | None = None,
-    model: Model | KnownModelName | str | None = None,
-    effort: str | None = None,
     instructions: str | None = None,
-    capabilities: Sequence[AgentCapability[None]] | None = None,
+    capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
 ) -> AgentRunResult[AgentOutputT]
 ```
 
@@ -734,35 +588,283 @@ Return whether this invocation's running turn accepted the prompt.
 #### `run_stream_events`
 
 ```python
-@abstractmethod
 def run_stream_events(
     self,
     user_prompt: str | Sequence[UserContent] | None = None,
-    conversation_address: ChannelAddress,
-    invocation: Invocation,
-    source_thread_message_ids: Sequence[UUID7] | None = None,
-    run_name: str | None = None,
     output_type: OutputSpec[RunOutputDataT] | None = None,
-    deferred_tool_results: DeferredToolResults | None = None,
-    deferred_suspender: DeferredSuspender | None = None,
-    model: Model | KnownModelName | str | None = None,
-    effort: str | None = None,
-    interactive: bool = True,
-    instructions: AgentInstructions[AgentDepsT] = None,
-    deps: AgentDepsT | None = None,
-    model_settings: AgentModelSettings[AgentDepsT] | None = None,
-    usage_limits: UsageLimits | None = None,
-    metadata: AgentMetadata[AgentDepsT] | None = None,
-    output_retries: int | None = None,
-    infer_name: bool = True,
-    toolsets: Sequence[AbstractToolset[AgentDepsT]] | None = None,
-    builtin_tools: Sequence[AgentNativeTool[AgentDepsT]] | None = None,
-    capabilities: Sequence[AgentCapability[AgentDepsT]] | None = None,
-    spec: AgentSpecInput | None = None,
+    **options: Unpack[RunOptions[AgentDepsT]] = {},
 ) -> ReactEventStream[AgentOutputT | RunOutputDataT]
 ```
 
 Stream raw agent events for an Octomate conversation.
+
+#### `stream_turn`
+
+```python
+@abstractmethod
+def stream_turn(
+    self,
+    user_prompt: str | Sequence[UserContent] | None = None,
+    output_type: OutputSpec[RunOutputDataT] | None = None,
+    **options: Unpack[RunOptions[AgentDepsT]] = {},
+) -> AsyncGenerator[ReactStreamEvent[AgentOutputT | RunOutputDataT]]
+```
+
+Yield stream events for one turn, ending with an AgentRunResultEvent.
+
+## `octomate.tentacles.agent.siphon`
+
+An agent's siphon: receives signals on `Nerves.signals`, applies controls and
+live deferral responses, and runs reflexes under this agent's thread ownership.
+
+Symmetric counterpart to `octomate.tentacles.siphon.Siphon`: a channel's siphon
+draws outbound events from `Nerves.events`, while an agent's siphon draws
+inbound signals from `Nerves.signals` into the reflex graph.
+
+### `AgentSiphon`
+
+```python
+class AgentSiphon
+```
+
+Receives inbound signals for one agent and supervises its active reflexes.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `agent` | `AgentTentacle[Any, Any]` | `agent` | — |
+| `resources` | `AsyncExitStack` | `AsyncExitStack()` | — |
+| `signals` | `MemoryFiber[Signal] \| None` | `None` | — |
+| `sensing_task` | `asyncio.Task[None] \| None` | `None` | — |
+| `closing` | `bool` | `False` | — |
+| `reflexes` | `dict[ThreadKey, dict[asyncio.Task[ReflexGraphResult \| None], Interruption]]` | `{}` | — |
+
+#### `sensing`
+
+```python
+async def sensing(self, signals: MemoryFiber[Signal]) -> None
+```
+
+Receive signals, apply controls and live answers, and start reflexes.
+
+#### `sense`
+
+```python
+async def sense(
+    self,
+    signal: Signal,
+    source: AsyncGenerator[ReactStreamEvent[str]] | None = None,
+) -> None
+```
+
+Dispatch one signal. An uploader waits for its turn before reading on.
+
+#### `reflex`
+
+```python
+async def reflex(
+    self,
+    signal: AwakeSignal,
+    origin: ChannelAddress,
+    interruption: Interruption,
+    source: AsyncGenerator[ReactStreamEvent[ChannelOutput]] | None = None,
+) -> ReflexGraphResult | None
+```
+
+Execute the driven or native entry under this agent's thread ownership.
+
+#### `relax`
+
+```python
+def relax(self, task: asyncio.Task[ReflexGraphResult | None]) -> None
+```
+
+## `octomate.tentacles.agent.traits`
+
+Optional concrete mixin traits composed onto `AgentTentacle` subclasses.
+
+### `DrivingTrait`
+
+```python
+class DrivingTrait
+```
+
+External runtime driving, live deferral waiting, and detached run collection.
+
+Composed onto agent tentacles that drive an external SDK runtime whose turns
+stay open while awaiting human approvals/questions or observer detachment.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `id` | `str` | — | — |
+| `deps` | `AgentDeps` | — | — |
+| `pendings` | `dict[UUID7, asyncio.Future[DeferredActionBatchResponse]]` | — | In-flight human deferral waiters keyed by deferred action batch id. |
+| `driven_sessions` | `Counter[str]` | — | Live runs holding each external runtime session on this agent. |
+| `run_tasks` | `set[asyncio.Task[None]]` | — | Collectors registered by agent harnesses that opt into `observe_run`. Created on first access. Participating harnesses drain these tasks during shutdown; other harnesses do not need this registry. |
+
+#### `driving`
+
+```python
+async def driving(self, session_id: str) -> AsyncGenerator[None]
+```
+
+Count a driven runtime session through cleanup, interruption, or cancel.
+
+#### `await_human`
+
+```python
+async def await_human(
+    self,
+    requests: DeferredToolRequests,
+    suspender: DeferredSuspender | None,
+    sink: InterjectionSink,
+    approval_timeout: float | None,
+) -> tuple[ActionBatchEvent, DeferredActionBatchResponse | None]
+```
+
+Pause a live run on human input and return `(batch, response)`.
+
+Registers the waiter before presenting cards so an immediate reply
+cannot miss it. Returns `(batch, None)` when the wait times out and
+marks the batch expired so the caller can deny and unblock the run.
+
+#### `observe_run`
+
+```python
+async def observe_run(
+    self,
+    events: AsyncGenerator[ReactStreamEvent[RunOutputDataT]],
+) -> AsyncGenerator[ReactStreamEvent[RunOutputDataT]]
+```
+
+Collect a run to completion even when its observer closes or cancels.
+
+Agent harnesses opt in by wrapping their event generators with this
+method and draining `run_tasks` during shutdown. Inheriting it alone
+does not change a harness's lifecycle.
+
+Joining before leaving keeps the caller's gateway and other enclosing
+resources available to the agent until its final notifications are recorded.
+
+### `NativeTrait`
+
+```python
+class NativeTrait
+```
+
+External CLI hook, transcript upload, and native session observation surface.
+
+Composed onto agent tentacles whose upstream CLI can run outside Octomate
+and report back via `/hooks/{id}` and `/hooks/{id}/transcripts`.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `id` | `str` | — | — |
+| `deps` | `AgentDeps` | — | — |
+| `native_sessions` | `Counter[str]` | — | Accepted native transcript streams currently attached to this agent. |
+| `hook_router` | `APIRouter` | — | Harness-specific hook routes; empty when a native agent mounts none. |
+| `transcript_router` | `APIRouter` | — | Transcript transfers bound to this agent's conversations and storage. |
+
+#### `native_routers`
+
+```python
+def native_routers(self) -> tuple[APIRouter, ...]
+```
+
+#### `observing`
+
+```python
+async def observing(self, session_id: str) -> AsyncGenerator[None]
+```
+
+Count an accepted native stream from handshake through stream cleanup.
+
+#### `authorize_native_session`
+
+```python
+async def authorize_native_session(
+    self,
+    session_id: str,
+    sender: UserProfile,
+    cwd: str = '',
+) -> None
+```
+
+Authorize native hooks and streams before they alter session state.
+
+#### `stream_session`
+
+```python
+async def stream_session(self, websocket: WebSocket, sender: UserProfile) -> None
+```
+
+Validate a remote tail's handshake and attach it as an external session.
+
+`sender` is the verified bearer's profile resolved at the handshake,
+whose ledger this stream writes.
+
+#### `stream_attached`
+
+```python
+async def stream_attached(
+    self,
+    websocket: WebSocket,
+    hello: StreamHello,
+    sender: UserProfile,
+    address: ChannelAddress,
+    impulses: ObjectSendStream[Impulse],
+) -> None
+```
+
+Consume framed stream messages after the handshake and authorization succeed.
+
+#### `extract_mcp_app_call_identity`
+
+```python
+def extract_mcp_app_call_identity(self, meta: JsonObject) -> NativeAppCall | None
+```
+
+Identify a native MCP App call when the harness supplies a stable identity.
+
+### `TranscriptTrait`
+
+```python
+class TranscriptTrait(ABC)
+```
+
+Native transcript inspection and import into a driven session.
+
+#### `read_fork_transcript`
+
+```python
+@abstractmethod
+async def read_fork_transcript(
+    self,
+    source: Conversation,
+    owner_id: UUID7,
+) -> tuple[bytes, ExternalAgentRun]
+```
+
+An owner's uploaded native history up to its latest whole turn, and that
+turn — what a fork of it carries.
+
+#### `fork_transcript`
+
+```python
+@abstractmethod
+async def fork_transcript(
+    self,
+    source: Conversation,
+    invocation: Invocation,
+) -> Conversation
+```
+
+Import native history into the destination invocation's empty session.
 
 ## `octomate.tentacles.channel`
 
@@ -1421,6 +1523,20 @@ A runtime's own stream is over, or failed with `error`.
 |---|---|---|---|
 | `error` | `Exception \| None` | `None` | — |
 
+### `InterjectionSink`
+
+```python
+class InterjectionSink(Protocol)
+```
+
+Stream sink accepting live deferral events alongside a runtime's own frames.
+
+#### `put_nowait`
+
+```python
+def put_nowait(self, item: Interjection) -> None
+```
+
 ### `Interjections`
 
 ```python
@@ -1440,10 +1556,10 @@ while the runtime is still waiting for its answer.
 |---|---|---|---|
 | `queue` | `asyncio.Queue[Read[T \| Interjection] \| Ended]` | `asyncio.Queue()` | — |
 
-#### `interject`
+#### `put_nowait`
 
 ```python
-def interject(self, event: T | Interjection) -> None
+def put_nowait(self, event: T | Interjection) -> None
 ```
 
 #### `around`

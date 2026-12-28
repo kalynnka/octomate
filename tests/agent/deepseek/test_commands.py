@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import suppress
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -48,7 +47,7 @@ async def agent(
     host = Octomate()
     if getattr(request, "param", "native") == "srt":
         host.habitats["native"].config = SrtHabitatConfig(reh_dir=Path("/runtime"))
-    agent = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
+    agent = DeepseekTentacle(host, config=DeepseekConfig(), deps=host.managers)
     host.connect(agent)
     connection = DeepseekConnection(client)
     agent.ink.started = True
@@ -66,7 +65,7 @@ async def agent(
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
-        await agent.commands.close()
+        await agent.deps.commands.close()
 
 
 @pytest.fixture
@@ -232,14 +231,14 @@ async def test_connection_startup_replaces_unavailable_catalog_and_shutdown_expi
     FakeDeepseekApi.reset()
     FakeDeepseekApi.results["commands/list"] = OkResult(value=[])
     host = Octomate()
-    agent = DeepseekTentacle(host, config=DeepseekConfig(), **host.managers)
+    agent = DeepseekTentacle(host, config=DeepseekConfig(), deps=host.managers)
     host.connect(agent)
     assert (await agent.discover_commands(context)).status == "unavailable"
     async with agent:
         agent.ink.sessions["session-1"] = await agent.ink.acquire()
         assert (await agent.discover_commands(context)).status == "ready"
     assert (await agent.discover_commands(context)).status == "unavailable"
-    await agent.commands.close()
+    await agent.deps.commands.close()
 
 
 async def test_cache_keeps_scoped_overrides_and_native_session_changes_separate(
@@ -298,7 +297,8 @@ async def test_registry_notifications_invalidate_without_eager_reprobing(
     connection = await agent.ink.acquire()
     await connection.start(
         answer_interaction=agent.answer_interaction,
-        invalidate_commands=partial(agent.commands.invalidate, agent_id=agent.id),
+        commands=agent.deps.commands,
+        agent_id=agent.id,
     )
     pump = connection.mux_task
     assert pump is not None

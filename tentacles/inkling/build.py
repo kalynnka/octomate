@@ -12,7 +12,7 @@ harness, and importing this module must not cost that.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Unpack
+from typing import TYPE_CHECKING
 
 from octomate.config.agents import (
     InklingConfig,
@@ -20,17 +20,19 @@ from octomate.config.agents import (
     SummarizeAction,
     TruncateAction,
 )
+from octomate.tentacles.agent import AgentDeps
 from tentacles.inkling.base import InklingTentacle
 
 if TYPE_CHECKING:
-    from octomate.base import Managers, Octomate
+    from octomate.base import Octomate
 
 
 def build_inkling(
     id: str,
     config: InklingConfig,
     octomate: Octomate,
-    **managers: Unpack[Managers],
+    *,
+    deps: AgentDeps,
 ) -> InklingTentacle:
     """The inkling tentacle, with its models and capability stack.
 
@@ -58,7 +60,7 @@ def build_inkling(
     from tentacles.inkling.capabilities.tools import ToolFailureCapability
     from tentacles.inkling.prompts import SYSTEM_PROMPT
 
-    capabilities: list[AgentCapability[None]] = [
+    capabilities: list[AgentCapability[AgentDeps]] = [
         CompactionThreshold(fraction=0.9),
         SummarizingCompaction(keep_messages=20),
         CompactOnRequest(),
@@ -96,7 +98,7 @@ def build_inkling(
             )
         )
 
-    registry = managers["providers"]
+    registry = deps.providers
     return InklingTentacle(
         id,
         octomate,
@@ -107,7 +109,7 @@ def build_inkling(
         ),
         request_limit=config.request_limit,
         config=config,
+        deps=deps,
         capabilities=capabilities,
         system_prompt=SYSTEM_PROMPT,
-        **managers,
     )

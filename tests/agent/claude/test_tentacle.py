@@ -153,7 +153,7 @@ def _tentacle(
     config: ClaudeCodeConfig | None = None,
 ) -> ClaudeTentacle:
     host = host_with_conversations(conversations=conversations)
-    return ClaudeTentacle(host, config=config or ClaudeCodeConfig(), **host.managers)
+    return ClaudeTentacle(host, config=config or ClaudeCodeConfig(), deps=host.managers)
 
 
 @pytest.mark.parametrize("host_login", [False, True])
@@ -167,7 +167,9 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     owner = await a_user()
     tentacle = _tentacle(FakeConversationManager())
     habitat = (
-        tentacle.habitats["native"].residence(HabitatScope(user_id=owner.id)).habitat
+        tentacle.deps.habitats["native"]
+        .residence(HabitatScope(user_id=owner.id))
+        .habitat
     )
     assert isinstance(habitat, NativeHabitat)
     if host_login:
@@ -240,7 +242,7 @@ async def test_run_stream_events_proxies_events_and_persists(
         "https://logfire.example/v1/traces", SecretStr("test-token")
     )
     trace_config = Mock(return_value=trace_environment)
-    monkeypatch.setattr(claude_base, "octomate_trace_environment", trace_config)
+    monkeypatch.setattr(claude_ink, "octomate_trace_environment", trace_config)
     conversations = FakeConversationManager()
     tentacle = _tentacle(conversations, config=ClaudeCodeConfig(instrument=instrument))
     # A driven turn must use the managers supplied at construction.
@@ -1234,9 +1236,9 @@ async def test_a_registered_gateway_mounts_the_in_process_server(
         channel_routes={},
         current_agent_id="claude",
         conversation_id=conversation.id,
-        users=tentacle.users,
-        threads=tentacle.threads,
-        workspaces=tentacle.workspaces,
+        users=tentacle.deps.users,
+        threads=tentacle.deps.threads,
+        workspaces=tentacle.deps.workspaces,
     )
 
     async with (
@@ -1368,9 +1370,9 @@ async def test_a_teleport_mid_run_interrupts_the_turn_and_ends_it_as_a_deferral(
         channel_routes={},
         current_agent_id="claude",
         conversation_id=conversation.id,
-        users=tentacle.users,
-        threads=tentacle.threads,
-        workspaces=tentacle.workspaces,
+        users=tentacle.deps.users,
+        threads=tentacle.deps.threads,
+        workspaces=tentacle.deps.workspaces,
     )
     BindingClaudeClient.session = session
     suspender = RecordingSuspender(agent_tentacle_id="claude")

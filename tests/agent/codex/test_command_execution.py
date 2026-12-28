@@ -119,7 +119,7 @@ async def execution(
     )
     agent = app.connect(
         CodexTentacle(
-            app, config=CodexConfig(permission_mode="auto_review"), **app.managers
+            app, config=CodexConfig(permission_mode="auto_review"), deps=app.managers
         )
     )
     user = await a_user("alice", profiles={KEY.channel_tentacle_id: KEY.user_id})
@@ -180,12 +180,12 @@ async def deliver(
     delivery_id: str = "delivery-1",
 ) -> CommandResult | CommandError:
     intent = CommandIntent(command_id=f"builtin:{command}", arguments=arguments)
-    async with agent.commands.validate(
+    async with agent.deps.commands.validate(
         agent, context, intent, delivery_id=delivery_id
     ) as validated:
         if isinstance(validated, CommandResult | CommandError):
             return validated
-        async with agent.commands.execute(
+        async with agent.deps.commands.execute(
             agent, intent, validated, delivery_id=delivery_id
         ) as result:
             if isinstance(result, CommandResult | CommandError):
@@ -193,7 +193,7 @@ async def deliver(
             events = [event async for event in result]
             assert isinstance(events[-1], AgentRunResultEvent)
     assert context.conversation is not None
-    receipt = await agent.threads.find_message(
+    receipt = await agent.deps.threads.find_message(
         context.conversation.thread_id, delivery_id, "inbound"
     )
     assert isinstance(receipt, ThreadCommand)
@@ -252,8 +252,8 @@ async def test_runs_apply_saved_effort(
         else None
     )
     context = replace(context, model=selected)
-    await agent.conversations.set_effort(conversation, "high")
-    await agent.conversations.set_effort(conversation, effort)
+    await agent.deps.conversations.set_effort(conversation, "high")
+    await agent.deps.conversations.set_effort(conversation, effort)
     if command:
         catalog = await agent.discover_commands(context)
         intent = CommandIntent(
@@ -311,7 +311,7 @@ async def test_turn_keeps_the_effort_selected_before_the_conversation_changes(
         model=model,
     ) as invocation:
         assert invocation.effort is None
-        await agent.conversations.set_effort(conversation, "high")
+        await agent.deps.conversations.set_effort(conversation, "high")
         await agent.run(
             "review", conversation_address=context.address, invocation=invocation
         )
@@ -330,8 +330,8 @@ async def test_status_and_reasoning_use_the_selected_provider_catalog(
         requires_model=True,
         namespace="lab",
     )
-    agent.providers.register_models(agent.id, catalog)
-    agent.invocations.register(agent)
+    agent.deps.providers.register_models(agent.id, catalog)
+    agent.deps.invocations.register(agent)
     context = replace(context, model="lab:pro")
     status = await deliver(agent, context, "status")
     assert isinstance(status, CommandResult)
@@ -390,7 +390,7 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    agent.providers.register_models(
+    agent.deps.providers.register_models(
         agent.id,
         ModelCatalog(
             {
@@ -400,22 +400,22 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
             default_model="openai:test-model",
         ),
     )
-    await agent.conversations.record_agent_run(
+    await agent.deps.conversations.record_agent_run(
         conversation,
         str(uuid7()),
         [ModelRequest(parts=[UserPromptPart("previous")])],
         model_name="previous",
     )
-    await agent.conversations.record_agent_run(
+    await agent.deps.conversations.record_agent_run(
         conversation, str(uuid7()), [ModelRequest(parts=[UserPromptPart("unknown")])]
     )
     result = await deliver(agent, context, "reasoning", arguments="high")
     assert isinstance(result, CommandResult)
-    conversation = await agent.conversations.get(conversation.id)
+    conversation = await agent.deps.conversations.get(conversation.id)
     assert conversation.effort == "high"
-    assert await agent.invocations.resolve_effort(agent, conversation) == "high"
+    assert await agent.deps.invocations.resolve_effort(agent, conversation) == "high"
     with pytest.raises(ValueError, match="does not take effort 'high'"):
-        await agent.invocations.resolve_effort(
+        await agent.deps.invocations.resolve_effort(
             agent, conversation, model="openai:test-model"
         )
 
@@ -430,7 +430,7 @@ async def test_command_rejects_effort_unsupported_by_current_model(
     override_model(
         agent, model, meta=ModelMeta(description="Test model", efforts=("low",))
     )
-    await agent.conversations.set_effort(conversation, "high")
+    await agent.deps.conversations.set_effort(conversation, "high")
     async with AsyncExitStack() as stack:
         with pytest.raises(ValueError, match="does not take effort 'high'"):
             await stack.enter_async_context(
@@ -459,7 +459,7 @@ async def test_skill_turn_preserves_input_context_and_records_outcome(
     assert conversation is not None
     if resumed:
         await agent.octomate.conversations.set_external_id(conversation, "prior-thread")
-        conversation = await agent.conversations.get(conversation.id)
+        conversation = await agent.deps.conversations.get(conversation.id)
         context = replace(context, conversation=conversation)
         FakeCodex.script = text_script("reviewed", thread_id="prior-thread")
     catalog = await agent.discover_commands(context)
@@ -602,7 +602,7 @@ async def test_detached_skill_stream_drains_before_releasing_the_command_guard(
             await asyncio.wait_for(task, timeout=5)
     assert conversation.id not in agent.octomate.gateway.sessions
     assert agent.live_turns == {}
-    assert agent.bridge_contexts == {}
+    assert agent.deferrals.contexts == {}
     assert not FakeCodex.turns[0].interrupted
     stored = await agent.octomate.conversations.get(conversation.id)
     assert len(await stored.runs) == 1
@@ -677,7 +677,7 @@ async def test_permission_update_applies_to_next_turn_on_the_same_thread(
             conversation_address=context.address,
             invocation=invocation,
         )
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert stored.permission_mode == "full_access"
     assert [run.permission_mode for run in await stored.runs] == [
         "auto_review",
@@ -728,7 +728,7 @@ async def test_permission_update_resets_native_reviewer_on_an_idle_thread(
         response_model=ThreadSettingsUpdateResponse,
     )
     assert len(FakeCodex.turn_calls) == 1
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert stored.permission_mode == mode
 
 
@@ -741,8 +741,8 @@ async def test_unloaded_permission_selection_does_not_open_a_native_thread(
     conversation = context.conversation
     assert conversation is not None
     if native_thread:
-        await agent.conversations.set_external_id(conversation, "unloaded-thread")
-        conversation = await agent.conversations.get(conversation.id)
+        await agent.deps.conversations.set_external_id(conversation, "unloaded-thread")
+        conversation = await agent.deps.conversations.get(conversation.id)
         context = replace(context, conversation=conversation)
     request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
@@ -751,7 +751,7 @@ async def test_unloaded_permission_selection_does_not_open_a_native_thread(
     request.assert_not_awaited()
     assert not FakeCodex.thread_calls
     assert not FakeCodex.turn_calls
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert stored.permission_mode == "full_access"
 
 
@@ -778,7 +778,7 @@ async def test_rejected_codex_permission_update_does_not_save_the_selection(
     request.side_effect = CodexError("permission update rejected")
     with pytest.raises(CodexError, match="permission update rejected"):
         await agent.set_permission_mode(conversation, "full_access")
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert stored.permission_mode is None
 
 
@@ -852,7 +852,7 @@ async def test_status_reads_account_limits_without_a_conversation(
         ),
         response,
     ]
-    result = await agent.command_control(
+    result = await agent.commands.control(
         replace(context, conversation=None, cwd=None),
         CommandIntent(command_id="builtin:status"),
         invocation=None,
@@ -917,15 +917,15 @@ async def test_status_uses_latest_recorded_native_usage(
             conversation_address=context.address,
             invocation=invocation,
         )
-    conversation = await agent.conversations.get(conversation.id, with_runs=False)
+    conversation = await agent.deps.conversations.get(conversation.id, with_runs=False)
     if copied_history:
-        await agent.conversations.set_external_id(conversation, "forked-thread")
-        conversation = await agent.conversations.get(conversation.id)
+        await agent.deps.conversations.set_external_id(conversation, "forked-thread")
+        conversation = await agent.deps.conversations.get(conversation.id)
         context = replace(context, conversation=conversation)
     request = agent.ink.pool.core_client._client.request
     assert isinstance(request, AsyncMock)
     request.side_effect = [GetAccountResponse(account=None, requires_openai_auth=True)]
-    result = await agent.command_control(
+    result = await agent.commands.control(
         replace(context, conversation=conversation),
         CommandIntent(command_id="builtin:status"),
         invocation=None,
@@ -968,7 +968,7 @@ async def test_status_does_not_invent_missing_quota_windows(
             {"rateLimits": {}, "rateLimitsByLimitId": {} if reported else None}
         ),
     ]
-    result = await agent.command_control(
+    result = await agent.commands.control(
         context, CommandIntent(command_id="builtin:status"), invocation=None
     )
     assert isinstance(result, CommandResult)
@@ -982,7 +982,7 @@ async def test_status_rejects_arguments_before_reading_account(
     request = agent.ink.pool.core_client._client.request
     assert isinstance(request, AsyncMock)
     request.reset_mock()
-    result = await agent.command_control(
+    result = await agent.commands.control(
         context,
         CommandIntent(command_id="builtin:status", arguments="extra"),
         invocation=None,
@@ -1001,9 +1001,9 @@ async def test_reasoning_saves_host_effort_without_a_run(
     assert conversation is not None
     model = next(iter(agent.catalog.models))
     override_model(agent, model, meta=ModelMeta(description="Test", efforts=("high",)))
-    await agent.conversations.set_effort(conversation, "high")
+    await agent.deps.conversations.set_effort(conversation, "high")
     result = await deliver(agent, context, "reasoning", arguments=argument)
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert stored.effort == (argument or None if argument != "invalid" else "high")
     assert isinstance(result, CommandError if argument == "invalid" else CommandResult)
     assert not FakeCodex.turn_calls
@@ -1032,9 +1032,9 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
     model = next(iter(agent.catalog.models))
     agent.config.effort = CodexReasoningEffort.xhigh
     override_model(agent, model, meta=ModelMeta(description="Test", efforts=("high",)))
-    await agent.conversations.set_effort(conversation, effort)
-    await agent.conversations.set_external_id(conversation, "existing")
-    conversation = await agent.conversations.get(conversation.id)
+    await agent.deps.conversations.set_effort(conversation, effort)
+    await agent.deps.conversations.set_external_id(conversation, "existing")
+    conversation = await agent.deps.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
     FakeCodex.loaded_threads.add("existing")
     request = await request_for(agent, context)
@@ -1086,7 +1086,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
         response_model=ThreadSettingsUpdateResponse,
     )
     assert not FakeCodex.turn_calls
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert stored.effort == effort
     assert stored.permission_mode is None
     assert not await stored.runs
@@ -1100,13 +1100,15 @@ async def test_native_controls_are_disabled_without_a_saved_runtime_thread(
     conversation = context.conversation
     assert conversation is not None
     intent = CommandIntent(command_id=f"builtin:{command}")
-    async with agent.commands.validate(
+    async with agent.deps.commands.validate(
         agent, context, intent, delivery_id="unbound"
     ) as outcome:
         assert isinstance(outcome, CommandError)
         assert outcome.status == "unavailable"
     assert (
-        await agent.threads.find_message(conversation.thread_id, "unbound", "inbound")
+        await agent.deps.threads.find_message(
+            conversation.thread_id, "unbound", "inbound"
+        )
         is None
     )
     assert not FakeCodex.thread_calls
@@ -1120,8 +1122,8 @@ async def test_control_uses_and_persists_the_replacement_thread(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    await agent.conversations.set_external_id(conversation, "source")
-    conversation = await agent.conversations.get(conversation.id)
+    await agent.deps.conversations.set_external_id(conversation, "source")
+    conversation = await agent.deps.conversations.get(conversation.id)
     context = replace(
         context, conversation=conversation, model=next(iter(agent.catalog.models))
     )
@@ -1147,7 +1149,7 @@ async def test_control_uses_and_persists_the_replacement_thread(
     assert isinstance(result, CommandResult)
     plan.assert_awaited_once()
     assert plan.call_args.args[0] == "forked"
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert stored.external_id == "forked"
 
 
@@ -1162,8 +1164,8 @@ async def test_native_controls_resume_saved_threads_without_an_agent_run(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    await agent.conversations.set_external_id(conversation, "existing")
-    conversation = await agent.conversations.get(conversation.id)
+    await agent.deps.conversations.set_external_id(conversation, "existing")
+    conversation = await agent.deps.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
     if binding == "foreign":
         FakeCodex.loaded_threads.add("existing")
@@ -1183,11 +1185,11 @@ async def test_native_controls_resume_saved_threads_without_an_agent_run(
     assert not FakeCodex.read_calls
     assert not FakeCodex.thread_calls
     intent = CommandIntent(command_id=descriptor.id)
-    async with agent.commands.validate(
+    async with agent.deps.commands.validate(
         agent, context, intent, delivery_id="resumed-control"
     ) as validated:
         assert isinstance(validated, tuple)
-        async with agent.commands.execute(
+        async with agent.deps.commands.execute(
             agent, intent, validated, delivery_id="resumed-control"
         ) as outcome:
             assert isinstance(outcome, CommandResult)
@@ -1203,10 +1205,10 @@ async def test_native_controls_resume_saved_threads_without_an_agent_run(
     assert applied.mcp_identity is None
     assert applied.environment_dir is not None
     assert not FakeCodex.turn_calls
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert stored.external_id == "existing"
     assert not await stored.runs
-    receipt = await agent.threads.find_message(
+    receipt = await agent.deps.threads.find_message(
         conversation.thread_id, "resumed-control", "inbound"
     )
     assert isinstance(receipt, ThreadCommand)
@@ -1224,8 +1226,8 @@ async def test_compact_command_persists_completed_items_without_creating_a_run(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    await agent.conversations.set_external_id(conversation, "existing")
-    conversation = await agent.conversations.get(conversation.id)
+    await agent.deps.conversations.set_external_id(conversation, "existing")
+    conversation = await agent.deps.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
     runtime_config = FakeCodex.last_config
     if content_available:
@@ -1293,7 +1295,7 @@ async def test_compact_command_persists_completed_items_without_creating_a_run(
     assert [message.message_text for message in compaction.messages] == (
         ["Recovered Codex summary"] if content_available else []
     )
-    assert not (await agent.conversations.get(conversation.id)).runs
+    assert not (await agent.deps.conversations.get(conversation.id)).runs
     assert runtime_config is not None
     assert "features.hooks=false" in runtime_config.config_overrides
 
@@ -1358,7 +1360,7 @@ async def test_automatic_compactions_persist_independently_of_the_run_outcome(
         assert rows[0].trigger == "auto"
         assert rows[0].happened_at == datetime.fromtimestamp(1784196000, UTC)
         assert not rows[0].messages
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert len(stored.runs) == 1
     assert [
         message.message_text
@@ -1431,8 +1433,8 @@ async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    await agent.conversations.set_external_id(conversation, "existing")
-    conversation = await agent.conversations.get(conversation.id)
+    await agent.deps.conversations.set_external_id(conversation, "existing")
+    conversation = await agent.deps.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
     FakeCodex.loaded_threads.add("existing")
     request = await request_for(agent, context)
@@ -1529,7 +1531,7 @@ async def test_init_streams_and_records_one_real_run(
     [call] = FakeCodex.turn_calls
     assert isinstance(call.prompt, str)
     assert "AGENTS.md" in call.prompt
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert len(await stored.runs) == 1
 
 
@@ -1540,8 +1542,8 @@ async def test_builtin_arguments_are_rejected_without_native_effects(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    await agent.conversations.set_external_id(conversation, "existing")
-    conversation = await agent.conversations.get(conversation.id)
+    await agent.deps.conversations.set_external_id(conversation, "existing")
+    conversation = await agent.deps.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
     agent.ink.thread_bindings["existing"] = codex_ink.ThreadBinding(conversation.id)
     request = await request_for(agent, context)
@@ -1570,8 +1572,8 @@ async def test_compact_waits_and_records_only_a_command_receipt(
     agent, context, _ = execution
     conversation = context.conversation
     assert conversation is not None
-    await agent.conversations.set_external_id(conversation, "existing")
-    conversation = await agent.conversations.get(conversation.id)
+    await agent.deps.conversations.set_external_id(conversation, "existing")
+    conversation = await agent.deps.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
     agent.ink.thread_bindings["existing"] = codex_ink.ThreadBinding(conversation.id)
     entered, finish = asyncio.Event(), asyncio.Event()
@@ -1596,7 +1598,7 @@ async def test_compact_waits_and_records_only_a_command_receipt(
         intent = CommandIntent(command_id="builtin:compact")
         async with AsyncExitStack() as stack:
             validated = await stack.enter_async_context(
-                agent.commands.validate(
+                agent.deps.commands.validate(
                     agent,
                     context,
                     intent,
@@ -1605,7 +1607,7 @@ async def test_compact_waits_and_records_only_a_command_receipt(
             )
             assert isinstance(validated, tuple)
             outcome = await stack.enter_async_context(
-                agent.commands.execute(
+                agent.deps.commands.execute(
                     agent,
                     intent,
                     validated,
@@ -1619,7 +1621,7 @@ async def test_compact_waits_and_records_only_a_command_receipt(
         task = tasks.create_task(execute())
         await entered.wait()
         assert not task.done()
-        receipt = await agent.threads.find_message(
+        receipt = await agent.deps.threads.find_message(
             conversation.thread_id, "compact-1", "inbound"
         )
         assert isinstance(receipt, ThreadCommand)
@@ -1628,10 +1630,10 @@ async def test_compact_waits_and_records_only_a_command_receipt(
     outcome = task.result()
     assert outcome.status == ("completed" if status == "completed" else "failed")
     start.assert_awaited_once_with("existing")
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     assert not await stored.runs
     assert not FakeCodex.turn_calls
-    receipt = await agent.threads.find_message(
+    receipt = await agent.deps.threads.find_message(
         conversation.thread_id, "compact-1", "inbound"
     )
     assert isinstance(receipt, ThreadCommand)
@@ -1673,7 +1675,7 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
         agent, model, meta=ModelMeta(description="Review", efforts=("medium",))
     )
     context = replace(context, model=model)
-    await agent.conversations.set_effort(conversation, "medium")
+    await agent.deps.conversations.set_effort(conversation, "medium")
     async with invocation_for(
         agent,
         conversation_address=context.address,
@@ -1702,7 +1704,7 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
         else {"type": "uncommittedChanges"}
     )
     assert not FakeCodex.turn_calls
-    stored = await agent.conversations.get(conversation.id)
+    stored = await agent.deps.conversations.get(conversation.id)
     [run] = await stored.runs
     assert run.native_session_id == "thread-new"
     assert run.native_turn_id == "turn-1"
@@ -1804,9 +1806,9 @@ async def test_steer_targets_only_the_running_invocation(
         "adjust",
         [TextInput("look"), ImageInput(image.data_uri)],
     ]
-    [run] = (await agent.conversations.get(conversation.id)).runs
+    [run] = (await agent.deps.conversations.get(conversation.id)).runs
     assert run.native_turn_id == turn.id
-    messages = await agent.conversations.history(conversation.id)
+    messages = await agent.deps.conversations.history(conversation.id)
     assert [message.message_text for message in messages] == [
         "initial",
         "adjust",
@@ -1862,9 +1864,9 @@ async def test_signal_interrupts_the_native_turn(
     assert FakeCodex.turns[0].interrupted
     assert not agent.live_turns
     assert not agent.run_tasks
-    assert not agent.bridge_contexts
+    assert not agent.deferrals.contexts
     assert context.conversation is not None
-    saved = await agent.conversations.get(context.conversation.id)
+    saved = await agent.deps.conversations.get(context.conversation.id)
     assert len(saved.runs) == 1
     assert saved.runs[0].messages
     external_id = saved.external_id
@@ -1876,7 +1878,7 @@ async def test_signal_interrupts_the_native_turn(
             "resume",
         ),
     )
-    resumed = await agent.conversations.get(saved.id)
+    resumed = await agent.deps.conversations.get(saved.id)
     assert len(resumed.runs) == 2
     assert resumed.external_id == external_id
 
@@ -1953,9 +1955,9 @@ async def test_stop_during_startup_settles_before_the_next_run(
     assert len(FakeCodex.turns) == (0 if boundary == "thread" else 1)
     assert all(turn.interrupted for turn in FakeCodex.turns)
     assert not agent.live_turns
-    assert not agent.bridge_contexts
+    assert not agent.deferrals.contexts
     stop = False
-    saved = await agent.conversations.get(conversation.id)
+    saved = await agent.deps.conversations.get(conversation.id)
     external_id = saved.external_id
     async with invocation_for(
         agent,
@@ -1967,7 +1969,7 @@ async def test_stop_during_startup_settles_before_the_next_run(
         result = await agent.run(
             "continue", conversation_address=context.address, invocation=invocation
         )
-    resumed = await agent.conversations.get(saved.id)
+    resumed = await agent.deps.conversations.get(saved.id)
     assert result.output == "reviewed"
     assert len(resumed.runs) == (1 if boundary == "thread" else 2)
     assert resumed.external_id == external_id
@@ -2025,7 +2027,7 @@ async def test_stop_at_completion_consumes_the_terminal_notification(
         assert invocation.interruption.handler is None
     assert terminal_consumed
     assert interrupt.await_count == (1 if boundary == "rpc" else 0)
-    saved = await agent.conversations.get(conversation.id)
+    saved = await agent.deps.conversations.get(conversation.id)
     assert len(saved.runs) == 1
     assert saved.runs[0].messages
 

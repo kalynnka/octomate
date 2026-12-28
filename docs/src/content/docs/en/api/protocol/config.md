@@ -13,25 +13,10 @@ Deployment config locations shared by the server and operator CLI.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `HabitatType` | — | `Literal['native', 'srt', 'sbx']` | — |
 | `OCTOMATE_HOME_ENV` | — | `'OCTOMATE_HOME'` | — |
 | `OCTOMATE_DATA_ROOT_ENV` | — | `'OCTOMATE_DATA_ROOT'` | — |
 | `CONFIG_FILES` | `tuple[str, ...]` | `('octomate.yaml', 'tentacles.yaml', 'auth.yaml', 'providers.yaml', 'observability.yaml', 'oau...` | — |
-
-### `HabitatType`
-
-```python
-class HabitatType(StrEnum)
-```
-
-Execution contracts, independent of the configured backend provider.
-
-**Attributes**
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `native` | — | `'native'` | — |
-| `workspace` | — | `'workspace'` | — |
-| `hosted` | — | `'hosted'` | — |
 
 ### `data_root`
 

@@ -6,7 +6,6 @@ import os
 import sys
 from copy import copy
 from dataclasses import replace
-from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
@@ -15,7 +14,6 @@ import pytest
 from httpx2 import URL
 from logfire.testing import TestExporter
 from openai_codex import AsyncThread, CodexConfig
-from openai_codex.api import ApprovalMode, Sandbox
 from openai_codex.errors import CodexError, TransportClosedError
 from openai_codex.generated.v2_all import (
     ReviewTarget,
@@ -38,6 +36,7 @@ from octomate.habitat import (
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.inference.openai import OpenAIProvider
+from octomate.managers.commands import CommandManager
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.providers import ProviderRegistry
@@ -113,9 +112,7 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
         mcp_url=URL("http://127.0.0.1:9000/mcp"),
         handler=AsyncMock(return_value={}),
     )
-    ink.pool.watch_notifications = partial(
-        ink.watch_runtime, invalidate_commands=Mock()
-    )
+    ink.pool.watch_notifications = ink.watch_runtime
     homes = [tmp_path / str(uuid7()) / "config/.codex" for _ in range(2)]
     for home in homes:
         home.mkdir(parents=True)
@@ -366,17 +363,17 @@ async def test_ink_reuses_and_isolates_habitat_clients(
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
     handler = AsyncMock(return_value={})
+    invalidated = asyncio.Event()
+    commands = Mock(spec=CommandManager)
+    commands.invalidate.side_effect = lambda **_: invalidated.set()
     ink = CodexInk(
         AgentCodexConfig(runtime=config),
         agent_id="codex",
         mcp_url=URL("http://127.0.0.1:9000/mcp"),
         handler=handler,
+        commands=commands,
     )
-    invalidated = asyncio.Event()
-    ink.pool.watch_notifications = partial(
-        ink.watch_runtime,
-        invalidate_commands=Mock(side_effect=lambda _: invalidated.set()),
-    )
+    ink.pool.watch_notifications = ink.watch_runtime
     first = tmp_path / "first"
     second = tmp_path / "second"
     first.mkdir()
@@ -790,21 +787,16 @@ async def test_permission_updates_and_reviews_use_habitat_enforcement(
     await ink.set_permission_mode(
         "thread",
         conversation_id=conversation_id,
-        approval_mode=ApprovalMode.auto_review,
-        sandbox=Sandbox.workspace_write,
+        mode="auto_review",
     )
     ink.start_command = AsyncMock()
     await ink.start_turn(
         AsyncThread(client, "thread"),
         "review",
-        approval_mode=ApprovalMode.auto_review,
-        sandbox=Sandbox.workspace_write,
+        permission_mode="auto_review",
         cwd="/workspace",
         effort=None,
         model=None,
-        output_schema=None,
-        personality=None,
-        summary=None,
         review=ReviewTarget.model_validate({"type": "uncommittedChanges"}),
     )
     assert client._client.request.await_count == 2

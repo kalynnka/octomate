@@ -100,6 +100,7 @@ def prepare(
     acp_args: list[str] | None = None,
     inkling_model: str | None = None,
     habitat_assignments: list[str] | None = None,
+    reh_dir: Path | None = None,
 ) -> None
 ```
 
@@ -171,7 +172,6 @@ configures it.
 | `capabilities` | `tuple[Literal['Agent', 'Channel', 'MCP'], ...]` | — | — |
 | `configure` | `Callable[[Console], T]` | — | — |
 | `checked` | `bool` | `False` | — |
-| `habitat_types` | `tuple[HabitatType, ...]` | `(HabitatType.native,)` | — |
 
 ## `octomate_cli.wizard.agents`
 
@@ -181,7 +181,7 @@ The agent tentacles the init wizard offers, and what each says when selected.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `AGENTS` | `dict[str, TentacleSetup[str]]` | `{'claude': TentacleSetup(label='Claude Code', capabilities=('Agent',), configure=claude, habi...` | — |
+| `AGENTS` | `dict[str, TentacleSetup[str]]` | `{'claude': TentacleSetup(label='Claude Code', capabilities=('Agent',), configure=claude), 'co...` | — |
 
 ### `claude`
 
@@ -255,12 +255,6 @@ def configure_channel(name: str, console: Console) -> str
 ## `octomate_cli.wizard.habitat`
 
 Select a named habitat for each agent before reviewing an installation.
-
-**Module Constants & Attributes**
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `AGENT_SERVICES` | `dict[str, Service]` | `{'claude': 'anthropic', 'codex': 'openai', 'deepseek': 'deepseek'}` | — |
 
 ### `habitat_step`
 

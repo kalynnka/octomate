@@ -8,26 +8,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType, TracebackType
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     ClassVar,
     Unpack,
     cast,
-    overload,
 )
 
 import anyio
 from anyio.abc import ObjectSendStream
 from claude_agent_sdk import (
-    ClaudeAgentOptions,
     HookContext,
     HookInput,
     HookJSONOutput,
@@ -41,11 +38,10 @@ from claude_agent_sdk import (
     ToolPermissionContext,
     project_key_for_directory,
 )
-from claude_agent_sdk.types import Message, SystemPromptPreset
+from claude_agent_sdk.types import Message
 from fastapi import (
     APIRouter,
     Depends,
-    HTTPException,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
@@ -53,7 +49,6 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from octomate_protocol.gateway import GatewayTool
 from octomate_protocol.stream import (
-    STREAM_PROTOCOL,
     StreamEof,
     StreamFinalize,
     StreamHello,
@@ -67,23 +62,17 @@ from pydantic import UUID7, TypeAdapter, ValidationError
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_ai import (
     AgentCapability,
-    AgentModelSettings,
-    AgentNativeTool,
     AgentRunResult,
     AgentRunResultEvent,
-    UsageLimits,
 )
 from pydantic_ai.agent.abstract import (
     AgentInstructions,
-    AgentMetadata,
-    EventStreamHandler,
     RunOutputDataT,
 )
 from pydantic_ai.messages import ToolCallPart, UserContent
 from pydantic_ai.models import parse_model_id
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
-from pydantic_ai.toolsets import AbstractToolset
 from rich.style import Style
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
@@ -124,21 +113,25 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import UserProfile
-from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import (
     agent_input_message_attributes,
     claude_logfire,
-    octomate_trace_environment,
 )
-from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
+from octomate.tentacles.agent import (
+    AgentDeps,
+    AgentTentacle,
+    DrivingTrait,
+    NativeTrait,
+    RunOptions,
+    TranscriptTrait,
+)
 from octomate.tentacles.deferred import DeferredSuspender, Interjections
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
-from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
+from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject
 from octomate.types.model import ModelMeta
 from octomate.types.permissions import PermissionMode
-from octomate.utils import complete_on_cancel
 from tentacles.claude.adapter import ClaudeRunAccumulator
 from tentacles.claude.catalog import (
     CLAUDE_PERMISSION_MODES,
@@ -147,7 +140,6 @@ from tentacles.claude.catalog import (
     ClaudeCommandDescriptor,
     ClaudeModelCatalog,
     ClaudeServerInfo,
-    claude_effort_adapter,
     claude_permission_adapter,
 )
 from tentacles.claude.hooks import ClaudeHookInput
@@ -162,7 +154,7 @@ from tentacles.claude.transcript import (
 )
 
 if TYPE_CHECKING:
-    from octomate.base import Managers, Octomate
+    from octomate.base import Octomate
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +171,9 @@ INBOX_FRAMES = 256
 
 
 @dataclass
-class ClaudeTentacle(AgentTentacle[str, None]):
+class ClaudeTentacle(
+    AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait, TranscriptTrait
+):
     """Claude Agent SDK runner exposed as an Octomate agent tentacle.
 
     A run drives a `ClaudeSDKClient` over the CLI's stdio, a local subprocess
@@ -199,9 +193,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
 
     type: ClassVar[str] = "claude"
     habitable: ClassVar[tuple[HabitatMode, ...]] = ("native", "hosted")
-    # A Claude run stays live in-process; `pending` (from `AgentTentacle`) parks a
-    # waiter per gated tool / question until the signal receiver delivers the response.
-    in_process: ClassVar[bool] = True
     # Claude's own orange, so its lines carry its identity in a console shared with
     # every other tentacle, instead of whatever hue the connection order landed on.
     brand_color: ClassVar[Style | None] = Style(color="#D97757", bold=True)
@@ -233,17 +224,16 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         octomate: Octomate,
         *,
         config: ClaudeCodeConfig,
+        deps: AgentDeps,
         description: str | None = None,
-        **managers: Unpack[Managers],
     ) -> None:
         super().__init__(
             id=self.id,
             octomate=octomate,
             config=config,
-            **managers,
+            deps=deps,
         )
         self.description = description or self.description
-        self.pendings = {}
         self.ink = ClaudeInk()
         self.inspection_lock = asyncio.Lock()
         # Per-session locks shared by the hook ingest and the transcript tailer, so a
@@ -252,8 +242,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         # Assembles native sessions' turns from streamed transcript lines — the
         # stream is the only assembler; the server never opens a transcript.
         self.session_tailer = ClaudeTranscriptTailer(
-            self.conversations,
-            self.threads,
+            self.deps.conversations,
+            self.deps.threads,
             self.session_locks,
             agent_tentacle_id=self.id,
         )
@@ -261,8 +251,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         self.session_ingest = ClaudeHookIngest(
             self.session_tailer,
             self.session_locks,
-            conversations=self.conversations,
-            threads=self.threads,
+            conversations=self.deps.conversations,
+            threads=self.deps.threads,
         )
 
     @cached_property
@@ -272,8 +262,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         so a bad bearer is denied with the same 401 before any socket opens.
         Both routes check the verified profile against the native session's
         owner before changing its state."""
-        verifier = hook_guard(self.bearers)
-        resolve_sender = hook_sender(self.users, self.id, verifier)
+        verifier = hook_guard(self.deps.bearers)
+        resolve_sender = hook_sender(self.deps.users, self.id, verifier)
         router = APIRouter(tags=[self.type], dependencies=[Depends(verifier)])
 
         @router.post(
@@ -355,57 +345,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             self.session_tailer.working_subagents[event.session_id] = working
         return activities
 
-    async def stream_session(self, websocket: WebSocket, sender: UserProfile) -> None:
-        """Validate the remote tail's protocol and attach it as an external session.
-
-        `sender` is the verified bearer's profile, resolved at the handshake,
-        whose ledger this stream writes.
-        """
-        await websocket.accept()
-        try:
-            hello = client_message_adapter.validate_json(await websocket.receive_text())
-        except ValidationError:
-            await websocket.close(code=1008, reason="expected a hello message")
-            return
-        except WebSocketDisconnect:
-            return
-        if not isinstance(hello, StreamHello):
-            await websocket.close(code=1008, reason="expected a hello message")
-            return
-        if hello.protocol != STREAM_PROTOCOL:
-            await websocket.close(
-                code=1008,
-                reason=f"protocol {hello.protocol} unsupported; server speaks "
-                f"{STREAM_PROTOCOL}",
-            )
-            return
-        address = ChannelAddress(
-            channel_tentacle_id=self.id,
-            chat_type="thread",
-            chat_id=hello.session_id,
-            user_id=sender.channel_user_id,
-        )
-        client = websocket.client
-        local_client = client is not None and client.host in {"127.0.0.1", "::1"}
-        try:
-            await self.authorize_native_session(
-                hello.session_id, sender, cwd=hello.cwd if local_client else ""
-            )
-        except HTTPException as error:
-            await websocket.close(code=1008, reason=str(error.detail))
-            return
-        try:
-            async with (
-                self.driving(hello.session_id, native=True),
-                self.nerve.publish(address) as impulses,
-            ):
-                await self.stream_attached(websocket, hello, sender, address, impulses)
-        except WebSocketDisconnect:
-            pass
-        except Exception:
-            logger.exception("session %s: transcript sync failed", hello.session_id)
-            await websocket.close(code=1011, reason="transcript sync failed")
-
     async def stream_attached(
         self,
         websocket: WebSocket,
@@ -439,10 +378,10 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         # before the welcome, so a client leaving at once cancels no read.
         kept = (
             (
-                await self.conversations.transcript_offsets(
+                await self.deps.conversations.transcript_offsets(
                     conversation,
                     owner_id=sender.user_id,
-                    provider=self.files.provider,
+                    provider=self.deps.files.provider,
                 )
             ).offsets
             if sender.user_id is not None
@@ -592,7 +531,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                             or await self.session_tailer.prepare_subagent(state, tail)
                         )
                         if message.description:
-                            await self.conversations.set_name(
+                            await self.deps.conversations.set_name(
                                 child, message.description
                             )
                         transcripts[child.id] = child
@@ -614,7 +553,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         try:
             async with contextlib.aclosing(events()) as source:
                 while not self.closing and (turn := await state.next_turn(source)):
-                    await self.sense(state.awake_signal, source=turn)
+                    await self.siphon.sense(state.awake_signal, source=turn)
         except WebSocketDisconnect:
             pass
         except ValidationError:
@@ -656,7 +595,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             end = line.end
         if not data:
             return kept
-        await self.conversations.store_transcript(
+        await self.deps.conversations.store_transcript(
             UploadFile(
                 BytesIO(bytes(data)),
                 filename=f"{conversation.external_id or conversation.id}.jsonl",
@@ -680,12 +619,12 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         """The retained transcript and the latest turn it contains in full."""
         if source.agent_tentacle_id != self.id or source.subagent_id:
             raise ValueError("Only root native Claude Code sessions can be forked here")
-        thread = await self.threads.get(source.thread_id, with_messages=False)
+        thread = await self.deps.threads.get(source.thread_id, with_messages=False)
         if thread is None or thread.kind != "native_thread":
             raise ValueError("Transcript imports require a tailed thread")
         if source.transcript_file_id is None or source.external_id is None:
             raise ValueError("Native Claude Code history has not been uploaded")
-        file = await self.files.get(source.transcript_file_id, owner_id=owner_id)
+        file = await self.deps.files.get(source.transcript_file_id, owner_id=owner_id)
         completed = max(
             (
                 run
@@ -709,7 +648,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         file_id, end, completed = await self.native_fork_point(
             source, owner_id=owner_id
         )
-        data = await self.files.read(file_id, owner_id=owner_id)
+        data = await self.deps.files.read(file_id, owner_id=owner_id)
         return data[:end], completed
 
     async def fork_transcript(
@@ -720,7 +659,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         owner_id = invocation.owner_id
         if owner_id is None:
             raise ValueError("A native fork requires a registered owner")
-        conversations = self.conversations
+        conversations = self.deps.conversations
         async with conversations.lock(target.key):
             target = await conversations.get(target.id, with_runs=False)
             if target.external_id or await conversations.has_history(target.id):
@@ -745,53 +684,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             )
             return await conversations.get(target.id)
 
-    async def _await_human(
-        self,
-        requests: DeferredToolRequests,
-        *,
-        suspender: DeferredSuspender | None,
-        interjections: Interjections[
-            Message | SubagentStartedEvent | SubagentSettledEvent
-        ],
-    ) -> tuple[ActionBatchEvent, DeferredActionBatchResponse | None]:
-        """Pause the run on a human through the graph's suspender, putting the
-        batch on this run's stream. The reply waiter
-        is registered before the cards go up, so a quick answer arriving through
-        the signal receiver cannot miss it. The Claude session stays open in-process
-        while this awaits, so the answer is not durable across an Octomate restart.
-
-        Returns `(batch, None)` if the wait exceeds `config.approval_timeout`; the
-        batch is marked expired and the caller denies the pending tool so the live
-        run unblocks."""
-        if suspender is None:
-            raise RuntimeError(
-                "a Claude approval mid-run needs a suspender to pause on"
-            )
-        batch_id: UUID7 = uuid7()
-        future: asyncio.Future[DeferredActionBatchResponse] = (
-            asyncio.get_running_loop().create_future()
-        )
-        self.pendings[batch_id] = future
-        try:
-            batch = await suspender.pause(requests, batch_id=batch_id)
-            interjections.interject(batch)
-            try:
-                response = await asyncio.wait_for(
-                    asyncio.shield(future), self.config.approval_timeout
-                )
-            except (TimeoutError, asyncio.CancelledError) as error:
-                await complete_on_cancel(
-                    self.deferred_actions.mark_batch(batch_id, "expired")
-                )
-                if isinstance(error, asyncio.CancelledError):
-                    raise
-                return batch, None
-        finally:
-            self.pendings.pop(batch_id, None)
-        await self.deferred_actions.resolve_batch(response)
-        interjections.interject(ActionBatchAnsweredEvent.of(response))
-        return batch, response
-
     async def host_catalog(self, *, refresh: bool = False) -> ClaudeServerInfo:
         """Read the host CLI's models and built-in commands once for all conversations."""
         async with self.inspection_lock:
@@ -803,19 +695,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 self.driving(session_id),
             ):
                 info = await self.ink.inspect(
-                    ClaudeAgentOptions(
-                        cwd=cwd,
-                        session_id=session_id,
-                        env={"CLAUDE_CONFIG_DIR": str(self.config.profile_path)}
-                        if self.config.host_provider
-                        else {},
-                        extra_args={"safe-mode": None, "no-session-persistence": None},
-                        strict_mcp_config=True,
-                    )
+                    config=self.config, cwd=cwd, session_id=session_id
                 )
             self.server_info = info
             if refresh:
-                self.commands.invalidate(agent_id=self.id)
+                self.deps.commands.invalidate(agent_id=self.id)
             return info
 
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
@@ -855,7 +739,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         boundary: CompactBoundary,
         messages: list[ModelRequest | ModelResponse] | None = None,
     ) -> None:
-        await self.conversations.record_driven_compaction(
+        await self.deps.conversations.record_driven_compaction(
             conversation,
             native_session_id=boundary.session_id,
             native_compaction_id=boundary.uuid,
@@ -891,8 +775,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         if info.type != FileType.FILE:
             raise HabitatError("Expected a regular Claude transcript")
         conversation = invocation.conversation
-        offsets = await self.conversations.transcript_offsets(
-            conversation, owner_id=habitat.user_id, provider=self.files.provider
+        offsets = await self.deps.conversations.transcript_offsets(
+            conversation, owner_id=habitat.user_id, provider=self.deps.files.provider
         )
         backend = habitat.workspace_backend(str(home))
 
@@ -919,7 +803,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     data.extend(chunk)
             del data[data.rfind(b"\n") + 1 :]
             if data:
-                await self.conversations.store_transcript(
+                await self.deps.conversations.store_transcript(
                     UploadFile(
                         BytesIO(data),
                         filename=path.name,
@@ -931,7 +815,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 )
 
         async def collect_child(name: str) -> None:
-            child = await self.conversations.ensure(
+            child = await self.deps.conversations.ensure(
                 conversation.thread_id,
                 agent_tentacle_id=self.id,
                 subagent_id=PurePosixPath(name).stem.removeprefix("agent-"),
@@ -958,12 +842,12 @@ class ClaudeTentacle(AgentTentacle[str, None]):
 
         if not boundaries:
             return
-        conversation = await self.conversations.get(
+        conversation = await self.deps.conversations.get(
             invocation.conversation.id, with_runs=False
         )
         if conversation.transcript_file_id is None:
             return
-        transcript = await self.files.read(
+        transcript = await self.deps.files.read(
             conversation.transcript_file_id, owner_id=invocation.owner_id
         )
         for boundary, summary in await asyncio.to_thread(
@@ -978,7 +862,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         *,
         invocation: Invocation | None,
         deferred_suspender: DeferredSuspender | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
     ) -> AsyncGenerator[CommandOutcome | ReactStreamEvent[str]]:
         """Dispatch a native command, retaining direct output outside model history."""
         conversation = context.conversation
@@ -1046,7 +930,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 model.description or model.display_name,
                 efforts,
             )
-        detected = self.providers.register_models(
+        detected = self.deps.providers.register_models(
             self.id,
             ClaudeModelCatalog(
                 models,
@@ -1056,31 +940,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         )
         detected.name = provider
 
-    async def __aenter__(self) -> ClaudeTentacle:
-        await self.discover_models()
-        return await super().__aenter__()
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None = None,
-        exc_value: BaseException | None = None,
-        traceback: TracebackType | None = None,
-    ) -> None:
-        """Cancel any approvals/questions still awaiting a human so their parked
-        runs unblock instead of hanging shutdown. The pending tools are denied as
-        the cancellation unwinds; the live sessions are not durable across this."""
-        try:
-            await super().__aexit__(exc_type, exc_value, traceback)
-        finally:
-            self.server_info = None
-            self.commands.invalidate(agent_id=self.id)
-            for future in list(self.pendings.values()):
-                if not future.done():
-                    future.cancel()
-            self.pendings.clear()
-            await self.ink.close()
-            # Cancel any live transcript follow loops.
-            await self.session_tailer.shutdown()
+    async def teardown(self) -> None:
+        self.server_info = None
+        await self.session_tailer.shutdown()
 
     async def _iter_events(
         self,
@@ -1092,8 +954,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         run_name: str | None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
         interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        instructions: AgentInstructions[AgentDeps] = None,
+        capabilities: Sequence[AgentCapability[AgentDeps]] | None = None,
         deferred_tool_results: DeferredToolResults | None = None,
         deferred_suspender: DeferredSuspender | None = None,
         command: ClaudeCommandDescriptor | None = None,
@@ -1106,8 +968,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             # resolution of the deferral is this turn's prompt, ledgered as one.
             user_prompt = self.resumed_prompt(deferred_tool_results)
         children = DrivenSubagents(
-            conversations=self.conversations,
-            threads=self.threads,
+            conversations=self.deps.conversations,
+            threads=self.deps.threads,
             owner_id=invocation.owner_id,
             parent=conversation,
             cwd=Path(invocation.cwd),
@@ -1137,11 +999,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         else:
             output_adapter = None
             output_schema = None
-        output_format = (
-            {"type": "json_schema", "schema": output_schema}
-            if output_schema is not None
-            else None
-        )
 
         async def can_use_tool(
             tool_name: str,
@@ -1167,8 +1024,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     )
                 ]
             )
-            batch, response = await self._await_human(
-                requests, suspender=deferred_suspender, interjections=interjections
+            batch, response = await self.await_human(
+                requests,
+                suspender=deferred_suspender,
+                sink=interjections,
+                approval_timeout=self.config.approval_timeout,
             )
             # `can_use_tool` fires per tool call, so we built the batch with a
             # single approval — this is that one action.
@@ -1178,7 +1038,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             )
             if approved and response is not None and response.allow_session:
                 session_allowed.add(tool_name)
-                await self.conversations.grant_session_tool(conversation, tool_name)
+                await self.deps.conversations.grant_session_tool(
+                    conversation, tool_name
+                )
             if approved:
                 return PermissionResultAllow(updated_input=input_data)
             if response is None:
@@ -1232,8 +1094,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     )
                 ]
             )
-            batch, response = await self._await_human(
-                requests, suspender=deferred_suspender, interjections=interjections
+            batch, response = await self.await_human(
+                requests,
+                suspender=deferred_suspender,
+                sink=interjections,
+                approval_timeout=self.config.approval_timeout,
             )
             answered = (
                 [
@@ -1290,7 +1155,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             hook_input: HookInput, tool_use_id: str | None, context: HookContext
         ) -> HookJSONOutput:
             if activity := ClaudeHookInput.model_validate(hook_input).subagent_activity:
-                interjections.interject(activity)
+                interjections.put_nowait(activity)
             return {}
 
         managed = invocation.habitat.mode == "hosted"
@@ -1301,7 +1166,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             else None
         )
         run_cwd = str(invocation.cwd)
-        octomate_session = self.gateway.get(conversation.id)
+        octomate_session = self.deps.gateway.get(conversation.id)
         # The turn's server, mounted in process with the session closed over —
         # identity by closure, nothing on the wire names it. Its tools take the
         # normal tool-approval route like any other MCP tool; deliberately
@@ -1310,11 +1175,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         if octomate_session is not None:
             mcp_servers[OCTOMATE_SERVER_NAME] = await octomate_mcp_server(
                 octomate_session,
-                self.threads,
-                manager=self.mcp,
-                conversations=self.conversations,
-                skills=self.skills,
-                artifacts=self.artifacts,
+                self.deps.threads,
+                manager=self.deps.mcp,
+                conversations=self.deps.conversations,
+                skills=self.deps.skills,
+                artifacts=self.deps.artifacts,
             )
         appended = "\n\n".join(
             part
@@ -1324,56 +1189,15 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             )
             if part
         )
-        env = {
-            **invocation.habitat.environment,
-            "CLAUDE_CODE_ENTRYPOINT": "cli",
-            "CLAUDE_CODE_ENABLE_TASKS": "true",
-            "CLAUDE_CODE_ENABLE_TODO_TOOLS": "true",
-            # The CLI ends with the turn, killing any background task it started;
-            # the stopped task's notice then opens the next turn ahead of its prompt.
-            # TODO: reconsider enabling background tasks once Octomate can track
-            # them past the turn that started them.
-            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
-        }
-        settings = None
-        if invocation.home is not None:
-            env["CLAUDE_CONFIG_DIR"] = self.ink.config_dir(
-                invocation.habitat, invocation.home
-            )
-        if managed:
-            if invocation.home is None:
-                raise HabitatError("Managed Claude requires an owner home")
-            settings = json.dumps(
-                {
-                    "autoMemoryDirectory": str(
-                        PurePosixPath(env["CLAUDE_CONFIG_DIR"]) / "memory"
-                    ),
-                    "autoMemoryEnabled": True,
-                }
-            )
-        if self.config.instrument and not managed:
-            trace_environment = octomate_trace_environment()
-            if trace_environment is not None:
-                env.update(trace_environment.as_env())
-                env.update(
-                    CLAUDE_CODE_ENABLE_TELEMETRY="1",
-                    CLAUDE_CODE_ENHANCED_TELEMETRY_BETA="1",
-                )
         permission_mode = conversation.permission_mode or invocation.permission_mode
-        options = ClaudeAgentOptions(
-            cwd=run_cwd,
-            settings=settings,
-            add_dirs=list(map(str, invocation.writable_dirs)),
-            model=cli_model,
-            effort=claude_effort_adapter.validate_python(invocation.effort)
-            if invocation.effort is not None
-            else None,
-            permission_mode=claude_permission_adapter.validate_python(permission_mode)
-            if permission_mode is not None
-            else None,
-            max_turns=self.config.max_turns,
+        options = self.ink.build_options(
+            config=self.config,
+            invocation=invocation,
+            session_id=session_id,
             resume=conversation.external_id,
-            session_id=None if conversation.external_id else session_id,
+            model=cli_model,
+            permission_mode=permission_mode,
+            memory_dir=memory_dir,
             can_use_tool=can_use_tool,
             hooks={
                 "UserPromptSubmit": [HookMatcher(hooks=[remember_prompt])],
@@ -1384,32 +1208,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 ],
             },
             mcp_servers=mcp_servers,
-            extra_args={
-                **({} if managed or memory_dir is not None else {"safe-mode": None}),
-                "thinking-display": "summarized",
-            },
-            strict_mcp_config=not managed,
-            output_format=output_format,
-            # Stream partial assistant messages so the accumulator can emit token
-            # deltas (typewriter) instead of whole blocks; see ClaudeRunAccumulator.
-            include_partial_messages=True,
-            # Run-level instructions are real instructions, not prompt text:
-            # appended to the Claude Code system-prompt preset so the SDK weighs
-            # them as such (an accomplice's framing included), the gateway's
-            # routing contract riding along when the turn mounts it.
-            system_prompt=(
-                SystemPromptPreset(type="preset", preset="claude_code", append=appended)
-                if appended or memory_dir is not None
-                else None
-            ),
-            # Native Claude clients hide sdk-py transcripts from history. Tag these
-            # user-routed sessions like CLI runs so they stay visible there too.
-            env=env,
-            # The CLI's stderr is the only place it says why it exited: the SDK's
-            # `ProcessError` carries the exit code and "check stderr", nothing else.
-            stderr=lambda line: logger.warning(
-                "session %s: claude stderr: %s", session_id, line.rstrip()
-            ),
+            output_schema=output_schema,
+            system_prompt_append=appended,
         )
         if not user_prompt:
             raise ValueError("ClaudeTentacle requires a non-empty prompt")
@@ -1448,7 +1248,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 contextlib.aclosing(interjections.around(native_messages)) as merged,
                 contextlib.aclosing(children.watch(merged)) as messages,
             ):
-                self.commands.invalidate(
+                self.deps.commands.invalidate(
                     agent_id=self.id, conversation_id=conversation.id
                 )
                 command_ready = False
@@ -1494,7 +1294,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     async for event in accumulator.stream(
                         message,
                         conversation=conversation,
-                        conversations=self.conversations,
+                        conversations=self.deps.conversations,
                         command=command is not None,
                     ):
                         if command is not None and not command_ready:
@@ -1506,7 +1306,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     and accumulator.usage.requests == 0
                     and accumulator.session_id
                 ):
-                    await self.conversations.set_external_id(
+                    await self.deps.conversations.set_external_id(
                         conversation, accumulator.session_id
                     )
             if command is not None and command_result is None:
@@ -1514,7 +1314,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             run_id = str(uuid7())
             recorded_run = None
             if command is None or accumulator.usage.requests:
-                recorded_run = await self.conversations.record_agent_run(
+                recorded_run = await self.deps.conversations.record_agent_run(
                     conversation,
                     run_id=run_id,
                     messages=accumulator.messages,
@@ -1530,7 +1330,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     parent_tool_call_id=invocation.parent_tool_call_id,
                 )
             if boundaries and accumulator.session_id:
-                await self.conversations.record_native_memberships(
+                await self.deps.conversations.record_native_memberships(
                     conversation, accumulator.session_id
                 )
             if (
@@ -1551,7 +1351,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     else []
                 )
                 return
-            await self.threads.bind_prompt_sources(
+            await self.deps.threads.bind_prompt_sources(
                 source_thread_message_ids,
                 run_id=run_id,
                 messages=recorded_run.messages if recorded_run is not None else None,
@@ -1598,198 +1398,25 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     )
                 )
 
-    @overload
-    async def run(
+    def stream_turn(
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        event_stream_handler: EventStreamHandler[None] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> AgentRunResult[str]: ...
-
-    @overload
-    async def run(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[RunOutputDataT],
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        event_stream_handler: EventStreamHandler[None] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> AgentRunResult[RunOutputDataT]: ...
-
-    async def run(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        event_stream_handler: EventStreamHandler[None] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> AgentRunResult[str | RunOutputDataT]:
-        result: AgentRunResult[str] | None = None
-        async for event in self._iter_events(
-            user_prompt,
-            conversation_address=conversation_address,
-            invocation=invocation,
-            source_thread_message_ids=source_thread_message_ids,
-            run_name=run_name,
-            output_type=output_type,
-            interactive=interactive,
-            instructions=instructions,
-            capabilities=capabilities,
-            deferred_tool_results=deferred_tool_results,
-            deferred_suspender=deferred_suspender,
-        ):
-            if isinstance(event, AgentRunResultEvent):
-                result = event.result
-        if result is None:
-            raise RuntimeError("Claude run completed without a result")
-        # With output_type the event carried a structured AgentRunResult cast to
-        # str for the stream; restore the declared output type here.
-        if output_type is not None:
-            return cast("AgentRunResult[RunOutputDataT]", result)
-        # ty loses the stream's output type when narrowing with isinstance.
-        return result  # ty: ignore[unsound-return]
-
-    @overload
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> ReactEventStream[str]: ...
-
-    @overload
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[RunOutputDataT],
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> ReactEventStream[RunOutputDataT]: ...
-
-    def run_stream_events(
-        self,
-        user_prompt: str | Sequence[UserContent] | None = None,
-        *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[RunOutputDataT] | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        interactive: bool = True,
-        instructions: AgentInstructions[None] = None,
-        deps: None = None,
-        model_settings: AgentModelSettings[None] | None = None,
-        usage_limits: UsageLimits | None = None,
-        metadata: AgentMetadata[None] | None = None,
-        output_retries: int | None = None,
-        infer_name: bool = True,
-        toolsets: Sequence[AbstractToolset[None]] | None = None,
-        builtin_tools: Sequence[AgentNativeTool[None]] | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-        spec: AgentSpecInput | None = None,
-    ) -> ReactEventStream[str | RunOutputDataT]:
+        **options: Unpack[RunOptions[AgentDeps]],
+    ) -> AsyncGenerator[ReactStreamEvent[str | RunOutputDataT]]:
         source = self._iter_events(
             user_prompt,
-            conversation_address=conversation_address,
-            invocation=invocation,
-            source_thread_message_ids=source_thread_message_ids,
-            run_name=run_name,
+            conversation_address=options["conversation_address"],
+            invocation=options["invocation"],
+            source_thread_message_ids=options.get("source_thread_message_ids"),
+            run_name=options.get("run_name"),
             output_type=output_type,
-            interactive=interactive,
-            instructions=instructions,
-            capabilities=capabilities,
-            deferred_tool_results=deferred_tool_results,
-            deferred_suspender=deferred_suspender,
+            interactive=options.get("interactive", True),
+            instructions=options.get("instructions"),
+            capabilities=options.get("capabilities"),
+            deferred_tool_results=options.get("deferred_tool_results"),
+            deferred_suspender=options.get("deferred_suspender"),
         )
 
         async def events() -> AsyncGenerator[ReactStreamEvent[str]]:
@@ -1801,4 +1428,4 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         )
                     yield event
 
-        return ReactEventStream(events())
+        return events()

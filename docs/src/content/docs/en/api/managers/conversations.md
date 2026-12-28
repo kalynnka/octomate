@@ -14,8 +14,26 @@ handoffs, and history search.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `RECAP_HEADER` | — | `'Recent messages in this chat. They are context and have been answered already — do not reply...` | — |
+| `RECAP_HEADER` | — | `'Use this recap as background only. Address the current messages together, taking later corre...` | — |
 | `TITLE_MAX` | — | `72` | — |
+
+### `ThreadDetail`
+
+```python
+class ThreadDetail(TypedDict)
+```
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `thread` | `Thread` | — | — |
+| `conversations` | `list[Conversation]` | — | — |
+| `projects` | `list[Project]` | — | — |
+| `batches` | `list[DeferredActionBatch]` | — | — |
+| `usage` | `RequestUsage` | — | — |
+| `model` | `Page[ModelRequest \| ModelResponse]` | — | — |
+| `unbound` | `Page[ThreadMessage \| ThreadCommand \| ThreadArtifact] \| None` | — | — |
 
 ### `ThreadManager`
 
@@ -32,6 +50,8 @@ Owns durable thread chat ledger persistence.
 | `users` | `UserManager` | `users` | — |
 | `files` | `FileManager` | `files` | — |
 | `projects` | `ProjectManager` | `projects` | — |
+| `conversations` | `ConversationManager` | `conversations` | — |
+| `deferred_actions` | `DeferredActionManager` | `deferred_actions` | — |
 | `nerve` | `Nerve` | `nerve` | — |
 
 #### `ensure`
@@ -247,6 +267,20 @@ would put a query per message behind every thread read.
 `user_id` restricts access to participation in the thread's own ledger or entry;
 messages inherited from another thread grant no access.
 
+#### `detail`
+
+```python
+async def detail(
+    self,
+    thread_id: UUID7,
+    user_id: UUID7,
+    conversation_id: UUID7 | None = None,
+    limit: int = DEFAULT_MESSAGE_PAGE_SIZE,
+) -> ThreadDetail | None
+```
+
+Read the owner's thread metadata and first ledger pages in one transaction.
+
 #### `archived_in_chat`
 
 ```python
@@ -284,6 +318,21 @@ Publish committed thread events to each eligible user's topic.
 Resolve registered participants once for the supplied events, without a cache,
 matching listing and access checks. Inherited history grants no access.
 Sub-threads are not listed. Token events never call this method.
+
+#### `publish_subagent`
+
+```python
+def publish_subagent(
+    self,
+    owner_id: UUID7 | None,
+    child: Conversation,
+    invocation_id: str | None = None,
+    kind: SubagentActivityKind = 'subagent',
+    status: SubagentActivityStatus | None = None,
+) -> None
+```
+
+Only the owner can read conversations. Keep replies on the thread stream.
 
 #### `store_messages`
 
@@ -460,6 +509,44 @@ async def advance_cursor(
 ```
 
 Advance each mark independently, even when writes arrive out of order.
+
+#### `fork`
+
+```python
+async def fork(
+    self,
+    agent: AgentTentacle[Any, Any],
+    source: Conversation,
+    destination: ThreadKey,
+    sender: UserProfile,
+    workspaces: WorkspaceManager,
+    conversations: ConversationManager,
+    invocations: InvocationManager,
+    prepared: ResolvedPreferences,
+) -> Thread
+```
+
+Fork owned native or driven history onto an independent surface.
+
+Native imports use `fork_transcript`. Driven forks use Ink and
+copy the history, settings and project workspace, retaining the source
+session. The caller opens the destination and holds the runtime's turn
+guard while forking a driven conversation.
+
+#### `validate_fork`
+
+```python
+@staticmethod
+async def validate_fork(
+    agent: AgentTentacle[Any, Any],
+    source: Conversation,
+    sender: UserProfile,
+    catalog: ModelCatalog,
+) -> None
+```
+
+Refuse unusable native history before a destination is created,
+including a session last run on a model this agent does not serve.
 
 #### `record_fork`
 
@@ -758,6 +845,20 @@ conversations was built from or answered with: a fork or teleport notice,
 or a chat room's talk, whose work runs in sub-threads. Everything else is
 read through those model messages, which carry the rows bound to them.
 
+#### `load_messages_page`
+
+```python
+async def load_messages_page(
+    self,
+    session: AsyncSession,
+    thread_id: UUID7,
+    cursor: str | None = None,
+    unbound: bool = False,
+    limit: int | None,
+    query: PagedCriteria[ThreadMessage] | None = None,
+) -> Page[ThreadMessage]
+```
+
 #### `related_model_messages`
 
 ```python
@@ -870,7 +971,10 @@ Native provenance cannot yet establish the effective context.
 
 ### `ConversationManager`
 
+`dataclass`
+
 ```python
+@dataclass(eq=False, kw_only=True)
 class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey])
 ```
 
@@ -882,6 +986,12 @@ chat log; the user-facing chat ledger is `ThreadManager`'s `ThreadMessage`
 rows. A thread owns one conversation per agent, so the identity is
 `(thread_id, agent_tentacle_id, subagent_id)`: every sender in a group thread
 keys to the same owning agent's conversation, regardless of who woke it.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `files` | `FileManager` | — | — |
 
 #### `get`
 
@@ -1113,9 +1223,11 @@ async def ensure(
     thread_id: UUID7,
     agent_tentacle_id: str,
     subagent_id: str = '',
+    model: AgentRouteModelName | None = None,
     name: str | None = None,
     parent_conversation_id: UUID7 | None = None,
     with_runs: bool = True,
+    with_run_messages: bool = True,
     native: bool = False,
 ) -> Conversation
 ```
@@ -1126,9 +1238,9 @@ identity — two agents in the same thread keep separate conversations — so ca
 supply it. `subagent_id` narrows to one subagent's own context; empty is
 the agent's long-lived conversation in the thread. A subagent context
 names the conversation that spawned it, and only a subagent context may.
-`with_runs` loads the run relationship, including each run's messages.
-Disable it when only identity, permissions, or the native resume id is
-needed. Effective context is loaded through get(..., with_messages=True).
+Disable `with_runs` for identity or permissions alone. Tailers disable
+`with_run_messages` to read run IDs and offsets without decoding history.
+Effective context is loaded through get(..., with_messages=True).
 
 Native ingest sets `native=True` to resolve its uploaded thread's context.
 A native context belongs to one configured agent; another owner is refused.
@@ -1154,12 +1266,14 @@ its run id. A run that recorded nothing has no row to link — not an error.
 #### `subagents`
 
 ```python
-async def subagents(self, parent_conversation_id: UUID7) -> list[Conversation]
+async def subagents(
+    self,
+    parent_conversation_id: UUID7,
+    with_run_messages: bool = True,
+) -> list[Conversation]
 ```
 
-The subagent conversations spawned from `parent_conversation_id` — the
-live accomplices a `whisper` can reach. Rows only; callers resolve a
-chosen one through `ensure`.
+Child conversations and runs, optionally omitting the runs' messages.
 
 #### `for_thread`
 
@@ -1195,6 +1309,20 @@ the ones a response was delivered as — so a reader has who said what
 without the prompt's dressing. Without `conversation_id`, subagents stay
 out; selecting a conversation reads only its own messages.
 
+#### `load_messages_page`
+
+```python
+async def load_messages_page(
+    self,
+    session: AsyncSession,
+    thread_id: UUID7,
+    cursor: str | None = None,
+    limit: int | None,
+    conversation_id: UUID7 | None = None,
+    query: PagedCriteria[ModelMessage] | None = None,
+) -> Page[ModelRequest | ModelResponse]
+```
+
 #### `usage`
 
 ```python
@@ -1208,6 +1336,17 @@ async def usage(
 The tokens the thread's own conversations spent, every response's usage
 summed, or just the selected conversation's, including a subagent's.
 Only the usage column is read: summing a thread must not load its parts.
+
+#### `load_usage`
+
+```python
+async def load_usage(
+    self,
+    session: AsyncSession,
+    thread_id: UUID7,
+    conversation_id: UUID7 | None = None,
+) -> RequestUsage
+```
 
 #### `run_briefs`
 
@@ -1316,7 +1455,8 @@ async def record_external_run(
 
 Reserve or complete a native turn without duplicating a driven run.
 
-Empty input reserves its identity and can identify its spawning call.
+Empty input reserves its identity and can identify its spawning call
+without loading a previously recorded turn's messages.
 A stored end_offset marks a completed transcript; replay returns None.
 Completing an unfinished run replaces provisional messages atomically.
 
@@ -1393,7 +1533,6 @@ async def store_transcript(
     uploaded: UploadFile,
     start: int,
     conversation: Conversation,
-    files: FileManager,
     owner_id: UUID7,
     replace: bool = False,
 ) -> FileVariant
@@ -1403,6 +1542,18 @@ Persist new bytes of a native conversation's owner-scoped transcript.
 
 A new rollout gets its own file. Keep the old bytes and switch the
 reference only once the first upload of the replacement succeeds.
+
+#### `load_metadata`
+
+```python
+async def load_metadata(
+    self,
+    session: AsyncSession,
+    conversation_id: UUID7,
+) -> Conversation
+```
+
+Load the conversation row for an update in the caller's transaction.
 
 #### `set_external_id`
 
@@ -1712,6 +1863,17 @@ async def for_thread(
 
 Pending batches and, for history readers, past approval decisions.
 
+#### `load_for_thread`
+
+```python
+async def load_for_thread(
+    self,
+    session: AsyncSession,
+    thread_id: UUID7,
+    include_decisions: bool = False,
+) -> list[DeferredActionBatch]
+```
+
 #### `get_batch`
 
 ```python
@@ -1853,6 +2015,8 @@ translation.
 | `owner_id` | `UUID7` | `field(init=False)` | — |
 | `channels` | `dict[str, ChannelTentacle[Any, Any]]` | `field(default_factory=dict)` | — |
 | `agents` | `dict[str, AgentTentacle[Any, Any]] \| None` | `None` | — |
+| `invocations` | `InvocationManager \| None` | `field(default=None, kw_only=True)` | — |
+| `preferences` | `ResolvedPreferences \| None` | `field(default=None, kw_only=True)` | — |
 | `thread_id` | `UUID7 \| None` | `None` | — |
 | `conversation_address` | `ChannelAddress \| None` | `None` | — |
 | `conversation_id` | `UUID7 \| None` | `None` | — |
@@ -1870,16 +2034,6 @@ translation.
 | `operations` | `ThreadOperations` | — | Offer addresses and channel routes without introducing another target type. |
 | `summon_unavailable` | `str \| None` | — | Why this conversation cannot be handed to another agent where it is. |
 | `teleport_unavailable` | `str \| None` | — | Only a stored, owned history can be imported from a native runtime. |
-
-#### `commission_deps`
-
-```python
-def commission_deps(
-    self,
-) -> tuple[dict[str, AgentTentacle[Any, Any]], UUID7, ChannelAddress]
-```
-
-Require the core dependencies for running an accomplice.
 
 #### `owner`
 
@@ -1899,9 +2053,9 @@ async def run_accomplice(
     parent_run_id: str | None,
     parent_tool_call_id: str | None,
     child: Conversation,
-    run_name: str,
+    run_name: Literal['commission', 'whisper'],
     prompt: str,
-    model: Model | str | None,
+    model: AgentRouteModelName | None,
     effort: str | None,
 ) -> str
 ```
@@ -1945,13 +2099,20 @@ requester's linked identity.
 
 A listed address is a suggestion: execution validates the one it is given.
 
-#### `is_compatible_agent`
+#### `can_carry_teleport`
 
 ```python
-def is_compatible_agent(self, agent_id: str) -> bool
+def can_carry_teleport(self, agent_id: str) -> bool
 ```
 
-A driven source keeps its agent; native history needs a matching importer.
+Whether a destination channel's `agent_id` can carry on this conversation
+after a teleport.
+
+Teleport keeps the source conversation's runtime rather than switching agents
+(that is Summon's role): a driven conversation requires the same agent on the
+destination channel, while a native CLI session also requires that agent to
+implement `TranscriptTrait` so its uploaded transcript can be imported into a
+driven session.
 
 #### `channel_profile`
 
@@ -2026,6 +2187,7 @@ async def send_attachments(
     self,
     target: ChannelAddress,
     segments: list[MessageSegment],
+    reply_to: str | None,
 ) -> DeliveryResult
 ```
 
@@ -2271,15 +2433,11 @@ Match the runtime's thread id only within the authenticated agent and owner.
 def available_routes(
     channels: dict[str, ChannelTentacle[Any, Any]],
     agents: dict[str, AgentTentacle[Any, Any]],
+    preferences: ResolvedPreferences | None = None,
 ) -> dict[str, list[AgentRoute]]
 ```
 
-What each channel can route to: every connected agent it exposes, each
-answering with its own discovered or configured model routes.
-
-The one computation behind both `ReflexDeps.available_routes` and the
-served gateway's ephemeral native session, so a driven turn and a native
-call cannot disagree about what a channel offers.
+Offer the selected providers' models in each channel's binding order.
 
 #### `driving`
 

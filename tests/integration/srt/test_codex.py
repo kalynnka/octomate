@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Literal
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
@@ -144,7 +144,7 @@ async def scenario(
                 side_effect=AssertionError("Unexpected approval request")
             ),
         )
-        await ink.start(invalidate_commands=Mock())
+        await ink.start()
         try:
             async with invocation.workspace():
                 await habitat.prepare(*invocation.workspace.volumes)
@@ -169,14 +169,10 @@ async def run_probe(
     turn = await ink.start_turn(
         thread,
         "Execute the synthetic probe once.",
-        approval_mode=None,
         sandbox=sandbox,
         cwd=str(invocation.cwd),
         effort=None,
         model=None,
-        output_schema=None,
-        personality=None,
-        summary=None,
         environment=environment,
     )
     try:
@@ -221,23 +217,15 @@ async def test_native_and_srt_resume_separate_sessions_in_the_same_project(
     sessions: dict[str, str] = {}
     for current in (invocation, native, invocation, native):
         session_id = sessions.get(current.habitat.type)
-        async with ink.workspace(current, Sandbox.workspace_write) as environment:
+        async with ink.workspace(
+            current, sandbox=Sandbox.workspace_write
+        ) as environment:
             thread, _ = await ink.open_thread(
-                habitat=current.habitat,
-                home=current.home,
-                env=current.habitat.environment,
+                invocation=current,
                 thread_id=session_id,
                 conversation_id=current.conversation.id,
-                api_key_id=None,
-                mcp_bearer=None,
-                cwd=str(current.cwd),
-                approval_mode=None,
-                base_instructions=None,
-                developer_instructions=None,
-                ephemeral=False,
                 model="gpt-6-luna",
-                personality=None,
-                sandbox=Sandbox.workspace_write,
+                permission_mode="user_review",
                 environment=environment,
             )
             if session_id is not None:
@@ -297,7 +285,9 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             )
             assert fork_id != thread_id
             thread_id = fork_id
-        async with ink.workspace(invocation, Sandbox.workspace_write) as environment:
+        async with ink.workspace(
+            invocation, sandbox=Sandbox.workspace_write
+        ) as environment:
             if turn_number == 1:
                 assert thread_id is not None
                 await ink.resume_thread(
@@ -315,22 +305,11 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                     environment=environment,
                 )
             thread, _ = await ink.open_thread(
-                provider=provider,
-                habitat=invocation.habitat,
-                home=invocation.home,
-                env=invocation.habitat.environment,
+                invocation=invocation,
                 thread_id=thread_id,
                 conversation_id=invocation.conversation.id,
-                api_key_id=None,
-                mcp_bearer=None,
-                cwd=str(invocation.cwd),
-                approval_mode=None,
-                base_instructions=None,
-                developer_instructions=None,
-                ephemeral=False,
                 model="gpt-6-luna",
-                personality=None,
-                sandbox=Sandbox.workspace_write,
+                permission_mode="user_review",
                 environment=environment,
             )
             if thread_id is not None:
@@ -400,7 +379,7 @@ async def test_workspace_policy_is_enforced_by_executor(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider], sandbox: Sandbox
 ) -> None:
     ink, invocation, state = scenario
-    async with ink.workspace(invocation, sandbox) as environment:
+    async with ink.workspace(invocation, sandbox=sandbox) as environment:
         client = await ink.pool.acquire(
             invocation.habitat,
             home=invocation.home,
@@ -439,7 +418,9 @@ async def native_call(
 ) -> AsyncIterator[NativeCall]:
     ink, invocation, state = scenario
     monkeypatch.setenv(SERVER_CANARY, "synthetic-server-only")
-    async with ink.workspace(invocation, Sandbox.workspace_write) as environment:
+    async with ink.workspace(
+        invocation, sandbox=Sandbox.workspace_write
+    ) as environment:
         client = await ink.pool.acquire(
             invocation.habitat,
             home=invocation.home,
@@ -531,8 +512,8 @@ async def test_two_workspaces_share_host_without_sharing_execution(
         ),
     )
     async with (
-        ink.workspace(invocation, Sandbox.workspace_write) as first,
-        ink.workspace(other, Sandbox.workspace_write) as second,
+        ink.workspace(invocation, sandbox=Sandbox.workspace_write) as first,
+        ink.workspace(other, sandbox=Sandbox.workspace_write) as second,
     ):
         client = await ink.pool.acquire(
             invocation.habitat,
@@ -588,7 +569,7 @@ async def test_native_patch_uses_workspace_executor(
     path.write_text("host-control")
     path.unlink()
     sandbox = Sandbox.read_only if target == "read-only" else Sandbox.workspace_write
-    async with ink.workspace(invocation, sandbox) as environment:
+    async with ink.workspace(invocation, sandbox=sandbox) as environment:
         client = await ink.pool.acquire(
             invocation.habitat,
             home=invocation.home,

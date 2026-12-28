@@ -83,7 +83,7 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
                     mode="legacy",
                 ) as mcp:
                     assert await mcp.list_tools()
-                self.providers.register_models(
+                self.deps.providers.register_models(
                     self.id,
                     ModelCatalog(
                         {"discovered": ModelMeta()}, default_model="discovered"

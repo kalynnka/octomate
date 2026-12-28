@@ -433,7 +433,9 @@ async def test_acp_only_uses_the_granted_agent_profile_for_native_turns(
     auth = auth_config()
     auth.local.enabled = True
     app = Octomate(config=OctomateConfig(auth=auth))
-    agent = app.connect(AcpAgentTentacle("custom", app, config=config, **app.managers))
+    agent = app.connect(
+        AcpAgentTentacle("custom", app, config=config, deps=app.managers)
+    )
     log = tmp_path / "custom-requests.jsonl"
     async with agent:
         discovery = json.loads(log.read_text().splitlines()[0])

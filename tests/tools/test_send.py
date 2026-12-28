@@ -21,6 +21,7 @@ from pydantic_ai.models.test import TestModel
 from slack_sdk.errors import SlackRequestError
 from uuid_utils.compat import uuid7
 
+from octomate import Octomate
 from octomate.config import ChannelConfig, SlackChannelConfig
 from octomate.config.channels import FastapiChannelConfig
 from octomate.events import MessageSentEvent
@@ -42,7 +43,7 @@ from octomate.schemas.segments import (
 )
 from octomate.schemas.triage import DIRECT_TARGET, DirectTarget
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.agent import AgentDeps, AgentTentacle
 from octomate.tentacles.channel import ChannelSurfaces
 from octomate.tentacles.fastapi.base import FastapiTentacle
 from octomate.types.json import JsonObject
@@ -670,7 +671,7 @@ async def test_send_carries_the_named_destination() -> None:
 async def test_inkling_agent_send_tool_publishes_once_end_to_end() -> None:
     session = _gate()
     agent = Agent(
-        TestModel(), deps_type=type(None), capabilities=core_tool_capabilities(session)
+        TestModel(), deps_type=AgentDeps, capabilities=core_tool_capabilities(session)
     )
     script = ScriptedStream(
         turns=[
@@ -685,6 +686,7 @@ async def test_inkling_agent_send_tool_publishes_once_end_to_end() -> None:
     async with session.nerves.events.subscribe(ChannelTopic("im")) as events:
         result = await agent.run(
             "send something",
+            deps=Octomate().managers,
             conversation_id=str(uuid7()),
             model=FunctionModel(stream_function=script, model_name="scripted"),
         )

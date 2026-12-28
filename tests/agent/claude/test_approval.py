@@ -195,7 +195,7 @@ def _build(
     octomate = host_with_conversations(conversations=conversations)
     octomate.deferred_actions = cast(DeferredActionManager, dam)
     tentacle = ClaudeTentacle(
-        octomate, config=config or ClaudeCodeConfig(), **octomate.managers
+        octomate, config=config or ClaudeCodeConfig(), deps=octomate.managers
     )
     octomate.connect(tentacle)
     return tentacle, dam, suspender

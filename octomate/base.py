@@ -6,24 +6,26 @@ from __future__ import annotations
 import asyncio
 import colorsys
 import logging
+import re
 import zlib
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache, partial
 from itertools import count
-from typing import Any, TypedDict, TypeVar
+from typing import Any, TypeVar
 
 import httpx2
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import iter_route_contexts
 from fastmcp.server.http import StarletteWithLifespan
 from pydantic import SecretStr
 from rich.color import Color
 from rich.style import Style
 from starlette.middleware.cors import CORSMiddleware
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from octomate.config.base import OctomateConfig
@@ -58,7 +60,7 @@ from octomate.schemas.oauth import DirectHttpOAuthCallbackTransport
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import ProfileInfo, User
 from octomate.signals import AsleepSignal
-from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.agent import AgentDeps, AgentTentacle
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
 from octomate.tentacles.mcp import McpTentacle
@@ -72,6 +74,7 @@ logger = logging.getLogger(__name__)
 TENTACLE_START_TIMEOUT = 30.0
 
 GOLDEN_RATIO_CONJUGATE = 0.618033988749895
+NAMED_ROUTE_GROUP = re.compile(r"\(\?P<[^>]+>")
 
 
 def log_styles() -> Iterator[Style]:
@@ -118,29 +121,6 @@ def muted_log_style(tag: str) -> Style:
     hue = (zlib.crc32(tag.encode()) * GOLDEN_RATIO_CONJUGATE) % 1.0
     red, green, blue = colorsys.hsv_to_rgb(hue, 0.35, 0.85)
     return Style(color=Color.from_rgb(red * 255, green * 255, blue * 255))
-
-
-class Managers(TypedDict):
-    nerves: Nerves
-    commands: CommandManager
-    providers: ProviderRegistry
-    invocations: InvocationManager
-    habitats: dict[str, HabitatManager]
-    projects: ProjectManager
-    threads: ThreadManager
-    files: FileManager
-    conversations: ConversationManager
-    deferred_actions: DeferredActionManager
-    workspaces: WorkspaceManager
-    volumes: VolumeManager
-    users: UserManager
-    auth: AuthManager | None
-    oauth: OAuthManager
-    bearers: KnownBearers
-    mcp: McpManager
-    gateway: GatewayManager
-    skills: SkillManager
-    artifacts: ArtifactManager
 
 
 @dataclass(eq=False)
@@ -319,8 +299,8 @@ class Octomate(FastAPI):
             await super().__call__(scope, receive, send)
 
     @cached_property
-    def managers(self) -> Managers:
-        return Managers(
+    def managers(self) -> AgentDeps:
+        return AgentDeps(
             nerves=self.nerves,
             commands=self.commands,
             providers=self.providers,
@@ -378,11 +358,10 @@ class Octomate(FastAPI):
             if tentacle.octomate is not self:
                 if tentacle.catalog.models:
                     self.providers.register_models(tentacle.id, tentacle.catalog)
-                for name, manager in self.managers.items():
-                    setattr(tentacle, name, manager)
+                tentacle.deps = self.managers
             self.invocations.register(tentacle)
         tentacle.octomate = self
-        if isinstance(tentacle, AgentTentacle | ChannelTentacle):
+        if isinstance(tentacle, ChannelTentacle):
             tentacle.nerves = self.nerves
         tentacle.log_color = tentacle.brand_color or next(self.log_styles)
         self.tentacles[tentacle.id] = tentacle
@@ -390,7 +369,43 @@ class Octomate(FastAPI):
             self.mcp.tentacles[tentacle.id] = tentacle
         # Mount the tentacle's HTTP surface now that it is bound and registered — a
         # router builder like the Vercel one looks itself up in `self.channels`.
-        for router in tentacle.routers():
+        routers = tentacle.routers()
+        existing = {
+            (method, NAMED_ROUTE_GROUP.sub("(", ctx.path_regex.pattern)): ctx.path
+            for ctx in iter_route_contexts(self.routes)
+            for method in (
+                sorted(ctx.methods)
+                if ctx.methods
+                else ["WS"]
+                if isinstance(ctx.route, WebSocketRoute)
+                else ()
+            )
+        }
+        incoming = [
+            (method, NAMED_ROUTE_GROUP.sub("(", ctx.path_regex.pattern), ctx.path)
+            for router in routers
+            for ctx in iter_route_contexts(router.routes)
+            for method in (
+                sorted(ctx.methods)
+                if ctx.methods
+                else ["WS"]
+                if isinstance(ctx.route, WebSocketRoute)
+                else ()
+            )
+        ]
+        for method, pattern, path in incoming:
+            if (conflict := existing.get((method, pattern))) is not None:
+                self.tentacles.pop(tentacle.id, None)
+                if isinstance(tentacle, McpTentacle):
+                    self.mcp.tentacles.pop(tentacle.id, None)
+                if isinstance(tentacle, AgentTentacle):
+                    self.users.defaults["agents"].pop(tentacle.id, None)
+                raise ValueError(
+                    f"Tentacle {tentacle.id!r} route {method} {path} "
+                    f"conflicts with existing {method} {conflict}"
+                )
+            existing[(method, pattern)] = path
+        for router in routers:
             self.include_router(router)
         return tentacle
 

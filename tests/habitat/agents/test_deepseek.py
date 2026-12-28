@@ -233,7 +233,7 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
                 },
             }
         ),
-        **host.managers,
+        deps=host.managers,
     )
     async with agent.ink as ink:
         with pytest.raises(AgentRunError, match="no active habitat connection"):

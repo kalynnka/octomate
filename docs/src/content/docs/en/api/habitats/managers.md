@@ -7,91 +7,7 @@ description: "Persistence and lifecycle managers for Habitats, Volumes, Storages
 
 ## `octomate.managers.habitat`
 
-Invocation resources and each registered user's persistent habitat.
-
-### `RunInterrupted`
-
-```python
-class RunInterrupted(Exception)
-```
-
-A requested stop reached a boundary before starting or after settling a run.
-
-### `Interruption`
-
-`dataclass`
-
-```python
-@dataclass
-class Interruption
-```
-
-A run-owned stop request, retained until its harness is ready to handle it.
-
-**Attributes**
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `requested` | `bool` | `False` | — |
-| `handler` | `Callable[[], Awaitable[None]] \| None` | `None` | — |
-
-#### `request`
-
-```python
-async def request(self) -> None
-```
-
-#### `check`
-
-```python
-def check(self) -> None
-```
-
-#### `handling`
-
-```python
-async def handling(
-    self,
-    handler: Callable[[], Awaitable[None]],
-) -> AsyncGenerator[None]
-```
-
-### `Invocation`
-
-`dataclass`
-
-```python
-@dataclass(frozen=True, kw_only=True)
-class Invocation
-```
-
-Core-authorized resources, valid only inside the core's owning contexts.
-
-Core prepares the storage and acquires any habitat before yielding this
-value. Adapters borrow them for the call; core owns their lifetime and the
-cleanup required on completion, failure, or cancellation.
-
-**Attributes**
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `id` | `UUID7` | — | — |
-| `conversation` | `Conversation` | — | — |
-| `workspace` | `Workspace` | — | — |
-| `habitat` | `Habitat` | — | — |
-| `interruption` | `Interruption` | `field(default_factory=Interruption)` | — |
-| `parent_run_id` | `str \| None` | `None` | — |
-| `parent_tool_call_id` | `str \| None` | `None` | — |
-| `owner_id` | `UUID7 \| None` | — | — |
-| `home` | `PurePosixPath \| None` | — | — |
-| `attachments` | `PurePosixPath \| None` | — | Writable attachment copies belonging to this thread inside the habitat. |
-| `writable_dirs` | `list[Path \| PurePosixPath]` | — | Extra projects, shared dependencies and this thread's attachment copies. |
-| `cwd` | `Path \| PurePosixPath` | — | The harness's working directory; `workspace.path` remains host-side. |
-| `additional_dirs` | `list[Path \| PurePosixPath]` | — | Additional project volumes, resolved inside this invocation's habitat. |
-| `project_context` | `str` | — | Selected project names and guest paths, primary first, for the harness. |
-| `thread_id` | `UUID7` | — | — |
-| `project` | `Project \| None` | — | — |
-| `volume` | `Volume` | — | — |
+Workspace acquisition and each registered user's persistent habitat.
 
 ### `Residence`
 
@@ -130,29 +46,57 @@ class HabitatManager
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `managed_types` | `dict[HabitatType, type[ManagedHabitat]]` | `{SrtHabitat.type: SrtHabitat, SbxHabitat.type: SbxHabitat}` | — |
 | `config` | `HabitatConfig` | — | — |
 | `nerve` | `Nerve` | — | — |
 | `workspaces` | `WorkspaceManager` | — | — |
+| `volumes` | `VolumeManager` | — | — |
 | `name` | `str` | `'default'` | — |
 | `residences` | `dict[UUID7, Residence]` | `field(default_factory=dict, init=False)` | — |
 | `closed` | `bool` | `field(default=False, init=False)` | — |
 
-#### `invoke`
+#### `resolve`
 
 ```python
-async def invoke(
-    self,
-    thread: Thread,
-    conversation: Conversation,
-    owner_id: UUID7 | None,
-    interruption: Interruption | None = None,
-) -> AsyncGenerator[Invocation]
+@classmethod
+def resolve(
+    cls,
+    managers: dict[str, HabitatManager],
+    agent: AgentTentacle[Any, Any],
+    selection: AgentHabitatConfig | HabitatPreferences,
+) -> tuple[HabitatManager, HabitatMode]
 ```
 
-Own one call's resources for the full consumption of its events.
+#### `for_workspace`
 
-A sandbox runs for a registered user; an unregistered sender is refused
-before anything is prepared.
+```python
+@classmethod
+async def for_workspace(
+    cls,
+    managers: dict[str, HabitatManager],
+    target: Thread | Project,
+    users: UserManager,
+    agents: dict[str, AgentTentacle[Any, Any]],
+    entry_agent: str | None = None,
+) -> HabitatManager
+```
+
+Use the active thread agent or the project owner's preferred entry agent.
+
+#### `acquire`
+
+```python
+async def acquire(
+    self,
+    invocation_id: UUID7,
+    thread: Thread,
+    conversation_id: UUID7,
+    owner_id: UUID7 | None,
+    mode: HabitatMode,
+) -> AsyncGenerator[tuple[Workspace, Habitat]]
+```
+
+Hold the workspace and selected habitat for one invocation.
 
 #### `residenced`
 
@@ -167,12 +111,24 @@ Whether an invocation of the conversation is inside the user's sandbox now.
 ```python
 async def connect(
     self,
-    thread: Thread,
+    target: Thread | Project,
     owner_id: UUID7,
 ) -> AsyncGenerator[tuple[Workspace, Habitat]]
 ```
 
-Hold a thread's workspace and habitat for the lifetime of a connection.
+Hold the owner's workspace and habitat for the lifetime of a connection.
+
+#### `connect_profile`
+
+```python
+async def connect_profile(
+    self,
+    scope: HabitatScope,
+    mode: HabitatMode,
+) -> AsyncGenerator[Habitat | None]
+```
+
+Open an existing owner profile for discovery without preparing a worktree.
 
 #### `connect_stdio`
 
@@ -339,18 +295,26 @@ async def resolve(self, volume: VolumeT) -> VolumeT
 
 Reuse this location's runtime coordination across separately loaded rows.
 
-#### `find`
+#### `find_workspace`
 
 ```python
-async def find(
+async def find_workspace(
     self,
     owner_id: UUID7,
     thread_id: UUID7,
-    project_id: UUID7 | None,
+    project_id: UUID7 | None = None,
 ) -> Volume | None
 ```
 
 Read the selected project volume or an existing temporary chat volume.
+
+#### `find_profile`
+
+```python
+async def find_profile(self, owner_id: UUID7, usage: HabitatUsage) -> Volume | None
+```
+
+Read an existing habitat profile without registering or touching it.
 
 #### `tree`
 
@@ -447,12 +411,26 @@ Compose direct project volumes or retained worktrees; projectless chats are temp
 def root(self, owner_id: UUID7) -> Path
 ```
 
+#### `target`
+
+```python
+async def target(
+    self,
+    owner_id: UUID7,
+    threads: ThreadManager,
+    thread_id: UUID7 | None = None,
+    project_id: UUID7 | None = None,
+) -> Thread | Project
+```
+
+Authorize the root of a connection or an attached session independently.
+
 #### `resolve`
 
 ```python
 async def resolve(
     self,
-    thread_id: UUID7,
+    thread_id: UUID7 | None,
     project: Project | None,
     owner_id: UUID7 | None,
     habitat: HabitatUsage = 'native',
@@ -468,7 +446,7 @@ Resolve storage without cloning, checking out, or changing project files.
 ```python
 async def open(
     self,
-    thread_id: UUID7,
+    thread_id: UUID7 | None,
     project: Project | None,
     owner_id: UUID7 | None,
     habitat: HabitatUsage = 'native',

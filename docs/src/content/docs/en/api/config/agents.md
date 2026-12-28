@@ -60,8 +60,8 @@ the provider process and any tools it executes directly remain on the host.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `singleton` | `bool` | `False` | — |
 | `type` | `Literal['acp_agent']` | `'acp_agent'` | — |
-| `habitat_types` | `tuple[HabitatType, ...]` | `(HabitatType.native, HabitatType.workspace, HabitatType.hosted)` | — |
 | `gateway` | `bool` | `True` | Supply the active conversation's Octomate MCP to outbound runs. Requires HTTP MCP support; false omits Octomate tools. |
 | `provider` | `AcpProvider` | — | Installed ACP harness to run as an agent. |
 | `permission_mode` | `str \| None` | `None` | Default mode id advertised by the ACP provider. None preserves the provider's mode; conversation selections override this default. |
@@ -70,6 +70,23 @@ the provider process and any tools it executes directly remain on the host.
 ## `octomate.config.agents.common`
 
 Shared agent configuration and routing metadata.
+
+### `AgentHabitatConfig`
+
+`pydantic-model`
+
+```python
+class AgentHabitatConfig(BaseModel)
+```
+
+An agent's selection of a named habitat and execution mode.
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `name` | `HabitatName` | `'native'` | Configured habitat name. |
+| `mode` | `HabitatMode \| None` | `None` | Execution mode for this agent. Omit to use the first compatible mode in the habitat's preference order. |
 
 ### `AgentConfig`
 
@@ -87,29 +104,38 @@ absent — and carries its own half of the gateway switch.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `habitat_types` | `tuple[HabitatType, ...]` | `(HabitatType.native, HabitatType.hosted)` | — |
+| `singleton` | `bool` | `True` | — |
 | `type` | `str` | — | — |
-| `habitat` | `HabitatName` | `'native'` | Name of the configured habitat used for driven runs. Agents selecting the same name share one runtime per user. |
+| `habitat` | `AgentHabitatConfig` | — | Habitat and mode for driven runs. Agents selecting the same name share one runtime per user. |
+| `permission_mode` | `str \| None` | `None` | Default permission mode for this agent. None keeps the mode reported by the agent. |
 | `protected_paths` | `ProtectedPaths` | `()` | — |
 | `icon_url` | `str \| None` | `None` | Browser-loadable icon URL or absolute URL path. Null uses the tentacle's default icon; an empty string uses its text name instead. |
 | `enabled` | `bool` | `True` | Whether to register the tentacle when its config block exists. |
 | `host_provider` | `bool` | `False` | Probe this agent's host CLI at startup and list detected credentials as `octomate-<tentacle-id>`. Agents without a host probe add no provider. |
 | `gateway` | `bool` | `True` | Whether this agent's driven turns offer the gateway spells — routing, and binding a thread to a project. Off, no channel connection can switch them on for it. |
+| `model_providers` | `tuple[str, ...] \| None` | — | — |
 
-#### `reject_agent_sandbox`
+#### `validate_provider`
 
 ```python
-@classmethod
-def reject_agent_sandbox(cls, value: T) -> T
+def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None
 ```
 
 #### `probe_host_provider`
 
 ```python
-def probe_host_provider(self) -> AgentStatus
+def probe_host_provider(self) -> AgentProbeResult
 ```
 
 Check for local credentials without starting a model request.
+
+### `public_host_url`
+
+```python
+def public_host_url(value: str | None) -> HttpUrl | None
+```
+
+Host overrides can embed credentials even in the URL path.
 
 ### `probe_cli`
 
@@ -118,7 +144,7 @@ def probe_cli(
     binary: Path,
     *args: str = (),
     login_status: bool = True,
-) -> AgentStatus
+) -> tuple[ProbeStatus, bytes]
 ```
 
 ## `octomate.config.agents.claude`
@@ -148,19 +174,24 @@ model catalog. `claude` runs as a local subprocess.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `habitat_types` | `tuple[HabitatType, ...]` | `(HabitatType.native, HabitatType.workspace, HabitatType.hosted)` | — |
 | `type` | `Literal['claude']` | `'claude'` | — |
 | `protected_paths` | `ProtectedPaths` | `(CLAUDE_CREDENTIALS,)` | — |
 | `enabled` | `bool` | `True` | Whether to register the Claude tentacle when the config block exists. |
 | `instrument` | `bool` | `False` | Export native Claude OTLP spans to Octomate's Logfire project under the driving trace. |
-| `permission_mode` | `ClaudePermissionMode` | `'default'` | Approval posture for a Claude conversation whose thread is in no project, or whose project declares none. Handed to the SDK verbatim. |
+| `permission_mode` | `ClaudePermissionMode \| None` | `None` | Override Claude Code's default permission mode. |
 | `max_turns` | `int \| None` | `None` | — |
 | `approval_timeout` | `float \| None` | `3600.0` | Seconds to wait for a human approval/answer before the card expires and the pending tool is denied (so the live run unblocks). An hour by default, because not answering is the ordinary case rather than the exotic one, and an unbounded wait leaves the thread unusable for good. None waits indefinitely. |
+
+#### `validate_provider`
+
+```python
+def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None
+```
 
 #### `probe_host_provider`
 
 ```python
-def probe_host_provider(self) -> AgentStatus
+def probe_host_provider(self) -> AgentProbeResult
 ```
 
 ## `octomate.config.agents.codex`
@@ -231,8 +262,8 @@ per-run overrides before calling the SDK.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `habitat_types` | `tuple[HabitatType, ...]` | `(HabitatType.native, HabitatType.workspace, HabitatType.hosted)` | — |
 | `type` | `Literal['codex']` | `'codex'` | — |
+| `api_formats` | `tuple[ApiFormat, ...]` | `('openai-responses', 'responses')` | — |
 | `protected_paths` | `ProtectedPaths` | `('.codex/auth.json', '.codex/auth.lock')` | — |
 | `enabled` | `bool` | `True` | Whether to register the Codex tentacle when the config block exists. |
 | `instrument` | `bool` | `False` | Export native Codex OTLP spans to Octomate's Logfire project under the driving trace. |
@@ -246,10 +277,16 @@ per-run overrides before calling the SDK.
 | `summary` | `CodexReasoningSummary \| None` | `None` | Default reasoning summary setting for Codex turns. |
 | `approval_timeout` | `float \| None` | `3600.0` | Seconds to wait for a human Codex approval/answer before the card expires and the SDK request is denied. An hour by default, because not answering is the ordinary case rather than the exotic one, and an unbounded wait leaves the thread unusable for good. None waits indefinitely. |
 
+#### `validate_provider`
+
+```python
+def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None
+```
+
 #### `probe_host_provider`
 
 ```python
-def probe_host_provider(self) -> AgentStatus
+def probe_host_provider(self) -> AgentProbeResult
 ```
 
 ## `octomate.config.agents.deepseek`
@@ -297,14 +334,13 @@ per-conversation: the dsh session id is stored as the conversation
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `habitat_types` | `tuple[HabitatType, ...]` | `(HabitatType.native, HabitatType.workspace, HabitatType.hosted)` | — |
 | `type` | `Literal['deepseek']` | `'deepseek'` | — |
 | `protected_paths` | `ProtectedPaths` | `('.dsh/.credentials.yaml',)` | — |
 | `instrument` | `bool` | `False` | Record DeepSeek session events under the driving Logfire trace. |
 | `native` | `DeepseekNativeConfig` | — | Launch settings for native DSH runs and core catalog discovery; managed runs use their habitat's executable, port and home. |
 | `browser_url` | `HttpUrl \| None` | `None` | Browser origin of a reverse proxy, e.g. https://dsh.example:8443. A started child trusts this authority and prints its login link to the console once. Without this setting the printed link uses the child's loopback URL. Configure the proxy separately; the child still binds loopback. |
 | `extra_args` | `list[str]` | — | Extra arguments placed after `web` and before the web app's `--host`, `--port`, and `--no-open` flags, e.g. a `--patch` overlay managed by Octomate. A dsh that refuses one of these exits and fails the start — only octomate's own `--no-open` is dropped and retried. |
-| `permission_mode` | `DeepseekPermissionMode` | `'workspace-write'` | Permission preset a dsh conversation falls back to when it carries none of its own. dsh's preset bundles sandbox mode and approval policy; switched per session via the `/permission` command. |
+| `permission_mode` | `DeepseekPermissionMode \| None` | `None` | Override the default permission preset reported by dsh. |
 | `agent_preset` | `str \| None` | `None` | Agent preset new sessions are composed from (`session/create`'s agentPreset). Null takes the deployment's default preset. |
 | `approval_timeout` | `float \| None` | `3600.0` | Seconds to wait for a human approval/answer before the card expires and the dsh request is answered `cancelled` (so the turn unblocks). An hour by default, because not answering is the ordinary case rather than the exotic one, and an unbounded wait leaves the thread unusable for good. None waits indefinitely. |
 | `ready_timeout` | `float` | `60.0` | Seconds to wait for the `dsh web:` readiness banner before the spawn is declared failed. |
@@ -316,10 +352,16 @@ per-conversation: the dsh session id is stored as the conversation
 def browser_origin(cls, value: HttpUrl | None) -> HttpUrl | None
 ```
 
+#### `validate_provider`
+
+```python
+def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None
+```
+
 #### `probe_host_provider`
 
 ```python
-def probe_host_provider(self) -> AgentStatus
+def probe_host_provider(self) -> AgentProbeResult
 ```
 
 ### `dsh_configured`
@@ -462,11 +504,17 @@ request limit, tool-output handling and permission posture.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `habitat_types` | `tuple[HabitatType, ...]` | `(HabitatType.native, HabitatType.workspace, HabitatType.hosted)` | — |
 | `type` | `Literal['inkling']` | `'inkling'` | — |
 | `models` | `list[ModelConfig]` | — | — |
 | `naming_model` | `ModelConfig \| None` | `None` | Model used to name sessions alongside each new user turn. Uses the turn's model when omitted. Resolved through the provider registry with the same credentials and settings as other models. |
 | `request_limit` | `int` | `256` | Maximum model requests in one Inkling run. |
 | `tool_output` | `ToolOutputConfig` | — | How oversized tool returns are cut down before they reach — and stay in — the model's context. |
 | `permission_mode` | `InklingPermissionMode` | `'default'` | Approval posture for an Inkling conversation whose thread is in no project, or whose project declares none. Claude's scale, narrowed to what deferred approvals can resolve. |
+| `model_providers` | `tuple[str, ...]` | — | — |
 | `default_model` | `ModelConfig` | — | — |
+
+#### `validate_provider`
+
+```python
+def validate_provider(self, provider: ProviderConfig, mode: HabitatMode) -> None
+```

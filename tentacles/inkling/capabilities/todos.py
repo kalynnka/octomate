@@ -114,7 +114,7 @@ def render_todos(todos: list[Todo], *, hierarchical: bool) -> str:
 
 
 @dataclass(kw_only=True)
-class TodoCapability(AbstractCapability[None]):
+class TodoCapability[DepsT](AbstractCapability[DepsT]):
     """Offer deferred todo tools bound to the conversation driving this run."""
 
     conversation_id: UUID7
@@ -128,7 +128,7 @@ class TodoCapability(AbstractCapability[None]):
     def get_instructions(self) -> str:
         return TODO_INSTRUCTION
 
-    def get_toolset(self) -> FunctionToolset[None]:
+    def get_toolset(self) -> FunctionToolset[DepsT]:
         return FunctionToolset(
             [
                 self.read_todos,
@@ -145,7 +145,7 @@ class TodoCapability(AbstractCapability[None]):
         )
 
     async def wrap_run_event_stream(
-        self, ctx: RunContext[None], *, stream: AsyncIterable[AgentStreamEvent]
+        self, ctx: RunContext[DepsT], *, stream: AsyncIterable[AgentStreamEvent]
     ) -> AsyncIterable[AgentStreamEvent]:
         async for event in stream:
             yield event

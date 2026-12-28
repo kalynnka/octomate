@@ -12,6 +12,7 @@ from pydantic import HttpUrl, TypeAdapter, ValidationError
 from pydantic_ai.exceptions import AgentRunError
 from websockets.asyncio.client import ClientConnection
 
+from octomate.managers.commands import CommandManager
 from octomate.types.json import JsonObject, JsonValue
 from tentacles.deepseek.client import DeepseekApiClient
 from tentacles.deepseek.ink import DeepseekConnection
@@ -32,7 +33,7 @@ async def test_subscriptions_capture_early_frames_and_isolate_sessions() -> None
     socket = AsyncMock(spec=ClientConnection)
     client.open_mux.return_value = socket
     incoming: asyncio.Queue[tuple[str, MuxFrame] | None] = asyncio.Queue()
-    invalidate = Mock()
+    commands = Mock(spec=CommandManager)
 
     async def frames(socket: ClientConnection) -> AsyncIterator[tuple[str, MuxFrame]]:
         while (item := await incoming.get()) is not None:
@@ -55,7 +56,11 @@ async def test_subscriptions_capture_early_frames_and_isolate_sessions() -> None
     client.mux_frames.side_effect = frames
     client.follow.side_effect = follow
     async with DeepseekConnection(client) as ink:
-        await ink.start(answer_interaction=AsyncMock(), invalidate_commands=invalidate)
+        await ink.start(
+            answer_interaction=AsyncMock(),
+            commands=commands,
+            agent_id="deepseek",
+        )
         first = await ink.subscribe("first")
         second = await ink.subscribe("second")
         first_frame = first.get_nowait()
@@ -83,7 +88,7 @@ async def test_subscriptions_capture_early_frames_and_isolate_sessions() -> None
         disconnected = second.get_nowait()
         assert isinstance(disconnected, StreamErrorFrame)
         assert disconnected.error.message == "dsh event stream closed"
-        invalidate.assert_called_once_with()
+        commands.invalidate.assert_called_once_with(agent_id="deepseek")
         await ink.unsubscribe("second")
         assert not ink.subscribers
 

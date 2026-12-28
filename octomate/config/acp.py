@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal, Self
+from typing import ClassVar, Literal, Self
 
 from anyio import Path as AsyncPath
 from pydantic import BaseModel, Field, SecretStr, model_validator
@@ -72,6 +72,7 @@ class AcpAgentConfig(AgentConfig):
     the provider process and any tools it executes directly remain on the host.
     """
 
+    singleton: ClassVar[bool] = False
     type: Literal["acp_agent"] = "acp_agent"  # ty: ignore[incompatible-mutable-override]
 
     gateway: bool = Field(

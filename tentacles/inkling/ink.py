@@ -83,11 +83,11 @@ class InklingInk(AgentInk):
         return content
 
 
-class InklingUploads(AbstractCapability[None]):
+class InklingUploads[DepsT](AbstractCapability[DepsT]):
     """Keep durable content in history and prepare uploads only for the outgoing request."""
 
     async def before_model_request(
-        self, ctx: RunContext[None], request_context: ModelRequestContext
+        self, ctx: RunContext[DepsT], request_context: ModelRequestContext
     ) -> ModelRequestContext:
         messages: list[ModelMessage] = []
         for message in request_context.messages:

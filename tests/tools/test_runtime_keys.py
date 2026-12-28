@@ -1,6 +1,7 @@
 """Agent runtime credentials reuse the existing scoped API-key lifecycle."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from pydantic_ai.models.test import TestModel
@@ -27,7 +28,7 @@ async def test_inkling_reuses_one_scoped_key_per_user_across_exit(
         host,
         config=inkling_config("test"),
         models={"test": TestModel()},
-        **host.managers,
+        deps=host.managers,
     )
     assert host.auth is not None
 
@@ -81,7 +82,7 @@ async def test_inkling_refreshes_expired_credentials_once(
         host,
         config=inkling_config("test"),
         models={"test": TestModel()},
-        **host.managers,
+        deps=host.managers,
     )
     assert host.auth is not None
 
@@ -114,16 +115,14 @@ async def test_inkling_refreshes_expired_credentials_once(
 async def test_runtime_keys_require_a_registered_identity_and_configured_auth() -> None:
     host = Octomate(config=OctomateConfig(auth=auth_config()))
     assert host.auth is not None
-    managers = host.managers.copy()
-    managers["auth"] = None
     agent = InklingTentacle(
         "inkling",
         host,
         config=inkling_config("test"),
         models={"test": TestModel()},
-        **managers,
+        deps=replace(host.managers, auth=None),
     )
-    assert agent.auth is None
-    assert host.managers["auth"] is host.auth
+    assert agent.deps.auth is None
+    assert host.managers.auth is host.auth
     assert await agent.runtime_api_key(None) is None
     assert await agent.runtime_api_key(uuid7()) is None

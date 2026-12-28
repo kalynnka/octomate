@@ -5,8 +5,6 @@ whether a user exists to ask at all — an interactive run mounts it, an
 accomplice run simply never sees the tool.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 
 from pydantic_ai import CallDeferred, RunContext
@@ -18,17 +16,17 @@ from octomate.types.deferred import ASK_DEFERR_KIND, ASK_QUESTIONS_TOOL_NAME
 
 
 @dataclass
-class AskCapability(AbstractCapability[None]):
+class AskCapability[DepsT](AbstractCapability[DepsT]):
     """Offers `ask_questions` — the deferred ask-the-user batch."""
 
-    toolset: FunctionToolset[None] | None = field(default=None, init=False, repr=False)
+    toolset: FunctionToolset[DepsT] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        toolset: FunctionToolset[None] = FunctionToolset(id="ask")
+        toolset: FunctionToolset[DepsT] = FunctionToolset(id="ask")
 
         @toolset.tool(name=ASK_QUESTIONS_TOOL_NAME)
         async def ask_questions(
-            ctx: RunContext[None],
+            ctx: RunContext[DepsT],
             questions: list[QuestionRequest],
         ) -> list[str]:
             """Ask one or more questions together. Answers follow question order.
@@ -39,5 +37,5 @@ class AskCapability(AbstractCapability[None]):
 
         self.toolset = toolset
 
-    def get_toolset(self) -> AbstractToolset[None] | None:
+    def get_toolset(self) -> AbstractToolset[DepsT] | None:
         return self.toolset

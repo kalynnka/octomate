@@ -35,14 +35,7 @@ The tool names used by the gateway capability.
 | `COMMISSION` | — | `'commission'` | — |
 | `WHISPER` | — | `'whisper'` | — |
 | `SEND` | — | `'send'` | — |
-
-### `gateway_tool`
-
-```python
-def gateway_tool(name: GatewayTool) -> str
-```
-
-The MCP name of a gateway tool, including its namespace.
+| `mcp_name` | `str` | — | The MCP name of this gateway tool, including its namespace. |
 
 ## `octomate_protocol.hooks`
 

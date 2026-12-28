@@ -41,6 +41,10 @@ handle alone does not grant permission to drive that runtime.
 | `conversation` | `Annotated[Conversation \| None, Field(description='None while composing a new conversation.')]` | — | — |
 | `model` | `Annotated[str \| None, Field(description='The selected runtime model, resolved by the host.')]` | `None` | — |
 | `permission_mode` | `Annotated[str \| None, Field(description='The effective runtime approval posture.')]` | `None` | — |
+| `profile` | `Annotated[tuple[HabitatName, HabitatMode] \| None, Field(exclude=True)]` | `None` | — |
+| `provider` | `Annotated[str \| None, Field(exclude=True)]` | `None` | — |
+| `effort` | `Annotated[str \| None, Field(exclude=True)]` | `None` | — |
+| `discovery_error` | `Annotated[str \| None, Field(exclude=True)]` | `None` | — |
 
 #### `matches`
 
@@ -73,6 +77,7 @@ Descriptors are frozen; runtime extensions must use hashable field values.
 | `name` | `str` | — | Upstream command or skill name. |
 | `description` | `str` | — | Upstream description, preserved verbatim. |
 | `argument_hint` | `str \| None` | `None` | Upstream free-form input hint, when provided. |
+| `control` | `Literal['fork', 'status', 'reasoning'] \| None` | `None` | Host preparation for controls that run without a source invocation. |
 | `requires_conversation` | `bool` | `True` | Whether execution needs an existing conversation. False permits a direct outcome before a conversation exists, without creating a thread, run or delivery receipt. An adapter must not start an agent run in that context. |
 | `unavailable_reason` | `str \| None` | `None` | Why a known command cannot execute through this adapter. Null means available, subject to context requirements. Channels display disabled entries with this reason; the host refuses their execution. |
 | `unavailable_kind` | `Literal['context', 'unsupported']` | `'context'` | Classifies unavailable_reason: context means a supported command is blocked by the current session or configuration; unsupported means this adapter does not implement it. Ignored when unavailable_reason is null. Channels decide whether they provide their own handling. |
