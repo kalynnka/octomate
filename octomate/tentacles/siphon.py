@@ -46,8 +46,8 @@ from octomate.managers.gateway import GatewayRefusal, delivery_groups
 from octomate.nerve import ChannelTopic, Impulse
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
-    FileData,
     FileSegment,
+    HabitatFileData,
     MessageSegment,
     ReplySegment,
     StoredFileData,
@@ -74,9 +74,7 @@ class ReplyFiles:
     owner_id: UUID7 | None
 
     @asynccontextmanager
-    async def open(
-        self, address: ChannelAddress, segment: FileSegment
-    ) -> AsyncGenerator[OutboundAttachment]:
+    async def open(self, segment: FileSegment) -> AsyncGenerator[OutboundAttachment]:
         if self.owner_id is None:
             raise PermissionError("File delivery requires a registered owner")
         files = self.threads.files
@@ -86,16 +84,15 @@ class ReplyFiles:
                     source, owner_id=self.owner_id
                 ) as attachment:
                     yield attachment
-            case FileData(file=path) if self.habitats is not None:
+            case HabitatFileData() as source if self.habitats is not None:
                 thread = await self.threads.get(
-                    ThreadKey.model_validate(address),
+                    source.thread_id,
                     with_messages=False,
                     user_id=self.owner_id,
                 )
                 if thread is None or thread.owner_id != self.owner_id:
                     raise PermissionError("The source thread is unavailable")
                 async with self.habitats.connect(thread, self.owner_id) as workspace:
-                    source = workspace.reference(path)
                     async with files.live(source, workspace) as attachment:
                         yield attachment
             case _:
@@ -109,7 +106,7 @@ class ReplyFiles:
         reply_to: str | None,
     ) -> IMMessageID | None:
         try:
-            async with self.open(address, segment) as attachment:
+            async with self.open(segment) as attachment:
                 return await ink.send_file(address, attachment, reply_to=reply_to)
         except (OSError, ValueError, GatewayRefusal, HabitatError, NotImplementedError):
             logger.warning(
@@ -259,14 +256,10 @@ class Siphon:
             if start.agent_tentacle_id
             else None
         )
-        # Room tasks can share an address. Its key identifies only the parent.
-        workspace = address.chat_type == "thread" or (
-            address.chat_type == "dm" and self.channel.dm_strategy == "continuous"
-        )
         files = ReplyFiles(
             threads=host.threads,
             habitats=host.habitats[config.habitat.name]
-            if workspace and isinstance(config, AgentConfig) and config.enabled
+            if isinstance(config, AgentConfig) and config.enabled
             else None,
             owner_id=start.sender.user_id
             if start.sender and not start.external

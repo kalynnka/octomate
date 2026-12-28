@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from functools import cache, partial
 from io import BytesIO
 from pathlib import PurePosixPath
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, TypeGuard
 
 import opendal
 from anyio import CancelScope, to_thread
@@ -22,6 +22,7 @@ from arcanus.materia.sqlalchemy import AsyncSession, joinedload
 from fastapi import UploadFile
 from octomate_protocol.config import data_root
 from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
+from pydantic_ai import AgentRunResultEvent
 from sqlalchemy import (
     ColumnElement,
     and_,
@@ -38,8 +39,10 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.file import FileConfig
 from octomate.database import async_session
+from octomate.events import ResultSegmentEvent
+from octomate.habitat import HabitatError
 from octomate.managers.base import Locks, Manager
-from octomate.managers.invocation import Interruption, Invocation
+from octomate.managers.invocation import Interruption, Invocation, RunInterrupted
 from octomate.schemas.artifacts import FileArtifact, HtmlArtifact, McpAppArtifact
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import (
@@ -55,10 +58,13 @@ from octomate.schemas.files import (
 )
 from octomate.schemas.messages import ModelMessage
 from octomate.schemas.segments import (
+    FileData,
     FileSegment,
     HabitatFileData,
     MessageSegment,
+    Segment,
     StoredFileData,
+    TextSegment,
     replace_attachments_with_limit_notice,
 )
 from octomate.schemas.skills import Skill
@@ -72,6 +78,9 @@ from octomate.types.files import (
     detect_media_type,
 )
 from octomate.utils import complete_on_cancel
+
+if TYPE_CHECKING:
+    from octomate.tentacles.stream import ReactStreamEvent
 
 CHUNK_SIZE = 512 * 1024
 FRAME_WINDOW_LOG = 23  # 8 MiB for repeated images in transcript history.
@@ -229,6 +238,19 @@ async def interruptible(
         if chunk is None:
             return
         yield chunk
+
+
+def is_segment_result[OutputT](
+    event: ReactStreamEvent[OutputT],
+) -> TypeGuard[AgentRunResultEvent[Sequence[MessageSegment]]]:
+    if not isinstance(event, AgentRunResultEvent):
+        return False
+    output = event.result.output
+    return (
+        isinstance(output, Sequence)
+        and not isinstance(output, str)
+        and all(isinstance(segment, Segment) for segment in output)
+    )
 
 
 class FileLimitExceeded(ValueError):
@@ -947,6 +969,51 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 with CancelScope(shield=True):
                     await filesystem.remove(str(allocated))
             raise
+
+    async def resolve_reply_files[OutputT](
+        self, event: ReactStreamEvent[OutputT], invocation: Invocation | None
+    ) -> None:
+        """Bind streamed segments and the final reply independently while the source is open."""
+        if isinstance(event, ResultSegmentEvent) and isinstance(
+            event.segment, FileSegment
+        ):
+            event.segment = await self.reply_file(event.segment, invocation)
+        if not is_segment_result(event):
+            return
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                pending = {
+                    index: tasks.create_task(self.reply_file(segment, invocation))
+                    for index, segment in enumerate(event.result.output)
+                    if isinstance(segment, FileSegment)
+                }
+        except* RunInterrupted as errors:
+            raise errors.exceptions[0] from None
+        if pending:
+            segments = list(event.result.output)
+            for index, task in pending.items():
+                segments[index] = task.result()
+            event.result.output = segments
+
+    async def reply_file(
+        self, segment: FileSegment, invocation: Invocation | None
+    ) -> FileSegment | TextSegment:
+        """Only core may supply a reply file's thread and volume."""
+        unavailable = TextSegment(data={"text": "[file unavailable]"})
+        if invocation is None or invocation.owner_id is None:
+            return unavailable
+        try:
+            match segment.data:
+                case FileData(file=path):
+                    source = await self.reference(path, invocation=invocation)
+                    return FileSegment(data=source)
+                case StoredFileData(file_id=file_id):
+                    await self.verified(file_id, owner_id=invocation.owner_id)
+                    return segment
+                case HabitatFileData():
+                    return unavailable
+        except OSError, ValueError, HabitatError, NotImplementedError:
+            return unavailable
 
     async def reference(self, path: str, *, invocation: Invocation) -> HabitatFileData:
         """Bind an agent path to its source volume and check access without reading."""

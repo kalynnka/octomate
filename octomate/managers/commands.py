@@ -14,6 +14,7 @@ from pydantic_ai import AgentCapability
 from octomate.config.channels import FastapiChannelConfig
 from octomate.managers.base import Manager
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.invocation import (
     Interruption,
@@ -80,6 +81,7 @@ class CommandManager(Manager):
     users: UserManager
     invocations: InvocationManager
     conversations: ConversationManager
+    files: FileManager
     threads: ThreadManager
     workspaces: WorkspaceManager
     gateway: GatewayManager
@@ -91,6 +93,7 @@ class CommandManager(Manager):
         users: UserManager,
         invocations: InvocationManager,
         conversations: ConversationManager,
+        files: FileManager,
         threads: ThreadManager,
         workspaces: WorkspaceManager,
         gateway: GatewayManager,
@@ -99,6 +102,7 @@ class CommandManager(Manager):
         self.users = users
         self.invocations = invocations
         self.conversations = conversations
+        self.files = files
         self.threads = threads
         self.workspaces = workspaces
         self.gateway = gateway
@@ -407,7 +411,7 @@ class CommandManager(Manager):
                         status="unsupported",
                         message="This command does not declare attachment support.",
                     )
-                case _ if self.threads.files.too_many_attachments(intent.attachments):
+                case _ if self.files.too_many_attachments(intent.attachments):
                     yield CommandError(status="failed", message="Too many attachments")
                 case descriptor if (
                     descriptor.control is None
@@ -593,12 +597,14 @@ class CommandManager(Manager):
             stream: AsyncGenerator[CommandOutcome | ReactStreamEvent[OutputT]],
             first_event: ReactStreamEvent[OutputT],
         ) -> AsyncGenerator[ReactStreamEvent[OutputT]]:
+            await self.files.resolve_reply_files(first_event, invocation)
             yield first_event
             async for event in stream:
                 if isinstance(event, CommandResult | CommandError):
                     raise RuntimeError(
                         "An agent command stream yielded a direct outcome"
                     )
+                await self.files.resolve_reply_files(event, invocation)
                 yield event
             completed.set()
 

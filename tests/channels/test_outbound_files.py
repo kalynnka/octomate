@@ -61,7 +61,7 @@ def attachment(image: bool = False) -> OutboundAttachment:
 
 @pytest.mark.parametrize("stream", [True, False])
 @pytest.mark.usefixtures("in_memory_engine")
-async def test_reply_files_use_the_channel_workspace_and_preserve_order(
+async def test_reply_files_use_the_source_workspace_and_preserve_order(
     stream: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     channel = FakeChannelTentacle(
@@ -78,7 +78,7 @@ async def test_reply_files_use_the_channel_workspace_and_preserve_order(
     sender = an_owned_profile(user=owner)
     address = ChannelAddress("im", "thread", "room", "alice", "task")
     project = await workspaces.projects.create(owner.id, name="demo")
-    await host.threads.ensure(address, owner_id=owner.id, project=project)
+    thread = await host.threads.ensure(address, owner_id=owner.id, project=project)
     await host.threads.record_inbounds(
         [
             MessageEvent(
@@ -94,19 +94,20 @@ async def test_reply_files_use_the_channel_workspace_and_preserve_order(
     )
     checkout = (await project.volume).path
     (checkout / "result.txt").write_bytes(b"workspace")
-    outside = tmp_path / "host.txt"
-    outside.write_bytes(b"private")
+    async with host.habitats["native"].connect(thread, owner.id) as workspace:
+        source = workspace.reference("result.txt")
     segments: list[MessageSegment] = [
         ReplySegment(data={"id": "question"}),
         MarkdownSegment(data={"text": "before"}),
-        FileSegment(data=FileData(file="result.txt")),
+        FileSegment(data=source),
         await stored_segment(channel, owner.id, tmp_path / "report.pdf", b"stored"),
-        FileSegment(data=FileData(file=str(outside))),
+        FileSegment(data=FileData(file="result.txt")),
         await stored_segment(
             channel, (await a_user("bob")).id, tmp_path / "hidden.pdf", b"private"
         ),
         MarkdownSegment(data={"text": "after"}),
     ]
+    address = ChannelAddress("im", "group", "room", "alice")
     uploads: list[tuple[int, str | None, bytes]] = []
 
     async def upload(
@@ -134,7 +135,7 @@ async def test_reply_files_use_the_channel_workspace_and_preserve_order(
     )
     assert text == "before\n\n[file unavailable]\n\n[file unavailable]\n\nafter"
     assert isinstance(segments[2], FileSegment)
-    assert segments[2].data == FileData(file="result.txt")
+    assert segments[2].data == source
 
 
 @pytest.mark.parametrize("outcome", ["success", "rejected", "cancelled", "wrong_id"])

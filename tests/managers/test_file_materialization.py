@@ -13,6 +13,7 @@ import opendal
 import pytest
 from anyio.lowlevel import checkpoint
 from fastapi import UploadFile
+from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.datastructures import Headers
@@ -33,7 +34,13 @@ from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import File, FileVariant
 from octomate.schemas.project import Project
-from octomate.schemas.segments import FileSegment, HabitatFileData, StoredFileData
+from octomate.schemas.segments import (
+    FileData,
+    FileSegment,
+    HabitatFileData,
+    StoredFileData,
+    TextSegment,
+)
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
 from octomate.schemas.user import HabitatPreferences, UserProfile
 from octomate.schemas.volumes import Volume
@@ -568,6 +575,8 @@ async def test_live_reads_only_the_selected_checkout(
     )
     path = invocation.habitat.path(volume) / source.relative_path
     assert await files.reference(str(path), invocation=invocation) == source
+    reported = FileSegment(data=FileData(file=str(path)))
+    assert await files.reply_file(reported, invocation) == FileSegment(data=source)
     assert await collect(files, source, invocation=invocation) == b"\x00\xff"
     with pytest.raises(PermissionError):
         await collect(
@@ -575,6 +584,30 @@ async def test_live_reads_only_the_selected_checkout(
             replace(source, relative_path=PurePosixPath("result.bin")),
             invocation=invocation,
         )
+
+
+async def test_reply_preserves_only_owned_stored_files(
+    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, _ = destination
+    segment = FileSegment(data=StoredFileData(file_id=stored.id))
+    assert await files.reply_file(segment, invocation) is segment
+    unavailable = TextSegment(data={"text": "[file unavailable]"})
+    assert await files.reply_file(segment, None) == unavailable
+    missing = FileSegment(data=StoredFileData(file_id=uuid7()))
+    assert await files.reply_file(missing, invocation) == unavailable
+
+
+async def test_reply_file_resolution_preserves_interruption(
+    files: FileManager, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, _ = destination
+    await invocation.interruption.request()
+    reply = AgentRunResultEvent(
+        AgentRunResult([FileSegment(data=FileData(file="result.txt"))])
+    )
+    with pytest.raises(RunInterrupted):
+        await files.resolve_reply_files(reply, invocation)
 
 
 async def test_invocation_cannot_claim_another_threads_workspace(

@@ -284,6 +284,7 @@ class Octomate(FastAPI):
             tentacles=self.tentacles,
             users=self.users,
             conversations=self.conversations,
+            files=self.files,
             threads=self.threads,
             workspaces=self.workspaces,
             gateway=self.gateway,

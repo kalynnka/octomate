@@ -13,14 +13,14 @@ from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from pydantic_ai import AgentCapability
+from pydantic_ai import AgentCapability, AgentRunResult, AgentRunResultEvent
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.config.habitat import NativeHabitatConfig, SbxHabitatConfig
 from octomate.database import async_session
-from octomate.events import MessageSentEvent
+from octomate.events import MessageSentEvent, ResultSegmentEvent
 from octomate.managers.commands import CommandManager, ValidatedCommand
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.invocation import Invocation
@@ -574,6 +574,42 @@ async def test_backend_failure_releases_guard_and_invalidates_catalog(
     assert len(agent.intents) == 1
 
 
+async def test_command_files_use_the_invocation_before_cleanup(
+    app: Octomate,
+    agent: ExecutingAgent,
+    context: CommandContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent.requires_runtime = True
+    agent.behavior = "stream"
+    intent = CommandIntent(command_id="skill")
+
+    async def reply() -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
+        invocation = agent.prepared_invocation
+        assert invocation is not None
+        (invocation.workspace.path / "output.txt").write_text("command")
+        file = FileSegment(data=FileData(file="output.txt"))
+        yield ResultSegmentEvent(segment=file)
+        yield AgentRunResultEvent(AgentRunResult[ChannelOutput]([file]))
+
+    monkeypatch.setattr(agent, "events", reply)
+    async with app.commands.validate(
+        agent, context, intent, delivery_id="command-1"
+    ) as validated:
+        assert isinstance(validated, ValidatedCommand)
+        async with app.commands.execute(
+            agent, intent, validated, delivery_id="command-1"
+        ) as events:
+            assert not isinstance(events, CommandResult | CommandError)
+            first, final = [event async for event in events]
+            assert agent.prepared_invocation is not None
+            source = agent.prepared_invocation.workspace.reference("output.txt")
+    assert isinstance(first, ResultSegmentEvent)
+    assert first.segment == FileSegment(data=source)
+    assert isinstance(final, AgentRunResultEvent)
+    assert final.result.output == [first.segment]
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_stream_owns_guard_until_cleanup_and_forwards_run_hooks(
     app: Octomate, agent: ExecutingAgent, context: CommandContext, cancel: bool
@@ -808,6 +844,7 @@ async def test_delivery_replay_uses_the_ledger_after_manager_recreation(
         users=app.users,
         invocations=app.invocations,
         conversations=app.conversations,
+        files=app.files,
         threads=app.threads,
         workspaces=app.workspaces,
         gateway=app.gateway,

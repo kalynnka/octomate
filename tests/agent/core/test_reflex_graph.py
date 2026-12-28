@@ -8,7 +8,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import ClassVar, cast
 from unittest.mock import AsyncMock
@@ -63,6 +63,7 @@ from octomate.schemas.messages import ModelRequest
 from octomate.schemas.segments import (
     FileData,
     FileSegment,
+    HabitatFileData,
     MarkdownSegment,
     ReplySegment,
     StoredFileData,
@@ -683,6 +684,65 @@ async def test_reply_target_and_quote_survive_final_output(stream: bool) -> None
     assert reply.segments == segments
     assert reply.message_text == "The answer"
     assert im.sent[-1][3] == "question"
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+async def test_reply_files_are_bound_before_streaming_and_recording(
+    absolute: bool,
+) -> None:
+    state = _state(_key())
+    threads = FakeThreadManager()
+    workspaces = RecordingWorkspaceManager()
+    assert state.thread is not None
+    assert state.user_profile.user_id is not None
+    volume = await workspaces.volumes.tree(state.user_profile.user_id, state.thread.id)
+    reference = HabitatFileData(
+        thread_id=state.thread.id,
+        volume_id=volume.id,
+        relative_path=PurePosixPath("result.txt"),
+    )
+    async with volume() as root:
+        path = root / "result.txt"
+        path.write_text("result")
+        reported = FileSegment(data=FileData(file=str(path) if absolute else path.name))
+        streamed = ResultSegmentEvent(segment=reported)
+        segments = [
+            reported,
+            FileSegment(data=reference),
+            FileSegment(data=FileData(file="../other.txt")),
+            FileSegment(data=FileData(file="missing.txt")),
+            TextSegment(data={"text": "done"}),
+        ]
+        agent = FakeAgent(
+            id="other",
+            reception_script=[
+                streamed,
+                AgentRunResultEvent(AgentRunResult[ChannelOutput](segments)),
+            ],
+        )
+        result = await _run(
+            Route(),
+            state=state,
+            deps=_deps(
+                conversations=FakeConversationManager(),
+                channels={"im": _channel()},
+                agent=agent,
+                threads=threads,
+                workspaces=workspaces,
+            ),
+        )
+    [reply] = threads.outbounds
+    assert streamed.segment == FileSegment(data=reference)
+    assert reply.segments == [
+        streamed.segment,
+        *[TextSegment(data={"text": "[file unavailable]"}) for _ in range(3)],
+        segments[-1],
+    ]
+    assert isinstance(result, ReflexResult)
+    assert result.result is not None
+    assert result.result.output == reply.segments
+    assert isinstance(reported.data, FileData)
+    assert str(root) not in reply.raw
 
 
 async def test_route_entry_run_claims_no_ownership() -> None:
