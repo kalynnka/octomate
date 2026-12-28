@@ -14,10 +14,26 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from anyio.abc import ObjectSendStream
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+    WebSocketException,
+)
 from fastapi.responses import JSONResponse, Response
-from octomate_protocol.stream import TranscriptKept, TranscriptOffsets
-from pydantic import UUID7
+from octomate_protocol.stream import (
+    STREAM_PROTOCOL,
+    StreamHello,
+    TranscriptKept,
+    TranscriptOffsets,
+    client_message_adapter,
+)
+from pydantic import UUID7, ValidationError
 from pydantic_ai.agent.abstract import RunOutputDataT
 from pydantic_ai.tools import DeferredToolRequests
 from starlette.datastructures import Headers
@@ -26,8 +42,9 @@ from uuid_utils.compat import uuid7
 from octomate.events import ActionBatchAnsweredEvent, ActionBatchEvent
 from octomate.managers.conversation import ConversationNotFound
 from octomate.managers.files import FileOffsetConflict
+from octomate.nerve import Impulse, Nerves
 from octomate.schemas.auth import ApiKey
-from octomate.schemas.conversation import Conversation
+from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.mcp import NativeAppCall
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
@@ -199,7 +216,7 @@ class NativeTrait:
     """
 
     id: str
-    deferred_actions: DeferredActionManager
+    nerves: Nerves
     habitats: dict[str, HabitatManager]
     projects: ProjectManager
     threads: ThreadManager
@@ -256,6 +273,72 @@ class NativeTrait:
     def hook_router(self) -> APIRouter:
         """Harness-specific hook routes; empty when a native agent mounts none."""
         return APIRouter(tags=[self.id])
+
+    async def stream_session(self, websocket: WebSocket, sender: UserProfile) -> None:
+        """Validate a remote tail's handshake and attach it as an external session.
+
+        `sender` is the verified bearer's profile resolved at the handshake,
+        whose ledger this stream writes.
+        """
+        await websocket.accept()
+        try:
+            hello = client_message_adapter.validate_json(await websocket.receive_text())
+        except ValidationError:
+            await websocket.close(code=1008, reason="expected a hello message")
+            return
+        except WebSocketDisconnect:
+            return
+        if not isinstance(hello, StreamHello):
+            await websocket.close(code=1008, reason="expected a hello message")
+            return
+        if hello.protocol != STREAM_PROTOCOL:
+            await websocket.close(
+                code=1008,
+                reason=f"protocol {hello.protocol} unsupported; server speaks "
+                f"{STREAM_PROTOCOL}",
+            )
+            return
+        address = ChannelAddress(
+            channel_tentacle_id=self.id,
+            chat_type="thread",
+            chat_id=hello.session_id,
+            user_id=sender.channel_user_id,
+        )
+        client = websocket.client
+        local_client = client is not None and client.host in {"127.0.0.1", "::1"}
+        try:
+            await self.authorize_native_session(
+                hello.session_id, sender, cwd=hello.cwd if local_client else ""
+            )
+        except HTTPException as error:
+            await websocket.close(code=1008, reason=str(error.detail))
+            return
+        try:
+            async with (
+                self.observing(hello.session_id),
+                self.nerves.events.publish(address) as impulses,
+            ):
+                await self.stream_attached(websocket, hello, sender, address, impulses)
+        except WebSocketDisconnect:
+            pass
+        except WebSocketException as error:
+            await websocket.close(code=error.code, reason=error.reason)
+        except Exception:
+            logging.getLogger(type(self).__module__).exception(
+                "session %s: transcript sync failed", hello.session_id
+            )
+            await websocket.close(code=1011, reason="transcript sync failed")
+
+    async def stream_attached(
+        self,
+        websocket: WebSocket,
+        hello: StreamHello,
+        sender: UserProfile,
+        address: ChannelAddress,
+        impulses: ObjectSendStream[Impulse],
+    ) -> None:
+        """Consume framed stream messages after the handshake and authorization succeed."""
+        raise NotImplementedError(f"{self.id} does not accept native streams")
 
     @cached_property
     def transcript_router(self) -> APIRouter:

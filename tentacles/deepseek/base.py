@@ -21,7 +21,6 @@ from anyio.abc import ObjectSendStream
 from fastapi import (
     APIRouter,
     Depends,
-    HTTPException,
     WebSocket,
     WebSocketDisconnect,
     WebSocketException,
@@ -35,7 +34,6 @@ from octomate_protocol.deepseek import (
     RpcResult,
 )
 from octomate_protocol.stream import (
-    STREAM_PROTOCOL,
     StreamEof,
     StreamFinalize,
     StreamHello,
@@ -273,53 +271,6 @@ class DeepseekTentacle(AgentTentacle[str, None], DrivingTrait, NativeTrait):
             await self.stream_session(websocket, sender)
 
         return router
-
-    async def stream_session(self, websocket: WebSocket, sender: UserProfile) -> None:
-        """Validate the remote tail's protocol and attach it as an external session.
-
-        `sender` is the verified bearer's profile, resolved at the handshake,
-        whose ledger this stream writes.
-        """
-        await websocket.accept()
-        try:
-            hello = client_message_adapter.validate_json(await websocket.receive_text())
-        except ValidationError:
-            await websocket.close(code=1008, reason="expected a hello message")
-            return
-        except WebSocketDisconnect:
-            return
-        if not isinstance(hello, StreamHello):
-            await websocket.close(code=1008, reason="expected a hello message")
-            return
-        if hello.protocol != STREAM_PROTOCOL:
-            await websocket.close(
-                code=1008,
-                reason=f"protocol {hello.protocol} unsupported; server speaks "
-                f"{STREAM_PROTOCOL}",
-            )
-            return
-        address = ChannelAddress(
-            channel_tentacle_id=self.id,
-            chat_type="thread",
-            chat_id=hello.session_id,
-            user_id=sender.channel_user_id,
-        )
-        try:
-            await self.authorize_native_session(hello.session_id, sender, cwd=hello.cwd)
-        except HTTPException as error:
-            await websocket.close(code=1008, reason=str(error.detail))
-            return
-        try:
-            async with (
-                self.observing(hello.session_id),
-                self.nerve.publish(address) as impulses,
-            ):
-                await self.stream_attached(websocket, hello, sender, address, impulses)
-        except WebSocketDisconnect:
-            pass
-        except Exception:
-            logger.exception("session %s: transcript sync failed", hello.session_id)
-            await websocket.close(code=1011, reason="transcript sync failed")
 
     async def stream_attached(
         self,
