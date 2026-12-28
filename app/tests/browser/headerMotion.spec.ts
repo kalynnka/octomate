@@ -14,6 +14,9 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     const second = { ...first, id: '01a18bed-47d7-75d0-b346-54d52be38615', channel_thread_id: 'second-key', title: 'CI triage', project_id: 'second-project' }
     let release!: () => void
     const loading = new Promise<void>(resolve => { release = resolve })
+    const requests: string[] = []
+    let respond!: () => void
+    let operations = new Promise<void>(resolve => { respond = resolve })
     await page.routeWebSocket(/\/api\/live/, () => {})
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
@@ -32,10 +35,14 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
       }
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
       if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
-      if (path.endsWith('/operations')) return route.fulfill({ json: {
-        source: null, barred: {}, teleport: { destinations: [], routes: {}, here: null, reason: 'No destinations' },
-        summon: { routes: {}, here: null, reason: path.includes(second.id) ? null : 'No agents' },
-      } })
+      if (path.endsWith('/operations')) {
+        requests.push(path)
+        await operations
+        return route.fulfill({ json: {
+          source: null, barred: {}, teleport: { destinations: [], routes: {}, here: null, reason: path.includes(first.id) ? null : 'No destinations' },
+          summon: { routes: {}, here: null, reason: path.includes(second.id) ? null : 'No agents' },
+        } })
+      }
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
       return route.fulfill({ json: [] })
     })
@@ -48,7 +55,17 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     await expect(page.locator('#trk-thread-pane > #trk-projstrip')).toBeVisible()
     const vscode = header.getByRole('button', { name: 'Open in VS Code', exact: true })
     await expect(vscode).toBeEnabled()
-    const operation = await header.getByRole('button', { name: 'Teleport', exact: true }).boundingBox()
+    const teleport = header.getByRole('button', { name: 'Teleport', exact: true })
+    const operation = await teleport.boundingBox()
+    expect(requests).toEqual([])
+    await teleport.click()
+    await expect(teleport).toHaveText('...')
+    await expect(page.getByRole('textbox', { name: 'Prompt' })).toHaveCount(0)
+    respond()
+    await expect(page.getByRole('textbox', { name: 'Prompt' })).toBeVisible()
+    await teleport.click()
+    await expect(page.getByRole('textbox', { name: 'Directive' })).toBeVisible()
+    operations = new Promise<void>(resolve => { respond = resolve })
     const headerNode = await header.elementHandle()
     const projectNode = await project.elementHandle()
     const before = [await header.boundingBox(), await project.boundingBox()]
@@ -90,9 +107,19 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     await page.screenshot({ path: `/private/tmp/inky-header-motion-${reducedMotion}.png` })
     await page.evaluate(() => document.querySelectorAll('#trk-chathead, #trk-projstrip').forEach(node => node.getAnimations({ subtree: true }).forEach(animation => animation.finish())))
     await expect(page.locator('.trk-header-roll .lt-text-old')).toHaveCount(0)
+    expect(requests).toEqual([`/api/threads/${first.id}/operations`])
+    await expect(teleport).toBeEnabled()
+    await header.getByRole('button', { name: 'Choose thread operation' }).click()
+    const menu = header.getByRole('group', { name: 'Thread operations' })
+    await expect(menu.locator('.trk-skeleton')).toHaveCount(2)
+    respond()
+    await expect(menu).toContainText('No destinations')
     const summon = header.getByRole('button', { name: 'Summon', exact: true })
     await expect(summon).toBeVisible()
     expect(await summon.boundingBox()).toEqual(operation)
+    await menu.getByRole('button', { name: /Summon/ }).click()
+    await expect(page.getByRole('textbox', { name: 'Brief' })).toBeVisible()
+    expect(requests).toEqual([`/api/threads/${first.id}/operations`, `/api/threads/${second.id}/operations`])
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(errors).toEqual([])
   })

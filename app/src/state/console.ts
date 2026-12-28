@@ -1663,10 +1663,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     preloadOlder() {
       const s = get()
       if (!s.detail?.earlier || s.ledgerN + HISTORY_BATCH < s.detail.ledger.length) return
-      // Keep the opening request small. Once reading back, refill three chunks
-      // while two are still available, revealing one at a time.
-      const limit = s.ledgerN > LEDGER_PAGE ? HISTORY_BATCH + LEDGER_PAGE : HISTORY_BATCH
-      void pageBack(s.selThreadId, limit, 'preload')
+      void pageBack(s.selThreadId, HISTORY_BATCH, 'preload')
     },
 
     loadOlder() {

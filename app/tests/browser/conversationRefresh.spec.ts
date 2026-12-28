@@ -49,7 +49,7 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
   await page.route(url => url.pathname.startsWith('/api/'), route => {
     const { pathname: path, searchParams } = new URL(route.request().url())
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner' } })
-    if (path.startsWith('/api/threads/') && !searchParams.has('cursor') && !path.endsWith('/operations')) openingReads.push(path)
+    if (path.startsWith('/api/threads/') && !searchParams.has('cursor')) openingReads.push(path)
     if (path.endsWith('/other/detail')) return route.fulfill({ json: threadDetail(other) })
     if (path.endsWith('/thread/detail')) return route.fulfill({ json: threadDetail(thread, {
       conversations: [parent, child], model: pageOf([{ ...history[0], id: 'initial', run_id: 'unrelated' }], 2, 'older'),

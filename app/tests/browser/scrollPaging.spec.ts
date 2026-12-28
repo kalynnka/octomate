@@ -107,7 +107,7 @@ for (const width of [1280, 390]) {
     if (width === 390) await page.emulateMedia({ reducedMotion: 'no-preference' })
     await expect(page.locator('.trk-history-thumb')).toBeHidden()
     await expect.poll(() => cursors).toEqual(['200', '160', '80'])
-    expect([...limits]).toEqual(['40', '80', '120'])
+    expect([...limits]).toEqual(['40', '80'])
     await expect.poll(async () => Math.abs(await page.locator(`[id="${anchor.id}"]`).evaluate(el => el.getBoundingClientRect().top) - anchor.top)).toBeLessThan(2)
 
     // A buffered chunk waits for a scrollbar drag to end before changing the range.
@@ -389,12 +389,14 @@ for (const width of [1280, 390]) {
       folded[750] = { ...folded[750], kind: 'request', parts: [{ part_kind: 'user-prompt', content: 'Check the results' }] }
       let releaseBackfill!: () => void
       const backfill = new Promise<void>(resolve => { releaseBackfill = resolve })
+      const batches: number[] = []
       await page.route('**/thread-a/detail?*', route => route.fulfill({ json: threadDetail(thread, {
         conversations: [conversation], model: pageOf(folded.slice(-40).reverse(), folded.length, '760'),
       }) }))
       await page.route('**/thread-a/conversations/messages*', async route => {
         const params = new URL(route.request().url()).searchParams
         const end = params.has('id') ? 0 : Number(params.get('cursor') ?? folded.length)
+        batches.push(Number(params.get('limit')))
         if (end === 760) await backfill
         const start = Math.max(0, end - Number(params.get('limit')))
         return route.fulfill({ json: { items: folded.slice(start, end).reverse(), total: folded.length, has_more: start > 0, next_cursor: String(start) } })
@@ -409,11 +411,15 @@ for (const width of [1280, 390]) {
       const gap = await bottomGap()
       expect(gap).toBeLessThan(24)
       releaseBackfill()
-      await expect.poll(() => rail.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100)
-      await expect.poll(() => rail.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
+      await expect(log).toContainText('Reply 699')
       await expect(rail.locator('.trk-timeline-space')).toBeHidden()
-      expect(Math.abs(await bottomGap() - gap)).toBeLessThan(2)
+      await expect(tail).toContainText('Reply 799')
+      await expect.poll(() => rail.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
       await expect.poll(() => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
+      expect(batches).toEqual([80])
+      await rail.dispatchEvent('wheel', { deltaY: -100 })
+      await expect.poll(() => batches).toEqual([80, 80])
+      await expect(log).toContainText('Reply 679')
       await expect(log.getByRole('button', { name: /load earlier messages/i })).toBeAttached()
     }
     expect(errors).toEqual([])

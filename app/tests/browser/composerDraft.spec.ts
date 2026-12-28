@@ -186,6 +186,10 @@ for (const width of [1280, 390]) {
     await draft.press('Backspace')
     await expect(frame.getByText('First queued item', { exact: true })).toHaveCount(0)
     await expect(draft).toBeFocused()
+    const operations = page.waitForRequest('**/threads/thread-a/operations')
+    await draft.fill('/teleport')
+    await operations
+    await expect(page.getByRole('listbox', { name: 'Commands' }).getByRole('option')).toHaveAttribute('title', 'No destinations')
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     expect(errors).toEqual([])

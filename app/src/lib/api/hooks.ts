@@ -239,8 +239,7 @@ export const useMcpServers = () =>
 export const useMcpTentacles = () =>
   useQuery({ queryKey: ['mcp-tentacles'], queryFn: api.mcpTentacles, staleTime: 60_000 })
 
-/** What Teleport and Summon can do from one thread. The header keeps it fresh;
- *  the composer reads the same entry with `enabled` off. */
+/** The header and slash commands share the thread's on-demand gateway options. */
 export const useThreadOperations = (threadId: string, enabled: boolean) =>
   useQuery({
     queryKey: ['thread-operations', threadId],

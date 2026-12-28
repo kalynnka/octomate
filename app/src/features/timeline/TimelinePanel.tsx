@@ -25,8 +25,8 @@ interface DotSpec {
 }
 
 const KS: Record<TlKind, DotSpec> = {
-  turn: { tag: 'trn', color: 'var(--color-accent)', round: true, filled: true },
-  msg: { tag: 'msg', color: WARM, round: true, filled: true },
+  turn: { tag: 'trn', color: 'var(--fg-2)', round: true, filled: true },
+  msg: { tag: 'msg', color: 'color-mix(in srgb, var(--fg-2) 80%, var(--fg-1))', round: true, filled: true },
   think: { tag: 'thk', color: MUTED, round: true },
   plan: { tag: 'pln', color: WARM, round: true },
   tool: { tag: 'tol', color: 'var(--fg-2)' },
@@ -445,8 +445,8 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                 height: 9,
                                 boxSizing: 'border-box',
                                 borderRadius: user ? 9999 : 0,
-                                background: user ? 'var(--color-accent)' : 'var(--card-bg)',
-                                border: `1.5px solid ${user ? 'var(--color-accent)' : WARM}`,
+                                background: user ? KS.turn.color : 'var(--card-bg)',
+                                border: `1.5px solid ${user ? KS.turn.color : WARM}`,
                               }}
                             />
                             <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
@@ -735,13 +735,13 @@ const EventCard = memo(function EventCard({
             }}
           />
           {!wait && <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 13, lineHeight: '13px' }}>
-            <span style={{ width: 28, flexShrink: 0, ...label(7.5, '.12em'), color: tone }}>
-              {trace ? <><Disclose open={trace.open} /> {trace.count}</> : ks.tag}
+            <span style={{ display: 'flex', alignItems: 'center', gap: 4, width: 28, flexShrink: 0, ...label(7.5, '.12em'), color: tone }}>
+              {trace ? <><Disclose open={trace.open} style={{ display: 'flex' }} />{trace.count}</> : ks.tag}
             </span>
             <span style={{
               ...ellipsis, minWidth: 0,
-              ...(trace ? mono(9.5, 700) : ev.k === 'think' ? { ...serif(11), fontStyle: 'italic' } : mono(9.5, ev.k === 'tool' ? 500 : 700)),
-              color: trace ? 'var(--fg-1)' : ev.k === 'think' || ev.k === 'end' ? MUTED : 'var(--fg-1)',
+              ...(trace ? mono(9) : ev.k === 'think' ? { ...serif(11), fontStyle: 'italic' } : mono(9.5, ev.k === 'tool' ? 500 : 700)),
+              color: trace ? 'var(--fg-2)' : ev.k === 'think' || ev.k === 'end' ? MUTED : 'var(--fg-1)',
             }}>
               {ev.k === 'msg' ? <AgentLabel label={ev.title} iconUrl={iconUrl} />
                 : match?.title ?? <TextSwap style={{ ...ellipsis }}>{ev.title}</TextSwap>}

@@ -308,23 +308,21 @@ export function ChatLog() {
   ]
   const { ledger, live, items, renderedRows, earlier, hidden, newer } = useChatRows()
   const timeline = useWorkbench(s => s.sidebar === 'timeline')
-  const fill = useRef({ rows: 0, stalled: 0 })
-  useEffect(() => { fill.current = { rows: 0, stalled: 0 } }, [threadId, conversationId])
+  const usedPreload = useRef(false)
+  useEffect(() => { usedPreload.current = false }, [threadId, conversationId])
   useEffect(() => {
     if (ntOn || searchContext || !earlier) return
     const frame = requestAnimationFrame(() => {
       const log = logRef.current!
       const rail = document.getElementById('trk-timeline')
-      preloadOlder()
+      if (!usedPreload.current || !nearChatBottom(2)) preloadOlder()
       if (newer) return
-      // Count progress in visible rows. Hundreds of calls can fold into a
-      // handful of rows, or successive pages can extend just one group.
       const fillRail = timeline && traceOn && !pvOpen && rail && rail.clientHeight && rail.hasAttribute('data-fillable')
-      if ((fillRail && rail.scrollHeight < rail.clientHeight * 1.25) || log.scrollHeight <= log.clientHeight + 1) {
-        const rows = renderedRows.length
-        const stalled = rows > fill.current.rows ? 0 : fill.current.stalled + 1
-        fill.current = { rows, stalled }
-        if (stalled < 3) return loadOlder()
+      // A folded timeline can stay short indefinitely. Fill from just one older page.
+      const needsRows = (fillRail && rail.scrollHeight < rail.clientHeight * 1.25) || log.scrollHeight <= log.clientHeight + 1
+      if (needsRows && (hidden > 0 || !usedPreload.current)) {
+        if (!hidden) usedPreload.current = true
+        return loadOlder()
       }
       // Once filled, folding a group or resizing shouldn't bring back the placeholders.
       if (fillRail) rail.setAttribute('data-filled', '')
