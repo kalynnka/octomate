@@ -1044,7 +1044,11 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if self.workspaces is None:
             raise HabitatError("Workspace access is unavailable")
         async with (
-            self.workspaces.connect(source.thread_id, owner_id=owner_id) as workspace,
+            self.workspaces.connect(
+                source.thread_id,
+                owner_id=owner_id,
+                volume_id=source.volume_id,
+            ) as workspace,
             self.live(source, workspace) as attachment,
         ):
             yield attachment

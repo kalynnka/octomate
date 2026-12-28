@@ -35,15 +35,13 @@ from octomate.schemas.segments import (
     MessageSegment,
     ReplySegment,
 )
-from octomate.schemas.user import HabitatPreferences
 from tentacles.discord import DiscordInk
 from tentacles.lark.ink import LarkInk
 from tentacles.napcat import NapcatInk
 from tentacles.slack.ink import SlackInk
 from tests.channels.discord.fakes import a_message, a_thread
-from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle, stored_segment
-from tests.support.managers import a_habitat_manager, a_workspace_manager
+from tests.support.managers import a_habitat_manager
 from tests.support.nerve import drawing
 from tests.support.users import a_user, an_owned_profile
 
@@ -62,9 +60,10 @@ def attachment(image: bool = False) -> OutboundAttachment:
 
 
 @pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("location", ["project", "tmp", "attachments"])
 @pytest.mark.usefixtures("in_memory_engine")
 async def test_reply_files_use_the_source_workspace_and_preserve_order(
-    stream: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    stream: bool, location: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     channel = FakeChannelTentacle(
         config=ChannelConfig(
@@ -72,16 +71,12 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
         )
     )
     host = channel.octomate
-    workspaces = a_workspace_manager(root=tmp_path / "volumes")
-    host.habitats["native"] = a_habitat_manager(workspaces)
-    agent = host.connect(FakeAgent(octomate=host))
-    host.threads.projects = workspaces.projects
+    host.habitats["selected"] = a_habitat_manager(host.workspaces)
     owner = await a_user(profiles={"im": "alice"})
     sender = an_owned_profile(user=owner)
     address = ChannelAddress("im", "thread", "room", "alice", "task")
-    project = await workspaces.projects.create(owner.id, name="demo")
+    project = await host.projects.create(owner.id, name="demo")
     thread = await host.threads.ensure(address, owner_id=owner.id, project=project)
-    await host.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     await host.threads.record_inbounds(
         [
             MessageEvent(
@@ -95,15 +90,17 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
             )
         ]
     )
-    checkout = (await project.volume).path
-    (checkout / "result.txt").write_bytes(b"workspace")
-    async with host.habitats["native"].connect(thread, owner.id) as workspace:
-        source = workspace.reference("result.txt")
-    host.habitats["selected"] = a_habitat_manager(workspaces)
-    selected = HabitatPreferences(name="selected", mode="native")
-    await host.users.update_preferences(
-        owner.id, {"agents": {agent.id: {"habitat": selected}}}
-    )
+    async with host.habitats["selected"].connect(thread, owner.id) as workspace:
+        volume = {
+            "project": workspace.volume,
+            "tmp": workspace.tmp,
+            "attachments": workspace.attachments,
+        }[location]
+        assert volume is not None
+        path = Path(workspace.mounts[volume.id].root) / "result.txt"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"workspace")
+        source = workspace.reference(str(path))
     segments: list[MessageSegment] = [
         ReplySegment(data={"id": "question"}),
         MarkdownSegment(data={"text": "before"}),
@@ -142,6 +139,7 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
             )
 
     assert not host.habitats["selected"].residences[owner.id].connections
+    assert owner.id not in host.habitats["native"].residences
     assert uploads == [(1, "question", b"workspace"), (1, "question", b"stored")]
     text = "\n\n".join(
         message["text"] for _, _, messages, *_ in channel.sent for message in messages

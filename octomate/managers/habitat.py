@@ -131,6 +131,42 @@ class HabitatManager:
         )
 
     @classmethod
+    def for_volume(
+        cls, managers: dict[str, HabitatManager], volume: Volume
+    ) -> HabitatManager:
+        """Prefer a ready mount, then the first configured provider that can map the volume."""
+        if volume.owner_id is None or volume.usage not in (
+            None,
+            "tree",
+            "attachments",
+            "tmp",
+        ):
+            raise PermissionError("File delivery requires an owned workspace volume")
+        available = [manager for manager in managers.values() if not manager.closed]
+        for manager in available:
+            residence = manager.residences.get(volume.owner_id)
+            if residence is None or residence.status.phase != "ready":
+                continue
+            mounts = residence.habitat.mounts
+            if volume.id in mounts["working"] or (
+                volume.usage in ("attachments", "tmp")
+                and mounts.get(volume.usage) is not None
+            ):
+                return manager
+
+        for manager in available:
+            residence = manager.residences.get(volume.owner_id)
+            try:
+                if residence is None:
+                    manager.path(volume)
+                else:
+                    residence.habitat.path(volume)
+            except HabitatError:
+                continue
+            return manager
+        raise HabitatError("No habitat can mount the source volume")
+
+    @classmethod
     async def for_workspace(
         cls,
         managers: dict[str, HabitatManager],

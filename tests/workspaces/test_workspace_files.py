@@ -301,6 +301,7 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
     url = f"/api/files/messages/{message.id}"
     data = bytes(range(256)) * 4097
     path.write_bytes(data)
+    c.app.tentacles.pop("inkling")
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=c.app), base_url="http://octomate"
     ) as client:
@@ -331,7 +332,7 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
         c.principal.user_id = other.id
         assert (await client.get(f"{url}/1/content")).status_code == 404
         c.principal.user_id = c.user.id
-        c.app.tentacles.pop("inkling")
+        c.app.habitats.clear()
         assert (await client.get(f"{url}/1/content")).status_code == 409
 
 

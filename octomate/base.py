@@ -268,7 +268,6 @@ class Octomate(FastAPI):
             volumes=self.volumes,
             threads=self.threads,
             habitats=self.habitats,
-            tentacles=self.tentacles,
         )
         self.files.workspaces = self.workspaces
         for name, config in self.config.habitats.items():

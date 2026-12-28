@@ -24,7 +24,6 @@ from octomate.types.volumes import HabitatUsage
 
 if TYPE_CHECKING:
     from octomate.managers.thread import ThreadManager
-    from octomate.tentacles.base import Tentacle
 
 
 class WorkspaceManager(Manager):
@@ -37,7 +36,6 @@ class WorkspaceManager(Manager):
         volumes: VolumeManager,
         threads: ThreadManager | None = None,
         habitats: dict[str, HabitatManager] | None = None,
-        tentacles: dict[str, Tentacle] | None = None,
     ) -> None:
         self.projects: ProjectManager = projects
         self.volumes: VolumeManager = volumes
@@ -45,7 +43,6 @@ class WorkspaceManager(Manager):
         self.habitats: dict[str, HabitatManager] = (
             habitats if habitats is not None else {}
         )
-        self.tentacles: dict[str, Tentacle] = tentacles if tentacles is not None else {}
 
     @property
     def host_storage(self) -> HostStorageManager:
@@ -85,15 +82,14 @@ class WorkspaceManager(Manager):
 
     @asynccontextmanager
     async def connect(
-        self, thread_id: UUID7, *, owner_id: UUID7
+        self, thread_id: UUID7, *, owner_id: UUID7, volume_id: UUID7
     ) -> AsyncGenerator[Workspace]:
-        """Open the owner's thread workspace using its current habitat selection."""
+        """Reopen a thread workspace through a habitat that can mount the source volume."""
         if self.threads is None:
             raise HabitatError("Thread access is unavailable")
         target = await self.target(owner_id, self.threads, thread_id=thread_id)
-        manager = await HabitatManager.for_workspace(
-            self.habitats, target, self.threads.users, self.tentacles
-        )
+        volume = await self.volumes.get(owner_id, volume_id)
+        manager = HabitatManager.for_volume(self.habitats, volume)
         async with manager.connect(target, owner_id) as workspace:
             yield workspace
 
