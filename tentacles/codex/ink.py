@@ -82,6 +82,7 @@ from octomate.config.agents.common import public_host_url
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
+    NativeHabitat,
 )
 from octomate.habitat.base import Habitat
 from octomate.managers.invocation import Invocation
@@ -203,6 +204,7 @@ class CodexInk(AgentInk):
 
     pool: CodexClientPool
     agent_id: str
+    cli_home: Path
     mcp_url: URL
     handler: RequestHandler
     # TODO: Read applied MCP identity from the SDK when thread configuration is exposed.
@@ -239,6 +241,11 @@ class CodexInk(AgentInk):
         self.thread_bindings = {}
         self.releasing = {}
         env = dict(config.runtime.env or {})
+        self.cli_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        if config.host_provider:
+            self.cli_home = config.profile_path
+            if config.host_profile is not None or self.cli_home.is_dir():
+                env["CODEX_HOME"] = str(self.cli_home)
         overrides = (*config.runtime.config_overrides, *DRIVEN_CONFIG_OVERRIDES)
         if config.instrument:
             trace_environment = octomate_trace_environment()
@@ -277,8 +284,7 @@ class CodexInk(AgentInk):
         runtime_home = (self.pool.core_client.transport.config.env or {}).get(
             "CODEX_HOME"
         )
-        cli_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-        return not runtime_home or Path(runtime_home).expanduser() == cli_home
+        return not runtime_home or Path(runtime_home).expanduser() == self.cli_home
 
     @property
     def running(self) -> bool:
@@ -918,7 +924,12 @@ class CodexInk(AgentInk):
         home: Path | PurePosixPath | None = None,
     ) -> AsyncGenerator[str]:
         """Keep a private Codex import on success; remove it if the fork fails."""
-        if home is not None:
+        if (
+            isinstance(habitat, NativeHabitat)
+            and self.agent_id in habitat.host_profiles
+        ):
+            env = {**env, "CODEX_HOME": str(habitat.host_profiles[self.agent_id])}
+        elif home is not None:
             env = {**env, "CODEX_HOME": str(home / ".codex")}
         metadata = self.import_metadata(data, external_id=external_id)
         _, remainder = data.split(b"\n", 1)

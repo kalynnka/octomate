@@ -44,9 +44,11 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.agents import ClaudeCodeConfig
 from octomate.events import RunReadyEvent, SubagentSettledEvent, SubagentStartedEvent
+from octomate.habitat import NativeHabitat
 from octomate.managers.gateway import OctomateSession
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.habitat import HabitatScope
 from octomate.schemas.triage import SummonDecision, TeleportDecision
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.telemetry import TraceEnvironment
@@ -154,12 +156,22 @@ def _tentacle(
     return ClaudeTentacle(host, config=config or ClaudeCodeConfig(), **host.managers)
 
 
+@pytest.mark.parametrize("host_login", [False, True])
 async def test_a_registered_owners_run_points_package_managers_at_their_cache(
-    in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+    in_memory_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    host_login: bool,
 ) -> None:
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", FakeClaudeClient)
     owner = await a_user()
     tentacle = _tentacle(FakeConversationManager())
+    habitat = (
+        tentacle.habitats["native"].residence(HabitatScope(user_id=owner.id)).habitat
+    )
+    assert isinstance(habitat, NativeHabitat)
+    if host_login:
+        habitat.host_profiles = {tentacle.id: tmp_path / "custom-profile"}
     async with (
         invocation_for(
             tentacle,
@@ -183,8 +195,13 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     memory = home.path / ".claude/memory"
     assert memory.is_dir()
     assert invocation.home is not None
-    assert options.env["CLAUDE_CONFIG_DIR"] == str(invocation.home / ".claude")
     assert options.env["HOME"] == str(invocation.home)
+    if host_login:
+        assert options.env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "custom-profile")
+        assert options.setting_sources == ["user", "project", "local"]
+    else:
+        assert options.env["CLAUDE_CONFIG_DIR"] == str(invocation.home / ".claude")
+        assert options.setting_sources == []
     assert "safe-mode" not in options.extra_args
     assert str(memory) in options.add_dirs
     assert invocation.habitat.mounts["environments"] is not None
@@ -1440,19 +1457,20 @@ def test_a_resumed_prompt_speaks_answers_and_verdicts() -> None:
 
 
 async def test_relocating_a_conversation_moves_its_session_by_id(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # Claude resumes a session only from the cwd it ran in. The graph says when
     # (a teleport landed somewhere else); this is how — by session id, since a
     # moved teleport forks the conversation and the directory it came from is not
     # on record. Nothing to move before a session exists.
-    relocated: list[tuple[str, Path]] = []
-    monkeypatch.setattr(
-        claude_ink,
-        "relocate_session_files",
-        lambda session_id, *, cwd: relocated.append((session_id, cwd)),
-    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "other"))
+    profile = tmp_path / "custom-claude"
+    source = transcripts_dir(tmp_path / "old", config_dir=profile)
+    source.mkdir(parents=True)
+    (source / "prev-sess.jsonl").write_text("{}\n")
     tentacle = _tentacle(FakeConversationManager())
+    habitat = NativeHabitat(mode="native", host_profiles={tentacle.id: profile})
+    destination = tmp_path / "new"
 
     for external_id in ("prev-sess", None):
         conversation = claude_base.Conversation(
@@ -1460,11 +1478,14 @@ async def test_relocating_a_conversation_moves_its_session_by_id(
         )
         await tentacle.ink.relocate_session(
             conversation.external_id,
-            cwd=Path("/workspaces/t1"),
-            habitat=a_native_invocation(conversation, Path("/workspaces/t1")).habitat,
+            cwd=destination,
+            habitat=habitat,
         )
 
-    assert relocated == [("prev-sess", Path("/workspaces/t1"))]
+    assert (
+        transcripts_dir(destination, config_dir=profile) / "prev-sess.jsonl"
+    ).is_file()
+    assert not (source / "prev-sess.jsonl").exists()
 
 
 @pytest.mark.parametrize("same_workspace", [False, True])

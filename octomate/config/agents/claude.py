@@ -68,15 +68,23 @@ class ClaudeCodeConfig(AgentConfig):
             )
         super().validate_provider(provider, mode)
 
+    @property
+    def profile_path(self) -> Path:
+        home = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+        return super().profile_path or Path(home).expanduser().absolute()
+
     def probe_host_provider(self) -> AgentProbeResult:
         package = find_spec("claude_agent_sdk")
         if package is None or not package.origin:
             return AgentProbeResult("unavailable")
-        home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-        if not home.expanduser().is_dir():
+        home = self.profile_path
+        if not home.is_dir():
             return AgentProbeResult("unconfigured")
         status, output = probe_cli(
-            Path(package.origin).parent / "_bundled/claude", "auth", "status"
+            Path(package.origin).parent / "_bundled/claude",
+            "auth",
+            "status",
+            env={"CLAUDE_CONFIG_DIR": str(home)},
         )
         if status != "credentials detected":
             return AgentProbeResult(status)
@@ -95,9 +103,7 @@ class ClaudeCodeConfig(AgentConfig):
         endpoint = os.environ.get("ANTHROPIC_BASE_URL")
         if not endpoint:
             try:
-                settings = json.loads(
-                    (home.expanduser() / "settings.json").read_bytes()
-                )
+                settings = json.loads((home / "settings.json").read_bytes())
             except (OSError, ValueError):
                 return AgentProbeResult(status, provider)
             match settings:

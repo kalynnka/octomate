@@ -25,7 +25,7 @@ from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
 )
-from octomate.habitat import ManagedHabitat
+from octomate.habitat import ManagedHabitat, NativeHabitat
 from octomate.habitat.base import Habitat
 from octomate.managers.commands import CommandManager
 from octomate.tentacles.agent import AgentInk
@@ -509,6 +509,13 @@ class DeepseekInk(AgentInk):
             if env is None:
                 raise ValueError("A DSH habitat connection requires its environment")
         config = self.tentacle.config
+        settings_home = (
+            config.profile_path if config.host_provider else config.native.dsh_home
+        )
+        if isinstance(habitat, NativeHabitat):
+            settings_home = habitat.host_profiles.get(
+                self.tentacle.id, config.native.dsh_home
+            )
         process = DeepseekProcess(
             executable="dsh"
             if isinstance(habitat, ManagedHabitat) and habitat.mode == "hosted"
@@ -517,8 +524,8 @@ class DeepseekInk(AgentInk):
             extra_args=list(config.extra_args),
             dsh_home=Path(env["DSH_HOME"])
             if env is not None and "DSH_HOME" in env
-            else config.native.dsh_home,
-            settings_home=config.native.dsh_home
+            else settings_home,
+            settings_home=settings_home
             if not isinstance(habitat, ManagedHabitat)
             else None,
             ready_timeout=config.ready_timeout,

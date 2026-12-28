@@ -17,6 +17,7 @@ from octomate.config.habitat import HabitatMode
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
+    NativeHabitat,
 )
 from octomate.habitat.base import Habitat
 from octomate.telemetry import codex_logfire
@@ -134,6 +135,12 @@ class CodexClientPool:
     ) -> SharedCodex:
         """Select a client without claiming the source thread of a provider fork."""
         owner = self.thread_routes.get(thread_id) if thread_id is not None else None
+        if isinstance(habitat, NativeHabitat) and (
+            profile := habitat.host_profiles.get("codex")
+        ):
+            if (self.config.env or {}).get("CODEX_HOME") != str(profile):
+                raise ValueError("Codex host profile differs from the discovery client")
+            home = None
         if home is not None:
             # The CLI initializes its default home; an explicit missing CODEX_HOME
             # is rejected before startup. Clear inherited host overrides.

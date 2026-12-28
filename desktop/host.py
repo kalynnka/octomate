@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import secrets
 import socket
 import sys
@@ -31,8 +30,10 @@ from octomate.config import (
 )
 from octomate.config.database import database_settings
 from octomate.config.habitat import NativeHabitatConfig
+from octomate.habitat import NativeHabitat
 from octomate.managers.auth import AuthManager
 from octomate.providers import probe_host_agents
+from octomate.schemas.habitat import HabitatScope
 from octomate.server import ReplicaAlreadyRunning, Server, single_replica
 
 
@@ -68,10 +69,6 @@ def prepare_installation(static_dir: Path) -> None:
         )
     )
     agents = asyncio.run(discover_agents(OctomateConfig()))
-    if "deepseek" in agents and (dsh_home := os.environ.get("DSH_HOME")):
-        agents["deepseek"]["native"] = {
-            "dsh_home": str(Path(dsh_home).expanduser().resolve())
-        }
     (home / "tentacles.yaml").write_text(
         yaml.safe_dump(
             {
@@ -128,6 +125,7 @@ class DesktopServer(Server):
                 log_level=app.config.logging.level.lower(),
             )
         )
+        self.octomate: Octomate = app
         self.auth: AuthManager = app.auth
         self.pipe: socket.socket = pipe
         self.username: str | None = username
@@ -155,6 +153,17 @@ class DesktopServer(Server):
         if self.username is not None:
             await self.auth.local_owner(create_as=self.username)
         tokens = await self.auth.login(local=True)
+        native = self.octomate.habitats.get("native")
+        if native is not None and isinstance(native.config, NativeHabitatConfig):
+            habitat = native.residence(HabitatScope(user_id=tokens.user_id)).habitat
+            if isinstance(habitat, NativeHabitat):
+                habitat.host_profiles = {
+                    agent.id: path
+                    for agent in self.octomate.agents.values()
+                    if agent.config.host_provider
+                    and self.octomate.providers.host_provider(agent.id) is not None
+                    and (path := agent.config.profile_path) is not None
+                }
 
         response = Response()
         session_cookies(response, tokens, self.auth)

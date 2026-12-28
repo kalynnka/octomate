@@ -30,6 +30,7 @@ from pydantic_ai.providers import Provider
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
+    NativeHabitat,
 )
 from octomate.habitat.base import Habitat, ProxidCredential
 from octomate.managers.invocation import Interruption, Invocation
@@ -66,6 +67,14 @@ class ClaudeInk(AgentInk):
     def __init__(self) -> None:
         self.live_clients = weakref.WeakValueDictionary()
 
+    @staticmethod
+    def config_dir(habitat: Habitat, home: Path | PurePosixPath) -> str:
+        if isinstance(habitat, NativeHabitat) and (
+            profile := habitat.host_profiles.get("claude")
+        ):
+            return str(profile)
+        return str(home / ".claude")
+
     async def fork_session(
         self,
         session_id: str | None,
@@ -91,7 +100,10 @@ class ClaudeInk(AgentInk):
             )
         if habitat.mode == "hosted" or home is not None:
             if home is not None:
-                env = {**(env or {}), "CLAUDE_CONFIG_DIR": str(home / ".claude")}
+                env = {
+                    **(env or {}),
+                    "CLAUDE_CONFIG_DIR": self.config_dir(habitat, home),
+                }
             args = ("--transcript",) if transcript is not None else ()
             launch = (
                 habitat.resident
@@ -146,8 +158,13 @@ class ClaudeInk(AgentInk):
         habitat: Habitat,
     ) -> None:
         """Place a session in its next workspace; managed forks already land there."""
-        if session_id is not None and not isinstance(habitat, ManagedHabitat):
-            await asyncio.to_thread(relocate_session_files, session_id, cwd=Path(cwd))
+        if session_id is not None and isinstance(habitat, NativeHabitat):
+            await asyncio.to_thread(
+                relocate_session_files,
+                session_id,
+                cwd=Path(cwd),
+                config_dir=habitat.host_profiles.get("claude"),
+            )
 
     async def inspect(self, options: ClaudeAgentOptions) -> ClaudeServerInfo:
         """Read a fresh initialization snapshot without submitting a prompt."""
@@ -176,7 +193,9 @@ class ClaudeInk(AgentInk):
                 workdir=str(invocation.cwd),
                 env={
                     **invocation.habitat.environment,
-                    "CLAUDE_CONFIG_DIR": str(invocation.home / ".claude"),
+                    "CLAUDE_CONFIG_DIR": self.config_dir(
+                        invocation.habitat, invocation.home
+                    ),
                 },
             )
             if result.exit_code:
@@ -283,6 +302,10 @@ class ClaudeInk(AgentInk):
             options.setting_sources = (
                 ["user", "project", "local"]
                 if isinstance(habitat, ManagedHabitat)
+                or (
+                    isinstance(habitat, NativeHabitat)
+                    and "claude" in habitat.host_profiles
+                )
                 else []
             )
         async with contextlib.AsyncExitStack() as resources:

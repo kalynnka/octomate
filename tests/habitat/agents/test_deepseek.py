@@ -28,7 +28,7 @@ from octomate.config.habitat import (
     SbxHabitatConfig,
     SrtHabitatConfig,
 )
-from octomate.habitat import HabitatError
+from octomate.habitat import HabitatError, NativeHabitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from tentacles.deepseek import DeepseekTentacle
@@ -388,9 +388,15 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         assert peer.running
         assert await ink.acquire(session_id="moving") is moved
         assert await ink.acquire(session_id="peer") is peer
+        native = NativeHabitat(
+            mode="native", host_profiles={agent.id: tmp_path / "host-dsh"}
+        )
+        await ink.acquire(native, home=tmp_path / "private", conversation_id=uuid7())
+        assert processes[-1].settings_home == tmp_path / "host-dsh"
+        assert processes[-1].dsh_home == tmp_path / "private/.dsh"
     await first.resources.aclose()
     await second.resources.aclose()
-    assert len(stopped) == 10
+    assert len(stopped) == 11
     for mock in clients:
         mock.__aexit__.assert_awaited_once()
 

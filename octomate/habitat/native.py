@@ -34,6 +34,8 @@ class NativeHabitat(Habitat):
     config: NativeHabitatConfig = field(default_factory=NativeHabitatConfig)
 
     host_path: Path = field(default_factory=Path.cwd)
+    # Host CLI directories granted to this owner by the launcher, keyed by agent ID.
+    host_profiles: dict[str, Path] = field(default_factory=dict)
 
     @property
     def reh_directory(self) -> PurePosixPath:

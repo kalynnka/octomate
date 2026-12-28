@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
-from octomate.habitat import Habitat, ManagedHabitat
+from octomate.habitat import Habitat, ManagedHabitat, NativeHabitat
 from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.user import UserManager
@@ -430,6 +430,13 @@ class InvocationManager(Manager):
             owner_id=owner_id,
             mode=selection.mode,
         ) as (workspace, habitat):
+            if isinstance(habitat, NativeHabitat) and habitat.host_profiles:
+                profile = habitat.host_profiles.get(agent.id)
+                habitat.host_profiles = (
+                    {agent.id: profile}
+                    if provider is None and profile is not None
+                    else {}
+                )
             invocation = Invocation(
                 id=invocation_id,
                 conversation=conversation,

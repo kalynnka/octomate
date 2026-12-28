@@ -806,6 +806,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     ClaudeAgentOptions(
                         cwd=cwd,
                         session_id=session_id,
+                        env={"CLAUDE_CONFIG_DIR": str(self.config.profile_path)}
+                        if self.config.host_provider
+                        else {},
                         extra_args={"safe-mode": None, "no-session-persistence": None},
                         strict_mcp_config=True,
                     )
@@ -1334,7 +1337,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         }
         settings = None
         if invocation.home is not None:
-            env["CLAUDE_CONFIG_DIR"] = str(invocation.home / ".claude")
+            env["CLAUDE_CONFIG_DIR"] = self.ink.config_dir(
+                invocation.habitat, invocation.home
+            )
         if managed:
             if invocation.home is None:
                 raise HabitatError("Managed Claude requires an owner home")

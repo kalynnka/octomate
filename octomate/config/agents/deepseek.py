@@ -5,11 +5,10 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Literal
 
 import yaml
 from pydantic import (
-    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -19,6 +18,7 @@ from pydantic import (
 
 from octomate.config.agents.common import (
     AgentConfig,
+    ConfigPath,
     ProtectedPaths,
     probe_cli,
 )
@@ -26,12 +26,6 @@ from octomate.config.habitat import HabitatMode
 from octomate.config.providers import DeepSeekProviderConfig, ProviderConfig
 from octomate.types.permissions import DeepseekPermissionMode
 from octomate.types.providers import AgentProbeResult, HostProvider
-
-# A filesystem path from config, with `~` meaning what the person writing it meant:
-# pydantic keeps `~/...` literal, and `Path("~/x").resolve()` yields `<cwd>/~/x` rather
-# than a home directory — a root like that matches nothing and quietly stops a session
-# being ingested.
-type ConfigPath = Annotated[Path, AfterValidator(Path.expanduser)]
 
 
 class DeepseekNativeConfig(BaseModel):
@@ -77,11 +71,10 @@ class DeepseekNativeConfig(BaseModel):
     )
 
 
-def dsh_configured(native: DeepseekNativeConfig) -> bool:
+def dsh_configured(home: Path) -> bool:
     # DSH has no login status command. Its store also holds unrelated MCP keys.
     if os.environ.get("DEEPSEEK_API_KEY", "").strip():
         return True
-    home = Path(os.environ.get("DSH_HOME") or native.dsh_home).expanduser()
     credentials = home / ".credentials.yaml"
     if not credentials.is_file():
         return False
@@ -188,16 +181,31 @@ class DeepseekConfig(AgentConfig):
             raise ValueError(f"DSH requires a DeepSeek provider, got {provider.name!r}")
         super().validate_provider(provider, mode)
 
+    @property
+    def profile_path(self) -> Path:
+        if override := super().profile_path:
+            return override
+        if "dsh_home" in self.native.model_fields_set:
+            return self.native.dsh_home.absolute()
+        home = os.environ.get("DSH_HOME") or self.native.dsh_home
+        return Path(home).expanduser().absolute()
+
     def probe_host_provider(self) -> AgentProbeResult:
         executable = shutil.which(self.native.executable)
         if not executable:
             return AgentProbeResult("unavailable")
+        home = self.profile_path
         try:
-            if not dsh_configured(self.native):
+            if not dsh_configured(home):
                 return AgentProbeResult("unconfigured")
         except (OSError, UnicodeError, yaml.YAMLError):
             return AgentProbeResult("check failed")
-        status, _ = probe_cli(Path(executable), "--version", login_status=False)
+        status, _ = probe_cli(
+            Path(executable),
+            "--version",
+            login_status=False,
+            env={"DSH_HOME": str(home)},
+        )
         return AgentProbeResult(
             status,
             HostProvider(self.type) if status == "credentials detected" else None,

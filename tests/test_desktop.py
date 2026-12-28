@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from desktop.host import DesktopServer, prepare_installation
 from octomate import Octomate
+from octomate.app import build_tentacle
 from octomate.config import (
     ClaudeCodeConfig,
     CodexConfig,
@@ -28,11 +29,16 @@ from octomate.config.channels import FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.habitat import NativeHabitatConfig
 from octomate.config.trunkline import TrunklineConfig
+from octomate.habitat import NativeHabitat
 from octomate.managers.files import FileManager
 from octomate.managers.storages import HostStorageManager
+from octomate.schemas.habitat import HabitatScope
+from octomate.schemas.thread import ThreadKey
+from octomate.server import Server
 from octomate.tentacles.fastapi import FastapiTentacle
 from octomate.types.providers import AgentProbeResult, HostProvider
-from tests.support.users import auth_config
+from tentacles.codex import CodexTentacle
+from tests.support.users import a_user, auth_config
 
 
 async def test_data_root_is_independent_of_launch_directory(
@@ -75,8 +81,7 @@ def test_prepare_fresh_installation_once(
     monkeypatch.delenv("DSH_HOME", raising=False)
     deepseek = DeepseekConfig(host_provider=True)
     if agents == ("deepseek",):
-        deepseek.native.dsh_home = tmp_path.resolve() / "custom-dsh"
-        monkeypatch.setenv("DSH_HOME", str(deepseek.native.dsh_home))
+        monkeypatch.setenv("DSH_HOME", str(tmp_path / "custom-dsh"))
     monkeypatch.setattr(
         OctomateConfig,
         "model_config",
@@ -108,6 +113,8 @@ def test_prepare_fresh_installation_once(
         assert isinstance(agent, AgentConfig)
         assert agent.host_provider
         assert agent.habitat.name == "native"
+        if agents == ("deepseek",):
+            assert agent.profile_path == tmp_path / "custom-dsh"
     assert config.tentacles == {
         **({"codex": CodexConfig(host_provider=True)} if "codex" in agents else {}),
         **(
@@ -152,19 +159,55 @@ def test_setup_does_not_adopt_an_existing_database(
     assert not (tmp_path / ".env").exists()
 
 
-def test_agent_status_uses_custom_homes_and_discards_cli_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+def test_host_profiles_default_to_cli_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME"):
+        monkeypatch.delenv(key, raising=False)
+    assert CodexConfig().profile_path == tmp_path / ".codex"
+    assert ClaudeCodeConfig().profile_path == tmp_path / ".claude"
+    assert DeepseekConfig().profile_path == tmp_path / ".dsh"
+    assert AgentConfig(type="custom").profile_path is None
+
+
+@pytest.mark.parametrize("directory", ["~/custom", "custom"])
+def test_host_profile_is_normalized_at_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory: str
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    agent = CodexConfig.model_validate({"host_profile": directory})
+    assert agent.host_profile == tmp_path / "custom"
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_agent_status_uses_custom_homes_and_discards_cli_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    override: bool,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    codex = CodexConfig(host_profile=Path("~/custom-codex") if override else None)
+    claude = ClaudeCodeConfig(
+        host_profile=Path("~/custom-claude") if override else None
+    )
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "custom-codex"))
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom-claude"))
+    monkeypatch.setenv(
+        "CODEX_HOME", str(tmp_path / ("wrong" if override else "custom-codex"))
+    )
+    monkeypatch.setenv(
+        "CLAUDE_CONFIG_DIR", str(tmp_path / ("wrong" if override else "custom-claude"))
+    )
     (tmp_path / "custom-codex").mkdir()
     (tmp_path / "custom-claude").mkdir()
-    for name, command, output in (
-        ("bin/codex", "login status", "Logged in using ChatGPT"),
+    for name, command, variable, output in (
+        ("bin/codex", "login status", "CODEX_HOME", "Logged in using ChatGPT"),
         (
             "_bundled/claude",
             "auth status",
+            "CLAUDE_CONFIG_DIR",
             '{"authMethod":"oauth_token","apiProvider":"firstParty","email":"private-output"}',
         ),
     ):
@@ -172,6 +215,7 @@ def test_agent_status_uses_custom_homes_and_discards_cli_output(
         binary.parent.mkdir()
         binary.write_text(
             f'#!/bin/sh\n[ "$*" = "{command}" ] || exit 2\n'
+            f'test -d "${variable}" || exit 1\n'
             f"echo private-output >&2\necho '{output}'\n"
             'test -f "$0.signed-in"\n'
         )
@@ -182,15 +226,15 @@ def test_agent_status_uses_custom_homes_and_discards_cli_output(
         patch("octomate.config.agents.claude.find_spec", return_value=package),
     ):
         (tmp_path / "bin/codex.signed-in").touch()
-        assert CodexConfig().probe_host_provider().provider == HostProvider(
+        assert codex.probe_host_provider().provider == HostProvider(
             "codex", "openai-responses", "oauth"
         )
-        assert ClaudeCodeConfig().probe_host_provider().status == "signed out"
+        assert claude.probe_host_provider().status == "signed out"
         (tmp_path / "_bundled/claude.signed-in").touch()
         (tmp_path / "custom-claude/settings.json").write_text(
             '{"env":{"ANTHROPIC_BASE_URL":"https://user:private-key@proxy.example/v1?token=private-output#private"}}'
         )
-        assert ClaudeCodeConfig().probe_host_provider().provider == HostProvider(
+        assert claude.probe_host_provider().provider == HostProvider(
             "claude", "anthropic-messages", "oauth", HttpUrl("https://proxy.example/v1")
         )
         assert (
@@ -225,6 +269,11 @@ def test_dsh_discovery_requires_a_runtime_and_provider_credentials(
     assert agent.probe_host_provider().status == "unconfigured"
     store.write_text("version: 1\nrefs: {DEEPSEEK_API_KEY: private-key}\n")
     assert agent.probe_host_provider().provider == HostProvider("deepseek")
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "wrong"))
+    assert DeepseekConfig(
+        host_profile=tmp_path
+    ).probe_host_provider().provider == HostProvider("deepseek")
+    monkeypatch.setenv("DSH_HOME", str(tmp_path))
     store.write_text("refs: [")
     assert agent.probe_host_provider().status == "check failed"
     store.unlink()
@@ -259,6 +308,97 @@ def test_desktop_requires_local_auth() -> None:
     parent, child = socket.socketpair()
     with parent, child, pytest.raises(ValueError, match=r"auth\.local\.enabled"):
         DesktopServer(app, child, "alice")
+
+
+@pytest.mark.parametrize("claude_detected", [False, True])
+async def test_desktop_grants_only_the_local_owner_native_host_profiles(
+    in_memory_engine: AsyncEngine, tmp_path: Path, claude_detected: bool
+) -> None:
+    auth = auth_config()
+    auth.local.enabled = True
+    profiles = {
+        name: tmp_path / f"custom-{name}" for name in ("codex", "claude", "deepseek")
+    }
+    config = OctomateConfig.model_validate(
+        {
+            "auth": auth,
+            "providers": [{"type": "openai", "name": "team", "api_key": "test"}],
+            "tentacles": {
+                name: {"type": name, "host_provider": True, "host_profile": str(path)}
+                for name, path in profiles.items()
+            },
+        }
+    )
+    app = Octomate(config=config)
+    for name, agent_config in config.tentacles.items():
+        profiles[name].mkdir()
+        app.connect(build_tentacle(name, agent_config, app))
+    results = {
+        name: AgentProbeResult("credentials detected", HostProvider(name))
+        for name in app.agents
+    }
+    if not claude_detected:
+        results["claude"] = AgentProbeResult("signed out")
+        del profiles["claude"]
+    with patch("octomate.providers.probe_host_agents", return_value=results):
+        await app.providers.discover_host_providers(app.agents)
+    parent, child = socket.socketpair()
+    with parent, child, patch.object(Server, "startup"):
+        server = DesktopServer(app, child, "alice")
+        owner = await server.auth.local_owner(create_as="alice")
+        assert owner is not None
+        native = app.habitats["native"]
+        habitat = native.residence(HabitatScope(user_id=owner.id)).habitat
+        assert isinstance(habitat, NativeHabitat)
+        assert not habitat.host_profiles
+        await server.startup()
+    assert habitat.host_profiles == profiles
+    other = await a_user("bob")
+    for name, user, named, shared in (
+        ("codex", owner, False, True),
+        ("codex", other, False, False),
+        ("codex", owner, True, False),
+        ("deepseek", owner, False, True),
+        ("claude", owner, False, claude_detected),
+    ):
+        agent = app.agents[name]
+        thread = await app.threads.ensure(
+            ThreadKey(
+                channel_tentacle_id="trunkline", chat_type="dm", chat_id=user.username
+            ),
+            owner_id=user.id,
+        )
+        async with app.invocations.invoke(
+            agent,
+            thread=thread,
+            conversation=await app.conversations.ensure(
+                thread.id, agent_tentacle_id=agent.id
+            ),
+            owner_id=user.id,
+            preferences=await app.invocations.resolve(
+                agent,
+                user.id,
+                overrides={agent.id: {"provider": "team"}} if named else None,
+            ),
+        ) as invocation:
+            assert isinstance(invocation.habitat, NativeHabitat)
+            assert invocation.habitat.host_profiles == (
+                {name: profiles[name]} if shared else {}
+            )
+            assert invocation.home is not None
+            assert invocation.environment["HOME"] == str(invocation.home)
+            assert habitat.mounts["home"] is not None
+            assert habitat.host_profiles == profiles
+            if shared and isinstance(agent, CodexTentacle):
+                client = await agent.ink.pool.acquire(
+                    invocation.habitat, home=invocation.home, env=invocation.environment
+                )
+                assert client is agent.ink.pool.core_client
+                assert agent.ink.shared_home
+                assert (agent.ink.pool.config.env or {})["CODEX_HOME"] == str(
+                    profiles[name]
+                )
+    await app.habitats["native"].close()
 
 
 @pytest.mark.parametrize("setup", ["prompt", "cancel", "reopen", "explicit"])

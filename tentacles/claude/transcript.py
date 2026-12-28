@@ -448,16 +448,20 @@ def retained_compaction_summaries(
     return summaries
 
 
-def transcripts_dir(cwd: Path) -> Path:
+def transcripts_dir(cwd: Path, *, config_dir: Path | None = None) -> Path:
     """Where Claude Code files the sessions run in `cwd`: under its config dir,
     a directory named by the cwd with every character outside `[A-Za-z0-9]`
     replaced by `-`, holding `<session id>.jsonl` and the session's subagents
     under `<session id>/`."""
-    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    home = config_dir or Path(
+        os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+    )
     return home / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
 
 
-def relocate_session(session_id: str, *, cwd: Path) -> None:
+def relocate_session(
+    session_id: str, *, cwd: Path, config_dir: Path | None = None
+) -> None:
     """Carry a Claude session to the cwd it will resume in.
 
     Claude files a session under the cwd it ran in and resumes it only from there
@@ -472,7 +476,7 @@ def relocate_session(session_id: str, *, cwd: Path) -> None:
     the original, since Claude's prompt cache survives only a transcript that
     replays exactly the messages it was built from.
     """
-    target = transcripts_dir(cwd)
+    target = transcripts_dir(cwd, config_dir=config_dir)
     projects = target.parent
     found = list(projects.glob(f"*/{session_id}.jsonl"))
     if len(found) != 1:
