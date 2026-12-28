@@ -61,7 +61,7 @@ try {
       PATH: process.env.PATH,
       ...JSON.parse(process.env.OCTOMATE_EXECUTE_ENV ?? '{}'),
       HOME: join(temp, 'home'),
-      TMPDIR: temp,
+      TMPDIR: scope.read_only || config.read_only ? temp : (config.tmp_dir ?? temp),
     },
   });
   process.stdin.pipe(child.stdin);

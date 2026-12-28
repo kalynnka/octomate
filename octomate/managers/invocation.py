@@ -149,12 +149,15 @@ class Invocation:
 
     @property
     def writable_dirs(self) -> list[Path | PurePosixPath]:
-        """Extra projects, shared dependencies and this thread's attachment copies."""
-        attachments = self.attachments
+        """Extra projects, shared dependencies and this thread's files."""
         return [
             *self.additional_dirs,
             *self.habitat.writable_dirs,
-            *([attachments] if attachments is not None else []),
+            *(
+                path
+                for path in (self.attachments, self.habitat.tmp_dir)
+                if path is not None
+            ),
         ]
 
     @property

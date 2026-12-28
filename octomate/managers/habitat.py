@@ -253,7 +253,10 @@ class HabitatManager:
                     tasks.create_task(
                         self.workspaces.worktree(habitat, volume, thread.id)
                     )
-            yield Workspace.from_volumes(storage, habitat)
+            workspace = Workspace.from_volumes(storage, habitat)
+            if storage.tmp is not None and storage.tmp.id in workspace.mounts:
+                habitat.tmp_dir = workspace.mounts[storage.tmp.id].root
+            yield workspace
 
     def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool:
         """Whether an invocation of the conversation is inside the user's sandbox now."""

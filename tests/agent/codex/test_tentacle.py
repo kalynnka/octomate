@@ -2339,10 +2339,13 @@ async def test_mount_change_reconfigures_a_warm_threads_dependency_access(
     assert call.developer_instructions is not None
     assert str(invocation.habitat.mounts["environments"]) in call.developer_instructions
     assert call.config is not None
+    assert FakeCodex.last_config is not None
+    assert "TMPDIR" not in (FakeCodex.last_config.env or {})
+    assert invocation.habitat.tmp_dir is not None
     assert call.config["shell_environment_policy"] == {
         "set": {
             key: value
-            for key, value in invocation.habitat.environment.items()
+            for key, value in invocation.habitat.tool_environment.items()
             if key != "HOME"
         }
     }
@@ -2352,6 +2355,8 @@ async def test_mount_change_reconfigures_a_warm_threads_dependency_access(
     assert isinstance(profile, dict)
     filesystem = profile["filesystem"]
     assert isinstance(filesystem, dict)
+    assert filesystem[str(invocation.habitat.tmp_dir)] == "write"
+    assert str(invocation.habitat.tmp_dir.parent) not in filesystem
     assert invocation.workspace.environments is not None
     assert (
         filesystem[str(invocation.habitat.path(invocation.workspace.environments))]

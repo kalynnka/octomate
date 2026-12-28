@@ -1322,7 +1322,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             if part
         )
         env = {
-            **invocation.habitat.environment,
+            **invocation.habitat.tool_environment,
             "CLAUDE_CODE_ENTRYPOINT": "cli",
             "CLAUDE_CODE_ENABLE_TASKS": "true",
             "CLAUDE_CODE_ENABLE_TODO_TOOLS": "true",

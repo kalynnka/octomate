@@ -600,20 +600,21 @@ class CodexInk(AgentInk):
         )
         if client is self.pool.core_client and not ephemeral and self.shared_home:
             thread_config["thread_unload_delay_secs"] = 0
-        if env and "OCTOMATE_ENVIRONMENTS_DIR" in env:
-            thread_config["shell_environment_policy"] = {
-                "set": {
-                    key: value
-                    for key, value in env.items()
-                    if key
-                    in (
-                        "OCTOMATE_ENVIRONMENTS_DIR",
-                        "UV_CACHE_DIR",
-                        "npm_config_cache",
-                        "npm_config_store_dir",
-                    )
-                }
-            }
+        shell_env: JsonObject = {
+            key: value
+            for key, value in (env or {}).items()
+            if key
+            in (
+                "OCTOMATE_ENVIRONMENTS_DIR",
+                "UV_CACHE_DIR",
+                "npm_config_cache",
+                "npm_config_store_dir",
+            )
+        }
+        if habitat is not None and habitat.tmp_dir is not None:
+            shell_env["TMPDIR"] = str(habitat.tmp_dir)
+        if shell_env:
+            thread_config["shell_environment_policy"] = {"set": shell_env}
         if additional_dirs:
             thread_config["permissions"] = {
                 WORKSPACE_PROFILE_NAME: {

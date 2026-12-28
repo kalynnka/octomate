@@ -178,6 +178,10 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     assert isinstance(options, ClaudeAgentOptions)
     assert invocation.habitat.environment
     assert invocation.habitat.environment.items() <= options.env.items()
+    assert invocation.habitat.tmp_dir is not None
+    assert options.env["TMPDIR"] == str(invocation.habitat.tmp_dir)
+    assert options.env["TMPDIR"] in options.add_dirs
+    assert options.env["CLAUDE_CODE_TMPDIR"] != options.env["TMPDIR"]
     home = invocation.workspace.home
     assert home is not None
     memory = home.path / ".claude/memory"

@@ -49,7 +49,7 @@ class Terminal:
 
         try:
             client = await self.habitat.rpc()
-            env = self.habitat.environment | {
+            env = self.habitat.tool_environment | {
                 entry.name: entry.value for entry in self.request.env or []
             }
             async with client.connect(

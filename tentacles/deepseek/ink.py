@@ -422,6 +422,10 @@ class DeepseekInk(AgentInk):
             return connection
         if mcp is not None and (home is None or conversation_id != mcp.conversation_id):
             raise ValueError("DSH MCP requires its conversation's owned home")
+        if habitat is not None and habitat.tmp_dir is not None:
+            additional_dirs = (*additional_dirs, str(habitat.tmp_dir))
+            if habitat.mode != "workspace":
+                env = {**(env or {}), "TMPDIR": str(habitat.tmp_dir)}
         if home is not None:
             env = {**(env or {}), "DSH_HOME": str(home / ".dsh")}
         name = (

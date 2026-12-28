@@ -10,6 +10,7 @@ the run is a conversation with user memory but no project instructions or tools.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -46,7 +47,7 @@ from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
 from tentacles.inkling.base import InklingOutput
 from tentacles.inkling.prompts import SYSTEM_PROMPT
-from tentacles.inkling.workspace import HabitatWorkspace
+from tentacles.inkling.workspace import HabitatWorkspace, HabitatWorkspaceBackend
 from tests.support.agents import inkling_config
 from tests.support.invocations import a_native_invocation, invocation_for, volume_for
 from tests.support.managers import a_project, a_registry
@@ -597,6 +598,22 @@ async def test_file_tools_cover_selected_projects_and_reject_other_trees(
             str(additional / "written.txt"), "updated", workspace=backend
         )
         assert (additional / "written.txt").read_text() == "updated"
+        result = await HabitatWorkspaceBackend(invocation).run(
+            [sys.executable, "-c", "import tempfile; print(tempfile.gettempdir())"]
+        )
+        assert result.exit_code == 0
+        tmp = Path(result.stdout.strip())
+        assert invocation.workspace.tmp is not None
+        assert tmp == invocation.workspace.mounts[invocation.workspace.tmp.id].root
+        await tools.write_file(str(tmp / "result.txt"), "report", workspace=backend)
+        assert (tmp / "result.txt").read_text() == "report"
+        ref = invocation.workspace.reference(str(tmp / "result.txt"))
+        assert ref.volume_id == invocation.workspace.tmp.id
+        assert ref.relative_path == Path(str(thread.id), "result.txt")
+        with pytest.raises(ModelRetry, match="allowed pattern"):
+            await tools.write_file(
+                str(tmp.parent / "outside.txt"), "no", workspace=backend
+            )
         unrelated = additional.parent / "unselected"
         unrelated.mkdir()
         (unrelated / "secret.txt").write_text("private")

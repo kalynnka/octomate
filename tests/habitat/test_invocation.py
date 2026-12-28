@@ -508,8 +508,14 @@ async def test_core_prepares_and_releases_native_chat(
             assert invocation.workspace.tmp is not None
             mount = invocation.workspace.mounts[invocation.workspace.tmp.id]
             assert await anyio.Path(mount.root).is_dir()
+            assert invocation.habitat.tool_environment["TMPDIR"] == str(mount.root)
+            assert mount.root in invocation.writable_dirs
+            assert mount.root.parent not in invocation.writable_dirs
+            assert mount.root not in invocation.additional_dirs
+            assert "TMPDIR" not in invocation.environment
         else:
             assert invocation.workspace.tmp is None
+            assert invocation.habitat.tool_environment == {}
             assert invocation.habitat.environment == {}
     assert invocation is not None
     assert not invocation.workspace.path.exists()

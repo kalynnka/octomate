@@ -77,7 +77,7 @@ async def workspace(
             env={
                 **options.env,
                 "HOME": runtime["HOME"],
-                "TMPDIR": runtime["TMPDIR"],
+                "TMPDIR": str(habitat.tmp_dir or runtime["TMPDIR"]),
                 "CLAUDE_CODE_TMPDIR": runtime["TMPDIR"],
             },
         )
