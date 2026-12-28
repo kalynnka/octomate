@@ -554,7 +554,7 @@ async def test_observed_teleport_resumes_at_destination_while_source_stays_live(
         assert run.thread_id != case.source.thread_id
         yield RunEndedEvent(external=True, outcome="completed")
 
-    await agent.reflex(
+    await agent.siphon.reflex(
         NativeAwakeSignal(agent.id, case.source.id, address, owner),
         origin=address,
         interruption=Interruption(),

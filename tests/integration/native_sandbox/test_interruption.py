@@ -364,7 +364,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             )
         assert len({run.id for run in resumed.runs}) == expected_runs * 2
         assert not host.invocations.interruptions
-        assert not agent.reflexes
+        assert not agent.siphon.reflexes
         assert not host.active_reflexes
         async with async_session() as session:
             kicks = await session.list(

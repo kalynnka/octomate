@@ -504,7 +504,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 contextlib.aclosing(events()) as source,
             ):
                 while not self.closing and (turn := await state.next_turn(source)):
-                    await self.sense(state.awake_signal, source=turn)
+                    await self.siphon.sense(state.awake_signal, source=turn)
         finally:
             self.session_tailer.detach_remote(state)
         with contextlib.suppress(Exception):

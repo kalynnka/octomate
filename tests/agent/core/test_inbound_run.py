@@ -299,7 +299,9 @@ async def test_nudge_requires_a_persisted_trigger_before_admission(
 ) -> None:
     async with running_turn(host, signal) as agent:
         with pytest.raises(ValueError, match="persisted trigger"):
-            await agent.reflex(signal, origin=ADDRESS, interruption=Interruption())
+            await agent.siphon.reflex(
+                signal, origin=ADDRESS, interruption=Interruption()
+            )
         assert not targeted.is_set()
         assert agent.received.empty()
     assert len(agent.turns) == 1
@@ -864,8 +866,8 @@ async def test_receiver_owns_execution_and_handoff(
             is host.habitats[selected.name].config
         )
         assert receiver.turns[0].invocation.habitat.mode == selected.mode
-        assert receiver.reflexes
-        assert not host.agents["first"].reflexes
+        assert receiver.siphon.reflexes
+        assert not host.agents["first"].siphon.reflexes
         if ending != "completed":
             thread = await host.threads.ensure(ADDRESS)
             [later] = await host.threads.record_inbounds([message("Alice", "Later")])
@@ -987,12 +989,16 @@ async def test_continuation_requires_an_active_reflex(
         woke_at=now_utc(),
     )
     with pytest.raises(RuntimeError, match="No active reflex"):
-        await second.reflex(continuation, origin=ADDRESS, interruption=Interruption())
+        await second.siphon.reflex(
+            continuation, origin=ADDRESS, interruption=Interruption()
+        )
     assert continuation.woke_at is not None
     other = ActiveReflex(continuation.woke_at, second.id, owner_id=uuid7())
     host.active_reflexes[ADDRESS.key] = other
     with pytest.raises(RuntimeError, match="does not belong"):
-        await second.reflex(continuation, origin=ADDRESS, interruption=Interruption())
+        await second.siphon.reflex(
+            continuation, origin=ADDRESS, interruption=Interruption()
+        )
     assert host.active_reflexes.pop(ADDRESS.key) is other
     assert not second.entered.is_set()
 
@@ -1032,7 +1038,7 @@ async def test_interrupt_targets_a_queued_handoff_before_receiver_registration(
     thread = ThreadKey.model_validate(ADDRESS)
     queued = asyncio.Event()
     release_receiver = asyncio.Event()
-    sensing = receiver.sensing
+    sensing = receiver.siphon.sensing
     dispatch = host.nerves.signals.dispatch
     interruptions: list[str] = []
 
@@ -1048,7 +1054,7 @@ async def test_interrupt_targets_a_queued_handoff_before_receiver_registration(
         elif isinstance(sent, AsleepSignal):
             interruptions.append(topic.agent_id)
 
-    monkeypatch.setattr(receiver, "sensing", delayed_receiver)
+    monkeypatch.setattr(receiver.siphon, "sensing", delayed_receiver)
     monkeypatch.setattr(host.nerves.signals, "dispatch", transmit)
     async with (
         asyncio.timeout(5),
@@ -1059,7 +1065,7 @@ async def test_interrupt_targets_a_queued_handoff_before_receiver_registration(
             await publish_signal(host, signal)
             await queued.wait()
             assert host.active_reflexes[thread].agent_id == "second"
-            assert not receiver.reflexes
+            assert not receiver.siphon.reflexes
             assert host.interrupt_thread(thread)
             assert host.interrupt_thread(thread)
             assert interruptions == ["second"]
@@ -1223,7 +1229,7 @@ async def test_receiver_shutdown_drains_accepted_signals_and_cancels_execution(
     async with listening(host):
         await publish_signal(host, signal)
     assert not host.active_reflexes
-    assert all(not agent.reflexes for agent in host.agents.values())
+    assert all(not agent.siphon.reflexes for agent in host.agents.values())
     assert not host.nerves.signals.subscribers
 
 
@@ -1236,7 +1242,7 @@ async def test_agent_resources_close_after_receiver_and_reflexes(
 
     async def close_resource() -> None:
         assert agent.closed.is_set()
-        assert not agent.reflexes
+        assert not agent.siphon.reflexes
         assert not host.nerves.signals.subscribers
         closed.append(True)
 
@@ -1280,15 +1286,15 @@ async def test_sensing_failure_closes_delivery_and_releases_resources(
         await signals.receive()
         raise RuntimeError("receiver failed")
 
-    monkeypatch.setattr(agent, "sensing", fail)
+    monkeypatch.setattr(agent.siphon, "sensing", fail)
 
     await agent.__aenter__()
     try:
         host.nerves.signals.dispatch(
             AgentTopic(agent.id), AsleepSignal(invocation_id=uuid7())
         )
-        assert agent.sensing_task is not None
-        done, _ = await asyncio.wait({agent.sensing_task}, timeout=5)
+        assert agent.siphon.sensing_task is not None
+        done, _ = await asyncio.wait({agent.siphon.sensing_task}, timeout=5)
         assert done
         with pytest.raises(FiberError, match="exactly one ready receiver"):
             host.nerves.signals.dispatch(
@@ -1299,8 +1305,8 @@ async def test_sensing_failure_closes_delivery_and_releases_resources(
             await agent.__aexit__()
 
     assert closed == [True]
-    assert agent.signals is None
-    assert agent.sensing_task is None
+    assert agent.siphon.signals is None
+    assert agent.siphon.sensing_task is None
     assert not host.nerves.signals.subscribers
 
 
@@ -1328,9 +1334,11 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
         )
         await agent.entered.wait()
         invocation = agent.turns[0].invocation
-        await host.agents["first"].sense(AsleepSignal(invocation_id=invocation.id))
+        await host.agents["first"].siphon.sense(
+            AsleepSignal(invocation_id=invocation.id)
+        )
         assert not invocation.interruption.requested
-        [first_task] = agent.reflexes[first]
+        [first_task] = agent.siphon.reflexes[first]
         agent.entered.clear()
         host.nerves.signals.dispatch(
             AgentTopic(agent.id),
@@ -1340,7 +1348,7 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
             ),
         )
         await agent.entered.wait()
-        [other_task] = agent.reflexes[other]
+        [other_task] = agent.siphon.reflexes[other]
         interruption = (
             AsleepSignal(thread=first)
             if target == "thread"
@@ -1369,6 +1377,6 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
             if isinstance(impulse.event, ReflexAsleepEvent):
                 assert impulse.event.outcome == "completed"
                 break
-        await asyncio.gather(*agent.reflexes.get(first, set()))
-    assert not agent.reflexes
+        await asyncio.gather(*agent.siphon.reflexes.get(first, set()))
+    assert not agent.siphon.reflexes
     assert not host.invocations.interruptions

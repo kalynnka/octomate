@@ -98,7 +98,7 @@ async def listening(octomate: Octomate) -> AsyncGenerator[None]:
             stack.enter_context(
                 octomate.nerves.signals.accept(AgentTopic(agent.id), signals)
             )
-            receiver = asyncio.create_task(agent.sensing(signals))
+            receiver = asyncio.create_task(agent.siphon.sensing(signals))
             receiver.add_done_callback(lambda task, signals=signals: signals.close())
             receivers.append((signals, receiver))
         try:
@@ -112,7 +112,7 @@ async def listening(octomate: Octomate) -> AsyncGenerator[None]:
                 tasks = [
                     task
                     for agent in agents
-                    for running in agent.reflexes.values()
+                    for running in agent.siphon.reflexes.values()
                     for task in running
                 ]
                 for task in tasks:
@@ -228,7 +228,7 @@ async def interrupt_and_wait(
         await publish_signal(host, signal)
         await ready.wait()
         deadline.reschedule(asyncio.get_running_loop().time() + 5)
-        tasks = list(agent.reflexes[thread])
+        tasks = list(agent.siphon.reflexes[thread])
         [(_, invocation_id)] = host.invocations.interruptions
         interruption = (
             AsleepSignal(thread=thread)
@@ -245,7 +245,7 @@ async def interrupt_and_wait(
         await asyncio.gather(*tasks)
         assert all(not task.cancelling() for task in tasks)
     assert not host.invocations.interruptions
-    assert not agent.reflexes
+    assert not agent.siphon.reflexes
     assert thread not in host.active_reflexes
 
 
@@ -299,7 +299,9 @@ async def kick_and_wait(
                     started = True
                 for agent in octomate.agents.values():
                     tasks.update(
-                        task for running in agent.reflexes.values() for task in running
+                        task
+                        for running in agent.siphon.reflexes.values()
+                        for task in running
                     )
                 if started and isinstance(impulse.event, ReflexAsleepEvent):
                     results = await asyncio.gather(*tasks)

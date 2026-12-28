@@ -24,7 +24,6 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from octomate_protocol.stream import TranscriptKept, TranscriptOffsets
-from opentelemetry import trace
 from pydantic import UUID7
 from pydantic_ai import (
     AgentCapability,
@@ -35,7 +34,6 @@ from pydantic_ai import (
     ToolDenied,
     UsageLimits,
 )
-from pydantic_ai._utils import now_utc
 from pydantic_ai.agent.abstract import (
     AgentInstructions,
     AgentMetadata,
@@ -53,14 +51,12 @@ from yarl import URL
 from octomate.config.agents import AgentConfig, AgentRouteModelName
 from octomate.config.habitat import HabitatMode
 from octomate.database import async_session
-from octomate.events import RunErrorEvent
-from octomate.fibers import MemoryFiber
 from octomate.habitat import Habitat, HabitatError
 from octomate.managers.conversation import ConversationNotFound
 from octomate.managers.files import FileOffsetConflict
 from octomate.managers.habitat import HabitatManager
-from octomate.managers.invocation import Interruption, Invocation, RunInterrupted
-from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
+from octomate.managers.invocation import Invocation, RunInterrupted
+from octomate.nerve import Nerves
 from octomate.schemas.agent import AgentInfo
 from octomate.schemas.auth import ApiKey, RuntimeApiKey
 from octomate.schemas.commands import (
@@ -70,7 +66,6 @@ from octomate.schemas.commands import (
     CommandError,
     CommandIntent,
     CommandOutcome,
-    CommandOutcomeEvent,
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.mcp import NativeAppCall
@@ -79,20 +74,7 @@ from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import AgentRoute
 from octomate.schemas.user import UserProfile
-from octomate.signals import (
-    AsleepSignal,
-    AwakeSignal,
-    CommandSignal,
-    ContinueSignal,
-    DeferredActionBatchResponse,
-    DrivenAwakeSignal,
-    DrivenGatewaySignal,
-    NativeAwakeSignal,
-    NativeGatewaySignal,
-    Signal,
-    StillAwake,
-    SummonSignal,
-)
+from octomate.tentacles.agent.siphon import AgentSiphon
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
@@ -121,8 +103,7 @@ if TYPE_CHECKING:
     from octomate.managers.workspaces import WorkspaceManager
     from octomate.mcp.base import KnownBearers
     from octomate.providers import ProviderRegistry
-    from octomate.reflex.state import ReflexGraphResult
-    from octomate.tentacles.channel import ChannelOutput
+    from octomate.signals import DeferredActionBatchResponse
     from octomate.tentacles.deferred import DeferredSuspender
 
 type AgentSpecInput = JsonObject | AgentSpec
@@ -176,13 +157,8 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     # Browser-loadable brand mark, replaceable by the deployment's agent config.
     default_icon_url: ClassVar[URL | None] = None
 
-    resources: AsyncExitStack  # Closed after the receiver and active reflexes.
-    signals: MemoryFiber[Signal] | None = None
-    sensing_task: asyncio.Task[None] | None = None
-    closing: bool = False
-    reflexes: dict[
-        ThreadKey, dict[asyncio.Task[ReflexGraphResult | None], Interruption]
-    ]  # Owned execution tasks and their stop controls.
+    resources: AsyncExitStack  # Closed after the siphon and active reflexes.
+    siphon: AgentSiphon  # Inbound nerve consumer and reflex supervisor.
 
     ink: AgentInk  # Runtime operations, including a no-op adapter for Octomate history.
     nerves: Nerves
@@ -226,7 +202,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     ) -> None:
         super().__init__(id=id, octomate=octomate)
         self.resources = AsyncExitStack()
-        self.reflexes = {}
+        self.siphon = AgentSiphon(self)
         self.nerves = managers["nerves"]
         self.commands = managers["commands"]
         self.providers = managers["providers"]
@@ -251,6 +227,11 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self.default_permission_mode = config.permission_mode
         if self.permission_modes:
             self.check_permission_mode(self.default_permission_mode)
+
+    @property
+    def closing(self) -> bool:
+        """Whether this agent's siphon is shutting down active reflexes."""
+        return self.siphon.closing
 
     def routers(self) -> tuple[APIRouter, ...]:
         return self.hook_router, self.transcript_router
@@ -567,33 +548,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
 
     async def __aenter__(self) -> Self:
         """Enter after the subclass has prepared its models and metadata."""
-        self.closing = False
-        signals = MemoryFiber[Signal]()
-        self.resources.enter_context(
-            self.nerves.signals.accept(AgentTopic(self.id), signals)
-        )
-
-        async def cancel_reflexes() -> None:
-            self.closing = True
-            tasks = [task for running in self.reflexes.values() for task in running]
-            for task in tasks:
-                task.cancel(
-                    f"Stopping active reflexes because agent {self.id} is shutting down"
-                )
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-        self.resources.push_async_callback(cancel_reflexes)
-        self.signals = signals
-        self.sensing_task = asyncio.create_task(self.sensing(signals))
-
-        def sensed(task: asyncio.Task[None]) -> None:
-            signals.close()
-            if not task.cancelled() and (error := task.exception()) is not None:
-                logging.getLogger(type(self).__module__).error(
-                    "Agent %s signal receiver failed", self.id, exc_info=error
-                )
-
-        self.sensing_task.add_done_callback(sensed)
+        await self.resources.enter_async_context(self.siphon)
         return self
 
     async def __aexit__(
@@ -602,15 +557,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         exc_value: BaseException | None = None,
         traceback: TracebackType | None = None,
     ) -> None:
-        try:
-            if self.signals is not None:
-                self.signals.close_send()
-            if self.sensing_task is not None:
-                await self.sensing_task
-        finally:
-            self.signals = None
-            self.sensing_task = None
-            await self.resources.__aexit__(exc_type, exc_value, traceback)
+        await self.resources.__aexit__(exc_type, exc_value, traceback)
 
     def check_provider(self, name: str, mode: HabitatMode) -> ProviderConfig:
         provider = self.providers.resolve(name, configured_only=True)
@@ -735,184 +682,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             status="unsupported",
             message=f"{self.id} does not expose command discovery.",
         )
-
-    async def sensing(self, signals: MemoryFiber[Signal]) -> None:
-        """Receive signals, apply controls and live answers, and start reflexes."""
-        async for signal in signals:
-            await self.sense(signal)
-
-    async def sense(
-        self,
-        signal: Signal,
-        *,
-        source: AsyncGenerator[ReactStreamEvent[str], None] | None = None,
-    ) -> None:
-        """Dispatch one signal. An uploader waits for its turn before reading on."""
-        match signal:
-            case AsleepSignal(thread=ThreadKey() as thread):
-                for control in list(self.reflexes.get(thread, {}).values()):
-                    await control.request()
-                return
-            case AsleepSignal(invocation_id=invocation_id):
-                if invocation_id is not None:
-                    await self.invocations.interrupt(self.id, invocation_id)
-                return
-            case DeferredActionBatchResponse():
-                batch = await self.deferred_actions.get_batch(signal.batch_id)
-                origin = batch.source_address
-                if batch.response_mode != "resume":
-                    pending = self.pendings.get(batch.id)
-                    if pending is None:
-                        thread = ThreadKey.model_validate(origin)
-                        span = trace.get_current_span().get_span_context()
-                        impulse = Impulse(
-                            RunErrorEvent(
-                                message="This live request is no longer awaiting a response",
-                                trace_id=format(span.trace_id, "032x"),
-                            ),
-                            origin,
-                            origin=thread,
-                        )
-                        self.nerves.events.deliver(
-                            ChannelTopic(origin.channel_tentacle_id), impulse
-                        )
-                        self.nerves.events.deliver(ThreadTopic(thread), impulse)
-                    elif not pending.done():
-                        pending.set_result(signal)
-                    return
-            case DrivenAwakeSignal():
-                origin = signal.destination or signal.address
-            case NativeAwakeSignal():
-                origin = signal.address
-            case CommandSignal():
-                origin = signal.context.address
-            case SummonSignal():
-                origin = signal.destination
-            case ContinueSignal():
-                origin = signal.origin
-            case NativeGatewaySignal() | DrivenGatewaySignal():
-                origin = signal.source
-            case _:
-                raise ValueError("Unsupported awake signal")
-        if origin is None:
-            raise ValueError("A reflex requires its original surface")
-        thread = origin.key
-        control = Interruption()
-        task = asyncio.create_task(
-            self.reflex(signal, origin=origin, interruption=control, source=source)
-        )
-        self.reflexes.setdefault(thread, {})[task] = control
-        task.add_done_callback(self.relax)
-        if source is not None:
-            try:
-                await task
-            except asyncio.CancelledError:
-                uploader = asyncio.current_task()
-                if not self.closing or (uploader and uploader.cancelling()):
-                    raise
-
-    async def reflex(
-        self,
-        signal: AwakeSignal,
-        *,
-        origin: ChannelAddress,
-        interruption: Interruption,
-        source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = None,
-    ) -> ReflexGraphResult | None:
-        """Execute the driven or native entry under this agent's thread ownership."""
-        # Graph nodes depend on AgentTentacle; load them after this class exists.
-        from octomate.reflex.graph import Awake, run_reflex
-        from octomate.reflex.state import ActiveReflex, ReflexDeps, ReflexState
-
-        host = self.octomate
-        thread = origin.key
-        continuation = isinstance(signal, ContinueSignal) and signal.woke_at is not None
-        if not continuation and thread in host.active_reflexes:
-            if isinstance(signal, NativeAwakeSignal) or (
-                isinstance(signal, DrivenAwakeSignal) and signal.destination is not None
-            ):
-                raise StillAwake()
-            if isinstance(signal, CommandSignal):
-                refusal = CommandError(status="busy", message=str(StillAwake()))
-                async with self.nerves.events.publish(origin) as events:
-                    await events.send(
-                        Impulse(
-                            CommandOutcomeEvent(
-                                outcome=refusal, request_id=signal.request_id
-                            ),
-                            origin,
-                        )
-                    )
-                return refusal
-        source_address = signal.source_address if continuation else origin
-        if isinstance(signal, DrivenAwakeSignal):
-            source_address = signal.address
-            profile = signal.messages[-1].sender
-        elif isinstance(signal, CommandSignal):
-            context = signal.context
-            profile = UserProfile(
-                channel_tentacle_id=context.address.channel_tentacle_id,
-                channel_user_id=context.address.user_id,
-                user_id=context.user_id,
-            )
-        elif isinstance(
-            signal,
-            SummonSignal
-            | ContinueSignal
-            | NativeAwakeSignal
-            | NativeGatewaySignal
-            | DrivenGatewaySignal,
-        ):
-            profile = signal.user_profile
-        elif isinstance(signal, DeferredActionBatchResponse):
-            batch = await self.deferred_actions.get_batch(signal.batch_id)
-            profile = await self.users.profile(
-                batch.source_address.channel_tentacle_id, batch.source_address.user_id
-            )
-            if profile is None:
-                raise ValueError(
-                    "The deferred run's original caller profile is missing"
-                )
-        else:
-            raise ValueError("Unsupported awake signal")
-        if isinstance(signal, DeferredActionBatchResponse | NativeGatewaySignal):
-            while active := host.active_reflexes.get(thread):
-                await asyncio.shield(active.asleep)
-        async with self.nerves.events.publish(source_address, retain=True) as impulses:
-            state = ReflexState(user_profile=profile, interruption=interruption)
-            deps = ReflexDeps(
-                workspaces=self.workspaces,
-                tentacles=host.tentacles,
-                conversation_manager=self.conversations,
-                thread_manager=self.threads,
-                action_manager=self.deferred_actions,
-                users=self.users,
-                invocations=self.invocations,
-                gateway=self.gateway,
-                impulses=impulses,
-                executor=self.id,
-                origin=origin,
-                source=source,
-            )
-            if not continuation and (active := host.active_reflexes.get(thread)):
-                state.thread = await Awake(signal).admit(deps, state, active=active)
-                if state.thread is None or thread in host.active_reflexes:
-                    return None
-            if not continuation:
-                host.active_reflexes[thread] = ActiveReflex(
-                    now_utc(), self.id, owner_id=profile.user_id
-                )
-            return await run_reflex(signal, origin=origin, state=state, deps=deps)
-
-    def relax(self, task: asyncio.Task[ReflexGraphResult | None]) -> None:
-        for thread, running in list(self.reflexes.items()):
-            running.pop(task, None)
-            if not running:
-                del self.reflexes[thread]
-        if not task.cancelled() and (error := task.exception()) is not None:
-            logging.getLogger(type(self).__module__).error(
-                "Agent %s reflex failed", self.id, exc_info=error
-            )
 
     def needs_invocation(self, descriptor: CommandDescriptor) -> bool:
         """Whether this command runs in a workspace and habitat.

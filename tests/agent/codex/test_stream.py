@@ -1323,7 +1323,7 @@ def test_uploaded_turn_enters_reflex_only_when_live(
         recorded = client.portal.call(kicks)
         assert len(recorded) == int(expected_live)
         assert key not in host.active_reflexes
-        assert not tentacle.reflexes
+        assert not tentacle.siphon.reflexes
         assert not host.gateway.sessions
         assert not tentacle.session_tailer.sessions
 
@@ -1371,7 +1371,7 @@ def test_one_upload_can_run_two_sequential_reflexes(tmp_path: Path) -> None:
             == ["reflex_awake", "run_started", "run_ended", "reflex_asleep"] * 2
         )
         assert key not in host.active_reflexes
-        assert not tentacle.reflexes
+        assert not tentacle.siphon.reflexes
 
 
 def test_peer_disconnect_settles_observation_without_committing_run(
@@ -1427,6 +1427,6 @@ def test_peer_disconnect_settles_observation_without_committing_run(
         assert ends[0].outcome == "cancelled"
         client.portal.call(verify_ledger)
         assert key not in host.active_reflexes
-        assert not tentacle.reflexes
+        assert not tentacle.siphon.reflexes
         assert not host.gateway.sessions
         assert not tentacle.session_tailer.sessions
