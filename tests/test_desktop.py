@@ -103,6 +103,11 @@ def test_prepare_fresh_installation_once(
     assert config.auth is not None
     assert config.auth.local.enabled
     assert isinstance(config.habitats["native"], NativeHabitatConfig)
+    for name in agents:
+        agent = config.tentacles[name]
+        assert isinstance(agent, AgentConfig)
+        assert agent.host_provider
+        assert agent.habitat.name == "native"
     assert config.tentacles == {
         **({"codex": CodexConfig(host_provider=True)} if "codex" in agents else {}),
         **(
