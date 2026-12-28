@@ -80,6 +80,7 @@ from octomate.types.files import (
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
+    from octomate.managers.workspaces import WorkspaceManager
     from octomate.tentacles.stream import ReactStreamEvent
 
 CHUNK_SIZE = 512 * 1024
@@ -293,6 +294,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         )
     )
     config: FileConfig = field(default_factory=FileConfig)
+    workspaces: WorkspaceManager | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self) -> None:
         if not self.storage.capability().write_with_if_not_exists:
@@ -1022,6 +1024,30 @@ class FileManager(Manager, Locks[uuid.UUID]):
         async with self.live(source, invocation.workspace):
             invocation.interruption.check()
             return source
+
+    @asynccontextmanager
+    async def open_attachment(
+        self,
+        source: FileData | StoredFileData | HabitatFileData,
+        *,
+        owner_id: uuid.UUID | None,
+    ) -> AsyncGenerator[OutboundAttachment]:
+        """Stream an authorized reply file, keeping live workspaces mounted through delivery."""
+        if owner_id is None:
+            raise PermissionError("File delivery requires a registered owner")
+        if isinstance(source, StoredFileData):
+            async with self.dematerialize(source, owner_id=owner_id) as attachment:
+                yield attachment
+            return
+        if not isinstance(source, HabitatFileData):
+            raise PermissionError("The file has no authorized source")
+        if self.workspaces is None:
+            raise HabitatError("Workspace access is unavailable")
+        async with (
+            self.workspaces.connect(source.thread_id, owner_id=owner_id) as workspace,
+            self.live(source, workspace) as attachment,
+        ):
+            yield attachment
 
     @asynccontextmanager
     async def live(

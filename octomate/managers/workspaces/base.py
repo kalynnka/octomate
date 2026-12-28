@@ -12,25 +12,40 @@ from pydantic import UUID7
 
 from octomate.habitat.base import Habitat, HabitatError
 from octomate.managers.base import Manager
+from octomate.managers.habitat import HabitatManager
 from octomate.managers.project import ProjectManager
 from octomate.managers.storages import HostStorageManager
 from octomate.managers.volumes import VolumeManager
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
-from octomate.schemas.workspaces import WorkspaceVolumes
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from octomate.types.volumes import HabitatUsage
 
 if TYPE_CHECKING:
     from octomate.managers.thread import ThreadManager
+    from octomate.tentacles.base import Tentacle
 
 
 class WorkspaceManager(Manager):
     """Compose direct project volumes or retained worktrees; projectless chats are temporary."""
 
-    def __init__(self, *, projects: ProjectManager, volumes: VolumeManager) -> None:
+    def __init__(
+        self,
+        *,
+        projects: ProjectManager,
+        volumes: VolumeManager,
+        threads: ThreadManager | None = None,
+        habitats: dict[str, HabitatManager] | None = None,
+        tentacles: dict[str, Tentacle] | None = None,
+    ) -> None:
         self.projects: ProjectManager = projects
         self.volumes: VolumeManager = volumes
+        self.threads: ThreadManager | None = threads
+        self.habitats: dict[str, HabitatManager] = (
+            habitats if habitats is not None else {}
+        )
+        self.tentacles: dict[str, Tentacle] = tentacles if tentacles is not None else {}
 
     @property
     def host_storage(self) -> HostStorageManager:
@@ -67,6 +82,20 @@ class WorkspaceManager(Manager):
         if thread.owner_id != owner_id:
             raise PermissionError("Only the thread owner may connect to its workspace")
         return thread
+
+    @asynccontextmanager
+    async def connect(
+        self, thread_id: UUID7, *, owner_id: UUID7
+    ) -> AsyncGenerator[Workspace]:
+        """Open the owner's thread workspace using its current habitat selection."""
+        if self.threads is None:
+            raise HabitatError("Thread access is unavailable")
+        target = await self.target(owner_id, self.threads, thread_id=thread_id)
+        manager = await HabitatManager.for_workspace(
+            self.habitats, target, self.threads.users, self.tentacles
+        )
+        async with manager.connect(target, owner_id) as workspace:
+            yield workspace
 
     async def resolve(
         self,

@@ -294,7 +294,7 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
     )
     message = await c.app.threads.record_outbound(
         c.thread,
-        agent_tentacle_id=next(iter(c.app.agents)),
+        agent_tentacle_id="retired",
         segments=[TextSegment(data={"text": "report"}), FileSegment(data=source)],
         sender=UserProfile(channel_user_id="bot", name="Bot"),
     )
@@ -330,6 +330,9 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
         other = await a_user("other")
         c.principal.user_id = other.id
         assert (await client.get(f"{url}/1/content")).status_code == 404
+        c.principal.user_id = c.user.id
+        c.app.tentacles.pop("inkling")
+        assert (await client.get(f"{url}/1/content")).status_code == 409
 
 
 async def test_editor_target_uses_primary_habitat_directory(

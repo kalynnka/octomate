@@ -22,7 +22,7 @@ from websockets.asyncio.client import ClientConnection
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.database import async_session
-from octomate.habitat import NativeHabitat
+from octomate.habitat import HabitatError, NativeHabitat
 from octomate.habitat.reh.client import RehClient, RpcValue
 from octomate.habitat.reh.filesystem import FileType
 from octomate.habitat.reh.workspace import RehFileStream
@@ -405,6 +405,9 @@ async def test_dematerialize_requires_the_source_owner_and_live_invocation(
     owner_id = invocation.owner_id
     assert owner_id is not None
     live = await files.materialize(stored.id, invocation=invocation)
+    with pytest.raises(HabitatError, match="Workspace access is unavailable"):
+        async with files.open_attachment(live, owner_id=owner_id):
+            pytest.fail("A standalone file manager cannot reopen a workspace")
     with pytest.raises(PermissionError):
         async with files.dematerialize(live, owner_id=owner_id):
             pytest.fail("A live file needs an invocation")

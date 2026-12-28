@@ -8,7 +8,7 @@ from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock, Mock
 
 import httpx2
@@ -72,8 +72,8 @@ from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.oauth import OAuthConnection
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import (
-    FileData,
     FileSegment,
+    HabitatFileData,
     MessageSegment,
     ReplyData,
     ReplySegment,
@@ -1285,7 +1285,7 @@ async def test_directive_records_chat_ledger(
     assert thread.active_agent_tentacle_id == "inkling"
 
 
-async def test_final_reply_preserves_workspace_paths_even_when_missing(
+async def test_final_reply_records_workspace_references_and_marks_missing_files(
     octomate: Octomate, tmp_path: Path
 ) -> None:
     project = a_project(tmp_path, owner_id=CONSOLE_USER_ID)
@@ -1316,11 +1316,13 @@ async def test_final_reply_preserves_workspace_paths_even_when_missing(
     [reply] = [m for m in thread.messages if m.direction == "outbound"]
     _, sent, missing = reply.segments
     assert isinstance(sent, FileSegment)
-    assert isinstance(sent.data, FileData)
-    assert sent.data.file == "welcome.txt"
-    assert isinstance(missing, FileSegment)
-    assert isinstance(missing.data, FileData)
-    assert missing.data.file == "missing.txt"
+    assert sent.data == HabitatFileData(
+        thread_id=thread.id,
+        volume_id=project.volume_id,
+        relative_path=PurePosixPath("welcome.txt"),
+    )
+    assert isinstance(missing, TextSegment)
+    assert missing.data["text"] == "[file unavailable]"
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,7 @@ from lark_oapi.core.token.manager import TokenManager
 from pydantic import SecretStr
 from pydantic_ai.usage import RunUsage
 
-from octomate.config import ChannelConfig, ChannelStreamConfig, CodexConfig
+from octomate.config import ChannelConfig, ChannelStreamConfig
 from octomate.events import (
     ResultSegmentEvent,
     RunEndedEvent,
@@ -35,11 +35,13 @@ from octomate.schemas.segments import (
     MessageSegment,
     ReplySegment,
 )
+from octomate.schemas.user import HabitatPreferences
 from tentacles.discord import DiscordInk
 from tentacles.lark.ink import LarkInk
 from tentacles.napcat import NapcatInk
 from tentacles.slack.ink import SlackInk
 from tests.channels.discord.fakes import a_message, a_thread
+from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle, stored_segment
 from tests.support.managers import a_habitat_manager, a_workspace_manager
 from tests.support.nerve import drawing
@@ -66,19 +68,20 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
 ) -> None:
     channel = FakeChannelTentacle(
         config=ChannelConfig(
-            type="fake", stream=ChannelStreamConfig(enabled=stream), agents=["codex"]
+            type="fake", stream=ChannelStreamConfig(enabled=stream), agents=["inkling"]
         )
     )
     host = channel.octomate
-    host.config.tentacles["codex"] = CodexConfig()
     workspaces = a_workspace_manager(root=tmp_path / "volumes")
     host.habitats["native"] = a_habitat_manager(workspaces)
+    agent = host.connect(FakeAgent(octomate=host))
     host.threads.projects = workspaces.projects
     owner = await a_user(profiles={"im": "alice"})
     sender = an_owned_profile(user=owner)
     address = ChannelAddress("im", "thread", "room", "alice", "task")
     project = await workspaces.projects.create(owner.id, name="demo")
     thread = await host.threads.ensure(address, owner_id=owner.id, project=project)
+    await host.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     await host.threads.record_inbounds(
         [
             MessageEvent(
@@ -96,6 +99,11 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
     (checkout / "result.txt").write_bytes(b"workspace")
     async with host.habitats["native"].connect(thread, owner.id) as workspace:
         source = workspace.reference("result.txt")
+    host.habitats["selected"] = a_habitat_manager(workspaces)
+    selected = HabitatPreferences(name="selected", mode="native")
+    await host.users.update_preferences(
+        owner.id, {"agents": {agent.id: {"habitat": selected}}}
+    )
     segments: list[MessageSegment] = [
         ReplySegment(data={"id": "question"}),
         MarkdownSegment(data={"text": "before"}),
@@ -114,13 +122,17 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
         address: ChannelAddress, attachment: OutboundAttachment, *, reply_to: str | None
     ) -> str:
         data = b"".join([chunk async for chunk in attachment.chunks])
+        connections = host.habitats["selected"].residences[owner.id].connections
+        assert bool(connections) == (attachment.name == "result.txt")
         uploads.append((len(channel.sent), reply_to, data))
         return "uploaded"
 
     monkeypatch.setattr(channel.ink, "send_file", upload)
     async with drawing(channel):
         for event in (
-            RunStartedEvent(address=address, sender=sender, agent_tentacle_id="codex"),
+            RunStartedEvent(
+                address=address, sender=sender, agent_tentacle_id="retired"
+            ),
             *(ResultSegmentEvent(segment=segment) for segment in segments),
             RunResultEvent(output=segments, usage=RunUsage()),
             RunEndedEvent(),
@@ -129,6 +141,7 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
                 ChannelTopic(channel.id), Impulse(event, address)
             )
 
+    assert not host.habitats["selected"].residences[owner.id].connections
     assert uploads == [(1, "question", b"workspace"), (1, "question", b"stored")]
     text = "\n\n".join(
         message["text"] for _, _, messages, *_ in channel.sent for message in messages

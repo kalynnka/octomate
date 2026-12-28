@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import copy
 from dataclasses import dataclass, field
@@ -35,7 +35,6 @@ from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.volumes import VolumeManager
-from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import (
     HabitatTopic,
     Impulse,
@@ -52,7 +51,9 @@ from octomate.telemetry import habitat_logfire
 
 if TYPE_CHECKING:
     from octomate.managers.user import UserManager
+    from octomate.managers.workspaces import WorkspaceManager
     from octomate.tentacles.agent import AgentTentacle
+    from octomate.tentacles.base import Tentacle
 
 
 @dataclass
@@ -135,11 +136,14 @@ class HabitatManager:
         managers: dict[str, HabitatManager],
         target: Thread | Project,
         users: UserManager,
-        agents: dict[str, AgentTentacle[Any, Any]],
+        agents: Mapping[str, Tentacle],
         *,
         entry_agent: str | None = None,
     ) -> HabitatManager:
         """Use the active thread agent or the project owner's preferred entry agent."""
+        # AgentTentacle imports the habitat and workspace managers.
+        from octomate.tentacles.agent import AgentTentacle
+
         preferences = users.preference(await users.saved_preferences(target.owner_id))
         if isinstance(target, Thread):
             if target.kind == "native_thread":
@@ -150,7 +154,7 @@ class HabitatManager:
             if agent_id is None:
                 raise WorkspaceUnavailableError("This thread has no workspace agent.")
             agent = agents.get(agent_id)
-            if agent is None:
+            if not isinstance(agent, AgentTentacle):
                 raise HabitatError(
                     "The workspace agent for this thread is unavailable."
                 )
@@ -161,7 +165,7 @@ class HabitatManager:
                 or next(iter(users.defaults["agents"]), None)
             )
             agent = agents.get(agent_id) if agent_id else None
-            if agent is None:
+            if not isinstance(agent, AgentTentacle):
                 raise HabitatError(
                     "The default agent is unavailable. Check your agent settings."
                 )

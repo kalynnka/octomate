@@ -250,7 +250,6 @@ class Octomate(FastAPI):
             tentacles=self.tentacles,
         )
         self.projects = ProjectManager(volumes=self.volumes)
-        self.workspaces = WorkspaceManager(projects=self.projects, volumes=self.volumes)
         self.files = FileManager(config=self.config.files)
         self.conversations = ConversationManager(files=self.files)
         self.deferred_actions = DeferredActionManager(nerve=self.nerves.events)
@@ -263,16 +262,23 @@ class Octomate(FastAPI):
             nerve=self.nerves.events,
         )
         self.skills = SkillManager(files=self.files, http_client=self.http_client)
-        self.habitats = {
-            name: HabitatManager(
+        self.habitats = {}
+        self.workspaces = WorkspaceManager(
+            projects=self.projects,
+            volumes=self.volumes,
+            threads=self.threads,
+            habitats=self.habitats,
+            tentacles=self.tentacles,
+        )
+        self.files.workspaces = self.workspaces
+        for name, config in self.config.habitats.items():
+            self.habitats[name] = HabitatManager(
                 config,
                 self.nerves.events,
                 self.workspaces,
                 volumes=self.volumes,
                 name=name,
             )
-            for name, config in self.config.habitats.items()
-        }
         self.invocations = InvocationManager(
             users=self.users,
             conversations=self.conversations,

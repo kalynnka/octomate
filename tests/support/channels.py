@@ -81,7 +81,6 @@ from octomate.tentacles.feelers.output import (
     TimelineState,
 )
 from octomate.tentacles.feelers.status import StatusFeeler
-from octomate.tentacles.siphon import ReplyFiles
 from octomate.tentacles.stream import ReactStreamEvent
 
 NativeMessage = dict[str, str]
@@ -90,7 +89,7 @@ NativeMessage = dict[str, str]
 async def stored_segment(
     channel: ChannelTentacle[Any, Any], owner_id: UUID7, path: Path, content: bytes
 ) -> FileSegment:
-    files = channel.octomate.threads.files
+    files = channel.files
     files.storage = opendal.AsyncOperator("fs", root=str(path.parent))
     stored = await files.write(
         UploadFile(BytesIO(content), filename=path.name), owner_id=owner_id
@@ -108,9 +107,8 @@ async def drive(
     """A run as a streaming channel draws it: carried onto the nerve, and driven
     onto the timeline the siphon opens for the run."""
     async with channel.feelers.timeline.open(address) as state:
-        state.files = ReplyFiles(
-            threads=channel.octomate.threads, habitats=None, owner_id=owner_id
-        )
+        state.files = channel.files
+        state.owner_id = owner_id
         state.artifacts = channel.feelers.artifacts
         await state.drive(carried(stream))
     return state.message_id

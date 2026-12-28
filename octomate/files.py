@@ -15,17 +15,16 @@ from fastapi import (
 )
 from fastapi.responses import Response, StreamingResponse
 from pydantic import UUID7, BaseModel, NonNegativeInt, ValidationError
+from pydantic_ai.workspaces import WorkspaceUnavailableError
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import parse_options_header
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.types import Receive, Scope, Send
 
 from octomate.auth import current_user
-from octomate.database import async_session
-from octomate.dependencies import agent_habitat_managers, file_manager, thread_manager
+from octomate.dependencies import file_manager, thread_manager
 from octomate.habitat.base import HabitatError
 from octomate.managers.files import FileLimitExceeded, FileManager
-from octomate.managers.habitat import HabitatManager
 from octomate.managers.thread import ThreadManager
 from octomate.schemas.files import (
     File,
@@ -33,8 +32,6 @@ from octomate.schemas.files import (
     InvalidFilename,
     OutboundAttachment,
 )
-from octomate.schemas.segments import FileSegment, HabitatFileData
-from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import User
 
 file_router = APIRouter(prefix="/api/files", tags=["files"])
@@ -85,39 +82,16 @@ async def live_attachment(
     index: NonNegativeInt,
     user: Annotated[User, Security(current_user, scopes=["api:read"])],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
-    habitats: Annotated[dict[str, HabitatManager], Depends(agent_habitat_managers)],
+    files: Annotated[FileManager, Depends(file_manager)],
 ) -> AsyncIterator[OutboundAttachment]:
     """Keep the source workspace mounted through the last response chunk."""
-    async with async_session() as session:
-        message = await session.get(ThreadMessage, message_id)
-        if (
-            message is None
-            or message.direction != "outbound"
-            or not message.agent_tentacle_id
-            or index >= len(message.segments)
-        ):
-            raise HTTPException(404, "Attachment not found")
-        segment = message.segments[index]
-        if not isinstance(segment, FileSegment) or not isinstance(
-            segment.data, HabitatFileData
-        ):
-            raise HTTPException(404, "Attachment not found")
-        source = segment.data
-        manager = habitats.get(message.agent_tentacle_id)
-    thread = await threads.get(source.thread_id, with_messages=False, user_id=user.id)
-    if thread is None or thread.owner_id != user.id:
-        raise HTTPException(404, "Attachment not found")
-    if manager is None:
-        raise HTTPException(409, "The source agent is unavailable")
     try:
-        async with (
-            manager.connect(thread, user.id) as workspace,
-            threads.files.live(source, workspace) as attachment,
-        ):
+        source = await threads.attachment_source(message_id, index)
+        async with files.open_attachment(source, owner_id=user.id) as attachment:
             yield attachment
     except (FileNotFoundError, PermissionError, IsADirectoryError) as error:
         raise HTTPException(404, "Attachment not found") from error
-    except HabitatError as error:
+    except (HabitatError, WorkspaceUnavailableError) as error:
         raise HTTPException(409, "The source workspace is unavailable") from error
 
 

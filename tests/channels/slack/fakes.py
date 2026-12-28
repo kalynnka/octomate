@@ -256,10 +256,11 @@ def slack_channel(
     # `__init__` is bypassed here, so mirror the one field it lifts off the concrete
     # config — the base class types `config` as `ChannelConfig`, which has no token.
     channel.app_token = config.app_token
-    channel.octomate = FakeOctomate()
-    channel.files = channel.octomate.files
-    channel.users = channel.octomate.users
-    channel.siphon = Siphon(channel)
+    host = FakeOctomate()
+    channel.octomate = host
+    channel.files = host.files
+    channel.users = host.users
+    channel.siphon = Siphon(channel, files=host.files)
     compose_slack_feelers(channel, deferred_actions)
     return channel
 
