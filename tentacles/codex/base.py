@@ -56,29 +56,21 @@ from openai_codex import (
     AsyncThread,
     AsyncTurnHandle,
     InputItem,
-    SkillInput,
-    TextInput,
 )
-from openai_codex.api import ApprovalMode, Sandbox
 from openai_codex.errors import InvalidRequestError, MethodNotFoundError
 from openai_codex.generated.v2_all import (
     AgentMessageThreadItem,
-    BaseBranchReviewTarget,
     ContextCompactionThreadItem,
     GuardianApprovalReviewStatus,
     ItemCompletedNotification,
     ItemGuardianApprovalReviewCompletedNotification,
     McpToolCallThreadItem,
-    Personality,
-    ReasoningSummary,
-    ReasoningSummaryValue,
     ReviewTarget,
     ThreadItem,
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
     TurnStartedNotification,
     TurnStatus,
-    UncommittedChangesReviewTarget,
 )
 from openai_codex.models import Notification
 from pydantic import UUID7, TypeAdapter, ValidationError
@@ -110,7 +102,7 @@ from octomate.events import (
 )
 from octomate.managers.invocation import Invocation
 from octomate.mcp.reh import RehMcpGateway
-from octomate.mcp.server import OCTOMATE_MCP_PATH, octomate_instructions
+from octomate.mcp.server import OCTOMATE_MCP_PATH
 from octomate.nerve import Impulse
 from octomate.schemas.artifacts import (
     CapturedMcpAppSource,
@@ -293,14 +285,7 @@ class CodexTentacle(
         await self.ink.set_permission_mode(
             current.external_id,
             conversation_id=current.id,
-            approval_mode=ApprovalMode.auto_review
-            if mode == "auto_review"
-            else ApprovalMode.deny_all
-            if mode == "full_access"
-            else None,
-            sandbox=Sandbox.full_access
-            if mode == "full_access"
-            else Sandbox.workspace_write,
+            mode=mode,
         )
 
     def __init__(
@@ -819,10 +804,11 @@ class CodexTentacle(
         approval: ItemGuardianApprovalReviewCompletedNotification | None = None
         inputs: list[InputItem]
         if isinstance(descriptor, CodexCommandDescriptor):
-            inputs = [SkillInput(name=descriptor.name, path=str(descriptor.path))]
+            inputs = self.ink.skill_input(
+                descriptor.name, descriptor.path, intent.arguments
+            )
             prompt = f"/{descriptor.name}"
             if intent.arguments:
-                inputs.append(TextInput(intent.arguments))
                 prompt += f" {intent.arguments}"
         elif descriptor.id == "builtin:init":
             if intent.arguments.strip():
@@ -836,7 +822,7 @@ class CodexTentacle(
                 "repository's actual build, test and style conventions. Preserve "
                 "existing project instructions that remain applicable."
             )
-            inputs = [TextInput(prompt)]
+            inputs = self.ink.text_input(prompt)
         elif descriptor.id == "builtin:approve":
             review_id = intent.arguments.strip()
             if any(char.isspace() for char in review_id):
@@ -850,7 +836,7 @@ class CodexTentacle(
                 yield CommandError(status="unavailable", message=str(error))
                 return
             prompt = "Retry the action I just explicitly approved from the preceding automatic review."
-            inputs = [TextInput(prompt)]
+            inputs = self.ink.text_input(prompt)
         elif descriptor.id == "builtin:review":
             branch = intent.arguments.strip()
             if branch and (
@@ -860,11 +846,7 @@ class CodexTentacle(
                     status="unsupported", message="Use /review [branch]."
                 )
                 return
-            review = ReviewTarget(
-                BaseBranchReviewTarget(type="baseBranch", branch=branch)
-                if branch
-                else UncommittedChangesReviewTarget(type="uncommittedChanges")
-            )
+            review = self.ink.review_target(branch)
             prompt = f"/review {branch}" if branch else "/review"
             inputs = []
         else:
@@ -956,53 +938,17 @@ class CodexTentacle(
             contextlib.AsyncExitStack() as resources,
         ):
             environment = await resources.enter_async_context(
-                self.ink.workspace(
-                    invocation,
-                    Sandbox.full_access
-                    if permission_mode == "full_access"
-                    else Sandbox.workspace_write,
-                )
+                self.ink.workspace(invocation, permission_mode)
             )
             gateway_url, api_key = await self.driven_mcp(invocation)
             codex_thread, _ = await self.ink.open_thread(
-                provider=invocation.provider,
-                habitat=invocation.habitat,
-                home=invocation.home,
-                env=invocation.environment,
+                invocation=invocation,
                 thread_id=thread_id,
                 conversation_id=conversation.id,
                 gateway_url=gateway_url,
-                api_key_id=api_key.runtime_nonce if api_key is not None else None,
-                mcp_bearer=api_key.bearer if api_key is not None else None,
-                cwd=str(invocation.cwd),
-                additional_dirs=list(map(str, invocation.writable_dirs)),
-                approval_mode=ApprovalMode.auto_review
-                if permission_mode == "auto_review"
-                else ApprovalMode.deny_all
-                if permission_mode == "full_access"
-                else None,
-                base_instructions=self.config.base_instructions,
-                developer_instructions="\n\n".join(
-                    part
-                    for part in (
-                        self.config.developer_instructions,
-                        invocation.project_context,
-                        invocation.habitat.environment_instruction,
-                        octomate_instructions()
-                        if self.config.gateway and invocation.habitat.mode == "hosted"
-                        else None,
-                    )
-                    if part
-                )
-                or None,
-                ephemeral=self.config.ephemeral,
+                api_key=api_key,
                 model=model,
-                personality=Personality(self.config.personality)
-                if self.config.personality is not None
-                else None,
-                sandbox=Sandbox.full_access
-                if permission_mode == "full_access"
-                else Sandbox.workspace_write,
+                permission_mode=permission_mode,
                 environment=environment,
             )
             thread_id = codex_thread.id
@@ -1681,38 +1627,7 @@ class CodexTentacle(
             native_input = self.ink.prepare_prompt(user_prompt)
         if not prompt_text and not native_input:
             raise ValueError("CodexTentacle requires a non-empty prompt")
-        # Run-level instructions are real instructions, not prompt text: they
-        # join the thread's developer instructions (an accomplice's framing
-        # included), which start/resume carry to the SDK.
-        developer_instructions = (
-            "\n\n".join(
-                part
-                for part in (
-                    self.config.developer_instructions,
-                    instructions if isinstance(instructions, str) else None,
-                    invocation.project_context,
-                    invocation.habitat.environment_instruction,
-                    octomate_instructions()
-                    if self.config.gateway and invocation.habitat.mode == "hosted"
-                    else None,
-                )
-                if part
-            )
-            or None
-        )
-
-        personality = (
-            Personality(self.config.personality)
-            if self.config.personality is not None
-            else None
-        )
-        if self.config.summary is None:
-            summary: ReasoningSummary | None = None
-        elif self.config.summary == "none":
-            summary = ReasoningSummary("none")
-        else:
-            summary = ReasoningSummary(ReasoningSummaryValue(self.config.summary))
-
+        extra_instructions = instructions if isinstance(instructions, str) else None
         run_cwd = str(invocation.cwd)
 
         async with (
@@ -1741,45 +1656,24 @@ class CodexTentacle(
                 conversation.id, with_runs=False
             )
             permission_mode = conversation.permission_mode or invocation.permission_mode
-            sandbox = (
-                Sandbox.full_access
-                if permission_mode == "full_access"
-                else Sandbox.workspace_write
-            )
-            approval_mode = (
-                ApprovalMode.auto_review
-                if permission_mode == "auto_review"
-                else ApprovalMode.deny_all
-                if permission_mode == "full_access" or not interactive
-                else None
-            )
             self.deps.commands.invalidate(
                 agent_id=self.id, conversation_id=conversation.id
             )
             session = self.deps.gateway.get(conversation.id)
             environment = await resources.enter_async_context(
-                self.ink.workspace(invocation, sandbox)
+                self.ink.workspace(invocation, permission_mode)
             )
             gateway_url, api_key = await self.driven_mcp(invocation)
             codex_thread, opened = await self.ink.open_thread(
-                provider=invocation.provider,
-                habitat=invocation.habitat,
-                home=invocation.home,
-                env=invocation.environment,
+                invocation=invocation,
                 thread_id=conversation.external_id,
                 conversation_id=conversation.id,
                 gateway_url=gateway_url,
-                api_key_id=api_key.runtime_nonce if api_key is not None else None,
-                mcp_bearer=api_key.bearer if api_key is not None else None,
-                cwd=run_cwd,
-                additional_dirs=list(map(str, invocation.writable_dirs)),
-                approval_mode=approval_mode,
-                base_instructions=self.config.base_instructions,
-                developer_instructions=developer_instructions,
-                ephemeral=self.config.ephemeral,
+                api_key=api_key,
                 model=sdk_model,
-                personality=personality,
-                sandbox=sandbox,
+                permission_mode=permission_mode,
+                interactive=interactive,
+                instructions=extra_instructions,
                 environment=environment,
             )
             codex_thread_id = codex_thread.id
@@ -1809,14 +1703,12 @@ class CodexTentacle(
             turn = await self.ink.start_turn(
                 codex_thread,
                 native_input if native_input is not None else prompt_text,
-                approval_mode=approval_mode,
-                sandbox=sandbox,
+                permission_mode=permission_mode,
+                interactive=interactive,
                 cwd=run_cwd,
                 effort=invocation.effort,
                 model=sdk_model,
                 output_schema=output_schema,
-                personality=personality,
-                summary=summary,
                 review=review,
                 environment=environment,
             )

@@ -3987,22 +3987,22 @@ async def test_sdk_turns_replace_both_permission_axes_on_the_same_thread(
     tentacle.ink.pool.core_client = client
     client.habitat = Mock(spec=ManagedHabitat, os_sandbox=os_sandbox)
     thread = AsyncThread(client, "warm-thread")
-    for approval, sandbox, reviewer, policy in (
-        (ApprovalMode.deny_all, Sandbox.full_access, None, AskForApprovalValue.never),
+    for mode, sandbox, reviewer, policy in (
+        ("full_access", Sandbox.full_access, None, AskForApprovalValue.never),
         (
-            None,
+            "user_review",
             Sandbox.workspace_write,
             ApprovalsReviewer.user,
             AskForApprovalValue.on_request,
         ),
         (
-            ApprovalMode.auto_review,
+            "auto_review",
             Sandbox.workspace_write,
             ApprovalsReviewer.auto_review,
             AskForApprovalValue.on_request,
         ),
         (
-            None,
+            "user_review",
             Sandbox.workspace_write,
             ApprovalsReviewer.user,
             AskForApprovalValue.on_request,
@@ -4013,14 +4013,11 @@ async def test_sdk_turns_replace_both_permission_axes_on_the_same_thread(
             [SkillInput("review", "/review/SKILL.md"), TextInput("  work\n")]
             if skill
             else "work",
-            approval_mode=approval,
-            sandbox=sandbox,
+            permission_mode=mode,
             cwd="/workspace",
             effort=None,
             model=None,
             output_schema=None,
-            personality=None,
-            summary=None,
         )
         params = client._client._start_turn.call_args.kwargs["params"]
         assert isinstance(params, TurnStartParams)
