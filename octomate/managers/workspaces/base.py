@@ -108,6 +108,11 @@ class WorkspaceManager(Manager):
                 self.volumes.slot(owner_id, "environments")
             )
             attachments = tasks.create_task(self.volumes.slot(owner_id, "attachments"))
+            tmp = (
+                tasks.create_task(self.volumes.slot(owner_id, "tmp"))
+                if thread_id is not None
+                else None
+            )
             home = tasks.create_task(self.volumes.slot(owner_id, habitat))
             project_tasks = [
                 tasks.create_task(self.volumes.resolve(await item.volume))
@@ -129,6 +134,7 @@ class WorkspaceManager(Manager):
             worktree=worktree,
             environments=environments.result(),
             attachments=attachments.result(),
+            tmp=tmp.result() if tmp is not None else None,
             home=home.result(),
         )
 

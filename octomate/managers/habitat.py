@@ -501,6 +501,9 @@ class HabitatManager:
         try:
             if ready and volumes:
                 await residence.habitat.prepare(*volumes)
+            tmp = residence.habitat.mounts.get("tmp")
+            if scope.thread_id is not None and tmp is not None:
+                await residence.habitat.mkdir(tmp / str(scope.thread_id), exist_ok=True)
             yield residence
         finally:
             with anyio.CancelScope(shield=True):

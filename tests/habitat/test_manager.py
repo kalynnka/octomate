@@ -251,8 +251,9 @@ async def test_create_mounts_only_shared_owner_directories(
     mounts = create.kwargs["mount"]
     assert f"{root}:/volumes" not in mounts
     assert f"{root}/projects:/volumes/projects" in mounts
+    assert f"{root}/tmp:/volumes/tmp" in mounts
     assert f"{root}/profiles/sbx:{home}" in mounts
-    assert len(mounts) == 5
+    assert len(mounts) == 6
     assert not any(call.args[0] == "mount" for call in command.await_args_list)
     assert create.kwargs["kit_arg"] == [
         f"user_id={scope.user_id}",

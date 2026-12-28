@@ -127,6 +127,8 @@ async def test_named_habitats_share_profiles_only_within_a_provider(
         assert sbx.mounts["home"] == PurePosixPath("/volumes/profiles/sbx")
         mounts = sbx.host_mounts(PurePosixPath("/volumes/profiles/sbx"))
         assert mounts["/volumes/profiles/sbx"] == str(sbx_home.path)
+        assert mounts["/volumes/tmp"] == str(root / "tmp")
+        assert root / "tmp" in srt.storage_roots
         assert str(srt_home.path) not in mounts.values()
         assert str(root / "profiles") not in mounts.values()
         sbx.name = "srt"
@@ -164,6 +166,9 @@ async def test_providers_share_home_environments_and_project_mount_contract(
         owner_id=owner_id,
         usage="environments",
         storage=HostDirectory(tmp_path / "environments"),
+    )
+    tmp = Volume(
+        owner_id=owner_id, usage="tmp", storage=HostDirectory(tmp_path / "tmp")
     )
     projects = [
         Volume(
@@ -215,9 +220,19 @@ async def test_providers_share_home_environments_and_project_mount_contract(
     else:
         monkeypatch.setattr(habitat, "run", NativeHabitat(mode="native").run)
     async with AsyncExitStack() as resources:
-        for volume in (home, environments, *projects, chat):
+        for volume in (home, environments, tmp, *projects, chat):
             await resources.enter_async_context(volume())
-        await habitat.prepare(home, environments, *projects, chat)
+        await habitat.prepare(home, environments, tmp, *projects, chat)
+        assert habitat.mounts.get("tmp") == root / "tmp"
+        thread_id = uuid7()
+        workspace = Workspace(
+            habitat=habitat, thread_id=thread_id, volume=chat, tmp=tmp
+        )
+        path = root / "tmp" / str(thread_id) / "result.txt"
+        source = workspace.reference(str(path))
+        assert source.volume_id == tmp.id
+        assert source.relative_path == PurePosixPath(str(thread_id), "result.txt")
+        assert workspace.mounts[tmp.id].resolve(source.relative_path) == path
         assert habitat.environment["OCTOMATE_ENVIRONMENTS_DIR"] == str(
             root / "environments"
         )
@@ -490,10 +505,65 @@ async def test_core_prepares_and_releases_native_chat(
         if registered:
             assert invocation.home is not None
             assert await anyio.Path(invocation.home).is_dir()
+            assert invocation.workspace.tmp is not None
+            mount = invocation.workspace.mounts[invocation.workspace.tmp.id]
+            assert await anyio.Path(mount.root).is_dir()
         else:
+            assert invocation.workspace.tmp is None
             assert invocation.habitat.environment == {}
     assert invocation is not None
     assert not invocation.workspace.path.exists()
+
+
+async def test_temporary_files_share_owner_storage_and_stay_with_their_thread(
+    in_memory_engine: AsyncEngine, tmp_path: Path
+) -> None:
+    app = Octomate()
+    app.volumes.host_storage.root = tmp_path
+    owner = await a_user()
+    first = await app.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="first"),
+        owner_id=owner.id,
+    )
+    second = await app.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="second"),
+        owner_id=owner.id,
+    )
+    manager = app.habitats["native"]
+    async with (
+        manager.connect(first, owner.id) as left,
+        manager.connect(second, owner.id) as right,
+    ):
+        assert left.tmp is not None
+        assert right.tmp is not None
+        assert left.tmp.id == right.tmp.id
+        assert left.tmp.thread_id is None
+        assert left.tmp.path == app.workspaces.root(owner.id) / "tmp"
+        first_file = Path(left.mounts[left.tmp.id].root) / "result.txt"
+        second_file = Path(right.mounts[right.tmp.id].root) / "result.txt"
+        first_file.write_text("one")
+        second_file.write_text("two")
+        source = left.reference(str(first_file))
+        assert source.relative_path == PurePosixPath(str(first.id), "result.txt")
+        assert source.volume_id == left.tmp.id
+        with pytest.raises(PermissionError):
+            right.reference(str(first_file))
+        with pytest.raises(PermissionError):
+            right.mounts[right.tmp.id].resolve(source.relative_path)
+        with pytest.raises(PermissionError):
+            right.reference(str(second_file.parent / ".." / source.relative_path))
+        link = second_file.with_name("link")
+        link.symlink_to(first_file)
+        with pytest.raises(PermissionError):
+            async with app.files.live(right.reference(str(link)), right):
+                pytest.fail("A symlink must not expose another thread's files")
+    async with manager.connect(first, owner.id) as reopened:
+        async with app.files.live(source, reopened) as attachment:
+            assert b"".join([chunk async for chunk in attachment.chunks]) == b"one"
+    assert second_file.read_text() == "two"
+    other = await app.volumes.slot((await a_user("other")).id, "tmp")
+    assert other.id != source.volume_id
+    assert other.path != left.tmp.path
 
 
 @pytest.mark.parametrize(

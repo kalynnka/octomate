@@ -56,7 +56,7 @@ async def test_profile_lookup_is_read_only_and_scoped_to_owner_and_habitat(
         assert await session.count(Volume) == 1
 
 
-@pytest.mark.parametrize("usage", ["native", "srt", "sbx", "environments"])
+@pytest.mark.parametrize("usage", ["native", "srt", "sbx", "environments", "tmp"])
 async def test_shared_slots_survive_new_manager_instances(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,

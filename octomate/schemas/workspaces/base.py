@@ -41,6 +41,7 @@ class WorkspaceVolumes:
     attachments: Volume | None = (
         None  # The registered owner's thread attachment copies.
     )
+    tmp: Volume | None = None  # Owner storage for thread-scoped temporary files.
     home: Volume | None = None  # The registered owner's persistent agent home.
 
     def __post_init__(self) -> None:
@@ -64,7 +65,7 @@ class WorkspaceVolumes:
             *self.additional_volumes,
             *(
                 volume
-                for volume in (self.environments, self.attachments, self.home)
+                for volume in (self.environments, self.attachments, self.tmp, self.home)
                 if volume is not None
             ),
         ]
@@ -125,6 +126,7 @@ class Workspace(WorkspaceVolumes):
             worktree=volumes.worktree,
             environments=volumes.environments,
             attachments=volumes.attachments,
+            tmp=volumes.tmp,
             home=volumes.home,
         )
 
@@ -140,16 +142,17 @@ class Workspace(WorkspaceVolumes):
             )
             for volume in (self.volume, *self.additional_volumes)
         }
-        root = self.habitat.mounts["attachments"]
-        if (
-            self.thread_id is not None
-            and self.attachments is not None
-            and root is not None
+        if self.thread_id is None:
+            return mounts
+        thread = PurePosixPath(str(self.thread_id))
+        for volume, root in (
+            (self.attachments, self.habitat.mounts["attachments"]),
+            (self.tmp, self.habitat.mounts.get("tmp")),
         ):
-            thread = PurePosixPath(str(self.thread_id))
-            mounts[self.attachments.id] = VolumeMount(
-                volume=self.attachments, root=root / thread, directory=thread
-            )
+            if volume is not None and root is not None:
+                mounts[volume.id] = VolumeMount(
+                    volume=volume, root=root / thread, directory=thread
+                )
         return mounts
 
     @cached_property

@@ -9,7 +9,9 @@ from octomate_protocol.config import HabitatType
 from pydantic import AfterValidator
 
 HabitatUsage = HabitatType
-VolumeUsage = Literal["tree", "memory", "environments", "attachments"] | HabitatUsage
+VolumeUsage = (
+    Literal["tree", "memory", "environments", "attachments", "tmp"] | HabitatUsage
+)
 
 PROFILE_DIRECTORY = "profiles"
 

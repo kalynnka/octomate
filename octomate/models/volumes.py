@@ -30,12 +30,18 @@ class Volume(Base, TransmuterProxiedMixin):
     __tablename__ = "volumes"
     __table_args__ = (
         Index(
-            "uq_volumes_owner_usage",
+            "uq_volumes_owner_slot",
             "owner_id",
             "usage",
             unique=True,
             sqlite_where=column("usage").in_(
-                ("memory", "environments", "attachments", *get_args(HabitatUsage))
+                (
+                    "memory",
+                    "environments",
+                    "attachments",
+                    "tmp",
+                    *get_args(HabitatUsage),
+                )
             ),
         ),
         Index(
@@ -63,7 +69,7 @@ class Volume(Base, TransmuterProxiedMixin):
     usage: Mapped[VolumeUsage | None] = mapped_column(
         String,
         nullable=True,
-        comment="Optional application use: temporary chat directory, user memory, dependency environments, attachment copies or agent home.",
+        comment="Optional application use: temporary chat directory, user memory, dependency environments, attachment copies, temporary files or agent home.",
     )
     protected_paths: Mapped[list[str]] = mapped_column(
         JSON,

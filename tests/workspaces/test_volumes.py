@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate.database import async_session
 from octomate.schemas.volumes import Volume, VolumeMount
 from octomate.schemas.volumes.storage import HostDirectory
+from octomate.types.volumes import VolumeUsage
 from tests.support.users import a_user
 
 
@@ -108,23 +109,25 @@ def test_home_rejects_protected_paths_outside_the_volume(tmp_path: Path) -> None
         )
 
 
-async def test_an_owner_has_only_one_home_volume(
+@pytest.mark.parametrize("usage", ["native", "tmp"])
+async def test_an_owner_has_only_one_volume_per_slot(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
+    usage: VolumeUsage,
 ) -> None:
     owner = await a_user()
     async with async_session() as session:
         session.add(
             Volume(
                 owner_id=owner.id,
-                usage="native",
+                usage=usage,
                 storage=HostDirectory(tmp_path / "first"),
             )
         )
         session.add(
             Volume(
                 owner_id=owner.id,
-                usage="native",
+                usage=usage,
                 storage=HostDirectory(tmp_path / "second"),
             )
         )
