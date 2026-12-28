@@ -1032,7 +1032,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         *,
         owner_id: uuid.UUID | None,
     ) -> AsyncGenerator[OutboundAttachment]:
-        """Stream an authorized reply file, keeping live workspaces mounted through delivery."""
+        """Stream an authorized reply file, holding its volume through delivery."""
         if owner_id is None:
             raise PermissionError("File delivery requires a registered owner")
         if isinstance(source, StoredFileData):
@@ -1041,49 +1041,45 @@ class FileManager(Manager, Locks[uuid.UUID]):
             return
         if not isinstance(source, HabitatFileData):
             raise PermissionError("The file has no authorized source")
-        if self.workspaces is None:
-            raise HabitatError("Workspace access is unavailable")
-        async with (
-            self.workspaces.connect(
-                source.thread_id,
-                owner_id=owner_id,
-                volume_id=source.volume_id,
-            ) as workspace,
-            self.live(source, workspace) as attachment,
-        ):
+        async with self.live(source, owner_id) as attachment:
             yield attachment
 
     @asynccontextmanager
     async def live(
-        self, source: HabitatFileData, workspace: Workspace
+        self, source: HabitatFileData, access: Workspace | uuid.UUID
     ) -> AsyncGenerator[OutboundAttachment]:
-        """Stream a live file from a mounted workspace, leaving the file in place.
-
-        Paths are volume-relative, but only the selected checkout or the source
-        thread's attachment directory is authorized for delivery.
-        """
-        if workspace.owner_id is None or source.thread_id != workspace.thread_id:
-            raise PermissionError("A file requires its owning thread's workspace")
-
-        mount = workspace.mounts.get(source.volume_id)
-        if mount is None:
-            raise PermissionError("Volume is not selected by this workspace")
-        path = mount.resolve(source.relative_path)
-        filesystem = workspace.habitat.filesystem
-        resolved = PurePosixPath(await filesystem.realpath(str(path)))
-        if not resolved.is_relative_to(mount.root):
-            raise PermissionError("File resolves outside the authorized directory")
-        async with (
-            filesystem.open(str(resolved), "rb") as (reader, size),
-            aclosing(prefetch(reader, expected_size=size)) as chunks,
-        ):
-            name = source.relative_path.name
-            yield OutboundAttachment(
-                name=name,
-                media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
-                size=size,
-                chunks=chunks,
+        """Reuse the invocation workspace or mount the source volume for its owner."""
+        if isinstance(access, Workspace):
+            if access.owner_id is None or source.thread_id != access.thread_id:
+                raise PermissionError("A file requires its owning thread's workspace")
+            selected = access.mounts.get(source.volume_id)
+            if selected is None:
+                raise PermissionError("Volume is not selected by this workspace")
+            connection = nullcontext((access.habitat, selected))
+        else:
+            if self.workspaces is None:
+                raise HabitatError("Workspace access is unavailable")
+            connection = self.workspaces.mount(
+                source.thread_id, owner_id=access, volume_id=source.volume_id
             )
+        async with connection as (habitat, mount):
+            path = mount.resolve(source.relative_path)
+            filesystem = habitat.filesystem
+            resolved = PurePosixPath(await filesystem.realpath(str(path)))
+            if not resolved.is_relative_to(mount.root):
+                raise PermissionError("File resolves outside the authorized directory")
+            async with (
+                filesystem.open(str(resolved), "rb") as (reader, size),
+                aclosing(prefetch(reader, expected_size=size)) as chunks,
+            ):
+                name = source.relative_path.name
+                yield OutboundAttachment(
+                    name=name,
+                    media_type=mimetypes.guess_type(name)[0]
+                    or "application/octet-stream",
+                    size=size,
+                    chunks=chunks,
+                )
 
     async def schedule_expiry(self, session: AsyncSession, file_id: uuid.UUID) -> None:
         """Start retention in the transaction that releases a file reference."""

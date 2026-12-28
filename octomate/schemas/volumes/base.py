@@ -88,6 +88,20 @@ class Volume(BaseTransmuter):
         """Where the contents are on the host; a harness may see them elsewhere."""
         return self.storage.path
 
+    def directory(self, thread_id: UUID7 | None, *, worktree: bool = False) -> Path:
+        """The subtree visible to this thread, relative to the volume root."""
+        if thread_id is None and (worktree or self.usage in ("tmp", "attachments")):
+            raise ValueError("A thread is required for this volume directory")
+        if self.usage in ("tmp", "attachments"):
+            return Path(str(thread_id))
+        return Path(".worktrees") / str(thread_id) if worktree else Path(".")
+
+    def mount(
+        self, root: PurePosixPath, thread_id: UUID7 | None, *, worktree: bool = False
+    ) -> VolumeMount:
+        directory = PurePosixPath(self.directory(thread_id, worktree=worktree))
+        return VolumeMount(volume=self, root=root / directory, directory=directory)
+
     def touch(self) -> None:
         """Record application use; the caller commits it with the owning session."""
         self.last_used_at = datetime.now(UTC)

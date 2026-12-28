@@ -22,8 +22,12 @@ class RecordedDirectory(HostDirectory):
     events: list[str] = field(default_factory=list)
 
     @asynccontextmanager
-    async def acquire(self, *, ephemeral: bool) -> AsyncGenerator[Path]:
-        async with super().acquire(ephemeral=ephemeral) as path:
+    async def acquire(
+        self, *, ephemeral: bool, existing_only: bool = False
+    ) -> AsyncGenerator[Path]:
+        async with super().acquire(
+            ephemeral=ephemeral, existing_only=existing_only
+        ) as path:
             self.events.append(f"enter {path.name}")
             try:
                 yield path

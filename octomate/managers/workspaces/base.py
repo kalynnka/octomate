@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from pydantic import UUID7
@@ -18,8 +18,8 @@ from octomate.managers.storages import HostStorageManager
 from octomate.managers.volumes import VolumeManager
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
-from octomate.schemas.volumes import UnregisteredProjectError, Volume
-from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
+from octomate.schemas.volumes import UnregisteredProjectError, Volume, VolumeMount
+from octomate.schemas.workspaces import WorkspaceVolumes
 from octomate.types.volumes import HabitatUsage
 
 if TYPE_CHECKING:
@@ -73,6 +73,11 @@ class WorkspaceManager(Manager):
             return project
         if thread_id is None:
             raise ValueError("A workspace requires a thread or project")
+        return await self.owned_thread(owner_id, threads, thread_id)
+
+    async def owned_thread(
+        self, owner_id: UUID7, threads: ThreadManager, thread_id: UUID7
+    ) -> Thread:
         thread = await threads.get(thread_id, with_messages=False, user_id=owner_id)
         if thread is None:
             raise FileNotFoundError("Thread not found")
@@ -81,17 +86,40 @@ class WorkspaceManager(Manager):
         return thread
 
     @asynccontextmanager
-    async def connect(
+    async def mount(
         self, thread_id: UUID7, *, owner_id: UUID7, volume_id: UUID7
-    ) -> AsyncGenerator[Workspace]:
-        """Reopen a thread workspace through a habitat that can mount the source volume."""
+    ) -> AsyncGenerator[tuple[Habitat, VolumeMount]]:
+        """Authorize one source volume without preparing the rest of the workspace."""
         if self.threads is None:
             raise HabitatError("Thread access is unavailable")
-        target = await self.target(owner_id, self.threads, thread_id=thread_id)
+        thread = await self.owned_thread(owner_id, self.threads, thread_id)
+        if thread.kind == "native_thread":
+            raise HabitatError(
+                "External native session files are not available on core"
+            )
+        primary = thread.project.value
+        if thread.project_id is not None and (
+            primary is None or primary.owner_id != owner_id or not primary.enabled
+        ):
+            raise FileNotFoundError("Project not found")
         volume = await self.volumes.get(owner_id, volume_id)
+        if volume.usage not in ("tmp", "attachments"):
+            chat = (
+                thread.project_id is None
+                and volume.usage == "tree"
+                and volume.thread_id == thread_id
+            )
+            if not chat and not any(
+                project.volume_id == volume_id
+                and project.owner_id == owner_id
+                and project.enabled
+                for project in thread.selected_projects
+            ):
+                raise PermissionError("Volume is not selected by this workspace")
         manager = HabitatManager.for_volume(self.habitats, volume)
-        async with manager.connect(target, owner_id) as workspace:
-            yield workspace
+        async with manager.connect_volume(volume) as habitat:
+            root = PurePosixPath(habitat.path(volume))
+            yield habitat, volume.mount(root, thread_id, worktree=thread.worktree)
 
     async def resolve(
         self,

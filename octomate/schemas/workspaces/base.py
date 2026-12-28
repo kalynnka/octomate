@@ -82,7 +82,7 @@ class WorkspaceVolumes:
     @property
     def directory(self) -> Path:
         """The working directory relative to each selected project volume."""
-        return Path(".worktrees") / str(self.thread_id) if self.worktree else Path(".")
+        return self.volume.directory(self.thread_id, worktree=self.worktree)
 
     @property
     def path(self) -> Path:
@@ -133,26 +133,22 @@ class Workspace(WorkspaceVolumes):
     @cached_property
     def mounts(self) -> dict[UUID7, VolumeMount]:
         """Index the selected checkouts and thread copies by volume ID."""
-        directory = PurePosixPath(self.directory)
         mounts = {
-            volume.id: VolumeMount(
-                volume=volume,
-                root=PurePosixPath(self.habitat.path(volume)) / directory,
-                directory=directory,
+            volume.id: volume.mount(
+                PurePosixPath(self.habitat.path(volume)),
+                self.thread_id,
+                worktree=self.worktree,
             )
             for volume in (self.volume, *self.additional_volumes)
         }
         if self.thread_id is None:
             return mounts
-        thread = PurePosixPath(str(self.thread_id))
         for volume, root in (
             (self.attachments, self.habitat.mounts["attachments"]),
             (self.tmp, self.habitat.mounts.get("tmp")),
         ):
             if volume is not None and root is not None:
-                mounts[volume.id] = VolumeMount(
-                    volume=volume, root=root / thread, directory=thread
-                )
+                mounts[volume.id] = volume.mount(root, self.thread_id)
         return mounts
 
     @cached_property

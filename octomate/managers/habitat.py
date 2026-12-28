@@ -352,6 +352,24 @@ class HabitatManager:
             yield Workspace.from_volumes(storage, habitat)
 
     @asynccontextmanager
+    async def connect_volume(self, volume: Volume) -> AsyncGenerator[Habitat]:
+        """Hold existing file storage and the profile required by a managed runtime."""
+        if volume.owner_id is None:
+            raise PermissionError("File delivery requires an owned volume")
+        scope = HabitatScope(user_id=volume.owner_id)
+        async with (
+            volume.storage.acquire(ephemeral=volume.ephemeral, existing_only=True),
+            AsyncExitStack() as stack,
+        ):
+            volumes = [volume]
+            if not isinstance(self.config, NativeHabitatConfig):
+                home = await self.volumes.slot(volume.owner_id, self.config.type)
+                await stack.enter_async_context(home())
+                volumes.append(home)
+            async with self.enter(scope, uuid7(), *volumes) as residence:
+                yield residence.habitat
+
+    @asynccontextmanager
     async def connect_profile(
         self, scope: HabitatScope, mode: HabitatMode
     ) -> AsyncGenerator[Habitat | None]:
