@@ -24,7 +24,7 @@ import shutil
 import socket
 from collections import deque
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
@@ -108,6 +108,7 @@ class DeepseekProcess:
     habitat: ManagedHabitat | None = None
     cwd: str | None = None
     additional_dirs: tuple[str, ...] = ()
+    tmp_dir: PurePosixPath | None = None
     env: dict[str, str] = field(default_factory=dict)
     provider: Provider[AsyncOpenAI] | None = field(default=None, repr=False)
     mcp: DeepseekMcpConnection | None = field(default=None, repr=False)
@@ -342,6 +343,7 @@ class DeepseekProcess:
             ),
             cwd=cwd,
             additional_dirs=self.additional_dirs,
+            tmp_dir=self.tmp_dir,
         )
         loop = asyncio.get_running_loop()
         endpoint.setblocking(False)
@@ -654,7 +656,7 @@ class DeepseekProcess:
                             capability=capability,
                             executable=executable,
                             node=str(habitat.reh_directory / "node"),
-                            command=habitat.command_prefix(),
+                            command=habitat.command_prefix(tmp_dir=self.tmp_dir),
                             root=root,
                             additional_dirs=self.additional_dirs,
                         ),

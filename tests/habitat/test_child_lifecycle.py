@@ -208,7 +208,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
                 brief="work",
             )
         )
-        pid_file = invocation.workspace.path / "child.pid"
+        pid_file = invocation.workspace.storage.path / "child.pid"
         try:
             await wait_for_child(task, pid_file)
             pid = int(pid_file.read_text())
@@ -219,7 +219,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
                     host.habitats.pool(child_name).residence(scope).invocations
                 ) == (2 if separate else 3)
             if ending in {"complete", "failure"}:
-                (invocation.workspace.path / "release").touch()
+                (invocation.workspace.storage.path / "release").touch()
             elif ending == "cancel":
                 task.cancel()
             with (
@@ -288,7 +288,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             assert parent_run.parent_run_id is None
             assert parent_run.parent_tool_call_id is None
         finally:
-            (invocation.workspace.path / "release").touch()
+            (invocation.workspace.storage.path / "release").touch()
             await asyncio.gather(task, return_exceptions=True)
     async with host.workspaces.open(thread.id, project, owner.id) as reopened:
         assert (reopened.path / "child.pid").read_text() == f"{pid}\n"

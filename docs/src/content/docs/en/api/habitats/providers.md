@@ -152,12 +152,10 @@ The execution environment core prepares for an agent invocation.
 | `config` | `HabitatConfig` | — | — |
 | `mode` | `HabitatMode` | — | — |
 | `host_path` | `Path` | — | — |
-| `tmp_dir` | `PurePosixPath \| None` | `None` | — |
 | `reh` | `RehState` | `field(default_factory=RehState, init=False, repr=False)` | — |
 | `mounts` | `Mounts` | `field(default_factory=(lambda: Mounts(home=None, environments=None, attachments=None, working...` | — |
 | `resources` | `AsyncExitStack` | `field(default_factory=AsyncExitStack, init=False, repr=False, compare=False)` | — |
 | `environment` | `dict[str, str]` | — | Process settings derived from this habitat's prepared shared storage. |
-| `tool_environment` | `dict[str, str]` | — | Thread-local settings for tools, separate from the shared runtime. |
 | `writable_dirs` | `list[PurePosixPath]` | — | Shared dependency storage authorized for every run in this habitat. |
 | `environment_instruction` | `str` | — | Tell every harness where package managers can retain dependencies. |
 | `core_url` | `str` | — | Core's HTTP origin as reached from this runtime. |
@@ -376,7 +374,7 @@ Release persistent runtime resources, if any, after stopping.
 #### `command_prefix`
 
 ```python
-def command_prefix(self) -> list[str]
+def command_prefix(self, tmp_dir: PurePosixPath | None = None) -> list[str]
 ```
 
 Launch confined commands from a host-side workspace plugin.
@@ -389,6 +387,7 @@ def workspace_command(
     command: tuple[str, ...],
     cwd: str,
     additional_dirs: tuple[str, ...] = (),
+    tmp_dir: PurePosixPath | None = None,
 ) -> tuple[str, ...]
 ```
 
@@ -694,7 +693,7 @@ async def scope(
 #### `command_prefix`
 
 ```python
-def command_prefix(self) -> list[str]
+def command_prefix(self, tmp_dir: PurePosixPath | None = None) -> list[str]
 ```
 
 #### `path`
@@ -1009,6 +1008,7 @@ def workspace_command(
     command: tuple[str, ...],
     cwd: str,
     additional_dirs: tuple[str, ...] = (),
+    tmp_dir: PurePosixPath | None = None,
 ) -> tuple[str, ...]
 ```
 

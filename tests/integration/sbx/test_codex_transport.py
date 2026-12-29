@@ -40,7 +40,6 @@ async def test_guest_codex_rpc_notifications_stderr_and_cleanup(
         name="default",
         config=SbxHabitatConfig(image=image),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
@@ -141,7 +140,6 @@ async def test_named_providers_share_a_vm_but_release_keys_independently(
         name="default",
         config=SbxHabitatConfig(image=os.environ["SBX_TEST_IMAGE"]),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())

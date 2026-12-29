@@ -53,7 +53,7 @@ class HabitatWorkspaceBackend(
         self.habitat = invocation.habitat
         self.cwd = str(invocation.cwd)
         self.filesystem = self.habitat.workspace_backend(self.cwd)
-        self.env = self.habitat.tool_environment
+        self.env = invocation.tool_environment
         self.reference = WorkspaceRef(
             provider="octomate",
             id=f"{invocation.owner_id}/{invocation.volume.id}",

@@ -144,13 +144,14 @@ class AcpInk(AgentInk):
         has_workspace: bool,
         has_elicitation: bool,
         cwd: str | None = None,
+        env: dict[str, str] | None = None,
         override: tuple[
             AcpProviderRoute, Provider[AsyncOpenAI] | Provider[AsyncAnthropic]
         ]
         | None = None,
     ) -> AsyncGenerator[NativeAcpClient]:
         """Connect to an ACP harness advertising only the negotiated client features."""
-        env = habitat.tool_environment
+        env = dict(env) if env is not None else habitat.environment
         if isinstance(habitat, NativeHabitat) and (
             profile := habitat.host_profiles.get(agent_id)
         ):

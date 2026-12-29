@@ -185,7 +185,7 @@ async def test_rejects_cross_session_outside_and_symlink_paths(
 async def test_terminal_exit_environment_stderr_and_release(
     client: AcpWorkspace,
 ) -> None:
-    client.habitat.tmp_dir = PurePosixPath(client.cwd) / str(uuid7())
+    client.tmp_dir = PurePosixPath(client.cwd) / str(uuid7())
     created = schema.CreateTerminalResponse.model_validate(
         await client.handle(
             "terminal/create",
@@ -208,7 +208,7 @@ async def test_terminal_exit_environment_stderr_and_release(
     output = schema.TerminalOutputResponse.model_validate(
         await client.handle("terminal/output", params)
     )
-    assert f"explicit {client.habitat.tmp_dir}" in output.output
+    assert f"explicit {client.tmp_dir}" in output.output
     assert "diagnostic" in output.output
     assert not output.truncated
     assert await client.handle("terminal/release", params) == {}

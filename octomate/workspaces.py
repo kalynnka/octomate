@@ -28,7 +28,6 @@ from octomate.dependencies import (
     agent_tentacles,
     channel_tentacles,
     habitat_manager,
-    thread_manager,
     user_manager,
     workspace_manager,
 )
@@ -44,7 +43,6 @@ from octomate.habitat.reh.client import (
 )
 from octomate.habitat.reh.filesystem import file_errors
 from octomate.managers.habitat import HabitatManager, HabitatPool
-from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.schemas.auth import UserSession
@@ -181,13 +179,12 @@ async def remote_workspace(
     thread_id: UUID7,
     user: User,
     workspaces: WorkspaceManager,
-    threads: ThreadManager,
     users: UserManager,
     habitats: HabitatManager,
     agents: dict[str, AgentTentacle[Any, Any]],
 ) -> tuple[Thread, HabitatPool]:
     try:
-        thread = await workspaces.target(user.id, threads, thread_id=thread_id)
+        thread = await workspaces.target(user.id, thread_id=thread_id)
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error
     except PermissionError as error:
@@ -218,7 +215,6 @@ async def prepare_workspace_editor(
     thread_id: UUID7,
     user: Annotated[User, Security(current_user, scopes=["api:read"])],
     workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
-    threads: Annotated[ThreadManager, Depends(thread_manager)],
     users: Annotated[UserManager, Depends(user_manager)],
     habitats: Annotated[HabitatManager, Depends(habitat_manager)],
     agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
@@ -227,13 +223,12 @@ async def prepare_workspace_editor(
     if len(request.query_params.multi_items()) != 1:
         raise HTTPException(422, "Specify only one thread_id.")
     thread, pool = await remote_workspace(
-        thread_id, user, workspaces, threads, users, habitats, agents
+        thread_id, user, workspaces, users, habitats, agents
     )
 
     try:
-        async with habitats.connect(pool.name, thread, user.id) as workspace:
-            habitat = workspace.habitat
-            client = await habitat.rpc()
+        async with workspaces.connect(pool.name, thread, user.id) as workspace:
+            client = await workspace.habitat.rpc()
             environment = await client.environment()
             # Code-OSS OperatingSystem values describe the guest running REH.
             if environment.os not in (2, 3):
@@ -241,7 +236,7 @@ async def prepare_workspace_editor(
                     409, "Remote-SSH requires a macOS or Linux workspace."
                 )
             return {
-                "directory": str(habitat.path(workspace.volume) / workspace.directory),
+                "directory": str(workspace.cwd),
                 "os": "macOS" if environment.os == 2 else "linux",
             }
     except (HabitatError, RehError, WorkspaceUnavailableError, OSError) as error:
@@ -256,7 +251,6 @@ async def connect_workspace_ssh(
     thread_id: UUID7,
     user: Annotated[User, Security(current_user, scopes=["habitat:ssh"])],
     workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
-    threads: Annotated[ThreadManager, Depends(thread_manager)],
     users: Annotated[UserManager, Depends(user_manager)],
     habitats: Annotated[HabitatManager, Depends(habitat_manager)],
     agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
@@ -275,14 +269,14 @@ async def connect_workspace_ssh(
         raise HTTPException(400, "Invalid SSH public key") from error
     key.set_comment(None)
     thread, pool = await remote_workspace(
-        thread_id, user, workspaces, threads, users, habitats, agents
+        thread_id, user, workspaces, users, habitats, agents
     )
 
     await websocket.accept()
     close_code = 1000
     try:
         async with (
-            habitats.connect_ssh(
+            workspaces.connect_ssh(
                 pool.name, thread, user.id, key.export_public_key().decode().strip()
             ) as stream,
             anyio.create_task_group() as tasks,
@@ -319,7 +313,6 @@ async def connect_workspace(
     websocket: WebSocket,
     user: Annotated[User, Security(current_user, scopes=["api:read"])],
     workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
-    threads: Annotated[ThreadManager, Depends(thread_manager)],
     users: Annotated[UserManager, Depends(user_manager)],
     habitats: Annotated[HabitatManager, Depends(habitat_manager)],
     agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
@@ -345,7 +338,7 @@ async def connect_workspace(
         raise HTTPException(422, "Specify exactly one thread_id or project_id.")
     try:
         root = await workspaces.target(
-            user.id, threads, thread_id=thread_id, project_id=project_id
+            user.id, thread_id=thread_id, project_id=project_id
         )
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error
@@ -393,7 +386,7 @@ async def connect_workspace(
         try:
             match channel, command, args:
                 case "workspace", "roots", None:
-                    projects = workspace.projects
+                    projects = workspace.storage.projects
                     result = [
                         {
                             "scheme": "vscode-remote",
@@ -402,7 +395,10 @@ async def connect_workspace(
                             "name": projects[index].name if projects else "Workspace",
                         }
                         for index, volume in enumerate(
-                            [workspace.volume, *workspace.additional_volumes]
+                            [
+                                workspace.storage.volume,
+                                *workspace.storage.additional_volumes,
+                            ]
                         )
                     ]
                 case "workspace", "resolve", _:
@@ -494,7 +490,7 @@ async def connect_workspace(
             pending.pop(request_id, None)
 
     async def serve(session_id: int, target: Thread | Project) -> None:
-        async with habitats.connect(pool.name, target, user.id) as workspace:
+        async with workspaces.connect(pool.name, target, user.id) as workspace:
             filesystem = await workspace.filesystem()
             filesystem.writable = writable
             try:
@@ -511,7 +507,7 @@ async def connect_workspace(
     async def attach(session_id: int, body: RpcValue) -> None:
         try:
             target = await workspaces.target(
-                user.id, threads, **attach_adapter.validate_python(body)
+                user.id, **attach_adapter.validate_python(body)
             )
             selected = await select_habitat(
                 target, users, habitats, agents, entry_agent=entry_agent

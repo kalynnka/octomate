@@ -91,11 +91,11 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
             )
         ]
     )
-    async with host.habitats.connect("selected", thread, owner.id) as workspace:
+    async with host.workspaces.connect("selected", thread, owner.id) as workspace:
         volume = {
-            "project": workspace.volume,
-            "tmp": workspace.tmp,
-            "attachments": workspace.attachments,
+            "project": workspace.storage.volume,
+            "tmp": workspace.storage.tmp,
+            "attachments": workspace.storage.attachments,
         }[location]
         assert volume is not None
         path = Path(workspace.mounts[volume.id].root) / "result.txt"

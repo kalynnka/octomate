@@ -26,7 +26,6 @@ async def pool(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[HabitatPool]:
         name="default",
         config=SbxHabitatConfig(image=IMAGE, idle_timeout=60),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
 
@@ -103,7 +102,6 @@ async def test_idle_timer_resets_on_reuse_and_stopped_habitat_can_restart(
         name="default",
         config=SbxHabitatConfig(image=IMAGE, idle_timeout=0.01),
         nerve=pool.nerve,
-        workspaces=pool.workspaces,
         volumes=pool.volumes,
     )
     scope = owners[0]

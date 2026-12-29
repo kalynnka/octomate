@@ -34,7 +34,6 @@ async def test_cancelled_command_preserves_concurrent_invocation(
         name="default",
         config=SbxHabitatConfig(image=image),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
@@ -138,7 +137,6 @@ async def test_manual_release_replaces_stale_mounts_and_preserves_the_profile(
         name="default",
         config=SbxHabitatConfig(image=os.environ["SBX_TEST_IMAGE"]),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
@@ -179,7 +177,6 @@ async def test_command_attachment_reuse_and_stop_start_persistence(
         name="default",
         config=SbxHabitatConfig(image=image),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())

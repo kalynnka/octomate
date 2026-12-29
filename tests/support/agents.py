@@ -291,14 +291,15 @@ class FakeAgent(AgentTentacle[FakeRunOutput, AgentDeps], DrivingTrait, NativeTra
 
     def adopt(self, workspaces: WorkspaceManager) -> None:
         """Use the graph's workspace manager when preparing test invocations."""
+        if workspaces.habitats is None:
+            workspaces.habitats = self.octomate.habitats
+        self.octomate.invocations.workspaces = workspaces
         self.deps = replace(
             self.deps,
             workspaces=workspaces,
-            habitats=self.octomate.habitats,
+            habitats=workspaces.habitats,
             invocations=self.octomate.invocations,
         )
-        for pool in self.deps.habitats.pools.values():
-            pool.workspaces = workspaces
 
     def stream_turn(
         self,

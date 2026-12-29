@@ -913,7 +913,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         This is an owner-scoped internal operation. Callers must first authorize
         conversation visibility; a file ID is not a conversation access grant.
         """
-        attachments = invocation.workspace.attachments
+        attachments = invocation.workspace.storage.attachments
         thread_directory = invocation.attachments
         if (
             attachments is None
@@ -1050,7 +1050,10 @@ class FileManager(Manager, Locks[uuid.UUID]):
     ) -> AsyncGenerator[OutboundAttachment]:
         """Reuse the invocation workspace or mount the source volume for its owner."""
         if isinstance(access, Workspace):
-            if access.owner_id is None or source.thread_id != access.thread_id:
+            if (
+                access.storage.owner_id is None
+                or source.thread_id != access.storage.thread_id
+            ):
                 raise PermissionError("A file requires its owning thread's workspace")
             selected = access.mounts.get(source.volume_id)
             if selected is None:

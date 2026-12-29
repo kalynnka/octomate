@@ -157,11 +157,11 @@ async def test_codex_acp_tools_and_fresh_process_resume(
                     )
                     assert state.outcome is not None
                     assert "Linux" in state.outcome.text, state.outcome.text
-                    assert (invocation.workspace.path / "proof.txt").is_file(), (
-                        state.outcome.text
-                    )
                     assert (
-                        invocation.workspace.path / "proof.txt"
+                        invocation.workspace.storage.path / "proof.txt"
+                    ).is_file(), state.outcome.text
+                    assert (
+                        invocation.workspace.storage.path / "proof.txt"
                     ).read_text() == "acp-proof"
                     conversation = await host.conversations.get(
                         invocation.conversation.id, with_runs=False

@@ -31,7 +31,6 @@ async def test_guest_cli_controls_and_process_cleanup(
         name="default",
         config=SbxHabitatConfig(image=image),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())

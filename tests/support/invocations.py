@@ -18,7 +18,7 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.thread import Thread
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from octomate.tentacles.agent import AgentTentacle
 
 
@@ -40,9 +40,11 @@ def a_native_invocation(conversation: Conversation, cwd: Path) -> Invocation:
         id=uuid7(),
         conversation=conversation,
         workspace=Workspace(
-            habitat=NativeHabitat(mode="native", config=NativeHabitatConfig()),
-            thread_id=conversation.thread_id,
-            volume=Volume(storage=HostDirectory(cwd), ephemeral=True),
+            WorkspaceVolumes(
+                thread_id=conversation.thread_id,
+                volume=Volume(storage=HostDirectory(cwd), ephemeral=True),
+            ),
+            NativeHabitat(mode="native", config=NativeHabitatConfig()),
         ),
     )
 

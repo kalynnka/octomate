@@ -86,7 +86,7 @@ async def test_installed_package_survives_fresh_sessions_and_is_owner_scoped(
                 environment_cleanup.push_async_callback(remove_sandbox, habitat)
             directory = invocation.habitat.mounts["environments"]
             assert directory is not None
-            volume = invocation.workspace.environments
+            volume = invocation.workspace.storage.environments
             assert volume is not None
             assert directory == habitat.path(volume)
             assert invocation.habitat.environment["UV_CACHE_DIR"] == str(
@@ -112,7 +112,7 @@ async def test_installed_package_survives_fresh_sessions_and_is_owner_scoped(
                 assert result.stdout.strip() == "installed dependency"
             else:
                 assert result.exit_code != 0
-        assert not invocation.workspace.path.exists()
+        assert not invocation.workspace.storage.path.exists()
         await app.habitats.close()
     assert roots[0] == roots[1]
     assert roots[2] != roots[0] or isinstance(environment_config, SbxHabitatConfig)

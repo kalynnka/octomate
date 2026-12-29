@@ -24,7 +24,7 @@ from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from tests.habitat.test_contracts import IMAGE
 from tests.support.managers import a_project
 
@@ -74,14 +74,16 @@ def test_volume_paths_and_invocation_context_are_guest_local(
         id=uuid7(),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="codex"),
         workspace=Workspace(
-            habitat=habitat,
-            thread_id=thread,
-            volume=trees[0],
-            additional_volumes=trees[1:],
-            project=projects[0],
-            additional_projects=projects[1:],
-            home=home,
-            environments=environments,
+            WorkspaceVolumes(
+                thread_id=thread,
+                volume=trees[0],
+                additional_volumes=trees[1:],
+                project=projects[0],
+                additional_projects=projects[1:],
+                home=home,
+                environments=environments,
+            ),
+            habitat,
         ),
     )
     assert invocation.cwd == PurePosixPath("/volumes/tree") / trees[0].path.name
@@ -101,7 +103,7 @@ def test_volume_paths_and_invocation_context_are_guest_local(
         for project, tree in zip(projects, trees, strict=True)
     ]
     assert str(root) not in invocation.project_context
-    assert invocation.workspace.path == trees[0].path
+    assert invocation.workspace.storage.path == trees[0].path
 
 
 async def test_start_requires_the_owner_home_volume(tmp_path: Path) -> None:

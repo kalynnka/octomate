@@ -1059,7 +1059,7 @@ class CodexTentacle(
                     )
                 artifacts = await self.artifacts.capture_html(
                     notification,
-                    workspace=invocation.workspace.path,
+                    workspace=invocation.workspace.storage.path,
                     session=session,
                     address=conversation_address,
                     thread_id=conversation.thread_id,

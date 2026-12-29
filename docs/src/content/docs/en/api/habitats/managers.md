@@ -51,7 +51,6 @@ One named habitat pool yielding dedicated Habitat runtimes.
 | `name` | `str` | — | — |
 | `config` | `HabitatConfig` | — | — |
 | `nerve` | `Nerve` | — | — |
-| `workspaces` | `WorkspaceManager` | — | — |
 | `volumes` | `VolumeManager` | — | — |
 | `habitat_type` | `builtins.type[Habitat]` | `field(init=False, repr=False)` | — |
 | `residences` | `dict[UUID7, Residence]` | `field(default_factory=dict, init=False)` | — |
@@ -245,7 +244,6 @@ Own all configured habitat pools and cross-pool selection and lifecycle.
 |---|---|---|---|
 | `config` | `Mapping[str, HabitatConfig]` | — | — |
 | `nerve` | `Nerve` | — | — |
-| `workspaces` | `WorkspaceManager` | — | — |
 | `volumes` | `VolumeManager` | — | — |
 | `pools` | `dict[str, HabitatPool]` | `field(default_factory=dict, init=False)` | — |
 | `closed` | `bool` | `field(default=False, init=False)` | — |
@@ -268,23 +266,6 @@ def resolve(
 ) -> tuple[HabitatPool, HabitatMode]
 ```
 
-#### `acquire`
-
-```python
-async def acquire(
-    self,
-    name: str,
-    invocation_id: UUID7,
-    thread: Thread,
-    conversation_id: UUID7,
-    owner_id: UUID7 | None,
-    mode: HabitatMode,
-    agent_id: str | None = None,
-) -> AsyncGenerator[Workspace]
-```
-
-Hold the workspace and dedicated habitat instance for one invocation.
-
 #### `residenced`
 
 ```python
@@ -306,55 +287,13 @@ def grant_host_profiles(
 
 Grant host CLI directories to one owner's native habitat pool.
 
-#### `connect`
+#### `acquire`
 
 ```python
-async def connect(
-    self,
-    name: str,
-    target: Thread | Project,
-    owner_id: UUID7,
-) -> AsyncGenerator[Workspace]
-```
-
-Hold the owner's workspace and habitat for the lifetime of a connection.
-
-#### `open_volume`
-
-```python
-async def open_volume(self, volume: Volume) -> AsyncGenerator[Habitat]
+async def acquire(self, volume: Volume) -> AsyncGenerator[Habitat]
 ```
 
 Hold existing file storage and acquire a habitat that can mount it.
-
-#### `connect_stdio`
-
-```python
-async def connect_stdio(
-    self,
-    name: str,
-    thread: Thread,
-    owner_id: UUID7,
-    executable: str,
-    *args: str = (),
-) -> AsyncGenerator[ByteStream]
-```
-
-Run a core-selected transport helper in the owner's primary workspace.
-
-#### `connect_ssh`
-
-```python
-async def connect_ssh(
-    self,
-    name: str,
-    thread: Thread,
-    owner_id: UUID7,
-    public_key: str,
-) -> AsyncGenerator[ByteStream]
-```
-
-Authorize one public key for the lifetime of this SSH connection.
 
 #### `close`
 
@@ -457,6 +396,14 @@ Host storage layout and shared handles, resolved without creating contents.
 | `directories` | `dict[Path, HostDirectory]` | `field(default_factory=dict, init=False)` | — |
 | `volumes_dir` | `Path` | — | Where registered owners' volumes are allocated. |
 
+#### `owner_root`
+
+```python
+def owner_root(self, owner_id: UUID7) -> Path
+```
+
+Where one registered owner's volumes live on the host.
+
 #### `slot`
 
 ```python
@@ -521,7 +468,6 @@ def root(self, owner_id: UUID7) -> Path
 async def target(
     self,
     owner_id: UUID7,
-    threads: ThreadManager,
     thread_id: UUID7 | None = None,
     project_id: UUID7 | None = None,
 ) -> Thread | Project
@@ -532,13 +478,67 @@ Authorize the root of a connection or an attached session independently.
 #### `owned_thread`
 
 ```python
-async def owned_thread(
-    self,
-    owner_id: UUID7,
-    threads: ThreadManager,
-    thread_id: UUID7,
-) -> Thread
+async def owned_thread(self, owner_id: UUID7, thread_id: UUID7) -> Thread
 ```
+
+#### `acquire`
+
+```python
+async def acquire(
+    self,
+    name: str,
+    invocation_id: UUID7,
+    thread: Thread,
+    conversation_id: UUID7,
+    owner_id: UUID7 | None,
+    mode: HabitatMode,
+    agent_id: str | None = None,
+) -> AsyncGenerator[Workspace]
+```
+
+Hold the workspace and dedicated habitat instance for one invocation.
+
+#### `connect`
+
+```python
+async def connect(
+    self,
+    name: str,
+    target: Thread | Project,
+    owner_id: UUID7,
+) -> AsyncGenerator[Workspace]
+```
+
+Hold the owner's workspace and habitat for the lifetime of a connection.
+
+#### `connect_stdio`
+
+```python
+async def connect_stdio(
+    self,
+    name: str,
+    thread: Thread,
+    owner_id: UUID7,
+    executable: str,
+    *args: str = (),
+) -> AsyncGenerator[ByteStream]
+```
+
+Run a core-selected transport helper in the owner's primary workspace.
+
+#### `connect_ssh`
+
+```python
+async def connect_ssh(
+    self,
+    name: str,
+    thread: Thread,
+    owner_id: UUID7,
+    public_key: str,
+) -> AsyncGenerator[ByteStream]
+```
+
+Authorize one public key for the lifetime of this SSH connection.
 
 #### `mount`
 

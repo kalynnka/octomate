@@ -40,7 +40,7 @@ def test_workspace_requires_a_habitat(tmp_path: Path) -> None:
         thread_id=uuid7(), volume=Volume(storage=HostDirectory(tmp_path))
     )
     with pytest.raises(TypeError, match="requires a habitat"):
-        Workspace.from_volumes(storage, None)  # type: ignore[ty:invalid-argument-type]
+        Workspace(storage, None)  # type: ignore[ty:invalid-argument-type]
 
 
 async def test_handoff_prepares_only_the_owned_project_volume(tmp_path: Path) -> None:

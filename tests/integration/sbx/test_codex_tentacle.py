@@ -286,7 +286,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                     conversation.external_id,
                 )
                 assert (
-                    invocation.workspace.path / "proof.txt"
+                    invocation.workspace.storage.path / "proof.txt"
                 ).read_text() == "habitat-proof"
                 assert "octomate_driven" in await ink.mcp_status(
                     conversation.external_id

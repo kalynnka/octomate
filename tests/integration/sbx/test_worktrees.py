@@ -86,7 +86,10 @@ async def test_worktree_continues_across_habitats(
             thread=thread,
             conversation=conversation,
         ) as invocation:
-            volumes = [invocation.volume, *invocation.workspace.additional_volumes]
+            volumes = [
+                invocation.volume,
+                *invocation.workspace.storage.additional_volumes,
+            ]
             identities.append([volume.id for volume in volumes])
             for directory in (invocation.cwd, *invocation.additional_dirs):
                 habitat = invocation.habitat

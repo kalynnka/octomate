@@ -682,7 +682,6 @@ async def test_invocations_reuse_clients_until_their_own_habitat_stops(
         name="default",
         config=sandbox.config,
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())

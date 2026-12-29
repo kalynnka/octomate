@@ -590,7 +590,7 @@ async def test_file_tools_cover_selected_projects_and_reject_other_trees(
         tools = capability.toolset.wrapped
         assert isinstance(tools, FileSystemToolset)
         backend = LocalWorkspaceBackend(str(invocation.cwd))
-        additional = invocation.workspace.additional_volumes[0].path
+        additional = invocation.workspace.storage.additional_volumes[0].path
         (additional / "proof.txt").write_text("second project")
         assert "second project" in await tools.read_file(
             str(additional / "proof.txt"), workspace=backend
@@ -604,12 +604,14 @@ async def test_file_tools_cover_selected_projects_and_reject_other_trees(
         )
         assert result.exit_code == 0
         tmp = Path(result.stdout.strip())
-        assert invocation.workspace.tmp is not None
-        assert tmp == invocation.workspace.mounts[invocation.workspace.tmp.id].root
+        assert invocation.workspace.storage.tmp is not None
+        assert (
+            tmp == invocation.workspace.mounts[invocation.workspace.storage.tmp.id].root
+        )
         await tools.write_file(str(tmp / "result.txt"), "report", workspace=backend)
         assert (tmp / "result.txt").read_text() == "report"
         ref = invocation.workspace.reference(str(tmp / "result.txt"))
-        assert ref.volume_id == invocation.workspace.tmp.id
+        assert ref.volume_id == invocation.workspace.storage.tmp.id
         assert ref.relative_path == Path(str(thread.id), "result.txt")
         with pytest.raises(ModelRetry, match="allowed pattern"):
             await tools.write_file(

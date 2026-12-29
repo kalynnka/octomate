@@ -35,15 +35,15 @@ async def test_workspace_stdio_round_trip(workspace_client: WorkspaceClient) -> 
             )
         },
         nerve=c.app.nerves.events,
-        workspaces=c.app.workspaces,
         volumes=c.app.volumes,
     )
+    c.app.workspaces.habitats = manager
     residence = manager.pool("default").residence(
         HabitatScope(user_id=c.user.id, thread_id=c.thread.id)
     )
     payload = bytes(range(256)) * 128
     try:
-        async with manager.connect_stdio(
+        async with c.app.workspaces.connect_stdio(
             "default", c.thread, c.user.id, "/bin/sh", "-c", "pwd; cat"
         ) as stream:
             reader = BufferedByteReceiveStream(stream)

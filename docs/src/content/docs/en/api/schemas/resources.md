@@ -2265,8 +2265,8 @@ making those paths accessible belongs to the habitat provider.
 `dataclass`
 
 ```python
-@dataclass(frozen=True, kw_only=True)
-class Workspace(WorkspaceVolumes)
+@dataclass(frozen=True)
+class Workspace
 ```
 
 Volumes exposed through a single prepared habitat.
@@ -2275,16 +2275,16 @@ Volumes exposed through a single prepared habitat.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `storage` | `WorkspaceVolumes` | — | — |
 | `habitat` | `Habitat` | `field(repr=False)` | — |
 | `mounts` | `dict[UUID7, VolumeMount]` | — | Index the selected checkouts and thread copies by volume ID. |
 | `mounts_by_root` | `dict[PurePosixPath, VolumeMount \| None]` | — | — |
-
-#### `from_volumes`
-
-```python
-@classmethod
-def from_volumes(cls, volumes: WorkspaceVolumes, habitat: Habitat) -> Workspace
-```
+| `cwd` | `Path \| PurePosixPath` | — | The working directory visible inside this workspace's habitat. |
+| `additional_dirs` | `list[Path \| PurePosixPath]` | — | Additional project volumes, resolved inside this workspace's habitat. |
+| `attachments_dir` | `PurePosixPath \| None` | — | Writable attachment copies belonging to this thread inside the habitat. |
+| `tmp_dir` | `PurePosixPath \| None` | — | Thread-scoped temporary directory inside the habitat. |
+| `writable_dirs` | `list[Path \| PurePosixPath]` | — | Extra projects, shared dependencies, and this thread's files. |
+| `tool_environment` | `dict[str, str]` | — | Thread-local settings for tools, separate from the shared runtime. |
 
 #### `reference`
 

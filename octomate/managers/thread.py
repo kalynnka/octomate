@@ -1005,7 +1005,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         ids = dict.fromkeys(attachment_ids)
         if len(ids) > self.files.config.max_files_per_message:
             return prompt
-        attachments = invocation.workspace.attachments
+        attachments = invocation.workspace.storage.attachments
         if attachments is None:
             raise ValueError("Attachment delivery requires an attachments volume")
         root = invocation.habitat.path(attachments)

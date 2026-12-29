@@ -270,6 +270,7 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
                 invocation.habitat if invocation.habitat.mode == "workspace" else None,
                 str(invocation.cwd),
                 additional_dirs=tuple(map(str, invocation.writable_dirs)),
+                tmp_dir=invocation.tmp_dir,
             ) as client_workspace,
             AsyncExitStack() as credentials,
             self.ink.connect(
@@ -280,6 +281,7 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
                 has_workspace=client_workspace is not None,
                 has_elicitation=suspender is not None,
                 cwd=str(invocation.cwd),
+                env=invocation.tool_environment,
                 override=override,
             ) as client,
         ):

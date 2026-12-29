@@ -51,7 +51,6 @@ async def guest(
         name="default",
         config=SbxHabitatConfig(image=image),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())

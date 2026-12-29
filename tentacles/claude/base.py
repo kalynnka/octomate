@@ -1159,7 +1159,7 @@ class ClaudeTentacle(
             return {}
 
         managed = invocation.habitat.mode == "hosted"
-        home_volume = invocation.workspace.home
+        home_volume = invocation.workspace.storage.home
         memory_dir = (
             invocation.habitat.path(home_volume) / ".claude/memory"
             if home_volume is not None
@@ -1236,6 +1236,7 @@ class ClaudeTentacle(
                         habitat=invocation.habitat,
                         provider=invocation.provider,
                         memory_dir=memory_dir,
+                        tmp_dir=invocation.tmp_dir,
                         conversation_id=conversation.id,
                         should_interrupt=lambda: (
                             octomate_session is not None

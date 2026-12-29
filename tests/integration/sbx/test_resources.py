@@ -130,7 +130,6 @@ async def test_single_user_resource_cost(
         name="default",
         config=config,
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())

@@ -174,10 +174,10 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
                     )
                     assert result.output == "Octomate Remote API works"
                     assert (
-                        invocation.workspace.path / "acp-proof.txt"
+                        invocation.workspace.storage.path / "acp-proof.txt"
                     ).read_text() == "acp-proof"
                     assert (
-                        invocation.workspace.path / "acp-uname.txt"
+                        invocation.workspace.storage.path / "acp-uname.txt"
                     ).read_text().strip() == "Linux"
                     conversation = await host.conversations.get(
                         invocation.conversation.id, with_runs=False

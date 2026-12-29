@@ -3084,7 +3084,7 @@ async def test_react_refuses_another_owners_project_before_dispatch(
     assert len(agent.turns) == 1
     invocation = agent.turns[0].invocation
     assert invocation.owner_id == alice.id
-    assert invocation.workspace.path.is_dir()
+    assert invocation.workspace.storage.path.is_dir()
     assert bool(agent.turns[0].session) is gateway
     assert not workspaces.root(bob.id).exists()
 

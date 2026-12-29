@@ -137,7 +137,6 @@ class Habitat(ABC):
     config: HabitatConfig  # This environment's settings, including core access.
     mode: HabitatMode  # Execution mode selected for this invocation.
     host_path: Path  # Host storage root, also exported by hosted providers.
-    tmp_dir: PurePosixPath | None = None  # Only set on an invocation's habitat copy.
     reh: RehState = field(default_factory=RehState, init=False, repr=False)
 
     mounts: Mounts = field(
@@ -170,14 +169,6 @@ class Habitat(ABC):
                 npm_config_store_dir=str(root / "pnpm"),
             )
         return settings
-
-    @property
-    def tool_environment(self) -> dict[str, str]:
-        """Thread-local settings for tools, separate from the shared runtime."""
-        env = self.environment
-        if self.tmp_dir is not None:
-            env["TMPDIR"] = str(self.tmp_dir)
-        return env
 
     @property
     def writable_dirs(self) -> list[PurePosixPath]:
@@ -561,7 +552,7 @@ class ManagedHabitat(Habitat, ABC):
     async def remove(self) -> None:
         """Release persistent runtime resources, if any, after stopping."""
 
-    def command_prefix(self) -> list[str]:
+    def command_prefix(self, *, tmp_dir: PurePosixPath | None = None) -> list[str]:
         """Launch confined commands from a host-side workspace plugin."""
         raise HabitatError("This habitat does not support a workspace command launcher")
 
@@ -571,6 +562,7 @@ class ManagedHabitat(Habitat, ABC):
         *,
         cwd: str,
         additional_dirs: tuple[str, ...] = (),
+        tmp_dir: PurePosixPath | None = None,
     ) -> tuple[str, ...]:
         """Confine a remote workspace tool to the invocation's selected projects."""
         raise HabitatError("This habitat does not support remote workspace commands")

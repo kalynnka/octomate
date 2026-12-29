@@ -45,7 +45,6 @@ def pool(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatPool
         name="default",
         config=SbxHabitatConfig(image=IMAGE, idle_timeout=0.01),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     pool.residence(scope).habitat.mounts["home"] = PurePosixPath(
@@ -74,7 +73,7 @@ def pool(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatPool
             config = pool.config
             assert isinstance(config, SbxHabitatConfig)
             internet_access = str(config.internet_access).lower()
-            root = pool.workspaces.root(scope.user_id)
+            root = pool.volumes.host_storage.owner_root(scope.user_id)
             return (
                 f"{scope.user_id}\n{hashlib.sha256(str(root).encode()).hexdigest()}\n/volumes\n{pool.residence(scope).habitat.mounts['home']}\n{IMAGE}\n"
                 f"2\n2048\n{internet_access}\n"
@@ -96,37 +95,37 @@ async def test_file_habitat_selection_checks_volume_visibility_before_starting(
     manager = HabitatManager(
         config={"native": NativeHabitatConfig()},
         nerve=pool.nerve,
-        workspaces=pool.workspaces,
         volumes=pool.volumes,
     )
     native = manager.pool("native")
     manager.pools = {"default": pool, "native": native}
-    shared_path = pool.workspaces.root(scope.user_id) / "project"
+    owner_root = pool.volumes.host_storage.owner_root(scope.user_id)
+    shared_path = owner_root / "project"
     shared_path.mkdir(parents=True)
     shared = Volume(owner_id=scope.user_id, storage=HostDirectory(shared_path))
     outside = Volume(owner_id=scope.user_id, storage=HostDirectory(tmp_path))
     home = Volume(
         owner_id=scope.user_id,
         usage="sbx",
-        storage=HostDirectory(pool.workspaces.root(scope.user_id) / "profiles/sbx"),
+        storage=HostDirectory(owner_root / "profiles/sbx"),
     )
     home.path.mkdir(parents=True)
     monkeypatch.setattr(pool.volumes, "slot", AsyncMock(return_value=home))
     monkeypatch.setattr(pool.residence(scope).habitat, "prepare", AsyncMock())
     monkeypatch.setattr(pool.residence(scope).habitat, "stop", AsyncMock())
     try:
-        async with manager.open_volume(shared) as selected:
+        async with manager.acquire(shared) as selected:
             assert selected is pool.residence(scope).habitat
         assert scope.user_id not in native.residences
-        async with manager.open_volume(outside) as selected:
+        async with manager.acquire(outside) as selected:
             assert isinstance(selected, NativeHabitat)
         manager.pools.pop("native")
         with pytest.raises(HabitatError, match="No habitat"):
-            async with manager.open_volume(outside):
+            async with manager.acquire(outside):
                 pytest.fail("Unmountable volume opened a habitat")
         manager.pools["native"] = native
         with pytest.raises(PermissionError):
-            async with manager.open_volume(shared.model_copy(update={"usage": "sbx"})):
+            async with manager.acquire(shared.model_copy(update={"usage": "sbx"})):
                 pytest.fail("Profile volume was opened for file delivery")
     finally:
         await manager.close()
@@ -163,7 +162,6 @@ async def test_pool_acquire_returns_dedicated_habitat_instances(
             name="native",
             config=NativeHabitatConfig(),
             nerve=pool.nerve,
-            workspaces=pool.workspaces,
             volumes=pool.volumes,
         )
         async with native.acquire(
@@ -214,7 +212,6 @@ async def test_a_conversation_is_residenced_while_inside(
     manager = HabitatManager(
         config={},
         nerve=pool.nerve,
-        workspaces=pool.workspaces,
         volumes=pool.volumes,
     )
     manager.pools["default"] = pool
@@ -325,7 +322,6 @@ async def test_create_mounts_only_shared_owner_directories(
         name="default",
         config=config,
         nerve=pool.nerve,
-        workspaces=pool.workspaces,
         volumes=pool.volumes,
     )
     habitat = pool.residence(scope).habitat
@@ -349,7 +345,7 @@ async def test_create_mounts_only_shared_owner_directories(
     create = next(c for c in command.await_args_list if c.args[0] == "create")
     assert create.args[0] == "create"
     assert (Path(create.args[1]) / "spec.yaml").is_file()
-    root = pool.workspaces.root(scope.user_id)
+    root = pool.volumes.host_storage.owner_root(scope.user_id)
     assert create.args[2:] == ()
     assert root.is_dir()
     mounts = create.kwargs["mount"]
@@ -506,7 +502,7 @@ async def test_legacy_owner_mount_is_rejected_before_guest_execution(
 async def test_sbx_refuses_a_symlink_in_a_mount(
     pool: HabitatPool, scope: InvocationScope, source: str
 ) -> None:
-    root = pool.workspaces.root(scope.user_id)
+    root = pool.volumes.host_storage.owner_root(scope.user_id)
     path = root / source
     path.parent.mkdir(parents=True)
     path.symlink_to(root / "home")
@@ -523,7 +519,9 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
     assert isinstance(command, AsyncMock)
     metadata = [
         str(scope.user_id).encode(),
-        hashlib.sha256(str(pool.workspaces.root(scope.user_id)).encode())
+        hashlib.sha256(
+            str(pool.volumes.host_storage.owner_root(scope.user_id)).encode()
+        )
         .hexdigest()
         .encode(),
         b"/volumes",

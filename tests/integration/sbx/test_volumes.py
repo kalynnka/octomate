@@ -46,7 +46,6 @@ async def test_memory_is_shared_by_sbx_names_and_survives_restart(
     manager = HabitatManager(
         config={name: SbxHabitatConfig(image=image) for name in ("first", "second")},
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=alice.id, conversation_id=uuid7())
@@ -119,7 +118,6 @@ async def test_host_credentials_stay_private_during_install_use_and_restart(
         name="default",
         config=SbxHabitatConfig(image=image, internet_access=False),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
@@ -190,7 +188,6 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
         name="default",
         config=SbxHabitatConfig(image=image),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
@@ -254,7 +251,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
                 conversation=Conversation(
                     thread_id=workspace.thread_id, agent_tentacle_id="codex"
                 ),
-                workspace=Workspace.from_volumes(workspace, sandbox),
+                workspace=Workspace(workspace, sandbox),
             )
             config = CodexConfig(
                 codex_bin="/usr/local/bin/codex",

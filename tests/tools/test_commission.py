@@ -648,10 +648,11 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
     assert turn.invocation.habitat.config is app.habitats.pool(selected.name).config
     assert turn.invocation.habitat.mode == selected.mode
     assert turn.invocation.thread_id == thread.id
-    assert turn.invocation.workspace.path.is_dir()
+    assert turn.invocation.workspace.storage.path.is_dir()
     assert all(
-        volume.owner_id == owner.id for volume in turn.invocation.workspace.volumes
+        volume.owner_id == owner.id
+        for volume in turn.invocation.workspace.storage.volumes
     )
-    assert [volume.id for volume in turn.invocation.workspace.volumes] == [
+    assert [volume.id for volume in turn.invocation.workspace.storage.volumes] == [
         volume.id for volume in parent_workspace.volumes
     ]

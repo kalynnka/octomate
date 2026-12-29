@@ -359,7 +359,6 @@ async def test_native_invocation_shares_runtime_identity_and_cleanup() -> None:
         name="native",
         config=NativeHabitatConfig(),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
@@ -596,7 +595,6 @@ async def test_each_user_gets_one_habitat_shared_by_their_invocations(
         if provider is SbxHabitat
         else SrtHabitatConfig(reh_dir=Path("/runtime")),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     monkeypatch.setattr(provider, "prepare", AsyncMock())

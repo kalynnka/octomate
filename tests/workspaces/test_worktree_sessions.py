@@ -85,7 +85,7 @@ async def test_continuation_reopens_the_same_checkouts_after_manager_restart(
         conversation=conversation,
     ) as invocation:
         workspace = invocation.workspace
-        volumes = [workspace.volume, *workspace.additional_volumes]
+        volumes = [workspace.storage.volume, *workspace.storage.additional_volumes]
         checkouts = [invocation.cwd, *invocation.additional_dirs]
         assert [volume.id for volume in volumes] == [
             project.volume_id for project in projects
@@ -119,7 +119,10 @@ async def test_continuation_reopens_the_same_checkouts_after_manager_restart(
     ) as continued:
         assert [
             volume.id
-            for volume in (continued.volume, *continued.workspace.additional_volumes)
+            for volume in (
+                continued.volume,
+                *continued.workspace.storage.additional_volumes,
+            )
         ] == [project.volume_id for project in projects]
         assert continued.cwd == invocation.cwd
         assert continued.additional_dirs == invocation.additional_dirs

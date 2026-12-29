@@ -376,7 +376,6 @@ def pool(executable: Path) -> HabitatPool:
         name="default",
         config=SbxHabitatConfig(executable=str(executable), image=IMAGE),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
 
@@ -875,7 +874,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         "autoMemoryEnabled": True,
         "sandbox": {"enabled": False},
     }
-    environments = invocation.workspace.environments
+    environments = invocation.workspace.storage.environments
     assert environments is not None
     assert f"--add-dir={invocation.habitat.path(environments)}" in info.argv
     assert "--strict-mcp-config" not in info.argv

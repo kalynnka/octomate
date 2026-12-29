@@ -68,7 +68,7 @@ async def test_ssh_refuses_invalid_handshakes_before_starting_helper(
     c = workspace_client
     c.principal.scopes = ["habitat:ssh"]
     connect = Mock()
-    monkeypatch.setattr(c.manager, "connect_ssh", connect)
+    monkeypatch.setattr(c.app.workspaces, "connect_ssh", connect)
     path = f"/api/workspace/ssh?thread_id={c.thread.id}"
     valid = {"X-Octomate-SSH-Key": PUBLIC_KEY.decode()}
     if c.remote:
@@ -110,7 +110,7 @@ async def test_ssh_requires_an_assigned_project(
         c.http.post(f"/api/workspace/editor?thread_id={c.thread.id}").status_code == 409
     )
     connect = Mock()
-    monkeypatch.setattr(c.manager, "connect_ssh", connect)
+    monkeypatch.setattr(c.app.workspaces, "connect_ssh", connect)
     path = f"/api/workspace/ssh?thread_id={c.thread.id}"
     headers = {"X-Octomate-SSH-Key": PUBLIC_KEY.decode()}
     with (

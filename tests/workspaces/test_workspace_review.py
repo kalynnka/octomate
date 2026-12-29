@@ -305,7 +305,7 @@ async def test_review_stays_in_workspace(
 
 async def test_review_uses_thread_checkout(workspace_client: WorkspaceClient) -> None:
     c = workspace_client
-    async with c.manager.connect("native", c.thread, c.user.id) as workspace:
+    async with c.app.workspaces.connect("native", c.thread, c.user.id) as workspace:
         habitat = workspace.habitat
         await git(habitat, c.root, "init", "--template=")
         await git(
@@ -324,7 +324,9 @@ async def test_review_uses_thread_checkout(workspace_client: WorkspaceClient) ->
         await git(habitat, c.root, "worktree", "add", "--detach", str(checkout))
         (c.root / "main").write_text("main only")
         (checkout / "thread").write_text("thread only")
-        filesystem = await replace(workspace, worktree=True).filesystem()
+        filesystem = await replace(
+            workspace, storage=replace(workspace.storage, worktree=True)
+        ).filesystem()
         result = await filesystem.git_call("changes", [str(c.project.volume_id)])
         assert isinstance(result, list)
         assert isinstance(result[0], dict)
@@ -343,7 +345,7 @@ async def test_root_and_nested_repository_statistics(
     c = workspace_client
     nested = c.root / "clone"
     nested.mkdir()
-    async with c.manager.connect("native", c.thread, c.user.id) as workspace:
+    async with c.app.workspaces.connect("native", c.thread, c.user.id) as workspace:
         habitat = workspace.habitat
         await git(habitat, c.root, "init", "--template=")
         await git(habitat, nested, "init", "--template=")

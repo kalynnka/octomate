@@ -49,7 +49,6 @@ async def test_terminal_callbacks_share_rpc_and_reap_children(
         name="default",
         config=SbxHabitatConfig(image=image),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
@@ -231,7 +230,7 @@ async def test_turns_stream_resume_and_use_guest_paths(
             if external_id is not None:
                 assert current_id == external_id
             external_id = current_id
-            home = invocation.workspace.home
+            home = invocation.workspace.storage.home
             assert home is not None
             home = sandbox.path(home)
             raw = await sandbox.control(
@@ -294,7 +293,6 @@ async def test_permission_and_cancellation_cross_guest_stdio(
         name="default",
         config=SbxHabitatConfig(image=image),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())

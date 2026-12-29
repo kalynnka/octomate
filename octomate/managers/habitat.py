@@ -13,7 +13,6 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
 import anyio
-from anyio.abc import ByteStream
 from octomate_protocol.config import HabitatType
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
@@ -44,15 +43,11 @@ from octomate.nerve import (
     UserTopic,
 )
 from octomate.schemas.habitat import HabitatScope, InvocationScope
-from octomate.schemas.project import Project
-from octomate.schemas.thread import Thread
 from octomate.schemas.user import HabitatPreferences
-from octomate.schemas.volumes import UnregisteredProjectError, Volume
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.volumes import Volume
 from octomate.telemetry import habitat_logfire
 
 if TYPE_CHECKING:
-    from octomate.managers.workspaces import WorkspaceManager
     from octomate.tentacles.agent import AgentTentacle
 
 
@@ -80,7 +75,6 @@ class HabitatPool:
     name: str
     config: HabitatConfig
     nerve: Nerve
-    workspaces: WorkspaceManager
     volumes: VolumeManager
     habitat_type: builtins.type[Habitat] = field(init=False, repr=False)
     residences: dict[UUID7, Residence] = field(default_factory=dict, init=False)
@@ -196,7 +190,7 @@ class HabitatPool:
                     raise HabitatError(
                         "Running in a sandbox requires a registered user"
                     )
-                root = self.workspaces.root(volume.owner_id).resolve()
+                root = self.volumes.host_storage.owner_root(volume.owner_id).resolve()
                 if not volume.path.resolve().is_relative_to(root):
                     raise HabitatError(
                         "Only the owner's volumes are visible in their habitat"
@@ -207,7 +201,7 @@ class HabitatPool:
                     raise HabitatError(
                         "Running in a sandbox requires a registered user"
                     )
-                root = self.workspaces.root(volume.owner_id).resolve()
+                root = self.volumes.host_storage.owner_root(volume.owner_id).resolve()
                 source = volume.path.resolve()
                 if not source.is_relative_to(root):
                     raise HabitatError(
@@ -220,7 +214,7 @@ class HabitatPool:
         if scope.user_id not in self.residences:
             habitat = self.create(
                 owner_id=scope.user_id,
-                owner_root=self.workspaces.root(scope.user_id),
+                owner_root=self.volumes.host_storage.owner_root(scope.user_id),
             )
             self.residences[scope.user_id] = Residence(
                 user_id=scope.user_id,
@@ -411,9 +405,6 @@ class HabitatPool:
         try:
             if ready and volumes:
                 await residence.habitat.prepare(*volumes)
-            tmp = residence.habitat.mounts.get("tmp")
-            if scope.thread_id is not None and tmp is not None:
-                await residence.habitat.mkdir(tmp / str(scope.thread_id), exist_ok=True)
             yield residence
         finally:
             with anyio.CancelScope(shield=True):
@@ -558,7 +549,6 @@ class HabitatManager:
 
     config: Mapping[str, HabitatConfig]
     nerve: Nerve
-    workspaces: WorkspaceManager
     volumes: VolumeManager
     pools: dict[str, HabitatPool] = field(default_factory=dict, init=False)
     closed: bool = field(default=False, init=False)
@@ -569,7 +559,6 @@ class HabitatManager:
                 name=name,
                 config=config,
                 nerve=self.nerve,
-                workspaces=self.workspaces,
                 volumes=self.volumes,
             )
             for name, config in self.config.items()
@@ -600,81 +589,6 @@ class HabitatManager:
             requested=selection.mode,
         )
 
-    @asynccontextmanager
-    async def acquire(
-        self,
-        name: str,
-        *,
-        invocation_id: UUID7,
-        thread: Thread,
-        conversation_id: UUID7,
-        owner_id: UUID7 | None,
-        mode: HabitatMode,
-        agent_id: str | None = None,
-    ) -> AsyncGenerator[Workspace]:
-        """Hold the workspace and dedicated habitat instance for one invocation."""
-        pool = self.pool(name)
-        if mode not in pool.config.modes:
-            raise HabitatError(f"Habitat {pool.name!r} does not enable mode {mode!r}")
-        async with AsyncExitStack() as resources:
-            resources.enter_context(
-                habitat_logfire.span(
-                    "habitat.invoke",
-                    invocation_id=invocation_id,
-                    thread_id=thread.id,
-                    conversation_id=conversation_id,
-                    user_id=owner_id,
-                    provider=pool.type,
-                    mode=mode,
-                )
-            )
-            selected = (
-                await pool.workspaces.projects_for(thread, owner_id)
-                if owner_id is not None
-                else []
-            )
-            project = selected[0] if selected else None
-            if thread.project_id is not None and owner_id is None:
-                raise UnregisteredProjectError(
-                    "A project workspace requires a registered user"
-                )
-            if owner_id is None and pool.managed:
-                raise HabitatError("Running in a sandbox requires a registered user")
-            storage = await resources.enter_async_context(
-                pool.workspaces.open(
-                    thread.id,
-                    project,
-                    owner_id,
-                    habitat=pool.type,
-                    additional_projects=selected[1:],
-                    worktree=thread.worktree,
-                )
-            )
-            habitat = await resources.enter_async_context(
-                pool.acquire(
-                    *storage.volumes,
-                    invocation_id=invocation_id,
-                    owner_id=owner_id,
-                    mode=mode,
-                    conversation_id=conversation_id,
-                    thread_id=thread.id,
-                    agent_id=agent_id,
-                )
-            )
-            async with asyncio.TaskGroup() as tasks:
-                for volume in (
-                    [storage.volume, *storage.additional_volumes]
-                    if storage.worktree
-                    else []
-                ):
-                    tasks.create_task(
-                        pool.workspaces.worktree(habitat, volume, thread.id)
-                    )
-            workspace = Workspace.from_volumes(storage, habitat)
-            if storage.tmp is not None and storage.tmp.id in workspace.mounts:
-                habitat.tmp_dir = workspace.mounts[storage.tmp.id].root
-            yield workspace
-
     def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool:
         """Whether an invocation of the conversation is inside any user sandbox now."""
         return any(
@@ -693,55 +607,7 @@ class HabitatManager:
             pool.grant_host_profiles(user_id, profiles)
 
     @asynccontextmanager
-    async def connect(
-        self, name: str, target: Thread | Project, owner_id: UUID7
-    ) -> AsyncGenerator[Workspace]:
-        """Hold the owner's workspace and habitat for the lifetime of a connection."""
-        pool = self.pool(name)
-        if target.owner_id != owner_id:
-            raise PermissionError("Only the owner may connect to this workspace")
-        if isinstance(target, Project):
-            thread_id = None
-            selected = [target]
-            worktree = False
-        else:
-            if target.kind == "native_thread":
-                raise HabitatError(
-                    "External native session files are not available on core"
-                )
-            thread_id = target.id
-            selected = await pool.workspaces.projects_for(target, owner_id)
-            if target.project_id is not None and not selected:
-                raise FileNotFoundError("Project not found")
-            worktree = target.worktree
-        async with (
-            pool.workspaces.open(
-                thread_id,
-                selected[0] if selected else None,
-                owner_id,
-                habitat=pool.type,
-                additional_projects=selected[1:],
-                worktree=worktree,
-            ) as storage,
-            pool.acquire(
-                *storage.volumes,
-                owner_id=owner_id,
-                thread_id=thread_id,
-            ) as habitat,
-        ):
-            async with asyncio.TaskGroup() as tasks:
-                for volume in (
-                    [storage.volume, *storage.additional_volumes]
-                    if storage.worktree
-                    else []
-                ):
-                    tasks.create_task(
-                        pool.workspaces.worktree(habitat, volume, target.id)
-                    )
-            yield Workspace.from_volumes(storage, habitat)
-
-    @asynccontextmanager
-    async def open_volume(self, volume: Volume) -> AsyncGenerator[Habitat]:
+    async def acquire(self, volume: Volume) -> AsyncGenerator[Habitat]:
         """Hold existing file storage and acquire a habitat that can mount it."""
         if volume.owner_id is None or volume.usage not in (
             None,
@@ -795,43 +661,6 @@ class HabitatManager:
                 volumes.append(home)
             async with selected.acquire(*volumes, owner_id=volume.owner_id) as habitat:
                 yield habitat
-
-    @asynccontextmanager
-    async def connect_stdio(
-        self, name: str, thread: Thread, owner_id: UUID7, executable: str, *args: str
-    ) -> AsyncGenerator[ByteStream]:
-        """Run a core-selected transport helper in the owner's primary workspace."""
-        pool = self.pool(name)
-        if not pool.managed:
-            raise HabitatError("Workspace stdio requires a managed habitat")
-        async with self.connect(pool.name, thread, owner_id) as workspace:
-            habitat = workspace.habitat
-            # TODO: Support detached habitats via REH RPC when core cannot open provider stdio.
-            async with habitat.bootstrap(
-                executable,
-                *args,
-                workdir=str(habitat.path(workspace.volume) / workspace.directory),
-                env=habitat.environment,
-            ) as stream:
-                yield stream
-
-    @asynccontextmanager
-    async def connect_ssh(
-        self, name: str, thread: Thread, owner_id: UUID7, public_key: str
-    ) -> AsyncGenerator[ByteStream]:
-        """Authorize one public key for the lifetime of this SSH connection."""
-        helper = anyio.Path(__file__).parents[1] / "habitat" / "ssh.py"
-        async with self.connect_stdio(
-            name,
-            thread,
-            owner_id,
-            "python",
-            "-I",
-            "-c",
-            await helper.read_text(),
-            public_key,
-        ) as stream:
-            yield stream
 
     async def close(self) -> None:
         self.closed = True

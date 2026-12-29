@@ -1576,7 +1576,7 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
             conversation=Conversation(thread_id=reopened.id, agent_tentacle_id="first"),
         ) as invocation:
             assert str(invocation.cwd) == cwd
-            assert invocation.workspace.volume.id == primary.id
+            assert invocation.workspace.storage.volume.id == primary.id
             assert invocation.additional_dirs == [volume.path for volume in expected]
 
     client.portal.call(use_reopened_workspace)

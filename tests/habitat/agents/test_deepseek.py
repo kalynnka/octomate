@@ -268,14 +268,19 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
             await ink.acquire(second, home=tmp_path, env=env, session_id="session-1")
         alternate_habitat = copy(first)
         alternate_habitat.mode = "hosted" if srt else "workspace"
-        alternate_habitat.tmp_dir = PurePosixPath("/volumes/tmp") / str(uuid7())
-        alternate = await ink.acquire(alternate_habitat, home=tmp_path, env=env)
-        tmp = str(alternate_habitat.tmp_dir)
+        tmp_dir = PurePosixPath("/volumes/tmp") / str(uuid7())
+        alternate = await ink.acquire(
+            alternate_habitat, home=tmp_path, env=env, tmp_dir=tmp_dir
+        )
+        tmp = str(tmp_dir)
         assert processes[-1].additional_dirs == (tmp,)
         if alternate_habitat.mode == "workspace":
             assert "TMPDIR" not in processes[-1].env
             command = alternate_habitat.workspace_command(
-                ("node",), cwd="/project", additional_dirs=processes[-1].additional_dirs
+                ("node",),
+                cwd="/project",
+                additional_dirs=processes[-1].additional_dirs,
+                tmp_dir=tmp_dir,
             )
             assert command[command.index("TMPDIR") + 1] == tmp
             assert command.count(tmp) == 3

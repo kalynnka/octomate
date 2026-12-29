@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
+import anyio
+from anyio.abc import ByteStream
 from pydantic import UUID7
 
+from octomate.config.habitat import HabitatMode
 from octomate.habitat.base import Habitat, HabitatError
 from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
@@ -19,7 +22,8 @@ from octomate.managers.volumes import VolumeManager
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
 from octomate.schemas.volumes import UnregisteredProjectError, Volume, VolumeMount
-from octomate.schemas.workspaces import WorkspaceVolumes
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
+from octomate.telemetry import habitat_logfire
 from octomate.types.volumes import HabitatUsage
 
 if TYPE_CHECKING:
@@ -51,12 +55,11 @@ class WorkspaceManager(Manager):
         return self.host_storage.volumes_dir
 
     def root(self, owner_id: UUID7) -> Path:
-        return self.volumes_dir / str(owner_id)
+        return self.host_storage.owner_root(owner_id)
 
     async def target(
         self,
         owner_id: UUID7,
-        threads: ThreadManager,
         *,
         thread_id: UUID7 | None = None,
         project_id: UUID7 | None = None,
@@ -71,12 +74,14 @@ class WorkspaceManager(Manager):
             return project
         if thread_id is None:
             raise ValueError("A workspace requires a thread or project")
-        return await self.owned_thread(owner_id, threads, thread_id)
+        return await self.owned_thread(owner_id, thread_id)
 
-    async def owned_thread(
-        self, owner_id: UUID7, threads: ThreadManager, thread_id: UUID7
-    ) -> Thread:
-        thread = await threads.get(thread_id, with_messages=False, user_id=owner_id)
+    async def owned_thread(self, owner_id: UUID7, thread_id: UUID7) -> Thread:
+        if self.threads is None:
+            raise HabitatError("Thread access is unavailable")
+        thread = await self.threads.get(
+            thread_id, with_messages=False, user_id=owner_id
+        )
         if thread is None:
             raise FileNotFoundError("Thread not found")
         if thread.owner_id != owner_id:
@@ -84,13 +89,176 @@ class WorkspaceManager(Manager):
         return thread
 
     @asynccontextmanager
+    async def acquire(
+        self,
+        name: str,
+        *,
+        invocation_id: UUID7,
+        thread: Thread,
+        conversation_id: UUID7,
+        owner_id: UUID7 | None,
+        mode: HabitatMode,
+        agent_id: str | None = None,
+    ) -> AsyncGenerator[Workspace]:
+        """Hold the workspace and dedicated habitat instance for one invocation."""
+        if self.habitats is None:
+            raise HabitatError("Habitat manager is unavailable")
+        pool = self.habitats.pool(name)
+        if mode not in pool.config.modes:
+            raise HabitatError(f"Habitat {pool.name!r} does not enable mode {mode!r}")
+        async with AsyncExitStack() as resources:
+            resources.enter_context(
+                habitat_logfire.span(
+                    "habitat.invoke",
+                    invocation_id=invocation_id,
+                    thread_id=thread.id,
+                    conversation_id=conversation_id,
+                    user_id=owner_id,
+                    provider=pool.type,
+                    mode=mode,
+                )
+            )
+            selected = (
+                await self.projects_for(thread, owner_id)
+                if owner_id is not None
+                else []
+            )
+            project = selected[0] if selected else None
+            if thread.project_id is not None and owner_id is None:
+                raise UnregisteredProjectError(
+                    "A project workspace requires a registered user"
+                )
+            if owner_id is None and pool.managed:
+                raise HabitatError("Running in a sandbox requires a registered user")
+            storage = await resources.enter_async_context(
+                self.open(
+                    thread.id,
+                    project,
+                    owner_id,
+                    habitat=pool.type,
+                    additional_projects=selected[1:],
+                    worktree=thread.worktree,
+                )
+            )
+            habitat = await resources.enter_async_context(
+                pool.acquire(
+                    *storage.volumes,
+                    invocation_id=invocation_id,
+                    owner_id=owner_id,
+                    mode=mode,
+                    conversation_id=conversation_id,
+                    thread_id=thread.id,
+                    agent_id=agent_id,
+                )
+            )
+            workspace = Workspace(storage, habitat)
+            async with asyncio.TaskGroup() as tasks:
+                for volume in (
+                    [storage.volume, *storage.additional_volumes]
+                    if storage.worktree
+                    else []
+                ):
+                    tasks.create_task(self.worktree(habitat, volume, thread.id))
+                if workspace.tmp_dir is not None:
+                    tasks.create_task(habitat.mkdir(workspace.tmp_dir, exist_ok=True))
+            yield workspace
+
+    @asynccontextmanager
+    async def connect(
+        self, name: str, target: Thread | Project, owner_id: UUID7
+    ) -> AsyncGenerator[Workspace]:
+        """Hold the owner's workspace and habitat for the lifetime of a connection."""
+        if self.habitats is None:
+            raise HabitatError("Habitat manager is unavailable")
+        pool = self.habitats.pool(name)
+        if target.owner_id != owner_id:
+            raise PermissionError("Only the owner may connect to this workspace")
+        if isinstance(target, Project):
+            thread_id = None
+            selected = [target]
+            worktree = False
+        else:
+            if target.kind == "native_thread":
+                raise HabitatError(
+                    "External native session files are not available on core"
+                )
+            thread_id = target.id
+            selected = await self.projects_for(target, owner_id)
+            if target.project_id is not None and not selected:
+                raise FileNotFoundError("Project not found")
+            worktree = target.worktree
+        async with (
+            self.open(
+                thread_id,
+                selected[0] if selected else None,
+                owner_id,
+                habitat=pool.type,
+                additional_projects=selected[1:],
+                worktree=worktree,
+            ) as storage,
+            pool.acquire(
+                *storage.volumes,
+                owner_id=owner_id,
+                thread_id=thread_id,
+            ) as habitat,
+        ):
+            workspace = Workspace(storage, habitat)
+            async with asyncio.TaskGroup() as tasks:
+                for volume in (
+                    [storage.volume, *storage.additional_volumes]
+                    if storage.worktree
+                    else []
+                ):
+                    tasks.create_task(self.worktree(habitat, volume, target.id))
+                if workspace.tmp_dir is not None:
+                    tasks.create_task(habitat.mkdir(workspace.tmp_dir, exist_ok=True))
+            yield workspace
+
+    @asynccontextmanager
+    async def connect_stdio(
+        self, name: str, thread: Thread, owner_id: UUID7, executable: str, *args: str
+    ) -> AsyncGenerator[ByteStream]:
+        """Run a core-selected transport helper in the owner's primary workspace."""
+        if self.habitats is None:
+            raise HabitatError("Habitat manager is unavailable")
+        pool = self.habitats.pool(name)
+        if not pool.managed:
+            raise HabitatError("Workspace stdio requires a managed habitat")
+        async with self.connect(pool.name, thread, owner_id) as workspace:
+            habitat = workspace.habitat
+            # TODO: Support detached habitats via REH RPC when core cannot open provider stdio.
+            async with habitat.bootstrap(
+                executable,
+                *args,
+                workdir=str(workspace.cwd),
+                env=habitat.environment,
+            ) as stream:
+                yield stream
+
+    @asynccontextmanager
+    async def connect_ssh(
+        self, name: str, thread: Thread, owner_id: UUID7, public_key: str
+    ) -> AsyncGenerator[ByteStream]:
+        """Authorize one public key for the lifetime of this SSH connection."""
+        helper = anyio.Path(__file__).parents[2] / "habitat" / "ssh.py"
+        async with self.connect_stdio(
+            name,
+            thread,
+            owner_id,
+            "python",
+            "-I",
+            "-c",
+            await helper.read_text(),
+            public_key,
+        ) as stream:
+            yield stream
+
+    @asynccontextmanager
     async def mount(
         self, thread_id: UUID7, *, owner_id: UUID7, volume_id: UUID7
     ) -> AsyncGenerator[tuple[Habitat, VolumeMount]]:
         """Authorize one source volume without preparing the rest of the workspace."""
-        if self.threads is None:
-            raise HabitatError("Thread access is unavailable")
-        thread = await self.owned_thread(owner_id, self.threads, thread_id)
+        thread = await self.owned_thread(owner_id, thread_id)
         if thread.kind == "native_thread":
             raise HabitatError(
                 "External native session files are not available on core"
@@ -116,7 +284,7 @@ class WorkspaceManager(Manager):
                 raise PermissionError("Volume is not selected by this workspace")
         if self.habitats is None:
             raise HabitatError("No habitat can mount the source volume")
-        async with self.habitats.open_volume(volume) as habitat:
+        async with self.habitats.acquire(volume) as habitat:
             root = PurePosixPath(habitat.path(volume))
             yield habitat, volume.mount(root, thread_id, worktree=thread.worktree)
 

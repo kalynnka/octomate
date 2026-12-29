@@ -27,7 +27,7 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import HabitatPreferences
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.agent import AgentTentacle
 from octomate.types.model import ModelCatalog, ModelMeta
@@ -66,10 +66,17 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
             id=uuid7(),
             conversation=Conversation(thread_id=thread_id, agent_tentacle_id="test"),
             workspace=Workspace(
-                habitat=habitat,
-                thread_id=thread_id,
-                volume=primary,
-                additional_volumes=[additional],
+                WorkspaceVolumes(
+                    thread_id=thread_id,
+                    volume=primary,
+                    additional_volumes=[additional],
+                    attachments=Volume(
+                        owner_id=owner,
+                        usage="attachments",
+                        storage=HostDirectory(tmp_path / "attachments"),
+                    ),
+                ),
+                habitat,
             ),
         )
         assert invocation.attachments == PurePosixPath("/guest/attachments") / str(
@@ -227,7 +234,7 @@ async def test_providers_share_home_environments_and_project_mount_contract(
         assert habitat.mounts.get("tmp") == root / "tmp"
         thread_id = uuid7()
         workspace = Workspace(
-            habitat=habitat, thread_id=thread_id, volume=chat, tmp=tmp
+            WorkspaceVolumes(thread_id=thread_id, volume=chat, tmp=tmp), habitat
         )
         path = root / "tmp" / str(thread_id) / "result.txt"
         source = workspace.reference(str(path))
@@ -262,19 +269,19 @@ async def test_native_invocation_borrows_the_owners_chat_workspace(
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(thread_id=thread_id, agent_tentacle_id="inkling"),
-            workspace=Workspace.from_volumes(workspace, habitat),
+            workspace=Workspace(workspace, habitat),
         )
         assert invocation.owner_id == owner_id
         assert invocation.thread_id == thread_id
         assert invocation.volume.storage is workspaces.host_storage.get(workspace.path)
-        assert invocation.workspace.path.is_dir()
+        assert invocation.workspace.storage.path.is_dir()
         assert invocation.habitat is habitat
         assert invocation.cwd == workspace.path
         assert isinstance(invocation.cwd, Path)
 
     await habitat.stop()
     assert invocation is not None
-    assert not invocation.workspace.path.exists()
+    assert not invocation.workspace.storage.path.exists()
 
 
 async def test_a_registered_owners_environments_outlive_their_chat_workspace(
@@ -291,7 +298,7 @@ async def test_a_registered_owners_environments_outlive_their_chat_workspace(
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
-            workspace=Workspace.from_volumes(workspace, habitat),
+            workspace=Workspace(workspace, habitat),
         )
         volume = workspace.environments
         assert volume is not None
@@ -328,7 +335,7 @@ async def test_an_unregistered_workspace_has_no_environments(
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
-            workspace=Workspace.from_volumes(workspace, NativeHabitat(mode="native")),
+            workspace=Workspace(workspace, NativeHabitat(mode="native")),
         )
         assert workspace.volumes == [workspace.volume]
         assert invocation.habitat.environment == {}
@@ -349,7 +356,7 @@ async def test_native_invocation_keeps_the_project_workspace_owner(
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
-            workspace=Workspace.from_volumes(workspace, NativeHabitat(mode="native")),
+            workspace=Workspace(workspace, NativeHabitat(mode="native")),
         )
         assert isinstance(workspace.volume, Volume)
         assert invocation.owner_id == workspace.volume.owner_id == owner.id
@@ -392,7 +399,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
-            workspace=Workspace.from_volumes(workspace, habitat),
+            workspace=Workspace(workspace, habitat),
         )
         assert invocation.habitat is habitat
         assert isinstance(workspace.volume, Volume)
@@ -435,10 +442,12 @@ async def test_project_native_cwd_is_known_before_materialization(
             thread_id=volume.thread_id, agent_tentacle_id="inkling"
         ),
         workspace=Workspace(
-            habitat=NativeHabitat(mode="native"),
-            thread_id=volume.thread_id,
-            project=project,
-            volume=volume,
+            WorkspaceVolumes(
+                thread_id=volume.thread_id,
+                project=project,
+                volume=volume,
+            ),
+            NativeHabitat(mode="native"),
         ),
     )
     assert invocation.volume.storage is storage
@@ -467,10 +476,10 @@ async def test_workspace_rejects_an_unregistered_or_different_habitat_owner(
     workspace = await workspaces.resolve(await a_thread(), None, owner_id)
     if registered:
         with pytest.raises(PermissionError, match="owners do not match"):
-            Workspace.from_volumes(workspace, habitat)
+            Workspace(workspace, habitat)
     else:
         with pytest.raises(ValueError, match="registered user"):
-            Workspace.from_volumes(workspace, habitat)
+            Workspace(workspace, habitat)
 
 
 @pytest.mark.parametrize("registered", [False, True])
@@ -501,25 +510,25 @@ async def test_core_prepares_and_releases_native_chat(
         assert isinstance(invocation.habitat, NativeHabitat)
         assert invocation.workspace.habitat is invocation.habitat
         assert invocation.volume.id in invocation.habitat.mounts["working"]
-        assert invocation.cwd == invocation.workspace.path
-        assert invocation.workspace.path.is_dir()
+        assert invocation.cwd == invocation.workspace.storage.path
+        assert invocation.workspace.storage.path.is_dir()
         if registered:
             assert invocation.home is not None
             assert await anyio.Path(invocation.home).is_dir()
-            assert invocation.workspace.tmp is not None
-            mount = invocation.workspace.mounts[invocation.workspace.tmp.id]
+            assert invocation.workspace.storage.tmp is not None
+            mount = invocation.workspace.mounts[invocation.workspace.storage.tmp.id]
             assert await anyio.Path(mount.root).is_dir()
-            assert invocation.habitat.tool_environment["TMPDIR"] == str(mount.root)
+            assert invocation.tool_environment["TMPDIR"] == str(mount.root)
             assert mount.root in invocation.writable_dirs
             assert mount.root.parent not in invocation.writable_dirs
             assert mount.root not in invocation.additional_dirs
             assert "TMPDIR" not in invocation.environment
         else:
-            assert invocation.workspace.tmp is None
-            assert invocation.habitat.tool_environment == {}
+            assert invocation.workspace.storage.tmp is None
+            assert invocation.tool_environment == {}
             assert invocation.habitat.environment == {}
     assert invocation is not None
-    assert not invocation.workspace.path.exists()
+    assert not invocation.workspace.storage.path.exists()
 
 
 async def test_temporary_files_share_owner_storage_and_stay_with_their_thread(
@@ -537,25 +546,25 @@ async def test_temporary_files_share_owner_storage_and_stay_with_their_thread(
         owner_id=owner.id,
     )
     async with (
-        app.habitats.connect("native", first, owner.id) as left,
-        app.habitats.connect("native", second, owner.id) as right,
+        app.workspaces.connect("native", first, owner.id) as left,
+        app.workspaces.connect("native", second, owner.id) as right,
     ):
-        assert left.tmp is not None
-        assert right.tmp is not None
-        assert left.tmp.id == right.tmp.id
-        assert left.tmp.thread_id is None
-        assert left.tmp.path == app.workspaces.root(owner.id) / "tmp"
-        first_file = Path(left.mounts[left.tmp.id].root) / "result.txt"
-        second_file = Path(right.mounts[right.tmp.id].root) / "result.txt"
+        assert left.storage.tmp is not None
+        assert right.storage.tmp is not None
+        assert left.storage.tmp.id == right.storage.tmp.id
+        assert left.storage.tmp.thread_id is None
+        assert left.storage.tmp.path == app.workspaces.root(owner.id) / "tmp"
+        first_file = Path(left.mounts[left.storage.tmp.id].root) / "result.txt"
+        second_file = Path(right.mounts[right.storage.tmp.id].root) / "result.txt"
         first_file.write_text("one")
         second_file.write_text("two")
         source = left.reference(str(first_file))
         assert source.relative_path == PurePosixPath(str(first.id), "result.txt")
-        assert source.volume_id == left.tmp.id
+        assert source.volume_id == left.storage.tmp.id
         with pytest.raises(PermissionError):
             right.reference(str(first_file))
         with pytest.raises(PermissionError):
-            right.mounts[right.tmp.id].resolve(source.relative_path)
+            right.mounts[right.storage.tmp.id].resolve(source.relative_path)
         with pytest.raises(PermissionError):
             right.reference(str(second_file.parent / ".." / source.relative_path))
         link = second_file.with_name("link")
@@ -563,13 +572,13 @@ async def test_temporary_files_share_owner_storage_and_stay_with_their_thread(
         with pytest.raises(PermissionError):
             async with app.files.live(right.reference(str(link)), right):
                 pytest.fail("A symlink must not expose another thread's files")
-    async with app.habitats.connect("native", first, owner.id) as reopened:
+    async with app.workspaces.connect("native", first, owner.id) as reopened:
         async with app.files.live(source, reopened) as attachment:
             assert b"".join([chunk async for chunk in attachment.chunks]) == b"one"
     assert second_file.read_text() == "two"
     other = await app.volumes.slot((await a_user("other")).id, "tmp")
     assert other.id != source.volume_id
-    assert other.path != left.tmp.path
+    assert other.path != left.storage.tmp.path
 
 
 @pytest.mark.parametrize(
@@ -609,22 +618,24 @@ async def test_core_uses_the_workspace_volume_lifecycle(
         conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
     ) as invocation:
         assert invocation.owner_id == owner_id
-        assert invocation.workspace.path.is_dir()
+        assert invocation.workspace.storage.path.is_dir()
         assert invocation.volume.storage is app.volumes.host_storage.get(
-            invocation.workspace.path
+            invocation.workspace.storage.path
         )
         if project_thread:
             assert (
-                invocation.workspace.path / "source.txt"
+                invocation.workspace.storage.path / "source.txt"
             ).read_text() == "project contents"
-        (invocation.workspace.path / "work.txt").write_text("turn contents")
+        (invocation.workspace.storage.path / "work.txt").write_text("turn contents")
 
     assert invocation.volume.storage.uses == 0
     if project_thread:
         assert isinstance(invocation.volume, Volume)
-        assert (invocation.workspace.path / "work.txt").read_text() == "turn contents"
+        assert (
+            invocation.workspace.storage.path / "work.txt"
+        ).read_text() == "turn contents"
     else:
-        assert not invocation.workspace.path.exists()
+        assert not invocation.workspace.storage.path.exists()
 
 
 async def test_disabled_mode_is_rejected_before_creating_a_residence(
@@ -702,7 +713,7 @@ async def test_core_and_workspace_contexts_share_the_same_storage(
         thread=thread,
         conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
     ) as invocation:
-        (invocation.workspace.path / "work").write_text("retained")
+        (invocation.workspace.storage.path / "work").write_text("retained")
         async with app.workspaces.open(thread.id, None, owner.id) as workspace:
             assert (
                 app.workspaces.host_storage.get(workspace.path)
@@ -711,10 +722,10 @@ async def test_core_and_workspace_contexts_share_the_same_storage(
             assert invocation.volume.storage.uses == 2
             assert (workspace.path / "work").read_text() == "retained"
         assert invocation.volume.storage.uses == 1
-        assert invocation.workspace.path.exists()
+        assert invocation.workspace.storage.path.exists()
     assert invocation.volume.storage.uses == 0
     assert invocation is not None
-    assert not invocation.workspace.path.exists()
+    assert not invocation.workspace.storage.path.exists()
 
 
 async def test_codex_uses_the_selected_catalog_before_acquiring_a_runtime(
@@ -911,11 +922,11 @@ async def test_core_isolates_two_owners_in_a_shared_thread(
         ) as second,
     ):
         assert first.id != second.id
-        assert first.workspace.path != second.workspace.path
-        (first.workspace.path / "alice.txt").write_text("private work")
-        assert not (second.workspace.path / "alice.txt").exists()
-    assert not first.workspace.path.exists()
-    assert not second.workspace.path.exists()
+        assert first.workspace.storage.path != second.workspace.storage.path
+        (first.workspace.storage.path / "alice.txt").write_text("private work")
+        assert not (second.workspace.storage.path / "alice.txt").exists()
+    assert not first.workspace.storage.path.exists()
+    assert not second.workspace.storage.path.exists()
 
 
 @pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
@@ -937,7 +948,7 @@ async def test_core_releases_chat_on_failure_and_cancellation(
         ) as invocation:
             raise error()
     assert invocation is not None
-    assert not invocation.workspace.path.exists()
+    assert not invocation.workspace.storage.path.exists()
 
 
 async def test_core_refuses_an_anonymous_project(
@@ -1071,9 +1082,9 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             assert isinstance(habitat, SbxHabitat)
             assert habitat.user_id == owner.id
             assert habitat.host_path == app.workspaces.root(owner.id)
-            assert invocation.workspace.path.is_dir()
+            assert invocation.workspace.storage.path.is_dir()
             assert invocation.cwd == (
-                PurePosixPath("/volumes/tree") / invocation.workspace.path.name
+                PurePosixPath("/volumes/tree") / invocation.workspace.storage.path.name
             )
             assert invocation.home == (
                 habitat.host_path / "profiles/sbx-workspace"
@@ -1111,7 +1122,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
                     assert peer.habitat.mode == "workspace"
                     assert invocation.habitat.mode == "hosted"
         assert not residence.invocations
-        assert not invocation.workspace.path.exists()
+        assert not invocation.workspace.storage.path.exists()
     finally:
         await app.habitats.close()
 

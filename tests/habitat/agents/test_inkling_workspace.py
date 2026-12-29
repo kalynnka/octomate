@@ -30,6 +30,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace as VolumeWorkspace
+from octomate.schemas.workspaces import WorkspaceVolumes
 from tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.habitat.test_contracts import IMAGE
 
@@ -46,7 +47,8 @@ async def invocation(
     prepared = Invocation(
         id=uuid7(),
         workspace=VolumeWorkspace(
-            habitat=SbxHabitat(
+            WorkspaceVolumes(thread_id=thread, volume=volume),
+            SbxHabitat(
                 mode="workspace",
                 config=SbxHabitatConfig(image=IMAGE),
                 user_id=owner,
@@ -58,8 +60,6 @@ async def invocation(
                     "working": {},
                 },
             ),
-            thread_id=thread,
-            volume=volume,
         ),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
     )

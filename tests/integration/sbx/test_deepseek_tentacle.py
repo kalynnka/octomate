@@ -208,7 +208,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                         != boot
                     )
                     assert (
-                        invocation.workspace.path / "proof.txt"
+                        invocation.workspace.storage.path / "proof.txt"
                     ).read_text() == "habitat-proof"
                 if turn == 0:
                     prepared = await host.threads.prepare_prompt(
@@ -216,7 +216,9 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                     )
                     assert isinstance(prepared, list)
                     path = str(prepared[-1]).split(": ", 1)[1]
-                    (invocation.workspace.path / "attachment-path.txt").write_text(path)
+                    (
+                        invocation.workspace.storage.path / "attachment-path.txt"
+                    ).write_text(path)
                 result = await tentacle.run(
                     prompt,
                     conversation_address=address,
@@ -224,10 +226,10 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 )
                 assert result.output == "Octomate Remote API works"
                 assert (
-                    invocation.workspace.path / "attachment-read.txt"
+                    invocation.workspace.storage.path / "attachment-read.txt"
                 ).read_text() == "retained-attachment-proof"
                 assert (
-                    invocation.workspace.path / "proof.txt"
+                    invocation.workspace.storage.path / "proof.txt"
                 ).read_text() == "habitat-proof"
                 assert (
                     sandbox.host_path / "projects" / str(extra.id) / "proof.txt"
@@ -280,7 +282,7 @@ async def assert_harness_sharing(
     assert isinstance(sandbox, SbxHabitat)
     assert isinstance(peer, SbxHabitat)
     # A second harness reads the DSH-created file inside the very same VM.
-    home = invocation.workspace.home
+    home = invocation.workspace.storage.home
     assert home is not None
     codex_home = sandbox.path(home) / ".codex"
     result = await sandbox.run(

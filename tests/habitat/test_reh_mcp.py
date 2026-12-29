@@ -22,7 +22,7 @@ from octomate.mcp.reh import RehMcpGateway
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from tests.habitat.test_contracts import IMAGE
 from tests.support.users import a_user, auth_config
 from tests.tools.test_mcp_serving import a_driven_turn
@@ -72,9 +72,11 @@ async def test_gateway_reuse_requires_a_new_invocation_grant(
             id=session.conversation_id, thread_id=thread_id, agent_tentacle_id="codex"
         ),
         workspace=Workspace(
-            habitat=habitat,
-            thread_id=thread_id,
-            volume=Volume(storage=HostDirectory(tmp_path), owner_id=owner.id),
+            WorkspaceVolumes(
+                thread_id=thread_id,
+                volume=Volume(storage=HostDirectory(tmp_path), owner_id=owner.id),
+            ),
+            habitat,
         ),
     )
     with pytest.raises(HabitatError, match="hosted"):

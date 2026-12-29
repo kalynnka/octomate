@@ -392,6 +392,7 @@ class SbxHabitat(ManagedHabitat, PublishedHabitat):
         *,
         cwd: str,
         additional_dirs: tuple[str, ...] = (),
+        tmp_dir: PurePosixPath | None = None,
     ) -> tuple[str, ...]:
         """Run workspace tools in a fresh mount namespace inside the VM."""
         return (
@@ -414,7 +415,7 @@ class SbxHabitat(ManagedHabitat, PublishedHabitat):
             "--setenv",
             "HOME",
             "/tmp",
-            *(("--setenv", "TMPDIR", str(self.tmp_dir)) if self.tmp_dir else ()),
+            *(("--setenv", "TMPDIR", str(tmp_dir)) if tmp_dir is not None else ()),
             *(
                 arg
                 for path in (cwd, *additional_dirs)

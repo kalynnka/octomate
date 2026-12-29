@@ -31,7 +31,11 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def workspace(
-    owner: ManagedHabitat, options: ClaudeAgentOptions, *, use_login: bool
+    owner: ManagedHabitat,
+    options: ClaudeAgentOptions,
+    *,
+    use_login: bool,
+    tmp_dir: PurePosixPath | None = None,
 ) -> AsyncGenerator[tuple[ManagedHabitat, ClaudeAgentOptions]]:
     """Confine the whole CLI to its workspace while retaining Claude session state.
 
@@ -77,7 +81,7 @@ async def workspace(
             env={
                 **options.env,
                 "HOME": runtime["HOME"],
-                "TMPDIR": str(habitat.tmp_dir or runtime["TMPDIR"]),
+                "TMPDIR": str(tmp_dir or runtime["TMPDIR"]),
                 "CLAUDE_CODE_TMPDIR": runtime["TMPDIR"],
             },
         )

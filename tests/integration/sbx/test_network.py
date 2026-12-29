@@ -40,7 +40,6 @@ async def test_internet_access_is_applied_at_creation(
             denied_domains=denied_domains,
         ),
         nerve=Nerve(),
-        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())

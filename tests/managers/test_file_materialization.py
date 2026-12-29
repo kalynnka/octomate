@@ -88,7 +88,7 @@ async def destination(
             Invocation(
                 id=uuid7(),
                 conversation=conversation,
-                workspace=Workspace.from_volumes(storage, native),
+                workspace=Workspace(storage, native),
             ),
             attachments_path,
         )
@@ -179,7 +179,7 @@ async def destination(
         Invocation(
             id=uuid7(),
             conversation=conversation,
-            workspace=Workspace.from_volumes(storage, remote),
+            workspace=Workspace(storage, remote),
         ),
         attachments_path,
     )
@@ -304,8 +304,8 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     materialized = await files.materialize(stored.id, invocation=invocation)
     assert materialized.relative_path.name == stored.name
     assert materialized.thread_id == invocation.thread_id
-    assert invocation.workspace.attachments is not None
-    assert materialized.volume_id == invocation.workspace.attachments.id
+    assert invocation.workspace.storage.attachments is not None
+    assert materialized.volume_id == invocation.workspace.storage.attachments.id
     assert materialized.file.media_type == "image/png"
     assert materialized.file.size == len(data)
     assert materialized.relative_path.parts[0] == str(invocation.thread_id)
@@ -318,9 +318,9 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     storage = tmp_path / "stored"
     assert [p for p in storage.rglob("*") if p.is_file()] == [storage / stored.key]
     assert await files.read(stored.id, owner_id=invocation.owner_id) == data
-    assert not invocation.workspace.volume.path.exists()
-    assert invocation.workspace.attachments is not None
-    assert not invocation.workspace.attachments.path.exists()
+    assert not invocation.workspace.storage.volume.path.exists()
+    assert invocation.workspace.storage.attachments is not None
+    assert not invocation.workspace.storage.attachments.path.exists()
 
 
 async def test_legacy_filename_remains_readable_but_cannot_be_materialized(
@@ -493,10 +493,8 @@ def test_standalone_workspace_mounts_project_but_cannot_publish_files(
     volume = Volume(owner_id=owner_id, storage=HostDirectory(tmp_path))
     project = Project(owner_id=owner_id, volume_id=volume.id, name="project")
     workspace = Workspace(
-        thread_id=None,
-        volume=volume,
-        project=project,
-        habitat=NativeHabitat(mode="native"),
+        WorkspaceVolumes(thread_id=None, volume=volume, project=project),
+        NativeHabitat(mode="native"),
     )
     assert workspace.mounts[volume.id].root == tmp_path
     with pytest.raises(PermissionError, match="owning thread"):
@@ -512,14 +510,14 @@ def test_workspace_reference_requires_a_unique_innermost_mount(tmp_path: Path) -
         thread_id=thread_id, volume=primary, additional_volumes=[nested]
     )
     habitat = NativeHabitat(mode="native")
-    workspace = Workspace.from_volumes(storage, habitat)
+    workspace = Workspace(storage, habitat)
     source = workspace.reference("nested/report.pdf")
     assert source.volume_id == nested.id
     assert source.relative_path == PurePosixPath("report.pdf")
 
     habitat.mounts["working"][nested.id] = PurePosixPath(tmp_path)
     with pytest.raises(PermissionError, match="multiple volumes"):
-        Workspace.from_volumes(storage, habitat).reference("report.pdf")
+        Workspace(storage, habitat).reference("report.pdf")
 
 
 def test_file_mounts_are_reused_only_within_the_invocation(tmp_path: Path) -> None:
@@ -530,7 +528,7 @@ def test_file_mounts_are_reused_only_within_the_invocation(tmp_path: Path) -> No
     invocation = Invocation(
         id=uuid7(),
         conversation=Conversation(thread_id=thread_id, agent_tentacle_id="test"),
-        workspace=Workspace.from_volumes(storage, habitat),
+        workspace=Workspace(storage, habitat),
     )
     mounted = invocation.workspace
     assert mounted.mounts is invocation.workspace.mounts
@@ -541,7 +539,7 @@ def test_file_mounts_are_reused_only_within_the_invocation(tmp_path: Path) -> No
     second = replace(
         invocation,
         id=uuid7(),
-        workspace=Workspace.from_volumes(storage, other),
+        workspace=Workspace(storage, other),
     )
     assert second.workspace.reference("/other/file") == source
     assert mounted.reference(str(tmp_path / "file")) == source
@@ -561,20 +559,25 @@ async def test_live_reads_only_the_selected_checkout(
         owner_id=invocation.owner_id,
         storage=HostDirectory(primary.path.parent / "other"),
     )
-    workspace = replace(invocation.workspace, additional_volumes=[other], worktree=True)
+    workspace = replace(
+        invocation.workspace,
+        storage=replace(
+            invocation.workspace.storage, additional_volumes=[other], worktree=True
+        ),
+    )
     invocation = replace(invocation, workspace=workspace)
     volume = other if additional else primary
     project = attachments.parent / volume.path.name
     if isinstance(invocation.habitat, NativeHabitat):
         invocation.habitat.mounts["working"][volume.id] = PurePosixPath(project)
-    checkout = project / workspace.directory
+    checkout = project / workspace.storage.directory
     checkout.mkdir(parents=True)
     (checkout / "result.bin").write_bytes(b"\x00\xff")
     (project / "result.bin").write_bytes(b"outside checkout")
     source = HabitatFileData(
         thread_id=invocation.thread_id,
         volume_id=volume.id,
-        relative_path=PurePosixPath(workspace.directory) / "result.bin",
+        relative_path=PurePosixPath(workspace.storage.directory) / "result.bin",
     )
     path = invocation.habitat.path(volume) / source.relative_path
     assert await files.reference(str(path), invocation=invocation) == source
@@ -617,7 +620,10 @@ async def test_invocation_cannot_claim_another_threads_workspace(
     destination: tuple[Invocation, Path],
 ) -> None:
     invocation, _ = destination
-    other = replace(invocation.workspace, thread_id=uuid7())
+    other = replace(
+        invocation.workspace,
+        storage=replace(invocation.workspace.storage, thread_id=uuid7()),
+    )
     with pytest.raises(PermissionError, match="owning thread"):
         replace(invocation, workspace=other)
 
@@ -711,7 +717,10 @@ async def test_shared_filesystem_keeps_workspace_roots_independent(
     sibling = replace(
         invocation,
         conversation=Conversation(thread_id=sibling_id, agent_tentacle_id="test"),
-        workspace=replace(invocation.workspace, thread_id=sibling_id),
+        workspace=replace(
+            invocation.workspace,
+            storage=replace(invocation.workspace.storage, thread_id=sibling_id),
+        ),
     )
     assert sibling.attachments is not None
     for thread in (invocation.attachments, sibling.attachments):
@@ -762,9 +771,10 @@ async def test_copy_survives_invocation_teardown_and_reentry(
         conversation=conversation,
     ) as first:
         materialized = await files.materialize(stored.id, invocation=first)
-        assert first.workspace.attachments is not None
+        assert first.workspace.storage.attachments is not None
         path = (
-            first.habitat.path(first.workspace.attachments) / materialized.relative_path
+            first.habitat.path(first.workspace.storage.attachments)
+            / materialized.relative_path
         )
     assert await anyio.Path(path).read_bytes() == b"retained attachment"
     async with invocations.invoke(
@@ -776,10 +786,10 @@ async def test_copy_survives_invocation_teardown_and_reentry(
     ) as second:
         assert second.id != first.id
         assert second.thread_id == materialized.thread_id
-        assert second.workspace.attachments is not None
-        assert second.workspace.attachments.id == materialized.volume_id
+        assert second.workspace.storage.attachments is not None
+        assert second.workspace.storage.attachments.id == materialized.volume_id
         assert (
-            second.habitat.path(second.workspace.attachments)
+            second.habitat.path(second.workspace.storage.attachments)
             / materialized.relative_path
             == path
         )
@@ -962,7 +972,11 @@ async def test_without_attachments_fails_before_materialization(
 ) -> None:
     invocation, attachments_path = destination
     invocation = replace(
-        invocation, workspace=replace(invocation.workspace, attachments=None)
+        invocation,
+        workspace=replace(
+            invocation.workspace,
+            storage=replace(invocation.workspace.storage, attachments=None),
+        ),
     )
     with pytest.raises(ValueError, match="owned attachments volume"):
         await files.materialize(stored.id, invocation=invocation)

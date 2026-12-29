@@ -14,7 +14,7 @@ from octomate.schemas.volumes import Volume
 
 def a_home_volume(pool: HabitatPool, scope: InvocationScope) -> Volume:
     """Prepare owner storage for tests that lease a habitat without a workspace."""
-    storage = pool.workspaces.host_storage
+    storage = pool.volumes.host_storage
     home = Volume(
         owner_id=scope.user_id,
         usage=pool.type,

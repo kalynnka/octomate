@@ -242,23 +242,23 @@ class Octomate(FastAPI):
             nerve=self.nerves.events,
         )
         self.skills = SkillManager(files=self.files, http_client=self.http_client)
+        self.habitats = HabitatManager(
+            config=self.config.habitats,
+            nerve=self.nerves.events,
+            volumes=self.volumes,
+        )
         self.workspaces = WorkspaceManager(
             projects=self.projects,
             volumes=self.volumes,
             threads=self.threads,
+            habitats=self.habitats,
         )
-        self.habitats = HabitatManager(
-            config=self.config.habitats,
-            nerve=self.nerves.events,
-            workspaces=self.workspaces,
-            volumes=self.volumes,
-        )
-        self.workspaces.habitats = self.habitats
         self.files.workspaces = self.workspaces
         self.invocations = InvocationManager(
             users=self.users,
             conversations=self.conversations,
             habitats=self.habitats,
+            workspaces=self.workspaces,
             providers=self.providers,
         )
         self.commands = CommandManager(

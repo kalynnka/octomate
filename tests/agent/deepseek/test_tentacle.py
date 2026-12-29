@@ -9,7 +9,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import ClassVar, Literal, cast
 from unittest.mock import AsyncMock
 
@@ -144,6 +144,7 @@ class FakeDeepseekProcess:
         habitat: SbxHabitat | None = None,
         cwd: str | None = None,
         additional_dirs: tuple[str, ...] = (),
+        tmp_dir: PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         provider: DeepSeekProvider | None = None,
         mcp: DeepseekMcpConnection | None = None,
@@ -156,6 +157,7 @@ class FakeDeepseekProcess:
         self.browser_url = browser_url
         self.cwd = cwd
         self.additional_dirs = additional_dirs
+        self.tmp_dir = tmp_dir
         self.provider = provider
         self.mcp = mcp
 
@@ -513,7 +515,7 @@ async def test_driven_names_are_persisted_and_revised(
                     monkeypatch.setattr(
                         octomate.conversations,
                         "latest_cwd",
-                        AsyncMock(return_value=invocation.workspace.path),
+                        AsyncMock(return_value=invocation.workspace.storage.path),
                     )
                 result = await tentacle.run(
                     "work", conversation_address=address, invocation=invocation
@@ -753,7 +755,7 @@ async def test_run_reuses_the_stored_session_and_skips_create(
         monkeypatch.setattr(
             conversations,
             "latest_cwd",
-            AsyncMock(return_value=invocation.workspace.path),
+            AsyncMock(return_value=invocation.workspace.storage.path),
         )
         result = await tentacle.run(
             "more", conversation_address=KEY, invocation=invocation
@@ -2084,7 +2086,7 @@ async def test_shared_thread_cannot_resume_dsh_in_the_previous_owners_tree(
             await agent.run("start", conversation_address=KEY, invocation=initial)
         assert (
             await app.conversations.latest_cwd(initial.conversation.id)
-            == initial.workspace.path
+            == initial.workspace.storage.path
         )
         FakeDeepseekApi.calls.clear()
         async with invocation_for(
@@ -2094,7 +2096,7 @@ async def test_shared_thread_cannot_resume_dsh_in_the_previous_owners_tree(
                 await agent.run(
                     "continue", conversation_address=KEY, invocation=subsequent
                 )
-        assert subsequent.workspace.path != initial.workspace.path
+        assert subsequent.workspace.storage.path != initial.workspace.storage.path
         assert calls_of("session/prompt") == []
 
 

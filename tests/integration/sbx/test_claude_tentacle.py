@@ -94,7 +94,7 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
             if proof is not None:
                 # The guest wrote in its working directory; the host reads the
                 # same file in the owner's tree.
-                proof_file = invocation.workspace.path / "proof.txt"
+                proof_file = invocation.workspace.storage.path / "proof.txt"
                 assert proof_file.is_file(), str(results[-1].result.output)
                 written = proof_file.read_text()
                 assert written.strip() == proof
