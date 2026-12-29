@@ -25,7 +25,7 @@ An installed harness speaking ACP v1 over stdio on the server.
 |---|---|---|---|
 | `command` | `str` | — | Executable path or command on PATH; never installed automatically. |
 | `args` | `list[str]` | — | Arguments passed directly to the executable, without a shell. |
-| `env` | `dict[str, SecretStr]` | — | Environment overrides added to the ACP SDK's inherited environment. |
+| `env` | `dict[str, SecretStr]` | — | Environment overrides shared by discovery and all execution modes, including hosted adapters. |
 | `auth_method` | `str \| None` | `None` | Advertised ACP authentication method to invoke after initialization. Authenticate the harness on the server beforehand; interactive login is not relayed. |
 
 #### `resolve_workspace`
@@ -64,8 +64,16 @@ the provider process and any tools it executes directly remain on the host.
 | `type` | `Literal['acp_agent']` | `'acp_agent'` | — |
 | `gateway` | `bool` | `True` | Supply the active conversation's Octomate MCP to outbound runs. Requires HTTP MCP support; false omits Octomate tools. |
 | `provider` | `AcpProvider` | — | Installed ACP harness to run as an agent. |
+| `host_profile_env` | `str` | `'HOME'` | Environment variable for the host profile. Defaults to the local user's HOME. Set the adapter's own directory variable to keep the habitat's private HOME. |
 | `permission_mode` | `str \| None` | `None` | Default mode id advertised by the ACP provider. None preserves the provider's mode; conversation selections override this default. |
 | `approval_timeout` | `float \| None` | `3600.0` | Seconds to wait for an ACP permission or form answer before expiring its batch and cancelling the request. None waits indefinitely. |
+| `profile_path` | `Path \| None` | — | — |
+
+#### `validate_host_profile_env`
+
+```python
+def validate_host_profile_env(self) -> Self
+```
 
 ## `octomate.config.agents.common`
 
@@ -112,7 +120,9 @@ absent — and carries its own half of the gateway switch.
 | `icon_url` | `str \| None` | `None` | Browser-loadable icon URL or absolute URL path. Null uses the tentacle's default icon; an empty string uses its text name instead. |
 | `enabled` | `bool` | `True` | Whether to register the tentacle when its config block exists. |
 | `host_provider` | `bool` | `False` | Probe this agent's host CLI at startup and list detected credentials as `octomate-<tentacle-id>`. Agents without a host probe add no provider. |
+| `host_profile` | `Annotated[ConfigPath, AfterValidator(Path.absolute)] \| None` | `None` | Override the host CLI's profile directory. Expands ~ and takes precedence over the harness environment. |
 | `gateway` | `bool` | `True` | Whether this agent's driven turns offer the gateway spells — routing, and binding a thread to a project. Off, no channel connection can switch them on for it. |
+| `profile_path` | `Path \| None` | — | Directory used for host discovery and local Desktop runs. |
 | `model_providers` | `tuple[str, ...] \| None` | — | — |
 
 #### `validate_provider`
@@ -144,6 +154,7 @@ def probe_cli(
     binary: Path,
     *args: str = (),
     login_status: bool = True,
+    env: dict[str, str] | None = None,
 ) -> tuple[ProbeStatus, bytes]
 ```
 
@@ -181,6 +192,7 @@ model catalog. `claude` runs as a local subprocess.
 | `permission_mode` | `ClaudePermissionMode \| None` | `None` | Override Claude Code's default permission mode. |
 | `max_turns` | `int \| None` | `None` | — |
 | `approval_timeout` | `float \| None` | `3600.0` | Seconds to wait for a human approval/answer before the card expires and the pending tool is denied (so the live run unblocks). An hour by default, because not answering is the ordinary case rather than the exotic one, and an unbounded wait leaves the thread unusable for good. None waits indefinitely. |
+| `profile_path` | `Path` | — | — |
 
 #### `validate_provider`
 
@@ -276,6 +288,7 @@ per-run overrides before calling the SDK.
 | `effort` | `CodexReasoningEffort \| None` | `None` | Default reasoning effort override for Codex turns. |
 | `summary` | `CodexReasoningSummary \| None` | `None` | Default reasoning summary setting for Codex turns. |
 | `approval_timeout` | `float \| None` | `3600.0` | Seconds to wait for a human Codex approval/answer before the card expires and the SDK request is denied. An hour by default, because not answering is the ordinary case rather than the exotic one, and an unbounded wait leaves the thread unusable for good. None waits indefinitely. |
+| `profile_path` | `Path` | — | — |
 
 #### `validate_provider`
 
@@ -344,6 +357,7 @@ per-conversation: the dsh session id is stored as the conversation
 | `agent_preset` | `str \| None` | `None` | Agent preset new sessions are composed from (`session/create`'s agentPreset). Null takes the deployment's default preset. |
 | `approval_timeout` | `float \| None` | `3600.0` | Seconds to wait for a human approval/answer before the card expires and the dsh request is answered `cancelled` (so the turn unblocks). An hour by default, because not answering is the ordinary case rather than the exotic one, and an unbounded wait leaves the thread unusable for good. None waits indefinitely. |
 | `ready_timeout` | `float` | `60.0` | Seconds to wait for the `dsh web:` readiness banner before the spawn is declared failed. |
+| `profile_path` | `Path` | — | — |
 
 #### `browser_origin`
 
@@ -367,7 +381,7 @@ def probe_host_provider(self) -> AgentProbeResult
 ### `dsh_configured`
 
 ```python
-def dsh_configured(native: DeepseekNativeConfig) -> bool
+def dsh_configured(home: Path) -> bool
 ```
 
 ## `octomate.config.agents.inkling`

@@ -71,7 +71,7 @@ from octomate.tentacles.agent import (
 )
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
-from octomate.types.providers import ApiFormat, HostProvider
+from octomate.types.providers import ApiFormat
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
@@ -137,21 +137,17 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
     async def discover_models(self) -> None:
         """Discover a harness catalog without prompting or creating Octomate history."""
         discovered = await self.ink.discover(
-            self.config.provider,
+            self.config,
             fallback_description=self.description,
         )
-        if discovered.identity:
-            self.deps.providers.discovered[self.id] = HostProvider(
-                discovered.identity, available=True
-            )
-        else:
-            self.deps.providers.discovered.pop(self.id, None)
         self.provider_routes = discovered.provider_routes
         self.set_permission_catalog(
             discovered.permission_modes,
             discovered.permission_mode,
         )
-        self.deps.providers.register_models(self.id, discovered.catalog)
+        host = self.deps.providers.register_models(self.id, discovered.catalog)
+        host.name = discovered.identity
+        host.available = discovered.identity is not None or self.config.host_provider
 
     def provider_route(self, api_format: ApiFormat) -> AcpProviderRoute:
         if api_format not in self.provider_routes:
@@ -222,7 +218,6 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
             StreamEvent | ActionBatchEvent | ActionBatchAnsweredEvent | None
         ] = asyncio.Queue()
         session_id: str | None = None
-        env = invocation.habitat.tool_environment
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool
@@ -259,8 +254,6 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
             )
 
         if invocation.habitat.mode == "workspace":
-            # The ACP adapter runs on the host. Only delegated tools use the sandbox PATH.
-            env.pop("PATH", None)
             logger.warning(
                 "ACP agent %s uses a workspace habitat: only filesystem and terminal "
                 "operations delegated to the client are confined. The provider and "
@@ -280,15 +273,13 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
             ) as client_workspace,
             AsyncExitStack() as credentials,
             self.ink.connect(
-                self.config.provider,
+                self.config,
                 handle,
+                agent_id=self.id,
+                habitat=invocation.habitat,
                 has_workspace=client_workspace is not None,
                 has_elicitation=suspender is not None,
-                habitat=invocation.habitat
-                if invocation.habitat.mode == "hosted"
-                else None,
                 cwd=str(invocation.cwd),
-                env=env,
                 override=override,
             ) as client,
         ):

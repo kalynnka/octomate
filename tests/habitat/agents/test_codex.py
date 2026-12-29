@@ -22,7 +22,7 @@ from openai_codex.generated.v2_all import (
     ThreadStartResponse,
 )
 from opentelemetry import trace
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, HttpUrl, SecretStr
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig as AgentCodexConfig
@@ -41,6 +41,7 @@ from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.providers import ProviderRegistry
 from octomate.schemas.habitat import InvocationScope
+from octomate.telemetry import TraceEnvironment
 from octomate.types.json import JsonObject
 from tentacles.codex import pool as codex_pool
 from tentacles.codex.client import SharedCodex
@@ -182,8 +183,10 @@ async def test_one_habitat_keeps_workspace_and_hosted_clients_separate(
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
     monkeypatch.setattr(SharedCodex, "start", AsyncMock())
+    exporter = TraceEnvironment("https://example.org/traces", SecretStr("test-token"))
+    monkeypatch.setattr(codex_pool, "octomate_trace_environment", lambda: exporter)
     pool = codex_pool.CodexClientPool(
-        CodexConfig(), handler=AsyncMock(), instrument=False, handle_request=AsyncMock()
+        CodexConfig(), handler=AsyncMock(), instrument=True, handle_request=AsyncMock()
     )
     habitat = SbxHabitat(
         mode="workspace",
@@ -199,6 +202,14 @@ async def test_one_habitat_keeps_workspace_and_hosted_clients_separate(
         hosted = await pool.acquire(guest, home=tmp_path)
         assert workspace.habitat is habitat
         assert hosted.habitat is guest
+        assert (
+            exporter.as_env().items() <= (workspace.transport.config.env or {}).items()
+        )
+        assert exporter.as_env().keys().isdisjoint(hosted.transport.config.env or {})
+        assert all(
+            exporter.endpoint not in option
+            for option in hosted.transport.config.config_overrides
+        )
         assert await pool.acquire(habitat) is workspace
         assert await pool.acquire(guest) is hosted
         pool.bind_thread(workspace, "active")

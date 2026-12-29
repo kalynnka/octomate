@@ -371,7 +371,11 @@ class HabitatManager:
 
     @asynccontextmanager
     async def connect_profile(
-        self, scope: HabitatScope, mode: HabitatMode
+        self,
+        scope: HabitatScope,
+        mode: HabitatMode,
+        *,
+        agent_id: str | None = None,
     ) -> AsyncGenerator[Habitat | None]:
         """Open an existing owner profile for discovery without preparing a worktree."""
         profile = await self.volumes.find_profile(scope.user_id, self.config.type)
@@ -381,6 +385,17 @@ class HabitatManager:
         async with profile(), self.enter(scope, uuid7(), profile) as residence:
             habitat = copy(residence.habitat)
             habitat.mode = mode
+            if isinstance(habitat, NativeHabitat) and habitat.host_profiles:
+                granted = (
+                    habitat.host_profiles.get(agent_id)
+                    if agent_id is not None
+                    else None
+                )
+                habitat.host_profiles = (
+                    {agent_id: granted}
+                    if agent_id is not None and granted is not None
+                    else {}
+                )
             yield habitat
 
     @asynccontextmanager

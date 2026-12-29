@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Annotated, ClassVar
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import AfterValidator, BaseModel, Field, HttpUrl
 
 from octomate.config.habitat import HabitatMode, HabitatName
 from octomate.config.providers import (
@@ -18,6 +18,12 @@ from octomate.config.providers import (
 )
 from octomate.types.providers import AgentProbeResult, ProbeStatus
 from octomate.types.volumes import ProtectedPath
+
+# A filesystem path from config, with `~` meaning what the person writing it meant:
+# pydantic keeps `~/...` literal, and `Path("~/x").resolve()` yields `<cwd>/~/x` rather
+# than a home directory — a root like that matches nothing and quietly stops a session
+# being ingested.
+type ConfigPath = Annotated[Path, AfterValidator(Path.expanduser)]
 
 type ProtectedPaths = Annotated[
     tuple[ProtectedPath, ...],
@@ -45,13 +51,17 @@ def public_host_url(value: str | None) -> HttpUrl | None:
 
 
 def probe_cli(
-    binary: Path, *args: str, login_status: bool = True
+    binary: Path,
+    *args: str,
+    login_status: bool = True,
+    env: dict[str, str] | None = None,
 ) -> tuple[ProbeStatus, bytes]:
     if not binary.is_file() or not os.access(binary, os.X_OK):
         return "unavailable", b""
     try:
         status = subprocess.run(
             [binary, *args],
+            env={**os.environ, **env} if env else None,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=5,
@@ -114,12 +124,21 @@ class AgentConfig(BaseModel):
         description="Probe this agent's host CLI at startup and list detected credentials "
         "as `octomate-<tentacle-id>`. Agents without a host probe add no provider.",
     )
+    host_profile: Annotated[ConfigPath, AfterValidator(Path.absolute)] | None = Field(
+        default=None,
+        description="Override the host CLI's profile directory. Expands ~ and takes precedence over the harness environment.",
+    )
     gateway: bool = Field(
         default=True,
         description="Whether this agent's driven turns offer the gateway spells — "
         "routing, and binding a thread to a project. Off, no channel connection can "
         "switch them on for it.",
     )
+
+    @property
+    def profile_path(self) -> Path | None:
+        """Directory used for host discovery and local Desktop runs."""
+        return self.host_profile
 
     @property
     def model_providers(self) -> tuple[str, ...] | None:

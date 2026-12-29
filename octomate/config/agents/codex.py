@@ -186,17 +186,29 @@ class CodexConfig(AgentConfig):
             )
         super().validate_provider(provider, mode)
 
+    @property
+    def profile_path(self) -> Path:
+        home = (
+            (self.runtime.env or {}).get("CODEX_HOME")
+            or os.environ.get("CODEX_HOME")
+            or Path.home() / ".codex"
+        )
+        return super().profile_path or Path(home).expanduser().absolute()
+
     def probe_host_provider(self) -> AgentProbeResult:
         if find_spec("openai_codex") is None:
             return AgentProbeResult("unavailable")
         package = find_spec("codex_cli_bin")
         if package is None or not package.origin:
             return AgentProbeResult("unavailable")
-        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-        if not home.expanduser().is_dir():
+        home = self.profile_path
+        if not home.is_dir():
             return AgentProbeResult("unconfigured")
         status, output = probe_cli(
-            Path(package.origin).parent / "bin/codex", "login", "status"
+            Path(package.origin).parent / "bin/codex",
+            "login",
+            "status",
+            env={"CODEX_HOME": str(home)},
         )
         if status != "credentials detected":
             return AgentProbeResult(status)

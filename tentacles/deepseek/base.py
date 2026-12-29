@@ -784,7 +784,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
                 if not session_id:
                     # DSH creates the directory locally before resolving it through the FS plugin.
                     session_id = await connection.create_session(
-                        cwd=str(invocation.host_profile or run_cwd),
+                        cwd=str(invocation.workspace_home or run_cwd),
                         agent_preset=self.config.agent_preset,
                     )
                     await self.deps.conversations.set_external_id(

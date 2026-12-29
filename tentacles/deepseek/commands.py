@@ -85,7 +85,11 @@ class DeepseekCommands:
                     user_id=context.user_id, thread_id=conversation.thread_id
                 )
                 habitat = await resources.enter_async_context(
-                    manager.connect_profile(scope, mode)
+                    manager.connect_profile(
+                        scope,
+                        mode,
+                        agent_id=self.agent.id if context.provider is None else None,
+                    )
                 )
                 if habitat is None or habitat.mounts["home"] is None:
                     return CommandCatalog(

@@ -234,7 +234,7 @@ class ClaudeTentacle(
             deps=deps,
         )
         self.description = description or self.description
-        self.ink = ClaudeInk()
+        self.ink = ClaudeInk(agent_id=self.id)
         self.inspection_lock = asyncio.Lock()
         # Per-session locks shared by the hook ingest and the transcript tailer, so a
         # session's ledger writes (hooks) and run commits (tailer) serialize.
@@ -694,7 +694,9 @@ class ClaudeTentacle(
                 anyio.TemporaryDirectory(prefix="octomate-claude-") as cwd,
                 self.driving(session_id),
             ):
-                info = await self.ink.inspect(cwd=cwd, session_id=session_id)
+                info = await self.ink.inspect(
+                    config=self.config, cwd=cwd, session_id=session_id
+                )
             self.server_info = info
             if refresh:
                 self.deps.commands.invalidate(agent_id=self.id)

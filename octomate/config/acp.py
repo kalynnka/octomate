@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import ClassVar, Literal
+import os
+from pathlib import Path
+from typing import ClassVar, Literal, Self
 
 from anyio import Path as AsyncPath
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from octomate.config.agents.common import AgentConfig
 
@@ -23,7 +25,7 @@ class AcpProvider(BaseModel):
     )
     env: dict[str, SecretStr] = Field(
         default_factory=dict,
-        description="Environment overrides added to the ACP SDK's inherited environment.",
+        description="Environment overrides shared by discovery and all execution modes, including hosted adapters.",
     )
     auth_method: str | None = Field(
         default=None,
@@ -81,6 +83,12 @@ class AcpAgentConfig(AgentConfig):
     provider: AcpProvider = Field(
         description="Installed ACP harness to run as an agent.",
     )
+    host_profile_env: str = Field(
+        default="HOME",
+        pattern=r"^[A-Za-z_][A-Za-z0-9_]*$",
+        description="Environment variable for the host profile. Defaults to the local user's HOME. "
+        "Set the adapter's own directory variable to keep the habitat's private HOME.",
+    )
     permission_mode: str | None = Field(
         default=None,
         description="Default mode id advertised by the ACP provider. None preserves "
@@ -92,3 +100,24 @@ class AcpAgentConfig(AgentConfig):
         description="Seconds to wait for an ACP permission or form answer before "
         "expiring its batch and cancelling the request. None waits indefinitely.",
     )
+
+    @model_validator(mode="after")
+    def validate_host_profile_env(self) -> Self:
+        if self.host_provider and self.host_profile_env in self.provider.env:
+            raise ValueError(
+                f"provider.env.{self.host_profile_env} applies to all runs. "
+                "Remove it and use host_profile for the local profile."
+            )
+        return self
+
+    @property
+    def profile_path(self) -> Path | None:
+        if not self.host_provider:
+            return None
+        if self.host_profile is not None:
+            return self.host_profile
+        variable = self.host_profile_env
+        directory = os.environ.get(variable)
+        if directory:
+            return Path(directory).expanduser().absolute()
+        return Path.home() if variable == "HOME" else None

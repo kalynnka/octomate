@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
-from octomate.habitat import Habitat, ManagedHabitat
+from octomate.habitat import Habitat, ManagedHabitat, NativeHabitat
 from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.user import UserManager
@@ -119,7 +119,7 @@ class Invocation:
         return self.workspace.owner_id
 
     @property
-    def host_profile(self) -> Path | None:
+    def workspace_home(self) -> Path | None:
         """Local agent state when the executor uses a separate filesystem."""
         habitat = self.habitat
         if (
@@ -132,12 +132,12 @@ class Invocation:
 
     @property
     def home(self) -> Path | PurePosixPath | None:
-        return self.host_profile or self.habitat.mounts["home"]
+        return self.workspace_home or self.habitat.mounts["home"]
 
     @property
     def environment(self) -> dict[str, str]:
         """Only the executor uses the guest's home and dependency caches."""
-        if home := self.host_profile:
+        if home := self.workspace_home:
             return {"HOME": str(home)}
         return self.habitat.environment
 
@@ -435,6 +435,14 @@ class InvocationManager(Manager):
             owner_id=owner_id,
             mode=selection.mode,
         ) as workspace:
+            habitat = workspace.habitat
+            if isinstance(habitat, NativeHabitat) and habitat.host_profiles:
+                profile = habitat.host_profiles.get(agent.id)
+                habitat.host_profiles = (
+                    {agent.id: profile}
+                    if provider is None and profile is not None
+                    else {}
+                )
             invocation = Invocation(
                 id=invocation_id,
                 conversation=conversation,

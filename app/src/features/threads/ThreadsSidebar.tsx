@@ -698,7 +698,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
                     onClick={event => toggleGroup(id, event.metaKey || event.ctrlKey)}>
                     <Disclose open={open} />
                     <Icon name={section?.icon ?? 'folder'} size={10} strokeWidth={1.8} />
-                    <span style={ellipsis}>{name}</span>
+                    <span draggable style={{ ...ellipsis, flex: 1, textAlign: 'left' }}>{name}</span>
                   </button>
                   {paging?.loading && <span className="trk-project-loading lt-dots" role="status"
                     aria-label={group.length ? 'Loading more threads' : 'Loading threads'}>

@@ -920,7 +920,7 @@ async def test_run_stream_events_starts_thread_proxies_events_and_persists(
         "https://logfire.example/v1/traces", SecretStr("test-token")
     )
     trace_config = Mock(return_value=trace_environment)
-    monkeypatch.setattr(codex_ink, "octomate_trace_environment", trace_config)
+    monkeypatch.setattr(codex_pool, "octomate_trace_environment", trace_config)
     reset_fake_codex(text_script("done"))
     conversations = FakeConversationManager()
     tentacle = _tentacle(

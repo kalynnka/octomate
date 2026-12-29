@@ -83,7 +83,6 @@ function rememberThreadTabs(userId: string) {
   try {
     const saved = sessionStorage.getItem(key)
     if (saved && !useWorkbench.getState().tabs.length) {
-      sessionStorage.removeItem(key)
       const { tabs, previewThread }: { tabs: Tab[]; previewThread: string | null } = JSON.parse(saved)
       useWorkbench.setState({
         tabs: tabs.map(({ threadId, channelId, conversationId, pane }) => ({
@@ -105,8 +104,8 @@ function rememberThreadTabs(userId: string) {
   } catch {
     // The URL remains usable when session storage is unavailable.
   }
-  const save = () => {
-    const { tabs, previewThread } = useWorkbench.getState()
+  return useWorkbench.subscribe(({ tabs, previewThread }, previous) => {
+    if (tabs === previous.tabs && previewThread === previous.previewThread) return
     const saved = tabs.flatMap(tab => tab.kind === 'thread' && !tab.draft
       ? [{ threadId: tab.threadId, channelId: tab.channelId, conversationId: tab.conversationId, pane: tab.pane }] : [])
     try {
@@ -114,9 +113,7 @@ function rememberThreadTabs(userId: string) {
     } catch {
       // Storage may be unavailable in this browser.
     }
-  }
-  window.addEventListener('pagehide', save)
-  return () => window.removeEventListener('pagehide', save)
+  })
 }
 
 /**

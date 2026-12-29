@@ -10,11 +10,8 @@ from octomate.config.agents.codex import (
     CodexReasoningSummary,
     CodexRuntimeConfig,
 )
-from octomate.config.agents.common import AgentConfig
-from octomate.config.agents.deepseek import (
-    ConfigPath,
-    DeepseekConfig,
-)
+from octomate.config.agents.common import AgentConfig, ConfigPath
+from octomate.config.agents.deepseek import DeepseekConfig
 from octomate.config.agents.inkling import (
     InklingConfig,
     SpillAction,

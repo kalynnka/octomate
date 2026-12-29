@@ -37,6 +37,7 @@ from octomate.config.agents import ClaudeCodeConfig
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
+    NativeHabitat,
 )
 from octomate.habitat.base import Habitat, ProxidCredential
 from octomate.managers.invocation import Interruption, Invocation
@@ -71,12 +72,21 @@ class ClaudeInk(AgentInk):
     tentacle keeps workspace ownership, approval decisions and persistence.
     """
 
+    agent_id: str
     live_clients: weakref.WeakValueDictionary[
         uuid.UUID, ClaudeSDKClient
     ]  # Conversation IDs distinguish sibling subagents sharing a thread.
 
-    def __init__(self) -> None:
+    def __init__(self, *, agent_id: str = "claude") -> None:
+        self.agent_id = agent_id
         self.live_clients = weakref.WeakValueDictionary()
+
+    def config_dir(self, habitat: Habitat, home: Path | PurePosixPath) -> str:
+        if isinstance(habitat, NativeHabitat) and (
+            profile := habitat.host_profiles.get(self.agent_id)
+        ):
+            return str(profile)
+        return str(home / ".claude")
 
     async def fork_session(
         self,
@@ -103,7 +113,10 @@ class ClaudeInk(AgentInk):
             )
         if habitat.mode == "hosted" or home is not None:
             if home is not None:
-                env = {**(env or {}), "CLAUDE_CONFIG_DIR": str(home / ".claude")}
+                env = {
+                    **(env or {}),
+                    "CLAUDE_CONFIG_DIR": self.config_dir(habitat, home),
+                }
             args = ("--transcript",) if transcript is not None else ()
             launch = (
                 habitat.resident
@@ -133,12 +146,22 @@ class ClaudeInk(AgentInk):
                         "Claude did not return a forked session ID"
                     ) from None
 
+        config_dir = (
+            habitat.host_profiles.get(self.agent_id)
+            if isinstance(habitat, NativeHabitat)
+            else None
+        )
+
         def fork() -> str:
             if transcript is None:
                 forked = fork_session(session_id)
-                relocate_session_files(forked.session_id, cwd=Path(cwd))
+                relocate_session_files(
+                    forked.session_id, cwd=Path(cwd), config_dir=config_dir
+                )
                 return forked.session_id
-            staged = transcripts_dir(Path(cwd)) / f"{session_id}.jsonl"
+            staged = transcripts_dir(Path(cwd), config_dir=config_dir) / (
+                f"{session_id}.jsonl"
+            )
             staged.parent.mkdir(parents=True, exist_ok=True)
             with staged.open("xb") as output:
                 try:
@@ -158,14 +181,24 @@ class ClaudeInk(AgentInk):
         habitat: Habitat,
     ) -> None:
         """Place a session in its next workspace; managed forks already land there."""
-        if session_id is not None and not isinstance(habitat, ManagedHabitat):
-            await asyncio.to_thread(relocate_session_files, session_id, cwd=Path(cwd))
+        if session_id is not None and isinstance(habitat, NativeHabitat):
+            await asyncio.to_thread(
+                relocate_session_files,
+                session_id,
+                cwd=Path(cwd),
+                config_dir=habitat.host_profiles.get(self.agent_id),
+            )
 
-    async def inspect(self, *, cwd: str, session_id: str) -> ClaudeServerInfo:
+    async def inspect(
+        self, *, config: ClaudeCodeConfig, cwd: str, session_id: str
+    ) -> ClaudeServerInfo:
         """Read a fresh initialization snapshot without submitting a prompt."""
         options = ClaudeAgentOptions(
             cwd=cwd,
             session_id=session_id,
+            env={"CLAUDE_CONFIG_DIR": str(config.profile_path)}
+            if config.host_provider
+            else {},
             extra_args={"safe-mode": None, "no-session-persistence": None},
             strict_mcp_config=True,
         )
@@ -174,8 +207,8 @@ class ClaudeInk(AgentInk):
             info = await client.get_server_info()
         return ClaudeServerInfo.model_validate(info)
 
-    @staticmethod
     def build_options(
+        self,
         *,
         config: ClaudeCodeConfig,
         invocation: Invocation,
@@ -205,7 +238,9 @@ class ClaudeInk(AgentInk):
         }
         settings = None
         if invocation.home is not None:
-            env["CLAUDE_CONFIG_DIR"] = str(invocation.home / ".claude")
+            env["CLAUDE_CONFIG_DIR"] = self.config_dir(
+                invocation.habitat, invocation.home
+            )
         if managed:
             if invocation.home is None:
                 raise HabitatError("Managed Claude requires an owner home")
@@ -217,7 +252,7 @@ class ClaudeInk(AgentInk):
                     "autoMemoryEnabled": True,
                 }
             )
-        if config.instrument:
+        if config.instrument and not managed:
             trace_environment = octomate_trace_environment()
             if trace_environment is not None:
                 env.update(trace_environment.as_env())
@@ -296,7 +331,9 @@ class ClaudeInk(AgentInk):
                 workdir=str(invocation.cwd),
                 env={
                     **invocation.habitat.environment,
-                    "CLAUDE_CONFIG_DIR": str(invocation.home / ".claude"),
+                    "CLAUDE_CONFIG_DIR": self.config_dir(
+                        invocation.habitat, invocation.home
+                    ),
                 },
             )
             if result.exit_code:
@@ -403,6 +440,10 @@ class ClaudeInk(AgentInk):
             options.setting_sources = (
                 ["user", "project", "local"]
                 if isinstance(habitat, ManagedHabitat)
+                or (
+                    isinstance(habitat, NativeHabitat)
+                    and self.agent_id in habitat.host_profiles
+                )
                 else []
             )
         async with contextlib.AsyncExitStack() as resources:

@@ -93,6 +93,7 @@ from octomate.config.agents.common import public_host_url
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
+    NativeHabitat,
 )
 from octomate.habitat.base import Habitat
 from octomate.managers.commands import CommandManager
@@ -102,7 +103,6 @@ from octomate.mcp.server import octomate_instructions
 from octomate.schemas.auth import RuntimeApiKey
 from octomate.schemas.mcp import McpAppResource
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.telemetry import octomate_trace_environment
 from octomate.tentacles.agent import AgentInk
 from octomate.types.json import JsonObject
 from octomate.utils import acquire_in_thread
@@ -218,6 +218,7 @@ class CodexInk(AgentInk):
     config: CodexConfig
     pool: CodexClientPool
     agent_id: str
+    cli_home: Path
     mcp_url: URL
     handler: RequestHandler
     commands: CommandManager | None
@@ -331,20 +332,18 @@ class CodexInk(AgentInk):
         self.thread_bindings = {}
         self.releasing = {}
         env = dict(config.runtime.env or {})
-        overrides = (*config.runtime.config_overrides, *DRIVEN_CONFIG_OVERRIDES)
-        if config.instrument:
-            trace_environment = octomate_trace_environment()
-            if trace_environment is not None:
-                env.update(trace_environment.as_env())
-                overrides += (
-                    "otel.trace_exporter.otlp-http.endpoint="
-                    + json.dumps(trace_environment.endpoint),
-                    'otel.trace_exporter.otlp-http.protocol="binary"',
-                )
+        self.cli_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        if config.host_provider:
+            self.cli_home = config.profile_path
+            if config.host_profile is not None or self.cli_home.is_dir():
+                env["CODEX_HOME"] = str(self.cli_home)
         sdk_runtime = CodexSdkConfig(
             codex_bin=config.runtime.codex_bin,
             launch_args_override=config.runtime.launch_args_override,
-            config_overrides=overrides,
+            config_overrides=(
+                *config.runtime.config_overrides,
+                *DRIVEN_CONFIG_OVERRIDES,
+            ),
             cwd=config.runtime.cwd,
             env=env,
             client_name=config.runtime.client_name,
@@ -361,6 +360,7 @@ class CodexInk(AgentInk):
             handler=handler,
             instrument=config.instrument,
             handle_request=self.handle_request,
+            agent_id=agent_id,
         )
 
     @property
@@ -369,8 +369,7 @@ class CodexInk(AgentInk):
         runtime_home = (self.pool.core_client.transport.config.env or {}).get(
             "CODEX_HOME"
         )
-        cli_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-        return not runtime_home or Path(runtime_home).expanduser() == cli_home
+        return not runtime_home or Path(runtime_home).expanduser() == self.cli_home
 
     @property
     def running(self) -> bool:
@@ -1033,7 +1032,12 @@ class CodexInk(AgentInk):
         home: Path | PurePosixPath | None = None,
     ) -> AsyncGenerator[str]:
         """Keep a private Codex import on success; remove it if the fork fails."""
-        if home is not None:
+        if (
+            isinstance(habitat, NativeHabitat)
+            and self.agent_id in habitat.host_profiles
+        ):
+            env = {**env, "CODEX_HOME": str(habitat.host_profiles[self.agent_id])}
+        elif home is not None:
             env = {**env, "CODEX_HOME": str(home / ".codex")}
         metadata = self.import_metadata(data, external_id=external_id)
         _, remainder = data.split(b"\n", 1)

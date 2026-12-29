@@ -274,7 +274,7 @@ Adapt content and protocol handshakes to the connected ACP harness.
 ```python
 async def discover(
     self,
-    provider: AcpProvider,
+    config: AcpAgentConfig,
     fallback_description: str,
 ) -> AcpDiscovery
 ```
@@ -286,13 +286,13 @@ Probe a provider's identity, models, efforts, modes, and provider routes.
 ```python
 async def connect(
     self,
-    provider: AcpProvider,
+    config: AcpAgentConfig,
     handler: AcpClientHandler,
+    agent_id: str,
+    habitat: Habitat,
     has_workspace: bool,
     has_elicitation: bool,
-    habitat: Habitat | None = None,
     cwd: str | None = None,
-    env: dict[str, str] | None = None,
     override: tuple[AcpProviderRoute, Provider[AsyncOpenAI] | Provider[AsyncAnthropic]] | None = None,
 ) -> AsyncGenerator[NativeAcpClient]
 ```

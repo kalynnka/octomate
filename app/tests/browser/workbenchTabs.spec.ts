@@ -473,7 +473,9 @@ for (const width of [1440, 390]) {
       useWorkbench.getState().pin(one)
       await selectThread('trunkline', two)
     }, [first.id, second.id])
+    const detail = page.waitForResponse(response => new URL(response.url()).pathname === `/api/threads/${first.id}/detail`)
     await firstTab.click()
+    await detail
     await expect(page).toHaveURL(new RegExp(first.id))
     await page.reload()
     await expect(firstTab).toHaveAttribute('aria-selected', 'true')

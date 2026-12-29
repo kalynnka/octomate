@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import secrets
 import socket
 import sys
@@ -17,7 +16,6 @@ from alembic import command
 from alembic.config import Config
 from fastapi import Response
 from octomate_protocol.config import config_home, data_root
-from pydantic import JsonValue
 from sqlalchemy.engine import make_url
 from starlette.datastructures import URL
 
@@ -31,9 +29,13 @@ from octomate.config import (
 )
 from octomate.config.database import database_settings
 from octomate.config.habitat import NativeHabitatConfig
+from octomate.config.trunkline import TrunklineConfig
+from octomate.habitat import NativeHabitat
 from octomate.managers.auth import AuthManager
 from octomate.providers import probe_host_agents
+from octomate.schemas.habitat import HabitatScope
 from octomate.server import ReplicaAlreadyRunning, Server, single_replica
+from octomate.types.providers import AgentProbeResult
 
 
 def prepare_installation(static_dir: Path) -> None:
@@ -67,16 +69,10 @@ def prepare_installation(static_dir: Path) -> None:
             for key in ("ACCESS_TOKEN_SALT", "REFRESH_TOKEN_SALT", "API_KEY_SALT")
         )
     )
-    agents = asyncio.run(discover_agents(OctomateConfig()))
-    if "deepseek" in agents and (dsh_home := os.environ.get("DSH_HOME")):
-        agents["deepseek"]["native"] = {
-            "dsh_home": str(Path(dsh_home).expanduser().resolve())
-        }
     (home / "tentacles.yaml").write_text(
         yaml.safe_dump(
             {
                 "tentacles": {
-                    **agents,
                     "trunkline": {"type": "fastapi", "agents": []},
                     "ui": {"type": "web", "static_dir": str(static_dir)},
                 }
@@ -89,27 +85,40 @@ def prepare_installation(static_dir: Path) -> None:
     command.upgrade(Config(str(ini)), "head")
 
 
-async def discover_agents(config: OctomateConfig) -> dict[str, dict[str, JsonValue]]:
-    """Build native agent entries for the initial desktop configuration."""
+async def discover_agents(
+    config: OctomateConfig, static_dir: Path
+) -> dict[str, AgentProbeResult]:
+    """Fill missing Desktop defaults for this launch without rewriting user settings."""
     if (
-        config.auth is None
+        config_home() != data_root() / "config"
+        or config.tentacles.get("ui") != TrunklineConfig(static_dir=static_dir)
+        or config.auth is None
         or not config.auth.local.enabled
         or not isinstance(config.habitats.get("native"), NativeHabitatConfig)
     ):
         return {}
-    results = await probe_host_agents(
-        {
-            agent.type: agent
-            for agent in (CodexConfig(), ClaudeCodeConfig(), DeepseekConfig())
-            if agent.type not in config.tentacles
-        }
-    )
-    agents: dict[str, dict[str, JsonValue]] = {}
-    for name, result in results.items():
+    candidates = [
+        agent
+        for agent in (
+            CodexConfig(host_provider=True),
+            ClaudeCodeConfig(host_provider=True),
+            DeepseekConfig(host_provider=True),
+        )
+        if agent.type not in config.tentacles
+    ]
+    results = await probe_host_agents({agent.type: agent for agent in candidates})
+    for agent in candidates:
+        result = results[agent.type]
         if result.provider is not None:
-            agents[name] = {"type": name, "host_provider": True}
-        print(f"Desktop discovery [{name}] {result.status}", file=sys.stderr)
-    return agents
+            config.tentacles[agent.type] = agent
+        print(f"Desktop discovery [{agent.type}] {result.status}", file=sys.stderr)
+    deepseek = config.tentacles.get("deepseek")
+    if (
+        isinstance(deepseek, DeepseekConfig)
+        and "port" not in deepseek.native.model_fields_set
+    ):
+        deepseek.native.port = 0
+    return results
 
 
 class DesktopServer(Server):
@@ -128,6 +137,7 @@ class DesktopServer(Server):
                 log_level=app.config.logging.level.lower(),
             )
         )
+        self.octomate: Octomate = app
         self.auth: AuthManager = app.auth
         self.pipe: socket.socket = pipe
         self.username: str | None = username
@@ -155,6 +165,17 @@ class DesktopServer(Server):
         if self.username is not None:
             await self.auth.local_owner(create_as=self.username)
         tokens = await self.auth.login(local=True)
+        native = self.octomate.habitats.get("native")
+        if native is not None and isinstance(native.config, NativeHabitatConfig):
+            habitat = native.residence(HabitatScope(user_id=tokens.user_id)).habitat
+            if isinstance(habitat, NativeHabitat):
+                habitat.host_profiles = {
+                    agent.id: path
+                    for agent in self.octomate.agents.values()
+                    if agent.config.host_provider
+                    and self.octomate.providers.host_provider(agent.id) is not None
+                    and (path := agent.config.profile_path) is not None
+                }
 
         response = Response()
         session_cookies(response, tokens, self.auth)
@@ -184,12 +205,16 @@ if __name__ == "__main__":
     pipe.set_inheritable(False)
     try:
         with single_replica():
-            prepare_installation(Path(__file__).resolve().parents[1] / "app" / "dist")
+            static_dir = Path(__file__).resolve().parents[1] / "app" / "dist"
+            prepare_installation(static_dir)
             # Importing the factory reads the configuration created during setup.
-            from octomate.app import create_app
+            from octomate.app import config, create_app
 
+            probes = asyncio.run(discover_agents(config, static_dir))
+            app = create_app()
+            app.providers.startup_probes = probes
             username = sys.argv[1] if len(sys.argv) > 1 else None
-            DesktopServer(create_app(), pipe, username).run()
+            DesktopServer(app, pipe, username).run()
     except ReplicaAlreadyRunning as error:
         with pipe:
             pipe.sendall(json.dumps({"error": str(error)}).encode())

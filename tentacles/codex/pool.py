@@ -17,9 +17,10 @@ from octomate.config.habitat import HabitatMode
 from octomate.habitat import (
     HabitatError,
     ManagedHabitat,
+    NativeHabitat,
 )
 from octomate.habitat.base import Habitat
-from octomate.telemetry import codex_logfire
+from octomate.telemetry import codex_logfire, octomate_trace_environment
 from octomate.types.json import JsonObject
 from tentacles.codex.client import RequestHandler, SharedCodex
 
@@ -32,8 +33,10 @@ if TYPE_CHECKING:
 class CodexClientPool:
     """Own core discovery and clients scoped to a managed habitat or native user home."""
 
+    agent_id: str
     core_client: SharedCodex
-    config: CodexConfig  # Launch settings before client-specific provider overrides.
+    config: CodexConfig  # Launch settings shared by all clients.
+    host_config: CodexConfig  # Host-side exporters can use the server's write token.
     # Indexed by habitat ID or native home, execution mode and provider.
     habitat_clients: dict[tuple[str, HabitatMode, str | None], SharedCodex]
     thread_routes: dict[
@@ -53,8 +56,22 @@ class CodexClientPool:
         instrument: bool,
         handle_request: RequestHandler,
         provider: Provider[AsyncOpenAI] | None = None,
+        agent_id: str = "codex",
     ) -> None:
+        self.agent_id = agent_id
         self.config = config
+        if instrument and (exporter := octomate_trace_environment()) is not None:
+            config = replace(
+                config,
+                env={**(config.env or {}), **exporter.as_env()},
+                config_overrides=(
+                    *config.config_overrides,
+                    "otel.trace_exporter.otlp-http.endpoint="
+                    + json.dumps(exporter.endpoint),
+                    'otel.trace_exporter.otlp-http.protocol="binary"',
+                ),
+            )
+        self.host_config = config
         self.core_client = SharedCodex(
             config, handler=handler, instrument=instrument, provider=provider
         )
@@ -134,6 +151,14 @@ class CodexClientPool:
     ) -> SharedCodex:
         """Select a client without claiming the source thread of a provider fork."""
         owner = self.thread_routes.get(thread_id) if thread_id is not None else None
+        if isinstance(habitat, NativeHabitat) and (
+            profile := habitat.host_profiles.get(self.agent_id)
+        ):
+            if (self.config.env or {}).get("CODEX_HOME") != str(profile):
+                raise ValueError("Codex host profile differs from the discovery client")
+            home = None
+            if env is not None and "CODEX_HOME" in env:
+                env = {key: value for key, value in env.items() if key != "CODEX_HOME"}
         if home is not None:
             # The CLI initializes its default home; an explicit missing CODEX_HOME
             # is rejected before startup. Clear inherited host overrides.
@@ -193,14 +218,15 @@ class CodexClientPool:
                 else PurePosixPath(env["HOME"]) / ".codex"
             )
             cwd = str(codex_home.parent)
+            guest = mode == "hosted"
+            config = self.config if guest else self.host_config
             overrides = (
-                *self.config.config_overrides,
+                *config.config_overrides,
                 f"sqlite_home={json.dumps(str(codex_home))}",
                 "features.memories=true",
                 "memories.generate_memories=true",
                 "memories.use_memories=true",
             )
-            guest = mode == "hosted"
             workspace = mode == "workspace"
             if not guest:
                 environments = anyio.Path(codex_home) / "environments.toml"
@@ -216,10 +242,10 @@ class CodexClientPool:
                         "its executor is provided by the habitat"
                     )
             config = replace(
-                self.config,
+                config,
                 cwd=cwd,
                 env={
-                    **(self.config.env or {}),
+                    **(config.env or {}),
                     **env,
                     "CODEX_EXEC_SERVER_URL": "none" if workspace else "",
                 },
