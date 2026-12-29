@@ -86,23 +86,29 @@ def a_turn(
             channel_thread_id="t-1" if in_thread else None,
             shared=True,
         ),
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
 
 
 async def spells(
     session: OctomateSession,
 ) -> dict[str, SdkMcpTool[dict[str, JsonValue]]]:
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(session),
         FakeThreadManager(),
         nerves=session.nerves,
-        manager=Octomate().mcp,
+        artifacts=services.artifacts,
         conversations=FakeConversationManager(),
-        skills=Octomate().skills,
-        artifacts=Octomate().artifacts,
+        files=services.files,
+        manager=services.mcp,
+        projects=services.projects,
+        skills=services.skills,
+        users=services.users,
+        volumes=services.volumes,
     )
     return {tool.name: sdk_tool(tool, server) for tool in await server.list_tools()}
 
@@ -118,13 +124,18 @@ def the_text(result: dict[str, JsonValue]) -> str:
 
 
 async def test_the_server_config_is_the_sdk_in_process_shape() -> None:
+    services = Octomate()
     config = await octomate_mcp_server(
         a_turn(),
         FakeThreadManager(),
-        manager=Octomate().mcp,
+        artifacts=services.artifacts,
         conversations=FakeConversationManager(),
-        skills=Octomate().skills,
-        artifacts=Octomate().artifacts,
+        files=services.files,
+        manager=services.mcp,
+        projects=services.projects,
+        skills=services.skills,
+        users=services.users,
+        volumes=services.volumes,
     )
 
     assert config["type"] == "sdk"
@@ -263,10 +274,14 @@ async def test_sdk_discovers_and_calls_provider_tools_through_fixed_helpers(
             fixed_session(session),
             FakeThreadManager(),
             nerves=session.nerves,
-            manager=tentacle.octomate.mcp,
-            conversations=tentacle.octomate.conversations,
-            skills=tentacle.octomate.skills,
             artifacts=tentacle.octomate.artifacts,
+            conversations=tentacle.octomate.conversations,
+            files=tentacle.octomate.files,
+            manager=tentacle.octomate.mcp,
+            projects=tentacle.octomate.projects,
+            skills=tentacle.octomate.skills,
+            users=tentacle.octomate.users,
+            volumes=tentacle.octomate.volumes,
         )
         tools = {
             tool.name: sdk_tool(tool, server) for tool in await server.list_tools()

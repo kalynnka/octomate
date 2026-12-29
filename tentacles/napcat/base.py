@@ -26,6 +26,7 @@ from tentacles.napcat.schema import NapcatOutboundMessage
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
+    from octomate.tentacles.agent import AgentDeps
 
 logger = logging.getLogger(__name__)
 
@@ -55,15 +56,14 @@ class NapcatTentacle(ChannelTentacle[str | bytes, NapcatOutboundMessage]):
         octomate: Octomate,
         *,
         config: NapcatChannelConfig,
+        managers: AgentDeps,
     ) -> None:
         ink = NapcatInk(config.http_url, config.access_token)
         chromo = NapcatChromo()
         super().__init__(
             id=id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            files=octomate.files,
-            users=octomate.users,
+            managers=managers,
             ink=ink,
             chromo=chromo,
             config=config,
@@ -77,7 +77,9 @@ class NapcatTentacle(ChannelTentacle[str | bytes, NapcatOutboundMessage]):
             ask_questions=self.feelers.ask_questions,
             approvals=self.feelers.approvals,
             oauth=self.feelers.oauth,
-            deferred_actions=octomate.deferred_actions,
+            deferred_actions=self.managers.deferred_actions,
+            files=self.managers.files,
+            workspaces=self.managers.workspaces,
         )
         self.ws_url = config.ws_url
         self.access_token = config.access_token

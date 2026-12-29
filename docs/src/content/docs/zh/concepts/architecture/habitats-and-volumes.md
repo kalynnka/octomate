@@ -14,18 +14,19 @@ Octomate 将**Agent 在哪里执行**（`Habitat`）、**文件与凭据存在�
    - `tree/<volume_id>` —— 未绑定项目的对话获得的临时工作卷（`ephemeral=True`）；随时可通过 `projects_promote` 原地转正为具名持久化 `Project`，无需搬迁文件。
    - `environments/` —— 跨轮次复用的依赖环境与包缓存。
    - `attachments/` —— 供 Agent 轮次读取的聊天附件目录。
+   - `tmp/` —— 按 Thread 隔离的临时目录（`TMPDIR`，位于 `<thread_id>/` 下）。
    - `profiles/<provider>` —— 按 Habitat Provider 隔离的 Home 目录（`native`、`srt`、`sbx`），持久化保存 `protected_paths`（例如 `.claude/.credentials.json`），即使移除对应 Tentacle 配置后保护规则依然保留。
-2. **组合 `Workspace`（`WorkspaceManager.resolve`）：** 每次调用按需组合挂载主 `Project` Volume（或临时 `tree`）、可选的 `additional_projects`、以及该用户的 `environments`、`attachments` 和与当前 Habitat 匹配的 `Profile` Volume。
+2. **组合 `Workspace`（`WorkspaceManager.acquire`）：** 每次调用按需解析主 `Project` Volume（或临时 `tree`）、可选的 `additional_projects`，以及该用户的 `environments`、`attachments`、`tmp` 和与当前 Habitat 匹配的 `Profile` Volume，并与就绪的 `Habitat` 组合为 `Workspace`。
 3. **可选的独立 Git `Worktree` 模式（`worktree=True`）：** 默认直接在持久化 `Project` Volume 内工作；当多条 Thread 需要在同一 Git 项目中并行修改时，开启 `Worktree` 模式会在 Project Volume 内部创建或复用 `.worktrees/<thread_id>`（要求 **Git 2.48+** 以保证跨 Habitat 挂载根路径的相对链接稳定）。
 4. **未注册用户会话：** 回退至系统临时目录（`octomate-unregistered/<thread_id>`），不允许绑定持久化 Project。
 
 ## Habitat Provider、`REH` RPC 与沙箱 IDE
 
-`Habitat`（`octomate/habitat/base.py`）统一封装运行时启动、并发卷挂载（`Mounts`：`home`、`environments`、`attachments`、`working`）、内置 **VSCodium `REH`（`1.143.17232+`）RPC 桥**（`octomate/habitat/reh/`）以及 **`Habitat SSH`**（`octomate/habitat/ssh.py`）。
+`Habitat`（`octomate/habitat/base.py`）统一封装运行时启动、并发卷挂载（`Mounts`：`home`、`environments`、`attachments`、`tmp`、`working`）、内置 **VSCodium `REH`（`1.143.17232+`）RPC 桥**（`octomate/habitat/reh/`）以及 **`Habitat SSH`**（`octomate/habitat/ssh.py`）。
 
 - **`REH` RPC（`ManagedHabitat`）：** 支撑 `Trunkline` 远程文件浏览、全文搜索、Git Diff 审查与 `RemoteCommands` / `resident` 双工进程执行。
 - **沙箱 IDE（`Habitat SSH`）：** 本机运行 `octomate login --ssh` 会自动安装基于 `ProxyCommand octomate habitat ssh-proxy` 的 OpenSSH 配置，经 OAuth 鉴权 WebSocket（`/api/threads/{thread}/workspace/ssh`）直连 Habitat 内置的 `AsyncSSH` 服务（`agent_forwarding=False`，服务端零暴露 SSH 端口），供终端或 VS Code `Remote-SSH` 一键直连沙箱内部。
-- **命名资源池：** 在 `config/octomate.yaml` 的 `habitats:` 下按名称声明 Provider；多个 Agent 引用同一名称时共享该用户的运行时实例，空闲超过 `idle_timeout` 后释放进程但完整保留持久化 Volume。
+- **单一 `HabitatManager` 与命名 `HabitatPool`：** 在 `config/octomate.yaml` 的 `habitats:` 下按名称声明 `HabitatPool`，由单个 `HabitatManager` 统一管理；多个 Agent 引用同一名称时共享该用户的运行时实例，空闲超过 `idle_timeout` 后释放进程但完整保留持久化 Volume。
 
 ### `native` Habitat 与适用边界
 
@@ -79,7 +80,8 @@ Octomate 将**Agent 在哪里执行**（`Habitat`）、**文件与凭据存在�
 ├── projects/<project_id>/    # 具名持久化 Project 卷（可选 .worktrees/<thread_id>）
 ├── tree/<volume_id>/         # 临时对话卷（可原地转正为 Project）
 ├── environments/             # 可复用依赖环境与缓存
-└── attachments/              # 聊天附件存放目录
+├── attachments/              # 聊天附件存放目录
+└── tmp/                      # 按 Thread 隔离的临时目录（TMPDIR）
 ```
 
 :::caution[SRT 与跨卷共享的已知暴露风险与边界]

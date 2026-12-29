@@ -67,7 +67,10 @@ async def test_mcp_logs_do_not_claim_channel_logs(
         )
     )
     channel = FastapiTentacle(
-        "trunkline", octomate, config=FastapiChannelConfig(agents=["claude"])
+        "trunkline",
+        octomate,
+        config=FastapiChannelConfig(agents=["claude"]),
+        managers=octomate.managers,
     )
     for tentacle in (mcp, channel) if mcp_first else (channel, mcp):
         octomate.connect(tentacle)

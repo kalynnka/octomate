@@ -242,11 +242,12 @@ class CodexTentacle(
         self.conversation_locks = SessionLocks()
         self.session_locks = SessionLocks()
         self.session_tailer = CodexTranscriptTailer(
-            self.deps.conversations,
-            self.deps.threads,
-            self.deps.files,
-            self.session_locks,
             agent_tentacle_id=self.id,
+            conversations=self.deps.conversations,
+            files=self.deps.files,
+            threads=self.deps.threads,
+            users=self.deps.users,
+            locks=self.session_locks,
         )
         self.session_ingest = CodexHookIngest(
             self.session_tailer,
@@ -1059,7 +1060,7 @@ class CodexTentacle(
                     )
                 artifacts = await self.artifacts.capture_html(
                     notification,
-                    workspace=invocation.workspace.path,
+                    workspace=invocation.workspace,
                     session=session,
                     address=conversation_address,
                     thread_id=conversation.thread_id,

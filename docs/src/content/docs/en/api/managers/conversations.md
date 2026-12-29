@@ -2015,9 +2015,10 @@ translation.
 |---|---|---|---|
 | `channel_routes` | `dict[str, list[AgentRoute]] \| None` | — | — |
 | `current_agent_id` | `str` | — | — |
-| `users` | `UserManager` | — | — |
+| `files` | `FileManager` | — | — |
+| `projects` | `ProjectManager` | — | — |
 | `threads` | `ThreadManager` | — | — |
-| `workspaces` | `WorkspaceManager` | — | — |
+| `users` | `UserManager` | — | — |
 | `nerves` | `Nerves` | — | — |
 | `user_profile` | `UserProfile` | — | — |
 | `owner_id` | `UUID7` | `field(init=False)` | — |

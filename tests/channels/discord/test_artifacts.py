@@ -57,6 +57,7 @@ async def test_card_reaches_discord_with_its_own_ledger_id(
         "discord",
         host,
         config=DiscordChannelConfig(bot_token=SecretStr("test"), agents=["codex"]),
+        managers=host.managers,
     )
     channel.config.stream.enabled = mode == "stream"
     channel.feelers.status = RecordingStatusFeeler()
@@ -168,7 +169,9 @@ async def test_card_reaches_discord_with_its_own_ledger_id(
 async def test_metadata_cannot_replace_the_card_layout_or_mention_people() -> None:
     host = Octomate()
     ink = RecordingDiscordUIInk()
-    feeler = DiscordArtifactFeeler(artifacts=host.artifacts, users=host.users, ink=ink)
+    feeler = DiscordArtifactFeeler(
+        artifacts=host.artifacts, threads=host.threads, users=host.users, ink=ink
+    )
     await feeler.send(
         ChannelAddress("discord", "dm", "300", "100"),
         ArtifactOverview(

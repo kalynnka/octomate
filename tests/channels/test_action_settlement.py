@@ -83,7 +83,9 @@ async def surface(
             approvals=channel.feelers.approvals,
             ask_questions=channel.feelers.ask_questions,
             oauth=channel.feelers.oauth,
-            deferred_actions=channel.octomate.deferred_actions,
+            deferred_actions=channel.managers.deferred_actions,
+            files=channel.managers.files,
+            workspaces=channel.managers.workspaces,
         )
         yield channel, edits
 
@@ -384,7 +386,9 @@ async def test_invalid_drafts_stay_editable_with_values_and_feedback(
     else:
         assert '"default": true' in text
         _, answers = await DiscordComponentRouter(
-            channel.octomate, nerves=channel.nerves, channel_tentacle_id=channel.id
+            deferred_actions=channel.managers.deferred_actions,
+            nerves=channel.managers.nerves,
+            channel_tentacle_id=channel.id,
         ).load_questions(batch.id, responder_id="100")
         assert answers == {region.id: ["eu"]}
 
@@ -491,7 +495,9 @@ async def test_partial_answers_keep_the_remaining_controls(
         assert "Question 1 of 2" in payloads[1]
         assert region.id.hex in payloads[1]
         actions, _ = await DiscordComponentRouter(
-            channel.octomate, nerves=channel.nerves, channel_tentacle_id=channel.id
+            deferred_actions=channel.managers.deferred_actions,
+            nerves=channel.managers.nerves,
+            channel_tentacle_id=channel.id,
         ).load_questions(batch.id, responder_id="100")
         assert [action.id for action in actions] == [region.id, other.id]
     else:

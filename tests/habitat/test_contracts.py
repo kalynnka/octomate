@@ -58,28 +58,27 @@ async def test_native_default_constructs_an_idle_habitat_manager(
     monkeypatch.setattr(SbxHabitat, "cli", cli)
     app = Octomate()
     assert app.config.habitats["native"] == NativeHabitatConfig()
-    assert isinstance(app.habitats["native"], HabitatManager)
-    assert app.habitats["native"].config is app.config.habitats["native"]
-    assert app.habitats["native"].nerve is app.nerves.events
-    assert app.habitats["native"].residences == {}
-    await app.habitats["native"].close()
-    assert app.habitats["native"].closed
+    assert isinstance(app.habitats, HabitatManager)
+    assert app.habitats.pool("native").config is app.config.habitats["native"]
+    assert app.habitats.pool("native").nerve is app.nerves.events
+    assert app.habitats.pool("native").residences == {}
+    await app.habitats.close()
+    assert app.habitats.closed
     cli.assert_not_called()
 
 
 async def test_native_acquisition_defers_reh_until_rpc_is_requested() -> None:
     app = Octomate()
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    manager = app.habitats["native"]
     try:
-        async with manager.enter(scope, uuid7()) as residence:
+        async with app.habitats.pool("native").enter(scope, uuid7()) as residence:
             assert isinstance(residence.habitat, NativeHabitat)
             assert residence.habitat.reh.client is None
             assert residence.habitat.reh.task is None
             with pytest.raises(HabitatError, match="set reh_dir"):
                 await residence.habitat.rpc()
     finally:
-        await manager.close()
+        await app.habitats.close()
 
 
 async def test_shutdown_drains_all_named_pools_after_one_failure(
@@ -90,10 +89,14 @@ async def test_shutdown_drains_all_named_pools_after_one_failure(
             habitats={"first": NativeHabitatConfig(), "second": NativeHabitatConfig()}
         )
     )
+    scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
+    first = app.habitats.pool("first").residence(scope)
+    second = app.habitats.pool("second").residence(scope)
+    first.needs_cleanup = second.needs_cleanup = True
     failed = AsyncMock(side_effect=HabitatError("stop failed"))
     stopped = AsyncMock()
-    monkeypatch.setattr(app.habitats["first"], "close", failed)
-    monkeypatch.setattr(app.habitats["second"], "close", stopped)
+    monkeypatch.setattr(first.habitat, "stop", failed)
+    monkeypatch.setattr(second.habitat, "stop", stopped)
     with pytest.RaisesGroup(pytest.RaisesExc(HabitatError, match="stop failed")):
         async with app.lifespan(app):
             pass
@@ -145,8 +148,8 @@ async def test_sbx_application_lifespan_starts_without_allocating_a_vm(
     )
     async with app.lifespan(app) as state:
         assert state["octomate"] is app
-        assert app.habitats["native"].config is app.config.habitats["native"]
-        assert app.habitats["native"].residences == {}
+        assert app.habitats.pool("native").config is app.config.habitats["native"]
+        assert app.habitats.pool("native").residences == {}
     cli.assert_not_called()
 
 
@@ -167,15 +170,15 @@ async def test_application_shutdown_releases_habitats(
         else nullcontext()
     ):
         async with app.lifespan(app):
-            async with app.habitats["native"].enter(scope, uuid7()) as residence:
+            async with app.habitats.pool("native").enter(scope, uuid7()) as residence:
                 residence.habitat.resources.push_async_callback(release)
             assert residence.idle is not None
             if failed:
                 raise RuntimeError("probe")
     release.assert_awaited_once()
     stop.assert_awaited_once()
-    assert app.habitats["native"].closed
-    residence = app.habitats["native"].residences[scope.user_id]
+    assert app.habitats.closed
+    residence = app.habitats.pool("native").residences[scope.user_id]
     assert residence.idle is None
     assert residence.status.phase == "stopped"
 

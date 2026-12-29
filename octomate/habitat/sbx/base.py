@@ -28,6 +28,7 @@ from octomate.habitat.base import (
     HabitatError,
     ManagedHabitat,
     ProxidCredential,
+    PublishedHabitat,
     RehPaths,
 )
 from octomate.schemas.volumes import Volume
@@ -79,7 +80,7 @@ class SbxOptions(TypedDict, total=False):
 
 
 @dataclass(kw_only=True)
-class SbxHabitat(ManagedHabitat):
+class SbxHabitat(ManagedHabitat, PublishedHabitat):
     type: ClassVar[HabitatType] = "sbx"
     mount_path: ClassVar[PurePosixPath] = PurePosixPath("/volumes")
     config: SbxHabitatConfig
@@ -391,6 +392,7 @@ class SbxHabitat(ManagedHabitat):
         *,
         cwd: str,
         additional_dirs: tuple[str, ...] = (),
+        tmp_dir: PurePosixPath | None = None,
     ) -> tuple[str, ...]:
         """Run workspace tools in a fresh mount namespace inside the VM."""
         return (
@@ -413,7 +415,7 @@ class SbxHabitat(ManagedHabitat):
             "--setenv",
             "HOME",
             "/tmp",
-            *(("--setenv", "TMPDIR", str(self.tmp_dir)) if self.tmp_dir else ()),
+            *(("--setenv", "TMPDIR", str(tmp_dir)) if tmp_dir is not None else ()),
             *(
                 arg
                 for path in (cwd, *additional_dirs)

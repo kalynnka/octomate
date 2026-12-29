@@ -45,13 +45,17 @@ async def test_profile_lookup_is_read_only_and_scoped_to_owner_and_habitat(
     manager = VolumeManager(host_storage=HostStorageManager(tmp_path))
     original = await manager.slot(owner.id, "srt")
 
-    profile = await manager.find_profile(owner.id, "srt")
+    profile = await manager.get(owner.id, usage="srt")
     assert profile is not None
     assert profile.id == original.id
     assert profile.storage is original.storage
     assert profile.last_used_at == original.last_used_at
-    assert await manager.find_profile(other.id, "srt") is None
-    assert await manager.find_profile(owner.id, "native") is None
+    assert await manager.get(other.id, usage="srt") is None
+    assert await manager.get(owner.id, usage="native") is None
+    with pytest.raises(ValueError, match="requires an ID, thread, or usage"):
+        await manager.get(owner.id)
+    with pytest.raises(ValueError, match="requires thread_id"):
+        await manager.get(owner.id, usage="tree")
     async with async_session() as session:
         assert await session.count(Volume) == 1
 
@@ -92,13 +96,15 @@ async def test_home_retains_removed_agent_paths_across_restarts(
         assert home.protected_paths == [".first/token"]
         assert not (await app.volumes.slot(owner.id, "environments")).protected_paths
 
-        del app.tentacles[first.id]
-        second = FakeAgent(id="second", octomate=app)
+    restarted = Octomate()
+    restarted.volumes.host_storage.root = tmp_path
+    async with restarted.http_client:
+        second = FakeAgent(id="second", octomate=restarted)
         second.config = AgentConfig(type="second", protected_paths=(".second/token",))
-        app.connect(second)
-        updated = await app.volumes.slot(owner.id, usage)
+        restarted.connect(second)
+        updated = await restarted.volumes.slot(owner.id, usage)
         assert updated.protected_paths == [".first/token", ".second/token"]
-        other_home = await app.volumes.slot(other.id, usage)
+        other_home = await restarted.volumes.slot(other.id, usage)
         assert other_home.protected_paths == [".second/token"]
 
     fresh = VolumeManager(host_storage=HostStorageManager(tmp_path))
@@ -117,16 +123,18 @@ async def test_project_lookup_is_shared_read_only_and_owner_scoped(
     project = await ProjectManager(volumes=manager).create(owner.id, name="shared")
     original = await project.volume
     volume = await manager.get(owner.id, original.id)
+    assert volume is not None
     assert volume.storage is original.storage
     assert volume.last_used_at == original.last_used_at
-    with pytest.raises(FileNotFoundError):
-        await manager.get(other.id, original.id)
-    for thread in (await a_thread("first"), await a_thread("second")):
-        loaded = await manager.find_workspace(owner.id, thread, project.id)
-        assert loaded is not None
-        assert loaded.id == original.id
-        assert loaded.last_used_at == original.last_used_at
-        assert loaded.storage is original.storage
-        assert await manager.find_workspace(other.id, thread, project.id) is None
+    assert await manager.get(other.id, original.id) is None
+    thread = await a_thread("chat")
+    assert await manager.get(owner.id, thread_id=thread, usage="tree") is None
+    chat = await manager.tree(owner.id, thread)
+    loaded = await manager.get(owner.id, thread_id=thread, usage="tree")
+    assert loaded is not None
+    assert loaded.id == chat.id
+    assert loaded.storage is chat.storage
+    assert loaded.last_used_at == chat.last_used_at
+    assert await manager.get(other.id, thread_id=thread, usage="tree") is None
     async with async_session() as session:
-        assert await session.count(Volume) == 1
+        assert await session.count(Volume) == 2

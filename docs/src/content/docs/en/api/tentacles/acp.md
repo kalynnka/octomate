@@ -293,6 +293,7 @@ async def connect(
     has_workspace: bool,
     has_elicitation: bool,
     cwd: str | None = None,
+    env: dict[str, str] | None = None,
     override: tuple[AcpProviderRoute, Provider[AsyncOpenAI] | Provider[AsyncAnthropic]] | None = None,
 ) -> AsyncGenerator[NativeAcpClient]
 ```
@@ -1243,6 +1244,7 @@ class Terminal
 | `habitat` | `ManagedHabitat` | — | — |
 | `cwd` | `str` | — | — |
 | `request` | `schema.CreateTerminalRequest` | — | — |
+| `tmp_dir` | `PurePosixPath \| None` | `None` | — |
 | `output` | `str` | `''` | — |
 | `truncated` | `bool` | `False` | — |
 | `status` | `schema.TerminalExitStatus \| None` | `None` | — |
@@ -1291,6 +1293,7 @@ class AcpWorkspace
 | `habitat` | `ManagedHabitat` | — | — |
 | `cwd` | `str` | — | — |
 | `additional_dirs` | `tuple[str, ...]` | `field(default=(), kw_only=True)` | — |
+| `tmp_dir` | `PurePosixPath \| None` | `field(default=None, kw_only=True)` | — |
 | `filesystem` | `RehWorkspaceBackend` | `field(init=False)` | — |
 | `session_id` | `str \| None` | `None` | — |
 | `terminals` | `dict[str, Terminal]` | `field(default_factory=dict)` | — |
@@ -1320,5 +1323,6 @@ async def workspace(
     habitat: Habitat | None,
     cwd: str,
     additional_dirs: tuple[str, ...] = (),
+    tmp_dir: PurePosixPath | None = None,
 ) -> AsyncGenerator[AcpWorkspace | None]
 ```

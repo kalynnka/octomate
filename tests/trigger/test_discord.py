@@ -72,7 +72,8 @@ async def discord_run_thread(
     if target.chat_type != "group":
         pytest.skip("discord live replay requires a group text-channel target")
 
-    channel = DiscordTentacle("discord", Octomate(config=live_config), config=config)
+    host = Octomate(config=live_config)
+    channel = DiscordTentacle("discord", host, config=config, managers=host.managers)
     main_address = ChannelAddress(
         channel_tentacle_id="discord",
         chat_type="group",

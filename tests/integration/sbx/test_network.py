@@ -10,7 +10,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from octomate.types.json import JsonObject
@@ -30,27 +30,27 @@ async def test_internet_access_is_applied_at_creation(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(
             image=image,
             cpus=1,
             memory_mib=1024,
             internet_access=internet_access,
             denied_domains=denied_domains,
         ),
-        Nerve(),
-        workspaces,
+        nerve=Nerve(),
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    sandbox = manager.residence(scope).habitat
+    sandbox = pool.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     assert (
         sandbox.id
         not in (await sandbox.control("ls", quiet=True)).decode().splitlines()
     )
     try:
-        async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
+        async with pool.enter(scope, uuid7(), a_home_volume(pool, scope)):
             await sandbox.control(
                 "exec",
                 sandbox.id,
@@ -102,8 +102,8 @@ async def test_internet_access_is_applied_at_creation(
                 b"200" if internet_access and not denied_domains else b"403"
             )
     finally:
-        for state in manager.residences.values():
+        for state in pool.residences.values():
             backend = state.habitat
             if isinstance(backend, SbxHabitat) and backend.managed:
                 sbx_cleanup.push_async_callback(remove_sandbox, backend)
-        sbx_cleanup.push_async_callback(manager.close)
+        sbx_cleanup.push_async_callback(pool.close)

@@ -228,10 +228,11 @@ async def a_driven_turn(octomate: Octomate) -> OctomateSession:
             user_id="alice",
             shared=True,
         ),
+        files=octomate.files,
+        projects=octomate.projects,
+        threads=octomate.threads,
         users=octomate.users,
         user_profile=profile,
-        threads=octomate.threads,
-        workspaces=octomate.workspaces,
     )
     octomate.gateway.register(session)
     return session
@@ -628,12 +629,13 @@ async def test_native_client_resolves_the_named_agent_and_profile(
         host.connect(FakeAgent(id=agent_id))
     session = await native_session(
         host.tentacles,
-        host.invocations,
-        host.users,
-        host.threads,
-        host.workspaces,
         agent_tentacle_id,
         "owner",
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
     )
     assert session.current_agent_id == agent_tentacle_id
     assert session.user_profile is not None
@@ -648,12 +650,13 @@ async def test_native_session_discovers_routes_once_on_first_use(
     monkeypatch.setattr(GatewayManager, "available_routes", routes)
     session = await native_session(
         host.tentacles,
-        host.invocations,
-        host.users,
-        host.threads,
-        host.workspaces,
         "claude",
         "luhui",
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
     )
     routes.assert_not_called()
     offered = await session.inspect("routes", channel="im")
@@ -669,12 +672,13 @@ async def test_native_client_requires_a_configured_owner() -> None:
     with pytest.raises(ToolError, match="names no configured agent"):
         await native_session(
             host.tentacles,
-            host.invocations,
-            host.users,
-            host.threads,
-            host.workspaces,
             "claude",
             "owner",
+            files=host.files,
+            invocations=host.invocations,
+            projects=host.projects,
+            threads=host.threads,
+            users=host.users,
         )
 
 
@@ -687,10 +691,11 @@ async def test_native_session_requires_the_same_runtime_thread_and_bearer() -> N
     native = partial(
         native_session,
         host.tentacles,
-        host.invocations,
-        host.users,
-        host.threads,
-        host.workspaces,
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
     )
     session = await native("codex", "lu")
     session.conversation_address = address

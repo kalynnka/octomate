@@ -33,7 +33,7 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from octomate.tentacles.agent import AgentDeps
 from tentacles.inkling import InklingTentacle
 from tentacles.inkling.agent import Agent
@@ -115,6 +115,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
                     "home": PurePosixPath(home),
                     "environments": None,
                     "attachments": None,
+                    "tmp": None,
                     "working": {},
                 },
                 name=f"habitat-{index}",
@@ -136,14 +137,16 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
             permission_mode="default",
             conversation=conversation,
             workspace=Workspace(
-                habitat=habitat,
-                thread_id=thread.id,
-                project=a_project(work) if project else None,
-                volume=Volume(owner_id=owner, storage=HostDirectory(work)),
-                home=Volume(owner_id=owner, storage=HostDirectory(home)),
+                WorkspaceVolumes(
+                    thread_id=thread.id,
+                    project=a_project(work) if project else None,
+                    volume=Volume(owner_id=owner, storage=HostDirectory(work)),
+                    home=Volume(owner_id=owner, storage=HostDirectory(home)),
+                ),
+                habitat,
             ),
         )
-        await habitat.prepare(*invocation.workspace.volumes)
+        await habitat.prepare(*invocation.workspace.storage.volumes)
         try:
             result = await tentacle.run(
                 "remember this" if index == 0 else "what do you remember?",

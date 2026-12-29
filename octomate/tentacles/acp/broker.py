@@ -368,7 +368,7 @@ class AcpBroker:
             raise ValueError("Workspace directories must be absolute")
         if len(set(paths)) != len(paths):
             raise ValueError("Workspace directories contain duplicates")
-        manager = self.invocations.habitat(prepared, selection.agent_id)
+        habitat = self.invocations.habitat(prepared, selection.agent_id)
         available: dict[Path | PurePosixPath, Project] = {}
         cursor: str | None = None
         while True:
@@ -378,7 +378,7 @@ class AcpBroker:
             for project in page.items:
                 volume = project.volume.value
                 if not volume.ephemeral:
-                    available[manager.path(volume)] = project
+                    available[habitat.path(volume)] = project
             if not page.has_more:
                 break
             cursor = page.next_cursor
@@ -588,7 +588,8 @@ class AcpBroker:
         project = await self.projects.get(thread.owner_id, thread=thread)
         if project is None:
             return None
-        return self.invocations.habitat(prepared, agent.id).path(project.volume.value)
+        habitat = self.invocations.habitat(prepared, agent.id)
+        return habitat.path(project.volume.value)
 
     async def list_sessions(
         self, request: schema.ListSessionsRequest, prepared: ResolvedPreferences

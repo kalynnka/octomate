@@ -45,8 +45,8 @@ async def host(
     try:
         yield host
     finally:
-        for manager in host.habitats.values():
-            for residence in manager.residences.values():
+        for pool in host.habitats.pools.values():
+            for residence in pool.residences.values():
                 assert isinstance(residence.habitat, SbxHabitat)
                 sbx_cleanup.push_async_callback(remove_sandbox, residence.habitat)
-            sbx_cleanup.push_async_callback(manager.close)
+        sbx_cleanup.push_async_callback(host.habitats.close)

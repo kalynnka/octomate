@@ -11,7 +11,7 @@ from uuid_utils.compat import uuid7
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.base import HabitatError
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from tentacles.claude.transport import HabitatTransport
@@ -27,11 +27,14 @@ async def test_guest_cli_controls_and_process_cleanup(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=image),
+        nerve=Nerve(),
+        volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    state = manager.residence(scope)
+    state = pool.residence(scope)
     sandbox = state.habitat
     assert isinstance(sandbox, SbxHabitat)
     assert (
@@ -44,9 +47,9 @@ async def test_guest_cli_controls_and_process_cleanup(
         setting_sources=[],
     )
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(manager.close)
+    sbx_cleanup.push_async_callback(pool.close)
     async with (
-        manager.enter(scope, uuid7(), a_home_volume(manager, scope)),
+        pool.enter(scope, uuid7(), a_home_volume(pool, scope)),
         HabitatTransport.client(sandbox, options) as client,
     ):
         assert len(state.invocations) == 1

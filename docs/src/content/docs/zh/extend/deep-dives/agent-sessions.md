@@ -9,7 +9,7 @@ description: 管理 Agent Session 生命周期：AsleepSignal 协作式中断、
 
 由于 `AgentSiphon.sensing` 独立于 `Reflex` 任务持续运行，即使任务正在执行中，`AgentSiphon.sense` 仍能即时收到 `AsleepSignal`（按 `ThreadKey` 或 `invocation_id` 寻址）：
 
-- **通过 `InvocationManager`（`self.deps.invocations`）获取调用上下文**：自动把当前调用的 `Interruption` 控制器注册并与 `HabitatManager` 的调用生命周期绑定。
+- **通过 `InvocationManager`（`self.deps.invocations`）获取调用上下文**：经由 `WorkspaceManager.acquire` 组合当前轮次的 `Workspace`（`Volume` 与 `Habitat`），并注册调用的 `Interruption` 控制器。
 - **协作式响应 `Interruption`**：把运行时的原生停止钩子（例如 SDK 取消/中断调用或协作式取消令牌）挂载到 `Interruption` 上，使 `await control.request()` 能平滑终止远端执行。
 - **退出前落盘终态**：用户触发中断后，仍应继续收集并落盘当前轮次的终态记录（`record_agent_run`），再向上报告 `RunInterrupted`，保证同一条 `Conversation` 下一轮可无缝续跑。
 - **区分服务关闭与用户中断**：`AgentTentacle.__aexit__` 会先退出 `AgentSiphon`（置位 `self.closing = True` 并取消、排空活跃 `Reflex` 任务），再等待脱离观察者的 `DrivingTrait.run_tasks`、调用 `teardown()`、退出 `self.ink`、取消剩余 `DrivingTrait.pendings` 并失效命令缓存，确保正在排空的 `Reflex` 在 SDK 客户端关闭前完成收尾。

@@ -54,10 +54,10 @@ async def test_core_materializes_images_and_delivers_them_inline(
     copied = list(attachments.glob("*/*/*"))
     assert len(copied) == 1
     assert copied[0].read_bytes() == bytes(range(256)) * 1024
-    assert invocation.workspace.attachments is not None
-    expected = invocation.habitat.path(invocation.workspace.attachments) / copied[
-        0
-    ].relative_to(attachments)
+    assert invocation.workspace.storage.attachments is not None
+    expected = invocation.habitat.path(
+        invocation.workspace.storage.attachments
+    ) / copied[0].relative_to(attachments)
     assert prompt == [
         "describe",
         f"Attachment {stored.name} ({stored.media_type}): {expected}",
@@ -69,7 +69,7 @@ async def test_core_materializes_images_and_delivers_them_inline(
     assert await files.read(stored.id, owner_id=invocation.owner_id) == (
         bytes(range(256)) * 1024
     )
-    assert not invocation.workspace.attachments.path.exists()
+    assert not invocation.workspace.storage.attachments.path.exists()
     assert (
         await threads.prepare_prompt(None, [stored.id], invocation=invocation) is None
     )
@@ -157,12 +157,12 @@ async def test_filesystem_delivery_resolves_the_path_inside_the_habitat(
     copied = list(attachments.glob("*/*/*"))
     assert len(copied) == 1
     assert copied[0].read_bytes() == b"document"
-    assert invocation.workspace.attachments is not None
-    expected = invocation.habitat.path(invocation.workspace.attachments) / copied[
-        0
-    ].relative_to(attachments)
+    assert invocation.workspace.storage.attachments is not None
+    expected = invocation.habitat.path(
+        invocation.workspace.storage.attachments
+    ) / copied[0].relative_to(attachments)
     assert content == f"Attachment {document.name} ({document.media_type}): {expected}"
-    assert not invocation.workspace.attachments.path.exists()
+    assert not invocation.workspace.storage.attachments.path.exists()
 
 
 async def test_attachment_ids_do_not_grant_access_to_another_owner(
@@ -209,8 +209,8 @@ async def test_inkling_file_tools_edit_only_the_owning_threads_attachments(
         agent=Scripted().agent(),
         deps=host.managers,
     )
-    assert invocation.workspace.attachments is not None
-    attachments_root = invocation.habitat.path(invocation.workspace.attachments)
+    assert invocation.workspace.storage.attachments is not None
+    attachments_root = invocation.habitat.path(invocation.workspace.storage.attachments)
     foreign = attachments / str(uuid7()) / "secret.txt"
     foreign.parent.mkdir(parents=True)
     foreign.write_text("other thread")

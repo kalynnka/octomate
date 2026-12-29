@@ -282,9 +282,11 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
 
     if runtime == "claude":
         tailer = ClaudeTranscriptTailer(
-            octomate.conversations,
-            octomate.threads,
             agent_tentacle_id=f"custom-{runtime}",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         )
         ingest = ClaudeHookIngest(
             tailer,
@@ -301,10 +303,11 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
         )
     elif runtime == "codex":
         codex_tailer = CodexTranscriptTailer(
-            octomate.conversations,
-            octomate.threads,
-            octomate.files,
             agent_tentacle_id=f"custom-{runtime}",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         )
         codex_ingest = CodexHookIngest(
             codex_tailer,
@@ -338,9 +341,11 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
                 )
             ]
             tailer = ClaudeTranscriptTailer(
-                octomate.conversations,
-                octomate.threads,
                 agent_tentacle_id=f"custom-{runtime}",
+                conversations=octomate.conversations,
+                files=octomate.files,
+                threads=octomate.threads,
+                users=octomate.users,
             )
             state, offsets = await tailer.attach_remote(
                 SESSION_ID,
@@ -366,10 +371,11 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
             await tailer.finish_remote(state)
         elif runtime == "codex":
             codex_tailer = CodexTranscriptTailer(
-                octomate.conversations,
-                octomate.threads,
-                octomate.files,
                 agent_tentacle_id=f"custom-{runtime}",
+                conversations=octomate.conversations,
+                files=octomate.files,
+                threads=octomate.threads,
+                users=octomate.users,
             )
             codex_state, offsets = await codex_tailer.attach_remote(
                 SESSION_ID,
@@ -415,9 +421,11 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
             codex_tailer.detach_remote(codex_state)
         else:
             deepseek_tailer = DeepseekEventTailer(
-                octomate.conversations,
-                octomate.threads,
                 agent_tentacle_id=f"custom-{runtime}",
+                conversations=octomate.conversations,
+                files=octomate.files,
+                threads=octomate.threads,
+                users=octomate.users,
             )
             deepseek_state, offsets = await deepseek_tailer.attach_remote(
                 SESSION_ID,

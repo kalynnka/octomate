@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -41,20 +42,22 @@ async def test_codex_acp_tools_and_fresh_process_resume(
             "Set SBX_TEST_IMAGE and CODEX_ACP_TEST_EXECUTABLE for live acceptance"
         )
     host = Octomate(config=OctomateConfig(auth=auth_config()))
-    host.habitats["native"].config = SbxHabitatConfig(image=image)
+    host.habitats.pools["native"] = replace(
+        host.habitats.pool("native"), config=SbxHabitatConfig(image=image)
+    )
     owner = await a_user("codex-acp-owner")
-    project_root = host.workspaces.root(owner.id) / "projects" / "project"
+    project_root = host.volumes.owner_root(owner.id) / "projects" / "project"
     project_root.mkdir(parents=True)
     project = a_project(project_root, name="codex-acp-habitat", owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     sandbox = (
-        host.habitats["native"]
+        host.habitats.pool("native")
         .residence(InvocationScope(user_id=owner.id, conversation_id=uuid7()))
         .habitat
     )
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(host.habitats["native"].close)
+    sbx_cleanup.push_async_callback(host.habitats.close)
     adapter = sandbox.host_path / "environments" / "codex-acp.mjs"
     adapter.parent.mkdir(parents=True, exist_ok=True)
     await asyncio.to_thread(
@@ -154,11 +157,11 @@ async def test_codex_acp_tools_and_fresh_process_resume(
                     )
                     assert state.outcome is not None
                     assert "Linux" in state.outcome.text, state.outcome.text
-                    assert (invocation.workspace.path / "proof.txt").is_file(), (
-                        state.outcome.text
-                    )
                     assert (
-                        invocation.workspace.path / "proof.txt"
+                        invocation.workspace.storage.path / "proof.txt"
+                    ).is_file(), state.outcome.text
+                    assert (
+                        invocation.workspace.storage.path / "proof.txt"
                     ).read_text() == "acp-proof"
                     conversation = await host.conversations.get(
                         invocation.conversation.id, with_runs=False
@@ -170,7 +173,7 @@ async def test_codex_acp_tools_and_fresh_process_resume(
                     session_id = conversation.external_id
                 if boot is None:
                     boot = await expire_idle(
-                        host.habitats["native"],
+                        host.habitats.pool("native"),
                         InvocationScope(
                             user_id=owner.id, conversation_id=invocation.conversation.id
                         ),

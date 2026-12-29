@@ -72,7 +72,10 @@ async def connected(
     server = Octomate(config=OctomateConfig(auth=config))
     server.connect(
         FastapiTentacle(
-            "trunkline", server, config=FastapiChannelConfig(agents=["codex"])
+            "trunkline",
+            server,
+            config=FastapiChannelConfig(agents=["codex"]),
+            managers=server.managers,
         )
     )
     assert server.auth is not None

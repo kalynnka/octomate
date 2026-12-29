@@ -37,7 +37,7 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.inference.openai import OpenAIProvider
 from octomate.managers.commands import CommandManager
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import Nerve
 from octomate.providers import ProviderRegistry
 from octomate.schemas.habitat import InvocationScope
@@ -471,6 +471,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SbxHabitat:
             "home": PurePosixPath(tmp_path / "home"),
             "environments": None,
             "attachments": None,
+            "tmp": None,
             "working": {},
         },
     )
@@ -678,15 +679,18 @@ async def test_invocations_reuse_clients_until_their_own_habitat_stops(
     sandbox: SbxHabitat, config: CodexConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        sandbox.config, Nerve(), workspaces, volumes=workspaces.volumes
+    pool = HabitatPool(
+        name="default",
+        config=sandbox.config,
+        nerve=Nerve(),
+        volumes=workspaces.volumes,
     )
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     peer = owner.model_copy(update={"conversation_id": uuid7()})
     other = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    residence = manager.residence(owner)
-    separate = manager.residence(other)
+    residence = pool.residence(owner)
+    separate = pool.residence(other)
     assert isinstance(residence.habitat, ManagedHabitat)
     assert isinstance(separate.habitat, ManagedHabitat)
     client = SharedCodex(
@@ -708,13 +712,16 @@ async def test_invocations_reuse_clients_until_their_own_habitat_stops(
 
     monkeypatch.setattr(SbxHabitat, "stop", stop)
     try:
-        async with manager.enter(owner, uuid7()):
+        async with pool.enter(owner, uuid7()):
             await asyncio.gather(*(client.start() for _ in range(4)))
             first = await client._client.request(
                 "probe", {}, response_model=ProcessInfo
             )
         assert not client.transport.closing
-        async with manager.enter(peer, uuid7()), manager.enter(other, uuid7()):
+        async with (
+            pool.enter(peer, uuid7()),
+            pool.enter(other, uuid7()),
+        ):
             await asyncio.gather(client.start(), other_client.start())
             replies = await asyncio.gather(
                 *(
@@ -728,7 +735,7 @@ async def test_invocations_reuse_clients_until_their_own_habitat_stops(
             assert {reply.pid for reply in replies} == {first.pid}
             assert separate_process.pid != first.pid
             resident.assert_called_once()
-        await manager.stop(residence)
+        await pool.stop(residence)
         assert stopped == [residence.habitat.id]
         with pytest.raises(ProcessLookupError):
             os.kill(first.pid, 0)
@@ -739,7 +746,7 @@ async def test_invocations_reuse_clients_until_their_own_habitat_stops(
         )
         assert still_running.pid == separate_process.pid
     finally:
-        await manager.close()
+        await pool.close()
     assert stopped == [residence.habitat.id, separate.habitat.id]
     with pytest.raises(ProcessLookupError):
         os.kill(separate_process.pid, 0)

@@ -79,7 +79,10 @@ async def streaming(
     """A console watching `topic` through `socket`, subscribed and held."""
     octomate = Octomate()
     channel = FastapiTentacle(
-        "web", octomate, config=FastapiChannelConfig(agents=["first"])
+        "web",
+        octomate,
+        config=FastapiChannelConfig(agents=["first"]),
+        managers=octomate.managers,
     )
     assert isinstance(channel.siphon, FastapiSiphon)
     task = asyncio.create_task(channel.siphon.watch(socket.websocket, topic))
@@ -113,7 +116,12 @@ async def test_socket_disconnect_does_not_cancel_a_running_reflex(
     host = Octomate()
     agent = host.connect(WaitingAgent(id="first"))
     channel = host.connect(
-        FastapiTentacle("web", host, config=FastapiChannelConfig(agents=[agent.id]))
+        FastapiTentacle(
+            "web",
+            host,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=host.managers,
+        )
     )
     assert isinstance(channel.siphon, FastapiSiphon)
     signal = DrivenAwakeSignal(
@@ -177,7 +185,10 @@ async def test_socket_disconnect_does_not_cancel_a_running_reflex(
 async def test_console_siphon_context_does_not_subscribe_without_a_socket() -> None:
     octomate = Octomate()
     channel = FastapiTentacle(
-        "web", octomate, config=FastapiChannelConfig(agents=["first"])
+        "web",
+        octomate,
+        config=FastapiChannelConfig(agents=["first"]),
+        managers=octomate.managers,
     )
     assert isinstance(channel.siphon, FastapiSiphon)
     async with channel.siphon as siphon:
@@ -206,7 +217,10 @@ async def test_a_replaying_console_that_opens_during_a_kick_starts_after_its_las
 ) -> None:
     octomate = Octomate()
     channel = FastapiTentacle(
-        "web", octomate, config=FastapiChannelConfig(agents=["first"])
+        "web",
+        octomate,
+        config=FastapiChannelConfig(agents=["first"]),
+        managers=octomate.managers,
     )
     assert isinstance(channel.siphon, FastapiSiphon)
     socket = ConsoleSocket()
@@ -256,7 +270,10 @@ async def test_a_console_that_opens_during_a_kick_without_replay_reads_from_then
         await impulses.send(Impulse(EVENT, KEY.address("lu")))
         await routed.receive()
         channel = FastapiTentacle(
-            "web", octomate, config=FastapiChannelConfig(agents=["first"])
+            "web",
+            octomate,
+            config=FastapiChannelConfig(agents=["first"]),
+            managers=octomate.managers,
         )
         assert isinstance(channel.siphon, FastapiSiphon)
         task = asyncio.create_task(

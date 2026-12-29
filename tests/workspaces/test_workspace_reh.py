@@ -11,7 +11,6 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import NativeHabitatConfig
 from octomate.habitat.native import NativeHabitat
-from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import InvocationScope
 from tests.support.workspace_rpc import (
     check_workspace_rpc_protocol,
@@ -31,25 +30,22 @@ async def test_host_reh_lifecycle(
     if directory is None:
         pytest.skip("Set NATIVE_TEST_REH to run host REH acceptance")
     c = workspace_client
-    manager = HabitatManager(
+    pool = await c.select_habitat(
+        "host-reh",
         NativeHabitatConfig(reh_dir=Path(directory), idle_timeout=0.2),
-        c.app.nerves.events,
-        c.app.workspaces,
-        volumes=c.app.volumes,
     )
-    await c.select_habitat(manager)
     scope = InvocationScope(
         user_id=c.user.id, thread_id=c.thread.id, conversation_id=uuid7()
     )
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     habitat = residence.habitat
     assert isinstance(habitat, NativeHabitat)
     assert habitat.reh.client is None
     with c.http, ExitStack() as cleanup:
         portal = c.http.portal
         assert portal is not None
-        cleanup.callback(portal.call, manager.close)
-        invocation = manager.enter(scope, uuid7())
+        cleanup.callback(portal.call, c.manager.close)
+        invocation = pool.enter(scope, uuid7())
         portal.call(invocation.__aenter__)
         cleanup.callback(portal.call, invocation.__aexit__, None, None, None)
         assert habitat.reh.client is None

@@ -294,8 +294,8 @@ async def test_summon_here_transmits_current_dm_ownership() -> None:
     for turn in claude.turns:
         assert turn.session is not None
         assert turn.session.user_profile.user_id == GATEWAY_OWNER.id
-        assert [volume.id for volume in turn.invocation.workspace.volumes] == [
-            volume.id for volume in original.volumes
+        assert [volume.id for volume in turn.invocation.workspace.storage.volumes] == [
+            volume.id for volume in original.storage.volumes
         ]
 
 
@@ -919,17 +919,18 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
         assert turn.session is not None
         assert turn.session.user_profile.user_id == owner.id
         assert all(
-            volume.owner_id == owner.id for volume in turn.invocation.workspace.volumes
+            volume.owner_id == owner.id
+            for volume in turn.invocation.workspace.storage.volumes
         )
-    assert {volume.id for volume in alice_turn.invocation.workspace.volumes}.isdisjoint(
-        volume.id for volume in bob_turn.invocation.workspace.volumes
-    )
+    assert {
+        volume.id for volume in alice_turn.invocation.workspace.storage.volumes
+    }.isdisjoint(volume.id for volume in bob_turn.invocation.workspace.storage.volumes)
     assert {
         alice_turn.invocation.habitat.path(volume)
-        for volume in alice_turn.invocation.workspace.volumes
+        for volume in alice_turn.invocation.workspace.storage.volumes
     }.isdisjoint(
         bob_turn.invocation.habitat.path(volume)
-        for volume in bob_turn.invocation.workspace.volumes
+        for volume in bob_turn.invocation.workspace.storage.volumes
     )
     task_address = alice_turn.address
     await channel.ingest(
@@ -974,8 +975,8 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
     assert continued.invocation.owner_id == alice.id
     assert continued.session is not None
     assert continued.session.user_profile.user_id == alice.id
-    assert [volume.id for volume in continued.invocation.workspace.volumes] == [
-        volume.id for volume in alice_turn.invocation.workspace.volumes
+    assert [volume.id for volume in continued.invocation.workspace.storage.volumes] == [
+        volume.id for volume in alice_turn.invocation.workspace.storage.volumes
     ]
     assert "observer detail" in str(continued.prompt)
     assert "continue without a mention" in str(continued.prompt)
@@ -1003,8 +1004,8 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
     assert continued.invocation.owner_id == alice.id
     assert continued.session is not None
     assert continued.session.user_profile.user_id == alice.id
-    assert [volume.id for volume in continued.invocation.workspace.volumes] == [
-        volume.id for volume in alice_turn.invocation.workspace.volumes
+    assert [volume.id for volume in continued.invocation.workspace.storage.volumes] == [
+        volume.id for volume in alice_turn.invocation.workspace.storage.volumes
     ]
 
 
@@ -1665,9 +1666,9 @@ async def test_status_facts_keep_the_reflex_open_across_runs(ending: str) -> Non
         assert continued.session is not None
         assert continued.session.user_profile.user_id == message.sender.user_id
         assert continued.invocation.owner_id == message.sender.user_id
-        assert [volume.id for volume in continued.invocation.workspace.volumes] == [
-            volume.id for volume in original.invocation.workspace.volumes
-        ]
+        assert [
+            volume.id for volume in continued.invocation.workspace.storage.volumes
+        ] == [volume.id for volume in original.invocation.workspace.storage.volumes]
 
 
 @pytest.mark.parametrize("phase", ["preparation", "execution", "finalization"])

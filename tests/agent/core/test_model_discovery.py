@@ -700,8 +700,11 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
             "console",
             tentacle.octomate,
             config=FastapiChannelConfig(agents=[tentacle.id]),
+            managers=tentacle.octomate.managers,
         )
-        preferences = await channel.invocations.prepare(None, channel.agents, {})
+        preferences = await channel.managers.invocations.prepare(
+            None, channel.agents, {}
+        )
         assert [route.model for route in channel.routable_agents(preferences)] == [
             None,
             *names,

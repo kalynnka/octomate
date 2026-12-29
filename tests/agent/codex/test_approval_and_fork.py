@@ -86,7 +86,7 @@ async def recorded_context(
     return replace(
         context,
         conversation=await agent.deps.conversations.get(context.conversation.id),
-        cwd=invocation.workspace.path,
+        cwd=invocation.workspace.storage.path,
     )
 
 
@@ -306,7 +306,10 @@ async def test_fork_copies_history_settings_and_preserves_source(
         app = agent.octomate
         app.connect(
             FastapiTentacle(
-                "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+                "trunkline",
+                app,
+                config=FastapiChannelConfig(agents=[agent.id]),
+                managers=app.managers,
             )
         )
         address = ChannelAddress(

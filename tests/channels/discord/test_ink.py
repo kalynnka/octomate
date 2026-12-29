@@ -355,7 +355,10 @@ async def download_channel(cdn: dict[str, httpx2.Response]) -> DiscordTentacle:
     config = DiscordChannelConfig(
         bot_token=SecretStr("discord-test"), agents=["inkling"]
     )
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
     await channel.ink.http.aclose()
     channel.ink.http = httpx2.AsyncClient(
         transport=httpx2.MockTransport(lambda request: cdn[str(request.url)])
@@ -909,8 +912,8 @@ async def test_discord_stops_reading_only_the_oversized_attachment(
 ) -> None:
     channel = download_channel
     user = await a_registered_user("alice", profiles={channel.id: "100"})
-    channel.files.config.max_file_size = ByteSize(3)
-    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    channel.managers.files.config.max_file_size = ByteSize(3)
+    channel.managers.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
 
     async def chunks(oversized: bool) -> AsyncIterator[bytes]:
         yield b"ab"
@@ -943,7 +946,7 @@ async def test_discord_stops_reading_only_the_oversized_attachment(
     assert text.data["annotations"].references[0].path == "big.pdf"
     assert isinstance(kept, FileSegment)
     assert isinstance(kept.data, StoredFileData)
-    stored = await channel.files.get(kept.data.file_id, owner_id=user.id)
+    stored = await channel.managers.files.get(kept.data.file_id, owner_id=user.id)
     assert stored.name == "small.pdf"
     assert stored.media_type == "application/octet-stream"
-    assert await channel.files.read(stored.id, owner_id=user.id) == b"abc"
+    assert await channel.managers.files.read(stored.id, owner_id=user.id) == b"abc"

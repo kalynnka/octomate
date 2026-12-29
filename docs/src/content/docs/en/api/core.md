@@ -61,7 +61,7 @@ Application host for shared services, tentacles, and routers.
 | `projects` | `ProjectManager` | `field(init=False)` | — |
 | `workspaces` | `WorkspaceManager` | `field(init=False)` | — |
 | `nerves` | `Nerves` | `field(default_factory=Nerves)` | — |
-| `habitats` | `dict[str, HabitatManager]` | `field(init=False)` | — |
+| `habitats` | `HabitatManager` | `field(init=False)` | — |
 | `tentacles` | `dict[str, Tentacle]` | `field(default_factory=dict)` | — |
 | `active_reflexes` | `dict[ThreadKey, ActiveReflex]` | `field(default_factory=dict, init=False)` | — |
 | `log_styles` | `Iterator[Style]` | `field(default_factory=log_styles, init=False, repr=False)` | — |
@@ -251,6 +251,12 @@ def artifact_manager(
 ) -> ArtifactManager
 ```
 
+### `volume_manager`
+
+```python
+def volume_manager(app: Annotated[Octomate, Depends(application)]) -> VolumeManager
+```
+
 ### `workspace_manager`
 
 ```python
@@ -267,23 +273,13 @@ def invocation_manager(
 ) -> InvocationManager
 ```
 
-### `habitat_managers`
+### `habitat_manager`
 
 ```python
-def habitat_managers(
+def habitat_manager(
     app: Annotated[Octomate, Depends(application)],
-) -> dict[str, HabitatManager]
+) -> HabitatManager
 ```
-
-### `agent_habitat_managers`
-
-```python
-def agent_habitat_managers(
-    app: Annotated[Octomate, Depends(application)],
-) -> dict[str, HabitatManager]
-```
-
-Habitat managers keyed by the registered agent that uses them.
 
 ### `project_manager`
 

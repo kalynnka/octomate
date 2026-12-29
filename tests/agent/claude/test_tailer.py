@@ -229,7 +229,11 @@ async def runs_of(octomate: Octomate) -> list[ExternalAgentRun]:
 async def test_records_runs_with_byte_ranges() -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     await stream_in(tailer, octomate.nerves.events, TURN_ONE + TURN_TWO)
@@ -310,7 +314,11 @@ async def test_ignored_titles_do_not_block_generated_title_revisions() -> None:
 async def test_cost_state_fills_only_unreported_turn_usage(reconnect: bool) -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     baseline: JsonObject = {
         "type": "cost-state",
@@ -371,7 +379,11 @@ async def test_a_burst_assembled_turn_reads_back_in_transcript_order() -> None:
     live UI stream, consumes it as-is rather than re-sorting by clock."""
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     await stream_in(
         tailer, octomate.nerves.events, TURN_ONE + TURN_TWO
@@ -412,7 +424,11 @@ async def test_the_posture_a_session_runs_under_is_read_off_its_transcript(
     unmodelled = prompt_record("p3", "and push", 8) | {"permissionMode": "hyperdrive"}
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     async def posture() -> str | None:
@@ -446,7 +462,11 @@ async def test_mid_turn_prompt_keeps_its_transcript_position_and_ledger_identity
 ):
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     steering = prompt_record("p1", "also check tests", 0)
     del steering["promptSource"]
@@ -506,7 +526,11 @@ async def test_mid_turn_prompt_keeps_its_transcript_position_and_ledger_identity
 async def test_partial_task_update_recovers_the_confirmed_list_across_turns() -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     create = assistant_record(
         "create",
@@ -571,7 +595,11 @@ async def test_partial_task_update_recovers_the_confirmed_list_across_turns() ->
 async def test_streams_live_events_to_a_consumer() -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     async with octomate.nerves.events.subscribe(ThreadTopic(SESSION_KEY)) as live:
@@ -629,7 +657,11 @@ async def test_an_interrupted_turn_ends_cancelled_and_the_system_says_so() -> No
     records = [*TURN_ONE[:3], interrupted]
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     async with octomate.nerves.events.subscribe(ThreadTopic(SESSION_KEY)) as live:
@@ -675,7 +707,11 @@ async def test_another_agents_message_opens_a_turn_as_that_agents() -> None:
     answer = assistant_record("a3", 7, [{"type": "text", "text": "Noted."}])
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     async with octomate.nerves.events.subscribe(ThreadTopic(SESSION_KEY)) as live:
@@ -715,7 +751,11 @@ async def test_native_prompt_checks_count_before_individual_sizes(
     monkeypatch.setattr(base64, "b64decode", decode)
     sender = an_owned_profile("claude", "lu", user=await a_user())
     tailer = ClaudeTranscriptTailer(
-        app.conversations, app.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=app.conversations,
+        files=app.files,
+        threads=app.threads,
+        users=app.users,
     )
     opening = prompt_record("first", "", 1)
     opening["message"] = {
@@ -783,7 +823,11 @@ async def test_native_media_in_opening_steering_and_queued_prompts() -> None:
     owner = await a_user()
     sender = an_owned_profile("claude", "lu", user=owner)
     tailer = ClaudeTranscriptTailer(
-        app.conversations, app.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=app.conversations,
+        files=app.files,
+        threads=app.threads,
+        users=app.users,
     )
     image: JsonObject = {
         "type": "image",
@@ -897,7 +941,11 @@ async def test_a_handback_queued_into_the_turn_is_that_agents_message() -> None:
     context: JsonObject = {**queued, "uuid": "context", "attachment": {"type": "date"}}
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     async with octomate.nerves.events.subscribe(ThreadTopic(SESSION_KEY)) as live:
@@ -924,7 +972,11 @@ async def test_a_handback_queued_into_the_turn_is_that_agents_message() -> None:
 async def test_no_consumer_still_records_every_run() -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     # Nobody subscribes to the nerve; the durable sink must still finish.
@@ -938,7 +990,11 @@ async def test_malformed_line_does_not_stall_ingest(
 ) -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     state, _ = await tailer.attach_remote(
         SESSION_ID, CLIENT_PATH, SENDER, SESSION_ADDRESS, impulses=tail_impulses
@@ -962,7 +1018,11 @@ async def test_malformed_line_does_not_stall_ingest(
 async def test_restreaming_committed_bytes_is_idempotent() -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     await stream_in(tailer, octomate.nerves.events, TURN_ONE + TURN_TWO)
@@ -1007,7 +1067,11 @@ async def test_a_turn_commits_on_its_stop_summary_without_the_hook(
     did, not at the next prompt — so a teleport in between carries it."""
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     state, _ = await tailer.attach_remote(
         SESSION_ID, CLIENT_PATH, SENDER, SESSION_ADDRESS, impulses=tail_impulses
@@ -1032,10 +1096,12 @@ def wired(octomate: Octomate) -> tuple[ClaudeHookIngest, ClaudeTranscriptTailer]
     registry so hook ledger writes and tailer run commits serialize."""
     locks = SessionLocks()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        locks,
         agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
+        locks=locks,
     )
     return ClaudeHookIngest(
         tailer,
@@ -1156,10 +1222,12 @@ async def test_a_commit_that_cannot_be_made_propagates_rather_than_skips(
     octomate = Octomate()
     locks = SessionLocks()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        locks,
         agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
+        locks=locks,
     )
     state, _ = await tailer.attach_remote(
         SESSION_ID, CLIENT_PATH, SENDER, SESSION_ADDRESS, impulses=tail_impulses
@@ -1188,7 +1256,11 @@ async def test_shutdown_drops_every_registration(
 ) -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     await tailer.attach_remote(
         SESSION_ID, CLIENT_PATH, SENDER, SESSION_ADDRESS, impulses=tail_impulses
@@ -1222,7 +1294,11 @@ def hook(prompt_id: str, **body: str) -> ClaudeHookInput:
 async def test_a_streamed_session_reconstructs_full_fidelity() -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     await stream_in(
@@ -1266,7 +1342,11 @@ async def test_a_streamed_session_reconstructs_full_fidelity() -> None:
 async def test_a_streamed_session_creates_the_human_ledger() -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     # No hooks ever ran, so the commit creates the ledger from the transcript.
@@ -1291,7 +1371,11 @@ async def test_a_streamed_session_creates_the_human_ledger() -> None:
 async def test_the_commit_reuses_live_ledger_rows() -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     # A row written by an older hook installation must still be reused.
@@ -1345,7 +1429,11 @@ async def test_a_backfilled_row_is_dated_by_the_transcript_not_the_replay() -> N
     """
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     await stream_in(tailer, octomate.nerves.events, TURN_ONE)
@@ -1366,7 +1454,11 @@ async def test_commit_redates_the_hooks_ledger_to_the_transcript_clock() -> None
     the prompt that caused them."""
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     thread = await octomate.threads.ensure(SESSION_KEY, native=True)
     await octomate.threads.record_inbounds(
@@ -1512,7 +1604,11 @@ async def test_child_events_reach_only_the_owner_and_skip_replayed_turns() -> No
     owner = await a_user()
     sender = an_owned_profile("claude", "lu", user=owner)
     tailer = ClaudeTranscriptTailer(
-        app.conversations, app.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=app.conversations,
+        files=app.files,
+        threads=app.threads,
+        users=app.users,
     )
     nerve = app.nerves.events
     async with (
@@ -1542,7 +1638,11 @@ async def test_parent_names_an_already_settled_child() -> None:
     owner = await a_user()
     sender = an_owned_profile("claude", "lu", user=owner)
     tailer = ClaudeTranscriptTailer(
-        app.conversations, app.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=app.conversations,
+        files=app.files,
+        threads=app.threads,
+        users=app.users,
     )
     nerve = app.nerves.events
     async with (
@@ -1573,7 +1673,11 @@ async def test_a_subagent_transcript_becomes_a_child_run() -> None:
     turn_one = [TURN_ONE[0], *agent_spawn_records("p1", 2), TURN_ONE[3]]
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     await stream_in(
@@ -1623,7 +1727,11 @@ async def test_a_resumed_subagent_adds_a_second_run_to_one_conversation() -> Non
     turn_one = [TURN_ONE[0], *agent_spawn_records("p1", 2), TURN_ONE[3]]
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     await stream_in(
@@ -1657,7 +1765,11 @@ async def test_a_result_stays_with_its_call_when_the_parent_moved_on() -> None:
     turn_one = [TURN_ONE[0], *agent_spawn_records("p1", 2), TURN_ONE[3]]
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     await stream_in(tailer, octomate.nerves.events, turn_one + TURN_TWO, sub=sub)
@@ -1675,7 +1787,11 @@ async def test_a_restreamed_turn_announces_the_subagents_it_already_knows() -> N
     unfinished = [TURN_ONE[0], *agent_spawn_records("p1", 2)]
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     async def connect() -> list[tuple[str, str]]:
@@ -1711,7 +1827,11 @@ async def test_restreaming_a_session_reproduces_the_same_subagent_tree(
     turn_one = [TURN_ONE[0], *agent_spawn_records("p1", 2), TURN_ONE[3]]
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     await stream_in(tailer, octomate.nerves.events, turn_one, sub=SUB_TURN_ONE)
@@ -2045,7 +2165,11 @@ async def test_failed_commit_never_publishes_run_ended(
 ) -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     if fail_at == "run":
         monkeypatch.setattr(
@@ -2070,7 +2194,11 @@ async def test_failed_commit_never_publishes_run_ended(
 async def test_an_unfinished_turn_publishes_its_start_again_on_reconnect() -> None:
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     async with octomate.nerves.events.subscribe(ThreadTopic(SESSION_KEY)) as live:
         async with octomate.nerves.events.publish(SESSION_ADDRESS) as impulses:
@@ -2091,7 +2219,11 @@ async def test_an_unfinished_turn_publishes_its_start_again_on_reconnect() -> No
 async def test_catchup_offset_keeps_native_history_and_resumes_activity() -> None:
     app = Octomate()
     tailer = ClaudeTranscriptTailer(
-        app.conversations, app.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=app.conversations,
+        files=app.files,
+        threads=app.threads,
+        users=app.users,
     )
     async with app.nerves.events.subscribe(ThreadTopic(SESSION_KEY)) as live:
         async with app.nerves.events.publish(SESSION_ADDRESS) as publisher:

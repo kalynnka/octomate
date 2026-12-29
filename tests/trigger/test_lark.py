@@ -54,7 +54,8 @@ def lark_run_thread(
             "lark channel/trigger target not configured in tentacles.yaml/trigger.yaml"
         )
     target = trigger_targets.lark
-    channel = LarkTentacle("lark", Octomate(config=live_config), config=config)
+    host = Octomate(config=live_config)
+    channel = LarkTentacle("lark", host, config=config, managers=host.managers)
     main_key = ChannelAddress(
         channel_tentacle_id="lark",
         chat_type=target.chat_type,

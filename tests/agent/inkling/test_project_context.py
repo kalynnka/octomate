@@ -286,7 +286,7 @@ async def attachment_app() -> AsyncIterator[Octomate]:
     try:
         yield app
     finally:
-        await app.habitats["native"].close()
+        await app.habitats.close()
 
 
 @pytest.mark.parametrize("cold_reentry", [False, True])
@@ -295,7 +295,8 @@ async def test_attachment_read_approval_and_thread_reentry(
 ) -> None:
     octomate = attachment_app
     inky = a_repo(
-        octomate.workspaces.root(OWNER_ID) / "projects" / "inky", "Project instructions"
+        octomate.volumes.owner_root(OWNER_ID) / "projects" / "inky",
+        "Project instructions",
     )
     octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     thread = await a_thread(octomate, "attachments", "inky")
@@ -392,10 +393,10 @@ async def test_attachment_read_approval_and_thread_reentry(
             )
             assert result.output == "done"
         if turn == 0 and cold_reentry:
-            manager = octomate.habitats["native"]
-            for residence in manager.residences.values():
-                await manager.stop(residence)
-                assert residence.status.phase == "stopped"
+            for pool in octomate.habitats.pools.values():
+                for residence in pool.residences.values():
+                    await pool.stop(residence)
+                    assert residence.status.phase == "stopped"
     assert len(invocation_ids) == 4
     assert len(results) == 2
     assert (
@@ -590,7 +591,7 @@ async def test_file_tools_cover_selected_projects_and_reject_other_trees(
         tools = capability.toolset.wrapped
         assert isinstance(tools, FileSystemToolset)
         backend = LocalWorkspaceBackend(str(invocation.cwd))
-        additional = invocation.workspace.additional_volumes[0].path
+        additional = invocation.workspace.storage.additional_volumes[0].path
         (additional / "proof.txt").write_text("second project")
         assert "second project" in await tools.read_file(
             str(additional / "proof.txt"), workspace=backend
@@ -604,12 +605,14 @@ async def test_file_tools_cover_selected_projects_and_reject_other_trees(
         )
         assert result.exit_code == 0
         tmp = Path(result.stdout.strip())
-        assert invocation.workspace.tmp is not None
-        assert tmp == invocation.workspace.mounts[invocation.workspace.tmp.id].root
+        assert invocation.workspace.storage.tmp is not None
+        assert (
+            tmp == invocation.workspace.mounts[invocation.workspace.storage.tmp.id].root
+        )
         await tools.write_file(str(tmp / "result.txt"), "report", workspace=backend)
         assert (tmp / "result.txt").read_text() == "report"
         ref = invocation.workspace.reference(str(tmp / "result.txt"))
-        assert ref.volume_id == invocation.workspace.tmp.id
+        assert ref.volume_id == invocation.workspace.storage.tmp.id
         assert ref.relative_path == Path(str(thread.id), "result.txt")
         with pytest.raises(ModelRetry, match="allowed pattern"):
             await tools.write_file(

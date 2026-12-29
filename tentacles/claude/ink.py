@@ -226,7 +226,7 @@ class ClaudeInk(AgentInk):
         """Build the SDK options, environment, and preset configuration for one turn."""
         managed = invocation.habitat.mode == "hosted"
         env = {
-            **invocation.habitat.tool_environment,
+            **invocation.tool_environment,
             "CLAUDE_CODE_ENTRYPOINT": "cli",
             "CLAUDE_CODE_ENABLE_TASKS": "true",
             "CLAUDE_CODE_ENABLE_TODO_TOOLS": "true",
@@ -399,6 +399,7 @@ class ClaudeInk(AgentInk):
         should_interrupt: Callable[[], bool],
         provider: Provider[AsyncAnthropic] | None = None,
         memory_dir: Path | PurePosixPath | None = None,
+        tmp_dir: PurePosixPath | None = None,
         command: ClaudeCommandDescriptor | None = None,
         interruption: Interruption | None = None,
     ) -> AsyncGenerator[Message]:
@@ -450,7 +451,12 @@ class ClaudeInk(AgentInk):
             if isinstance(habitat, ManagedHabitat):
                 if not habitat.os_sandbox:
                     habitat, options = await resources.enter_async_context(
-                        workspace(habitat, options, use_login=provider is None)
+                        workspace(
+                            habitat,
+                            options,
+                            use_login=provider is None,
+                            tmp_dir=tmp_dir,
+                        )
                     )
                 options.sandbox = {
                     **(options.sandbox or {}),

@@ -50,7 +50,10 @@ async def case(
     agent = app.connect(WaitingAgent(id="second"))
     channel = app.connect(
         FastapiTentacle(
-            "trunkline", app, config=FastapiChannelConfig(agents=["first", "second"])
+            "trunkline",
+            app,
+            config=FastapiChannelConfig(agents=["first", "second"]),
+            managers=app.managers,
         )
     )
     await channel.probe()
@@ -108,10 +111,10 @@ async def test_interrupt_settles_the_receiving_agent_after_handoff(
         await agent.entered.wait()
         workspace = agent.turns[-1].invocation.workspace
         if multiple:
-            assert len(workspace.projects) == 2
+            assert len(workspace.storage.projects) == 2
             for project, tree in zip(
-                workspace.projects,
-                [workspace.volume, *workspace.additional_volumes],
+                workspace.storage.projects,
+                [workspace.storage.volume, *workspace.storage.additional_volumes],
                 strict=True,
             ):
                 (tree.path / "pending.txt").write_text(project.name)
@@ -133,8 +136,8 @@ async def test_interrupt_settles_the_receiving_agent_after_handoff(
     assert thread.key not in app.active_reflexes
     if multiple:
         for project, tree in zip(
-            workspace.projects,
-            [workspace.volume, *workspace.additional_volumes],
+            workspace.storage.projects,
+            [workspace.storage.volume, *workspace.storage.additional_volumes],
             strict=True,
         ):
             assert (tree.path / "pending.txt").read_text() == project.name

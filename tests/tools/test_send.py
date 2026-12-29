@@ -43,6 +43,7 @@ from octomate.schemas.segments import (
 )
 from octomate.schemas.triage import DIRECT_TARGET, DirectTarget
 from octomate.schemas.user import UserProfile
+from octomate.schemas.workspaces import Workspace
 from octomate.tentacles.agent import AgentDeps, AgentTentacle
 from octomate.tentacles.channel import ChannelSurfaces
 from octomate.tentacles.fastapi.base import FastapiTentacle
@@ -91,9 +92,10 @@ def _gate(
             user_id="alice",
             shared=not already_private,
         ),
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
 
 
@@ -164,15 +166,17 @@ def slack_uploads(monkeypatch: pytest.MonkeyPatch) -> list[httpx2.Request]:
 async def slack(
     monkeypatch: pytest.MonkeyPatch, slack_uploads: list[httpx2.Request]
 ) -> AsyncGenerator[SlackTentacle]:
+    host = FakeOctomate()
     channel = SlackTentacle(
         "im",
-        FakeOctomate(),
+        host,
         config=SlackChannelConfig(
             app_id="A-test",
             bot_token=SecretStr("xoxb-test"),
             app_token=SecretStr("xapp-test"),
             agents=["inkling"],
         ),
+        managers=host.managers,
     )
     channel.self_profile = UserProfile(channel_user_id="bot", name="Bot")
 
@@ -239,7 +243,7 @@ async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
     session = replace(
         _gate(),
         channels={"im": slack},
-        nerves=slack.nerves,
+        nerves=slack.managers.nerves,
         conversation_address=ChannelAddress(
             "im", "thread", "C1", "alice", "101", shared=True
         ),
@@ -250,6 +254,7 @@ async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
         ),
         thread_id=invocation.thread_id,
         conversation_id=invocation.conversation.id,
+        files=files,
         threads=threads,
     )
     gateway = GatewayManager()
@@ -367,6 +372,7 @@ async def test_turn_waits_for_an_external_file_send_before_releasing_its_invocat
     session = replace(
         _gate(),
         channels={"im": slack},
+        files=files,
         threads=threads,
         conversation_id=invocation.conversation.id,
     )
@@ -413,7 +419,7 @@ async def test_unsupported_upload_refuses_instead_of_publishing_a_file_placehold
     files: FileManager, stored: FileVariant
 ) -> None:
     threads = FakeThreadManager(files=files)
-    session = replace(_gate(), threads=threads)
+    session = replace(_gate(), files=files, threads=threads)
     assert stored.owner_id is not None
     session.owner_id = stored.owner_id
     async with (
@@ -433,12 +439,16 @@ async def test_unsupported_upload_refuses_instead_of_publishing_a_file_placehold
 async def test_trunkline_receives_file_references_without_platform_upload(
     files: FileManager, stored: FileVariant
 ) -> None:
+    host = FakeOctomate()
     channel = FastapiTentacle(
-        "im", FakeOctomate(), config=FastapiChannelConfig(agents=["inkling"])
+        "im",
+        host,
+        config=FastapiChannelConfig(agents=["inkling"]),
+        managers=host.managers,
     )
     channel.self_profile = await channel.ink.inspect()
     threads = FakeThreadManager(files=files)
-    session = replace(_gate(), channels={"im": channel}, threads=threads)
+    session = replace(_gate(), channels={"im": channel}, files=files, threads=threads)
     assert stored.owner_id is not None
     session.owner_id = stored.owner_id
     async with (
@@ -472,7 +482,7 @@ async def test_unconfirmed_upload_leaves_no_success_event_or_ledger_row(
     )
     monkeypatch.setattr(slack.ink.client, "files_completeUploadExternal", upload)
     threads = FakeThreadManager(files=files)
-    session = replace(_gate(), channels={"im": slack}, threads=threads)
+    session = replace(_gate(), channels={"im": slack}, files=files, threads=threads)
     assert stored.owner_id is not None
     session.owner_id = stored.owner_id
     async with (
@@ -514,7 +524,7 @@ async def test_partial_send_reports_and_records_only_confirmed_segments(
     monkeypatch.setattr(slack.ink.client, "files_completeUploadExternal", upload)
     monkeypatch.setattr(slack.ink.client, "chat_postMessage", post)
     threads = FakeThreadManager(files=files)
-    session = replace(_gate(), channels={"im": slack}, threads=threads)
+    session = replace(_gate(), channels={"im": slack}, files=files, threads=threads)
     assert stored.owner_id is not None
     session.owner_id = stored.owner_id
     file = {"type": "file", "data": {"file_id": str(stored.id)}}
@@ -583,7 +593,7 @@ async def test_invalid_files_refuse_the_entire_send_before_opening_a_dm(
     )
     threads = FakeThreadManager(files=files)
     channel = FakeChannelTentacle()
-    session = replace(_gate(), channels={"im": channel}, threads=threads)
+    session = replace(_gate(), channels={"im": channel}, files=files, threads=threads)
     async with (
         session.nerves.events.subscribe(ChannelTopic("im")) as events,
         Client(core_tool_server(session, threads=threads)) as client,
@@ -625,9 +635,9 @@ async def test_invalid_files_refuse_the_entire_send_before_opening_a_dm(
         await refuse({"file": "/outside"})
         with monkeypatch.context() as patched:
             patched.setattr(
-                files,
-                "reference",
-                AsyncMock(side_effect=HabitatError("Habitat RPC is unavailable")),
+                Workspace,
+                "open_file",
+                Mock(side_effect=HabitatError("Habitat RPC is unavailable")),
             )
             await refuse({"file": str(path)})
         await files.storage.delete(stored.key)

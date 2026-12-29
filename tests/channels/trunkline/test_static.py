@@ -36,6 +36,7 @@ async def test_frontend_uses_the_enabled_trunkline_static_directory(
                 "fastapi",
                 octomate,
                 config=FastapiChannelConfig(agents=["codex"]),
+                managers=octomate.managers,
             )
         )
     if enabled:

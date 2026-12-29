@@ -50,7 +50,10 @@ async def client(case: ForkCase) -> AsyncGenerator[httpx2.AsyncClient]:
     app.dependency_overrides[current_user] = lambda: owner
     channel = app.connect(
         FastapiTentacle(
-            "trunkline", app, config=FastapiChannelConfig(agents=[case.tentacle.id])
+            "trunkline",
+            app,
+            config=FastapiChannelConfig(agents=[case.tentacle.id]),
+            managers=app.managers,
         )
     )
     await channel.probe()
@@ -289,9 +292,10 @@ async def test_a_native_session_lands_on_its_project_only_where_it_is_served(
 
     available = availability == "available"
     assert stored.project_id == (project.id if available else None)
-    volume = await app.volumes.find_workspace(
-        case.owner_id, stored.id, project.id if available else None
-    )
+    if available:
+        volume = await app.volumes.get(case.owner_id, project.volume_id)
+    else:
+        volume = await app.volumes.get(case.owner_id, thread_id=stored.id, usage="tree")
     assert volume is not None
     assert case.fork.call_args.kwargs["cwd"] == volume.path
     stored_source = await app.threads.get(case.source.thread_id)
@@ -511,12 +515,13 @@ async def test_observed_teleport_resumes_at_destination_while_source_stays_live(
         active = app.active_reflexes[key]
         caller = await native_session(
             app.tentacles,
-            app.invocations,
-            app.users,
-            app.threads,
-            app.workspaces,
             agent.id,
             user.username,
+            files=app.files,
+            invocations=app.invocations,
+            projects=app.projects,
+            threads=app.threads,
+            users=app.users,
         )
         server = gateway_mcp(
             fixed_session(caller),

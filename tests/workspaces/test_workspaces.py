@@ -105,4 +105,4 @@ async def test_foreign_and_anonymous_projects_fail_before_allocation(
         await manager.resolve(uuid7(), project, other.id)
     with pytest.raises(UnregisteredProjectError):
         await manager.resolve(uuid7(), project, None)
-    assert not manager.volumes_dir.exists()
+    assert not manager.volumes.host_storage.volumes_dir.exists()

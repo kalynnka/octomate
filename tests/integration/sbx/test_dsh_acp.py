@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock
@@ -79,7 +80,9 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
     settings = "agent-default-model:\n  provider: octomate-test\n  model: mock\n"
     (core_home / ".dsh" / "settings.yaml").write_text(settings)
     host = Octomate(config=OctomateConfig(auth=auth_config()))
-    host.habitats["native"].config = SbxHabitatConfig(image=image)
+    host.habitats.pools["native"] = replace(
+        host.habitats.pool("native"), config=SbxHabitatConfig(image=image)
+    )
     agent = host.connect(
         AcpAgentTentacle(
             "dsh-acp",
@@ -116,13 +119,12 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
     )
     address = thread.key.address(sender.channel_user_id)
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
-    sandbox = host.habitats["native"].residence(scope).habitat
+    pool = host.habitats.pool("native")
+    sandbox = pool.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(host.habitats["native"].close)
-    async with host.habitats["native"].enter(
-        scope, uuid7(), a_home_volume(host.habitats["native"], scope)
-    ):
+    sbx_cleanup.push_async_callback(host.habitats.close)
+    async with pool.enter(scope, uuid7(), a_home_volume(pool, scope)):
         guest_module = await sandbox.control(
             "exec",
             "--workdir=/opt/dsh",
@@ -172,10 +174,10 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
                     )
                     assert result.output == "Octomate Remote API works"
                     assert (
-                        invocation.workspace.path / "acp-proof.txt"
+                        invocation.workspace.storage.path / "acp-proof.txt"
                     ).read_text() == "acp-proof"
                     assert (
-                        invocation.workspace.path / "acp-uname.txt"
+                        invocation.workspace.storage.path / "acp-uname.txt"
                     ).read_text().strip() == "Linux"
                     conversation = await host.conversations.get(
                         invocation.conversation.id, with_runs=False

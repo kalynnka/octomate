@@ -79,12 +79,16 @@ async def test_linked_dm_is_discovered_without_opening(platform: str) -> None:
 async def test_trunkline_address_uses_registered_identity_from_any_channel(
     in_memory_engine: AsyncEngine,
 ) -> None:
+    host = Octomate()
     channel = FastapiTentacle(
-        "web", Octomate(), config=FastapiChannelConfig(agents=["first"])
+        "web",
+        host,
+        config=FastapiChannelConfig(agents=["first"]),
+        managers=host.managers,
     )
     channel.self_profile = await channel.ink.inspect()
     user = await a_user()
-    profile = await channel.users.link_verified_profile("discord", "100", user)
+    profile = await channel.managers.users.link_verified_profile("discord", "100", user)
     [address] = await channel.suggest_addresses(profile)
     assert address == ChannelAddress("web", "thread", str(user.id), str(user.id))
     assert await channel.prepare_address(address) == address
@@ -184,8 +188,12 @@ def test_metadata_and_a_channel_subclass_leave_the_address_the_same() -> None:
 def test_a_channel_tells_who_can_read_a_thread_from_its_address() -> None:
     slack = slack_channel(FakeSlackInk())
     lark = lark_channel(FakeLarkInk())
+    host = Octomate()
     web = FastapiTentacle(
-        "web", Octomate(), config=FastapiChannelConfig(agents=["first"])
+        "web",
+        host,
+        config=FastapiChannelConfig(agents=["first"]),
+        managers=host.managers,
     )
     plain = FakeChannelTentacle("chat")
 
@@ -209,10 +217,12 @@ def test_parent_address_reflects_each_channels_container_rules(
 ) -> None:
     slack = slack_channel(FakeSlackInk())
     lark = lark_channel(FakeLarkInk())
+    discord_host = Octomate()
     discord_channel = DiscordTentacle(
         "discord",
-        Octomate(),
+        discord_host,
         config=DiscordChannelConfig(bot_token=SecretStr("test"), agents=["first"]),
+        managers=discord_host.managers,
     )
     private_thread = Mock(spec=discord.Thread)
     private_thread.type = discord.ChannelType.private_thread
@@ -221,8 +231,12 @@ def test_parent_address_reflects_each_channels_container_rules(
         "get_channel",
         lambda channel_id: private_thread if channel_id == 900 else None,
     )
+    host = Octomate()
     web = FastapiTentacle(
-        "web", Octomate(), config=FastapiChannelConfig(agents=["first"])
+        "web",
+        host,
+        config=FastapiChannelConfig(agents=["first"]),
+        managers=host.managers,
     )
     plain = FakeChannelTentacle("chat")
 

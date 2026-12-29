@@ -51,6 +51,7 @@ from octomate.events import (
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
 from octomate.managers.thread import ThreadManager
+from octomate.managers.user import UserManager
 from octomate.nerve import Impulse
 from octomate.schemas.artifacts import HtmlArtifact
 from octomate.schemas.compactions import NativeMessage
@@ -358,17 +359,19 @@ class CodexTranscriptTailer:
 
     def __init__(
         self,
-        conversations: ConversationManager,
-        threads: ThreadManager,
-        files: FileManager,
-        locks: SessionLocks | None = None,
         *,
         agent_tentacle_id: str,
+        conversations: ConversationManager,
+        files: FileManager,
+        threads: ThreadManager,
+        users: UserManager,
+        locks: SessionLocks | None = None,
     ) -> None:
         self.agent_tentacle_id = agent_tentacle_id
         self.conversation_manager = conversations
-        self.thread_manager = threads
         self.files: FileManager = files
+        self.thread_manager = threads
+        self.users = users
         self.locks = locks if locks is not None else SessionLocks()
         self.sessions: dict[str, TailState] = {}
 
@@ -594,7 +597,9 @@ class CodexTranscriptTailer:
                     run_id=turn_id,
                     state=state,
                     conversations=self.conversation_manager,
+                    files=self.files,
                     threads=self.thread_manager,
+                    users=self.users,
                     locks=self.locks,
                     messages=state.open_turn.messages,
                 )

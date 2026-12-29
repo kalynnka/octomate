@@ -205,7 +205,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 segments=[MarkdownSegment(data={"text": signal.decision.hint})],
             )
             if signal.project is not None:
-                project = await ctx.deps.workspaces.projects.get(
+                project = await ctx.deps.projects.get(
                     ctx.state.owner_id, name=signal.project
                 )
                 if project is None:

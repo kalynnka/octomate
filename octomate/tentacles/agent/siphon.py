@@ -270,14 +270,16 @@ class AgentSiphon:
         ) as impulses:
             state = ReflexState(user_profile=profile, interruption=interruption)
             deps = ReflexDeps(
-                workspaces=agent.deps.workspaces,
                 tentacles=host.tentacles,
-                conversation_manager=agent.deps.conversations,
-                thread_manager=agent.deps.threads,
                 action_manager=agent.deps.deferred_actions,
-                users=agent.deps.users,
-                invocations=agent.deps.invocations,
+                conversation_manager=agent.deps.conversations,
+                files=agent.deps.files,
                 gateway=agent.deps.gateway,
+                invocations=agent.deps.invocations,
+                projects=agent.deps.projects,
+                thread_manager=agent.deps.threads,
+                users=agent.deps.users,
+                workspaces=agent.deps.workspaces,
                 impulses=impulses,
                 executor=agent.id,
                 origin=origin,

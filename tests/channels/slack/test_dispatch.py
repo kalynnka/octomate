@@ -41,6 +41,7 @@ async def test_app_home_opened_is_acknowledged_without_starting_a_turn(
             app_token=SecretStr("xapp-test"),
             agents=["inkling"],
         ),
+        managers=host.managers,
     )
     monkeypatch.setattr(
         AsyncWebClient,

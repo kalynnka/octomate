@@ -51,6 +51,7 @@ from tentacles.discord.schema import DiscordOutboundMessage
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
+    from octomate.tentacles.agent import AgentDeps
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,7 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
         octomate: Octomate,
         *,
         config: DiscordChannelConfig,
+        managers: AgentDeps,
     ) -> None:
         intents = discord.Intents.default()
         intents.message_content = True
@@ -94,9 +96,7 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
         super().__init__(
             id=id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            files=octomate.files,
-            users=octomate.users,
+            managers=managers,
             ink=self.ink,
             chromo=self.chromo,
             config=config,
@@ -110,8 +110,9 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
             status=DiscordStatusFeeler(self.ink),
             markdown=self.feelers.markdown,
             artifacts=DiscordArtifactFeeler(
-                artifacts=self.octomate.artifacts,
-                users=self.users,
+                artifacts=self.managers.artifacts,
+                threads=self.managers.threads,
+                users=self.managers.users,
                 ink=self.ink,
             ),
             segments=self.feelers.segments,
@@ -125,11 +126,15 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
                 ask_questions=ask_questions,
                 approvals=approvals,
                 oauth=oauth,
-                deferred_actions=self.octomate.deferred_actions,
+                deferred_actions=self.managers.deferred_actions,
+                files=self.managers.files,
+                workspaces=self.managers.workspaces,
             ),
         )
         self.component_router = DiscordComponentRouter(
-            self.octomate, nerves=self.nerves, channel_tentacle_id=self.id
+            deferred_actions=self.managers.deferred_actions,
+            nerves=self.managers.nerves,
+            channel_tentacle_id=self.id,
         )
         self.component_router.bind(self.client)
         self.client.add_dynamic_items(
@@ -141,9 +146,9 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
         )
         self.client.event(self.on_message)
         if config.oauth is not None:
-            if octomate.oauth.callback_base_uri is None:
+            if self.managers.oauth.callback_base_uri is None:
                 raise ValueError("Discord OAuth requires oauth.callback_base_uri")
-            octomate.oauth.register(
+            self.managers.oauth.register(
                 DiscordOAuthConnector(
                     id=id,
                     flows=[
@@ -161,13 +166,13 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
                                     token_endpoint_auth_method="client_secret_basic",
                                 ),
                                 scopes=["identify"],
-                                httpx_client_factory=octomate.oauth.httpx_client_factory,
+                                httpx_client_factory=self.managers.oauth.httpx_client_factory,
                             ),
-                            authorization_lifetime=octomate.oauth.authorization_lifetime,
+                            authorization_lifetime=self.managers.oauth.authorization_lifetime,
                         )
                     ],
                     callback_transport=DirectHttpOAuthCallbackTransport(
-                        octomate.oauth.callback_base_uri
+                        self.managers.oauth.callback_base_uri
                     ),
                 )
             )

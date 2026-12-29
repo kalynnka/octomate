@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from fastapi import UploadFile
@@ -30,6 +29,7 @@ from octomate.types.json import JsonObject
 
 if TYPE_CHECKING:
     from octomate.managers.gateway import OctomateSession
+    from octomate.schemas.workspaces import Workspace
     from tentacles.codex.base import CodexTentacle
 
 
@@ -127,11 +127,37 @@ class CodexArtifacts:
             )
         ]
 
+    @staticmethod
+    async def read_html(workspace: Workspace, reference: HtmlReference) -> bytes:
+        """Read a bounded UTF-8 HTML file through the workspace without following links."""
+        if not reference.path.is_absolute() or reference.path.suffix.lower() != ".html":
+            raise ValueError("Visualization must be an HTML file inside the workspace")
+        source = workspace.reference(str(reference.path))
+        mount = workspace.mounts[source.volume_id]
+        path = mount.resolve(source.relative_path)
+        filesystem = workspace.habitat.filesystem
+        root = PurePosixPath(await filesystem.realpath(str(mount.root)))
+        resolved = PurePosixPath(await filesystem.realpath(str(path)))
+        if resolved != root / path.relative_to(mount.root):
+            raise PermissionError("Visualization must not follow symbolic links")
+        data = bytearray()
+        async with workspace.open_file(source) as attachment:
+            if attachment.size > 1_000_000:
+                raise ValueError("Visualization exceeds 1 MB")
+            async for chunk in attachment.chunks:
+                data.extend(chunk)
+                if len(data) > 1_000_000:
+                    raise ValueError("Visualization exceeds 1 MB")
+        raw = bytes(data)
+        if not raw.decode("utf-8").strip():
+            raise ValueError("Visualization must be nonempty")
+        return raw
+
     async def capture_html(
         self,
         notification: Notification,
         *,
-        workspace: Path,
+        workspace: Workspace,
         session: OctomateSession | None,
         address: ChannelAddress,
         thread_id: UUID7,
@@ -165,8 +191,8 @@ class CodexArtifacts:
             reference = HtmlReference.model_validate_json(match[1])
             if reference.path in captured:
                 continue
-            html = await asyncio.to_thread(reference.read, workspace)
-            with BytesIO(html.encode("utf-8")) as source:
+            raw = await self.read_html(workspace, reference)
+            with BytesIO(raw) as source:
                 uploaded = UploadFile(
                     source,
                     filename=reference.path.name,

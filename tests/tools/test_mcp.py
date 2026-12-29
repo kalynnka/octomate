@@ -194,9 +194,10 @@ def a_turn(profile: UserProfile) -> OctomateSession:
         channel_routes={},
         current_agent_id="inkling",
         user_profile=profile,
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
 
 

@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -114,9 +115,11 @@ async def native_call(
     monkeypatch.setenv(SERVER_CANARY, "synthetic-server-only")
     owner = await a_user("sandbox-owner")
     octomate = Octomate()
-    octomate.habitats["native"].config = dsh_habitat.config
+    octomate.habitats.pools["native"] = replace(
+        octomate.habitats.pool("native"), config=dsh_habitat.config
+    )
     octomate.volumes.host_storage.root = storage_root
-    projects = octomate.workspaces.root(owner.id) / "projects"
+    projects = octomate.volumes.owner_root(owner.id) / "projects"
     projects.mkdir(parents=True)
     sandbox_tree.workspace = sandbox_tree.workspace.rename(projects / "sandbox-audit")
     project = a_project(sandbox_tree.workspace, owner_id=owner.id)
@@ -151,7 +154,7 @@ async def native_call(
             yield call
         assert any(isinstance(process.habitat, SrtHabitat) for process in started)
     finally:
-        await octomate.habitats["native"].close()
+        await octomate.habitats.close()
 
 
 async def test_additional_project(native_call: NativeCall) -> None:

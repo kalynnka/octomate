@@ -46,7 +46,9 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     host = Octomate(config=OctomateConfig(auth=auth_config()))
-    host.habitats["native"].config = SbxHabitatConfig(image=image)
+    host.habitats.pools["native"] = replace(
+        host.habitats.pool("native"), config=SbxHabitatConfig(image=image)
+    )
     tentacle = ClaudeTentacle(
         host,
         # Edits inside the working directory need no approval, so no user is asked.
@@ -92,14 +94,14 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
             if proof is not None:
                 # The guest wrote in its working directory; the host reads the
                 # same file in the owner's tree.
-                proof_file = invocation.workspace.path / "proof.txt"
+                proof_file = invocation.workspace.storage.path / "proof.txt"
                 assert proof_file.is_file(), str(results[-1].result.output)
                 written = proof_file.read_text()
                 assert written.strip() == proof
         return str(results[-1].result.output)
 
     sandbox = (
-        host.habitats["native"]
+        host.habitats.pool("native")
         .residence(InvocationScope(user_id=owner.id, conversation_id=uuid7()))
         .habitat
     )
@@ -140,9 +142,10 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
             assert message.message_text == summary["message"]["content"]
             assert message.run_id is None
     finally:
-        for state in host.habitats["native"].residences.values():
-            backend = state.habitat
-            if isinstance(backend, SbxHabitat) and backend.managed:
-                sbx_cleanup.push_async_callback(remove_sandbox, backend)
-        sbx_cleanup.push_async_callback(host.habitats["native"].close)
+        for pool in host.habitats.pools.values():
+            for state in pool.residences.values():
+                backend = state.habitat
+                if isinstance(backend, SbxHabitat) and backend.managed:
+                    sbx_cleanup.push_async_callback(remove_sandbox, backend)
+        sbx_cleanup.push_async_callback(host.habitats.close)
         sbx_cleanup.push_async_callback(tentacle.revoke_runtime_keys)

@@ -88,6 +88,7 @@ from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelOutput, ChannelSurfaces
 from octomate.tentacles.deferred import DeferredSuspender
+from octomate.tentacles.feelers.output import DefaultTimelineFeeler
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.model import ModelCatalog, ModelMeta
 from tests.support.agents import FakeAgent, RecordedRun
@@ -96,6 +97,7 @@ from tests.support.channels import (
     FakeOctomate,
     RecordingInk,
     RecordingStatusFeeler,
+    RecordingTimelineFeeler,
 )
 from tests.support.invocations import volume_for
 from tests.support.managers import (
@@ -141,6 +143,7 @@ async def _run(
     # One host, as in production: a channel marks the rows and presents the
     # batches the graph recorded through the managers it recorded them on.
     host = FakeOctomate()
+    host.files = deps.files
     host.gateway = deps.gateway
     host.threads = deps.thread_manager
     host.workspaces = deps.workspaces
@@ -154,6 +157,14 @@ async def _run(
     state.preferences = await deps.invocations.prepare(None, deps.agents, {})
     for channel in deps.channels.values():
         channel.octomate = host
+        channel.managers = host.managers
+        timeline = channel.feelers.timeline
+        if isinstance(timeline, RecordingTimelineFeeler):
+            timeline = timeline.inner
+        if isinstance(timeline, DefaultTimelineFeeler):
+            timeline.deferred_actions = host.deferred_actions
+            timeline.files = host.files
+            timeline.workspaces = host.workspaces
     origin = state.source_target.address if state.source_target else None
     async with (
         drawing(*deps.channels.values()),
@@ -237,23 +248,26 @@ def _deps(
 ) -> ReflexDeps:
     workspaces = workspaces if workspaces is not None else RecordingWorkspaceManager()
     users = FakeUserManager()
+    threads = threads or FakeThreadManager(users=users)
     return ReflexDeps(
-        workspaces=workspaces,
         tentacles={
             **channels,
             "inkling": agent,
             "other": agent,
             agent.id: agent,
         },
-        impulses=unwired(),
-        conversation_manager=conversations,
-        thread_manager=threads or FakeThreadManager(users=users),
         action_manager=cast(
             DeferredActionManager, action_manager or FakeActionManager()
         ),
-        users=users,
-        invocations=an_invocation_manager(users, workspaces),
+        conversation_manager=conversations,
+        files=threads.files,
         gateway=gateway or GatewayManager(),
+        invocations=an_invocation_manager(users, workspaces),
+        projects=workspaces.projects,
+        thread_manager=threads,
+        users=users,
+        workspaces=workspaces,
+        impulses=unwired(),
     )
 
 
@@ -302,20 +316,23 @@ def _summon_deps(
             channel_tentacle_id=far.id, channel_user_id="ou_alice"
         )
     workspaces = RecordingWorkspaceManager()
+    threads = FakeThreadManager(users=users)
     return ReflexDeps(
-        workspaces=workspaces,
-        users=users,
-        invocations=an_invocation_manager(users, workspaces),
-        gateway=GatewayManager(),
-        impulses=unwired(),
         tentacles={
             **({"im": im} if far is None else {"im": im, "far": far}),
             entry.id: entry,
             second.id: second,
         },
-        conversation_manager=FakeConversationManager(),
-        thread_manager=FakeThreadManager(users=users),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
+        conversation_manager=FakeConversationManager(),
+        files=threads.files,
+        gateway=GatewayManager(),
+        invocations=an_invocation_manager(users, workspaces),
+        projects=workspaces.projects,
+        thread_manager=threads,
+        users=users,
+        workspaces=workspaces,
+        impulses=unwired(),
     )
 
 
@@ -354,16 +371,19 @@ def test_available_routes_skip_disconnected_reception_agents() -> None:
     )
     workspaces = RecordingWorkspaceManager()
     users = FakeUserManager()
+    threads = FakeThreadManager()
     deps = ReflexDeps(
-        workspaces=workspaces,
-        users=users,
-        invocations=an_invocation_manager(users, workspaces),
-        gateway=GatewayManager(),
-        impulses=unwired(),
         tentacles={"chan1": channel, "other": other},
-        conversation_manager=FakeConversationManager(),
-        thread_manager=FakeThreadManager(),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
+        conversation_manager=FakeConversationManager(),
+        files=threads.files,
+        gateway=GatewayManager(),
+        invocations=an_invocation_manager(users, workspaces),
+        projects=workspaces.projects,
+        thread_manager=threads,
+        users=users,
+        workspaces=workspaces,
+        impulses=unwired(),
     )
 
     routes = deps.gateway.available_routes(deps.channels, deps.agents)["chan1"]
@@ -484,16 +504,19 @@ def test_available_routes_are_the_exposed_agents_own_routes() -> None:
     third = FakeAgent(id="third", injected_models={"test": "fake-model"}, metadata={})
     workspaces = RecordingWorkspaceManager()
     users = FakeUserManager()
+    threads = FakeThreadManager()
     deps = ReflexDeps(
-        workspaces=workspaces,
-        users=users,
-        invocations=an_invocation_manager(users, workspaces),
-        gateway=GatewayManager(),
-        impulses=unwired(),
         tentacles={"chan1": channel, "other": other, "second": second, "third": third},
-        conversation_manager=FakeConversationManager(),
-        thread_manager=FakeThreadManager(),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
+        conversation_manager=FakeConversationManager(),
+        files=threads.files,
+        gateway=GatewayManager(),
+        invocations=an_invocation_manager(users, workspaces),
+        projects=workspaces.projects,
+        thread_manager=threads,
+        users=users,
+        workspaces=workspaces,
+        impulses=unwired(),
     )
 
     routes = deps.gateway.available_routes(deps.channels, deps.agents)["chan1"]
@@ -521,16 +544,19 @@ def test_resolve_agent_honors_a_served_model_off_the_channel_list() -> None:
     other = FakeAgent(id="other")
     workspaces = RecordingWorkspaceManager()
     users = FakeUserManager()
+    threads = FakeThreadManager()
     deps = ReflexDeps(
-        workspaces=workspaces,
-        users=users,
-        invocations=an_invocation_manager(users, workspaces),
-        gateway=GatewayManager(),
-        impulses=unwired(),
         tentacles={"chan1": channel, "other": other},
-        conversation_manager=FakeConversationManager(),
-        thread_manager=FakeThreadManager(),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
+        conversation_manager=FakeConversationManager(),
+        files=threads.files,
+        gateway=GatewayManager(),
+        invocations=an_invocation_manager(users, workspaces),
+        projects=workspaces.projects,
+        thread_manager=threads,
+        users=users,
+        workspaces=workspaces,
+        impulses=unwired(),
     )
 
     resolved = deps.resolve_agent("chan1", "other", "deepseek:deepseek-v4-pro")
@@ -1334,15 +1360,17 @@ async def test_a_handoff_row_names_the_turn_it_came_from() -> None:
             thread=thread,
         ),
         deps=ReflexDeps(
-            workspaces=workspaces,
-            users=users,
-            invocations=an_invocation_manager(users, workspaces),
-            gateway=GatewayManager(),
-            impulses=unwired(),
             tentacles={"im": im, "other": entry, "second": second},
-            conversation_manager=conversations,
-            thread_manager=threads,
             action_manager=cast(DeferredActionManager, FakeActionManager()),
+            conversation_manager=conversations,
+            files=threads.files,
+            gateway=GatewayManager(),
+            invocations=an_invocation_manager(users, workspaces),
+            projects=workspaces.projects,
+            thread_manager=threads,
+            users=users,
+            workspaces=workspaces,
+            impulses=unwired(),
         ),
     )
 
@@ -1659,15 +1687,18 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
         ),
     )
     workspaces = RecordingWorkspaceManager()
+    threads = FakeThreadManager(users=users)
     deps = ReflexDeps(
         tentacles={"far": far, "second": second, "claude": FakeAgent(id="claude")},
-        workspaces=workspaces,
-        conversation_manager=FakeConversationManager(),
-        thread_manager=FakeThreadManager(users=users),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
-        users=users,
-        invocations=an_invocation_manager(users, workspaces),
+        conversation_manager=FakeConversationManager(),
+        files=threads.files,
         gateway=GatewayManager(),
+        invocations=an_invocation_manager(users, workspaces),
+        projects=workspaces.projects,
+        thread_manager=threads,
+        users=users,
+        workspaces=workspaces,
         impulses=unwired(),
     )
     profile = await users.profile("claude", "native")
@@ -3084,9 +3115,9 @@ async def test_react_refuses_another_owners_project_before_dispatch(
     assert len(agent.turns) == 1
     invocation = agent.turns[0].invocation
     assert invocation.owner_id == alice.id
-    assert invocation.workspace.path.is_dir()
+    assert invocation.workspace.storage.path.is_dir()
     assert bool(agent.turns[0].session) is gateway
-    assert not workspaces.root(bob.id).exists()
+    assert not workspaces.volumes.owner_root(bob.id).exists()
 
 
 async def test_react_refuses_an_anonymous_project_before_dispatch(

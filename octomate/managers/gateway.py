@@ -64,14 +64,15 @@ from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
+    from octomate.managers.files import FileManager
     from octomate.managers.invocation import (
         Invocation,
         InvocationManager,
         ResolvedPreferences,
     )
+    from octomate.managers.project import ProjectManager
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
-    from octomate.managers.workspaces import WorkspaceManager
     from octomate.reflex.state import ReflexDeps
     from octomate.tentacles.channel import ChannelTentacle
 
@@ -142,9 +143,10 @@ class OctomateSession:
     # A turn supplies its route snapshot. An unbound native call discovers it on demand.
     channel_routes: dict[str, list[AgentRoute]] | None
     current_agent_id: str
-    users: UserManager
+    files: FileManager
+    projects: ProjectManager
     threads: ThreadManager
-    workspaces: WorkspaceManager
+    users: UserManager
     nerves: Nerves  # Inbound signals and outbound events.
     user_profile: UserProfile  # The verified profile driving this session.
     owner_id: UUID7 = field(init=False)  # The profile's registered owner.
@@ -654,7 +656,7 @@ class OctomateSession:
         ]
         if not attachments:
             return False
-        files = self.threads.files
+        files = self.files
 
         async def resolve(segment: FileSegment) -> None:
             data = segment.data
@@ -663,14 +665,18 @@ class OctomateSession:
                     "Supply a file path or file_id. Core determines the source habitat."
                 )
             if isinstance(data, StoredFileData):
-                async with files.dematerialize(data, owner_id=self.owner_id):
+                async with files.stored(data.file_id, owner_id=self.owner_id):
                     return
             invocation = self.invocation
             if invocation is None or invocation.owner_id != self.owner_id:
                 raise GatewayRefusal(
                     "File paths require an active workspace. Supply an owned file_id instead."
                 )
-            segment.data = await files.reference(data.file, invocation=invocation)
+            invocation.interruption.check()
+            source = invocation.workspace.reference(data.file)
+            async with invocation.workspace.open_file(source):
+                invocation.interruption.check()
+                segment.data = source
 
         try:
             async with asyncio.TaskGroup() as tasks:
@@ -695,8 +701,10 @@ class OctomateSession:
         channel = self.channels[target.channel_tentacle_id]
         match group:
             case FileSegment(data=StoredFileData() | HabitatFileData() as source):
-                async with self.threads.files.dematerialize(
-                    source, owner_id=self.owner_id, invocation=self.invocation
+                async with self.files.open_attachment(
+                    source,
+                    owner_id=self.owner_id,
+                    invocation=self.invocation,
                 ) as attachment:
                     message_id = await channel.ink.send_file(
                         target, attachment, reply_to=reply_to
@@ -975,7 +983,7 @@ class OctomateSession:
                 nickname=profile.nickname,
             )
         if project is not None:
-            registered = await self.workspaces.projects.get(self.owner_id, name=project)
+            registered = await self.projects.get(self.owner_id, name=project)
             if registered is None or not registered.enabled:
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "
@@ -1048,7 +1056,7 @@ class OctomateSession:
             if thread is None:
                 raise RuntimeError(f"thread {self.thread_id} vanished")
             if thread.project_id is not None:
-                current = await self.workspaces.projects.get(
+                current = await self.projects.get(
                     self.owner_id, project_id=thread.project_id
                 )
                 if current is None:
@@ -1102,7 +1110,7 @@ class OctomateSession:
         if reason := self.teleport_unavailable:
             raise GatewayRefusal(reason)
         if project is not None:
-            registered = await self.workspaces.projects.get(self.owner_id, name=project)
+            registered = await self.projects.get(self.owner_id, name=project)
             if registered is None or not registered.enabled:
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "

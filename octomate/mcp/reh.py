@@ -95,10 +95,14 @@ class RehMcpGateway(RehClient):
                 resolve,
                 host.threads,
                 host.nerves,
-                manager=host.mcp,
-                conversations=host.conversations,
-                skills=host.skills,
                 artifacts=host.artifacts,
+                conversations=host.conversations,
+                files=host.files,
+                manager=host.mcp,
+                projects=host.projects,
+                skills=host.skills,
+                users=host.users,
+                volumes=host.volumes,
             )
             return broker.url
 

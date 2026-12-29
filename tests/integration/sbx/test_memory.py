@@ -126,7 +126,6 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
 
         monkeypatch.setattr(Habitat, "environment", property(provider_environment))
         for index, habitat_name in enumerate(("native", "srt", "sbx", "native")):
-            manager = host.habitats[habitat_name]
             selection = AgentHabitatConfig(name=habitat_name)
             url = (
                 str(URL(provider_url).copy_with(host="host.docker.internal"))
@@ -214,13 +213,13 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
                 (note.parent / "memory_summary.md").write_text("OWNER_MEMORY_VISIBLE")
             scope = InvocationScope(user_id=owner.id, conversation_id=thread.id)
             if habitat_name == "sbx":
-                habitat = manager.residence(scope).habitat
+                habitat = host.habitats.pool(habitat_name).residence(scope).habitat
                 assert isinstance(habitat, SbxHabitat)
                 habitat.config = habitat.config.model_copy(
                     update={"core_address": HttpUrl(base)}
                 )
                 sbx_cleanup.push_async_callback(remove_sandbox, habitat)
-                sbx_cleanup.push_async_callback(manager.close)
+                sbx_cleanup.push_async_callback(host.habitats.close)
             address = thread.key.address("owner")
             captured.clear()
             async with (
@@ -249,4 +248,5 @@ async def test_home_memory_is_injected_only_in_the_original_habitat(
             assert "OTHER_OWNER_MEMORY" not in captured[-1]
             assert note.read_text() == "OWNER_MEMORY_VISIBLE"
             if habitat_name != "native":
-                await manager.stop(manager.residence(scope))
+                pool = host.habitats.pool(habitat_name)
+                await pool.stop(pool.residence(scope))

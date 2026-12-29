@@ -23,7 +23,7 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import MarkdownSegment, MessageSegment
 from octomate.schemas.thread import ThreadMessage
 from octomate.tentacles.feelers.output import IMMessageID, MarkdownFeeler
-from tests.support.channels import FakeChannelTentacle
+from tests.support.channels import FakeChannelTentacle, FakeOctomate
 from tests.support.managers import FakeThreadManager
 from tests.support.nerve import drawing
 
@@ -33,13 +33,15 @@ BOB = ChannelAddress("im", "dm", "bob", "bob")
 
 def a_channel(*, stream: bool) -> tuple[FakeChannelTentacle, FakeThreadManager]:
     """A channel whose host keeps its ledger in memory, for the siphon to mark."""
+    host = FakeOctomate()
+    threads = FakeThreadManager()
+    host.threads = threads
     channel = FakeChannelTentacle(
+        octomate=host,
         config=ChannelConfig(
             type="fake", stream=ChannelStreamConfig(enabled=stream), agents=["inkling"]
-        )
+        ),
     )
-    threads = FakeThreadManager()
-    channel.octomate.threads = threads
     return channel, threads
 
 
@@ -82,6 +84,7 @@ def texts(channel: FakeChannelTentacle) -> list[str]:
 async def test_context_owns_subscription_and_reader(failed: bool) -> None:
     channel, _ = a_channel(stream=False)
     topic = ChannelTopic(channel.id)
+    reading: asyncio.Task[None] | None = None
     with pytest.raises(RuntimeError, match="body failed") if failed else nullcontext():
         async with channel.siphon as siphon:
             assert siphon is channel.siphon
@@ -90,6 +93,7 @@ async def test_context_owns_subscription_and_reader(failed: bool) -> None:
             assert topic in channel.octomate.nerves.events.subscribers
             if failed:
                 raise RuntimeError("body failed")
+    assert reading is not None
     assert reading.done()
     assert topic not in channel.octomate.nerves.events.subscribers
 

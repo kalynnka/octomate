@@ -184,10 +184,14 @@ async def test_in_process_skill_tool_uses_the_turn_owner_and_host_manager(
         fixed_session(turn),
         host.threads,
         host.nerves,
-        manager=host.mcp,
-        conversations=host.conversations,
-        skills=host.skills,
         artifacts=host.artifacts,
+        conversations=host.conversations,
+        files=host.files,
+        manager=host.mcp,
+        projects=host.projects,
+        skills=host.skills,
+        users=host.users,
+        volumes=host.volumes,
     )
     skill_id = uuid7()
     async with Client(server) as client:

@@ -66,6 +66,7 @@ async def app_turn(in_memory_engine: AsyncEngine) -> AppTurn:
         "console",
         host,
         config=FastapiChannelConfig(agents=["inkling"]),
+        managers=host.managers,
     )
     host.connect(channel)
     await channel.probe()
@@ -92,10 +93,11 @@ async def app_turn(in_memory_engine: AsyncEngine) -> AppTurn:
         user_profile=profile,
         thread_id=thread.id,
         conversation_address=thread.key.address("alice"),
+        files=host.files,
+        projects=host.projects,
         threads=host.threads,
-        nerves=host.nerves,
         users=host.users,
-        workspaces=host.workspaces,
+        nerves=host.nerves,
     )
     installation = await host.mcp.install(
         user.id,

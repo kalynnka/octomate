@@ -381,8 +381,8 @@ async def test_acp_requires_unambiguous_format_and_slot(
         json.dumps([unknown, secondary])
     )
     async with agent:
-        manager, _ = app.invocations.validate(agent, saved)
-        assert manager is app.habitats["native"]
+        habitat, _ = app.invocations.validate(agent, saved)
+        assert habitat is app.habitats.pool("native")
         (catalog,) = app.invocations.options(agent)["catalogs"]
         assert {choice.provider for choice in catalog["choices"]} == {
             None,
@@ -1022,9 +1022,13 @@ async def test_reflex_owns_dispatch_and_history(
         item["params"] for item in messages if item.get("method") == "session/new"
     )
     assert sender.user_id is not None
-    volume = await app.volumes.find_workspace(
-        sender.user_id, thread.id, thread.project_id
-    )
+    project = await thread.project
+    if project is not None:
+        volume = await app.volumes.get(sender.user_id, project.volume_id)
+    else:
+        volume = await app.volumes.get(
+            sender.user_id, thread_id=thread.id, usage="tree"
+        )
     assert volume is not None
     assert new["cwd"] == str(volume.path)
     [mcp] = new["mcpServers"]

@@ -239,13 +239,15 @@ async def react_context(
         )
     deps = ReflexDeps(
         tentacles={agent.id: agent},
-        thread_manager=tailer.thread_manager,
-        conversation_manager=tailer.conversation_manager,
         action_manager=app.deferred_actions,
-        workspaces=app.workspaces,
-        users=app.users,
-        invocations=app.invocations,
+        conversation_manager=tailer.conversation_manager,
+        files=app.files,
         gateway=app.gateway,
+        invocations=app.invocations,
+        projects=app.projects,
+        thread_manager=tailer.thread_manager,
+        users=app.users,
+        workspaces=app.workspaces,
         impulses=state.impulses,
     )
     target = deps.resolve_target(state.address)

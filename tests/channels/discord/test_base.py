@@ -131,7 +131,9 @@ def test_discord_logs_use_brand_color_after_connection(
 ) -> None:
     octomate = Octomate()
     monkeypatch.setattr(discord, "Client", FakeDiscordClient)
-    channel = DiscordTentacle("discord-main", octomate, config=config)
+    channel = DiscordTentacle(
+        "discord-main", octomate, config=config, managers=octomate.managers
+    )
     octomate.connect(channel)
 
     assert octomate.log_tag("discord.client") == (
@@ -146,7 +148,10 @@ async def test_gateway_lifecycle(
 ) -> None:
     FakeDiscordClient.instances.clear()
     monkeypatch.setattr(discord, "Client", FakeDiscordClient)
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
     client = FakeDiscordClient.instances[0]
 
     assert client.dynamic_items == [
@@ -175,7 +180,10 @@ async def test_gateway_start_failure_closes_all_resources(
 ) -> None:
     FakeDiscordClient.instances.clear()
     monkeypatch.setattr(discord, "Client", FakeDiscordClient)
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
     client = FakeDiscordClient.instances[0]
     client.connect_error = RuntimeError("Gateway rejected the connection")
 
@@ -193,7 +201,10 @@ async def test_cancelled_gateway_start_closes_the_detached_task(
 ) -> None:
     FakeDiscordClient.instances.clear()
     monkeypatch.setattr(discord, "Client", FakeDiscordClient)
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
     client = FakeDiscordClient.instances[0]
     client.become_ready = False
 
@@ -209,7 +220,10 @@ async def test_message_listener_tracks_ingest_without_blocking(
     config: DiscordChannelConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
     message = a_message(a_dm_channel(), message_id=700)
     started = asyncio.Event()
     release = asyncio.Event()
@@ -241,7 +255,10 @@ async def test_gateway_shutdown_cancels_inflight_ingest(
 ) -> None:
     FakeDiscordClient.instances.clear()
     monkeypatch.setattr(discord, "Client", FakeDiscordClient)
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
     started = asyncio.Event()
     cancelled = asyncio.Event()
 
@@ -267,7 +284,10 @@ async def test_message_listener_ignores_non_human_messages(
     config: DiscordChannelConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
     channel.client._connection.user = a_client_user()
     target = a_text_channel()
     ingested: list[discord.Message] = []
@@ -294,7 +314,10 @@ async def test_message_listener_logs_an_escaped_ingest_failure(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
 
     async def fail_ingest(message: discord.Message) -> None:
         raise RuntimeError(f"failed on {message.id}")
@@ -320,7 +343,10 @@ def test_a_private_thread_is_read_by_its_members_only(
     cached: str | None,
     shared: bool,
 ) -> None:
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
     thread = a_thread(501, private=cached == "private") if cached is not None else None
     monkeypatch.setattr(channel.ink.client, "get_channel", lambda channel_id: thread)
 
@@ -337,7 +363,10 @@ async def test_start_sub_thread_creates_a_public_thread_for_a_group(
     config: DiscordChannelConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
     calls: list[tuple[str, str, str | None]] = []
 
     async def open_thread(
@@ -377,7 +406,10 @@ async def test_start_sub_thread_uses_base_fallback_for_dm_and_thread(
     config: DiscordChannelConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    host = Octomate()
+    channel = DiscordTentacle(
+        "discord-main", host, config=config, managers=host.managers
+    )
     presented: list[tuple[ChannelAddress, str]] = []
 
     async def present(address: ChannelAddress, text: str) -> None:
@@ -418,10 +450,12 @@ async def test_start_sub_thread_uses_base_fallback_for_dm_and_thread(
 async def test_gateway_destinations_check_discord_membership_and_permissions(
     monkeypatch: pytest.MonkeyPatch, denied: str | None
 ) -> None:
+    host = Octomate()
     tentacle = DiscordTentacle(
         "discord",
-        Octomate(),
+        host,
         config=DiscordChannelConfig(bot_token=SecretStr("test"), agents=["first"]),
+        managers=host.managers,
     )
     tentacle.self_profile = UserProfile(channel_user_id="42", name="Discord")
     guild = a_text_channel().guild

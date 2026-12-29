@@ -59,6 +59,7 @@ from tentacles.slack.schema import (
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
+    from octomate.tentacles.agent import AgentDeps
 
 logger = logging.getLogger(__name__)
 SlackApprovalActionBodyAdapter = TypeAdapter(SlackApprovalActionBody)
@@ -127,15 +128,14 @@ class SlackTentacle(
         octomate: Octomate,
         *,
         config: SlackChannelConfig,
+        managers: AgentDeps,
     ) -> None:
         ink = SlackInk(config.bot_token)
         chromo = SlackChromo()
         super().__init__(
             id=id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            files=octomate.files,
-            users=octomate.users,
+            managers=managers,
             ink=ink,
             chromo=chromo,
             config=config,
@@ -169,8 +169,9 @@ class SlackTentacle(
             markdown=markdown_feeler,
             status=SlackStatusFeeler(self.ink),
             artifacts=SlackArtifactFeeler(
-                artifacts=self.octomate.artifacts,
-                users=self.users,
+                artifacts=self.managers.artifacts,
+                threads=self.managers.threads,
+                users=self.managers.users,
                 ink=self.ink,
             ),
             timeline=SlackTimelineFeeler(
@@ -179,7 +180,9 @@ class SlackTentacle(
                 ask_questions=ask_questions,
                 approvals=approvals,
                 oauth=oauth,
-                deferred_actions=self.octomate.deferred_actions,
+                deferred_actions=self.managers.deferred_actions,
+                files=self.managers.files,
+                workspaces=self.managers.workspaces,
                 stream_config=config.stream,
             ),
             segments=DefaultSegmentsFeeler(ink=self.ink, chromo=self.chromo),
@@ -192,7 +195,7 @@ class SlackTentacle(
             # Slack token is good for one workspace, and the app whose client it
             # is belongs to this one. Registering a direct-HTTP transport is also
             # what makes Octomate serve the start and callback routes.
-            octomate.oauth.register(
+            self.managers.oauth.register(
                 SlackOAuthConnector(
                     id=id,
                     ink=ink,
@@ -219,9 +222,9 @@ class SlackTentacle(
                                     "invalid_client_id",
                                     "bad_client_secret",
                                 ],
-                                httpx_client_factory=octomate.oauth.httpx_client_factory,
+                                httpx_client_factory=self.managers.oauth.httpx_client_factory,
                             ),
-                            authorization_lifetime=octomate.oauth.authorization_lifetime,
+                            authorization_lifetime=self.managers.oauth.authorization_lifetime,
                         )
                     ],
                     callback_transport=DirectHttpOAuthCallbackTransport(
@@ -304,12 +307,12 @@ class SlackTentacle(
         actions = action_value["approvals"]
         page = max(0, min(action_value["page"], len(actions) - 1))
         approved_action = actions[page]
-        batch = await self.octomate.deferred_actions.get_batch(
+        batch = await self.managers.deferred_actions.get_batch(
             action_value["batch_id"],
             channel_tentacle_id=self.id,
             user_id=action_body["user"]["id"],
         )
-        self.nerves.signals.dispatch(
+        self.managers.nerves.signals.dispatch(
             AgentTopic(batch.agent_tentacle_id),
             DeferredActionBatchResponse(
                 batch_id=action_value["batch_id"],
@@ -336,12 +339,12 @@ class SlackTentacle(
         action_value = action_body["actions"][0]["value"]
         actions = action_value["questions"]
         answers = collect_answers(action_body["state"], actions)
-        batch = await self.octomate.deferred_actions.get_batch(
+        batch = await self.managers.deferred_actions.get_batch(
             action_value["batch_id"],
             channel_tentacle_id=self.id,
             user_id=action_body["user"]["id"],
         )
-        self.nerves.signals.dispatch(
+        self.managers.nerves.signals.dispatch(
             AgentTopic(batch.agent_tentacle_id),
             DeferredActionBatchResponse(
                 batch_id=action_value["batch_id"],

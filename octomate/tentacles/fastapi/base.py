@@ -69,10 +69,8 @@ from octomate.types.permissions import AgentPermissionMode
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
-    from octomate.managers.conversation import ConversationManager
-    from octomate.managers.invocation import InvocationManager, ResolvedPreferences
-    from octomate.managers.project import ProjectManager
-    from octomate.managers.thread import ThreadManager
+    from octomate.managers.invocation import ResolvedPreferences
+    from octomate.tentacles.agent import AgentDeps
     from octomate.tentacles.base import Tentacle
 
 logger = logging.getLogger(__name__)
@@ -232,7 +230,7 @@ class FastapiSiphon(Siphon):
         the other. A client `CONSOLE_BACKLOG` events behind is closed with 1013
         to read its state again; one that is gone ends the same way, once its
         close is read."""
-        nerve = self.channel.nerve
+        nerve = self.channel.managers.nerves.events
         kept = nerve.retained.get(topic, []) if replay != "false" else []
         # A run is in the ledger by the time it ends, and the client reads it
         # there, so the socket starts past the last one that ended. It is sought
@@ -290,31 +288,26 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
     thread_strategy: ClassVar[ThreadStrategy] = "flat_thread"
 
     tentacles: dict[str, Tentacle]
-    projects: ProjectManager
-    threads: ThreadManager
-    conversations: ConversationManager
-    invocations: InvocationManager
     config: FastapiChannelConfig  # ty: ignore[incompatible-mutable-override]
 
     def __init__(
-        self, id: str, octomate: Octomate, *, config: FastapiChannelConfig
+        self,
+        id: str,
+        octomate: Octomate,
+        *,
+        config: FastapiChannelConfig,
+        managers: AgentDeps,
     ) -> None:
         super().__init__(
             id=id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            files=octomate.files,
-            users=octomate.users,
+            managers=managers,
             ink=FastapiInk(),
             chromo=FastapiChromo(),
             config=config,
         )
         self.tentacles = octomate.tentacles
-        self.projects = octomate.projects
-        self.threads = octomate.threads
-        self.conversations = octomate.conversations
-        self.invocations = octomate.invocations
-        self.siphon = FastapiSiphon(self, files=self.files)
+        self.siphon = FastapiSiphon(self)
 
     def routers(self) -> tuple[APIRouter]:
         """The REST HTTP surface and its live sockets, mounted by
@@ -364,7 +357,9 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         """Resolve the owner's enabled selection in primary-first order."""
         async with asyncio.TaskGroup() as tasks:
             selected = [
-                tasks.create_task(self.projects.get(owner_id, project_id=project_id))
+                tasks.create_task(
+                    self.managers.projects.get(owner_id, project_id=project_id)
+                )
                 for project_id in ids
             ]
         projects = []
@@ -402,10 +397,10 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
             agent_id, provider=preferences.get("provider")
         )
         model = catalog.select(agent_id, name or None)
-        conversation = await self.conversations.ensure(
+        conversation = await self.managers.conversations.ensure(
             thread.id, agent_tentacle_id=agent_id, with_runs=False
         )
-        await self.threads.record_handoff(
+        await self.managers.threads.record_handoff(
             thread,
             source_agent_tentacle_id=None,
             to_agent_tentacle_id=agent_id,
@@ -445,10 +440,10 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         ):
             raise ValueError("Trunkline requires a new thread for its requesting user.")
         # A native fork can be this user's first console message.
-        user = await self.users.get(UUID(address.user_id))
+        user = await self.managers.users.get(UUID(address.user_id))
         if user is None:
             raise ValueError("Unknown Trunkline user")
-        await self.users.link_verified_profile(self.id, str(user.id), user)
+        await self.managers.users.link_verified_profile(self.id, str(user.id), user)
         return ChannelAddress(
             channel_tentacle_id=self.id,
             chat_type="thread",
@@ -475,7 +470,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
                 "a permission mode is one agent's vocabulary and this thread is "
                 "routed to none; pick a route on the directive that creates it"
             )
-        conversation = await self.conversations.ensure(
+        conversation = await self.managers.conversations.ensure(
             thread.id, agent_tentacle_id=agent_tentacle_id, with_runs=False
         )
         await self.agents[agent_tentacle_id].set_permission_mode(conversation, mode)
@@ -486,7 +481,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         event = await self.chromo.sip(directive)
         if event is None:
             raise ValueError("directive carried no text, reviews or attachments")
-        await self.files.validate_attachments(
+        await self.managers.files.validate_attachments(
             event.segments, owner_id=directive.user.id
         )
         event.tentacle_id = self.id
@@ -510,7 +505,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         ):
             raise StillAwake()
         projects = await self.chosen_projects(directive.user.id, directive.projects)
-        thread = await self.threads.ensure(
+        thread = await self.managers.threads.ensure(
             address,
             project=projects[0] if projects else None,
             additional_projects=projects[1:],
@@ -524,7 +519,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
                 or (directive.model or "").partition(ROUTE_SEP)[0]
             )
             if agent := self.agents.get(agent_id):
-                preferences = await self.invocations.resolve(
+                preferences = await self.managers.invocations.resolve(
                     agent, directive.user.id, overrides=directive.agents
                 )
         await self.claim_route(thread, directive.model, preferences)
@@ -534,23 +529,23 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
             agent_id = thread.active_agent_tentacle_id
             if agent_id is None:
                 raise ValueError("Select a route before setting its effort")
-            conversation = await self.conversations.ensure(
+            conversation = await self.managers.conversations.ensure(
                 thread.id, agent_tentacle_id=agent_id, with_runs=False
             )
             agent = self.agents[agent_id]
-            effort = await self.invocations.resolve_effort(
+            effort = await self.managers.invocations.resolve_effort(
                 agent,
                 conversation,
                 model=conversation.model or preferences.get("model"),
                 effort=directive.effort,
                 preferences=preferences,
             )
-            await self.conversations.set_effort(conversation, effort)
-        event.sender = await self.users.link_verified_profile(
+            await self.managers.conversations.set_effort(conversation, effort)
+        event.sender = await self.managers.users.link_verified_profile(
             self.id, str(directive.user.id), directive.user
         )
-        [thread_message] = await self.threads.record_inbounds([event])
-        self.nerves.signals.dispatch(
+        [thread_message] = await self.managers.threads.record_inbounds([event])
+        self.managers.nerves.signals.dispatch(
             AgentTopic(thread.active_agent_tentacle_id or self.agent_ids[0]),
             DrivenAwakeSignal(
                 [event],

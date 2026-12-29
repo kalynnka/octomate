@@ -17,12 +17,13 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, BinaryIO, TypeGuard
 
 import opendal
-from anyio import CancelScope, to_thread
+from anyio import to_thread
 from arcanus.materia.sqlalchemy import AsyncSession, joinedload
 from fastapi import UploadFile
 from octomate_protocol.config import data_root
 from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
 from pydantic_ai import AgentRunResultEvent
+from pydantic_ai.workspaces import WorkspaceUnavailableError
 from sqlalchemy import (
     ColumnElement,
     and_,
@@ -42,7 +43,7 @@ from octomate.database import async_session
 from octomate.events import ResultSegmentEvent
 from octomate.habitat import HabitatError
 from octomate.managers.base import Locks, Manager
-from octomate.managers.invocation import Interruption, Invocation, RunInterrupted
+from octomate.managers.invocation import RunInterrupted
 from octomate.schemas.artifacts import FileArtifact, HtmlArtifact, McpAppArtifact
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import (
@@ -69,21 +70,19 @@ from octomate.schemas.segments import (
 )
 from octomate.schemas.skills import Skill
 from octomate.schemas.thread import ThreadMessage
-from octomate.schemas.workspaces import Workspace
 from octomate.thumbnails import thumbnail
 from octomate.types.files import (
     MEDIA_HEADER_SIZE,
-    AsyncFileStream,
     FileProviderName,
     detect_media_type,
 )
-from octomate.utils import complete_on_cancel
+from octomate.utils import CHUNK_SIZE, complete_on_cancel, prefetch
 
 if TYPE_CHECKING:
+    from octomate.managers.invocation import Invocation
     from octomate.managers.workspaces import WorkspaceManager
     from octomate.tentacles.stream import ReactStreamEvent
 
-CHUNK_SIZE = 512 * 1024
 FRAME_WINDOW_LOG = 23  # 8 MiB for repeated images in transcript history.
 FRAME_SIZE = 1 << FRAME_WINDOW_LOG
 frame_options: dict[int, int] = {
@@ -205,42 +204,6 @@ async def decompress_frames(
         raise ValueError("Decompressed content size differs from file metadata")
 
 
-async def prefetch(
-    stream: AsyncFileStream,
-    *,
-    expected_size: int,
-) -> AsyncGenerator[bytes]:
-    """Read one chunk ahead while the consumer sends the current chunk."""
-    received = 0
-    pending = asyncio.ensure_future(stream.read(CHUNK_SIZE))
-    try:
-        while chunk := await pending:
-            received += len(chunk)
-            if received > expected_size:
-                raise ValueError("Content size differs from file metadata")
-            pending = asyncio.ensure_future(stream.read(CHUNK_SIZE))
-            yield chunk
-        if received != expected_size:
-            raise ValueError("Content size differs from file metadata")
-    finally:
-        pending.cancel()
-        with CancelScope(shield=True):
-            await asyncio.gather(pending, return_exceptions=True)
-
-
-async def interruptible(
-    chunks: AsyncIterator[bytes], interruption: Interruption
-) -> AsyncGenerator[bytes]:
-    """Check for a run stop before waiting for a chunk and after the read settles."""
-    while True:
-        interruption.check()
-        chunk = await anext(chunks, None)
-        interruption.check()
-        if chunk is None:
-            return
-        yield chunk
-
-
 def is_segment_result[OutputT](
     event: ReactStreamEvent[OutputT],
 ) -> TypeGuard[AgentRunResultEvent[Sequence[MessageSegment]]]:
@@ -256,6 +219,10 @@ def is_segment_result[OutputT](
 
 class FileLimitExceeded(ValueError):
     """An upload exceeds a configured attachment limit."""
+
+
+class FileUnavailableError(OSError):
+    """An attachment's workspace or habitat could not be opened for delivery."""
 
 
 class FileOffsetConflict(ValueError):
@@ -294,7 +261,6 @@ class FileManager(Manager, Locks[uuid.UUID]):
         )
     )
     config: FileConfig = field(default_factory=FileConfig)
-    workspaces: WorkspaceManager | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self) -> None:
         if not self.storage.capability().write_with_if_not_exists:
@@ -865,112 +831,111 @@ class FileManager(Manager, Locks[uuid.UUID]):
         finally:
             await complete_on_cancel(reader.close())
 
-    @asynccontextmanager
-    async def dematerialize(
-        self,
-        source: StoredFileData | HabitatFileData,
-        *,
-        owner_id: uuid.UUID,
-        invocation: Invocation | None = None,
-    ) -> AsyncGenerator[OutboundAttachment]:
-        """Open an authorized outbound reference without copying it to core."""
-        if invocation is not None:
-            invocation.interruption.check()
-        if isinstance(source, HabitatFileData):
-            if invocation is None or invocation.owner_id != owner_id:
-                raise PermissionError("A habitat file requires its owner's invocation")
-            async with self.live(source, invocation.workspace) as attachment:
-                yield replace(
-                    attachment,
-                    chunks=interruptible(attachment.chunks, invocation.interruption),
-                )
-            return
-
-        async with self.stored(source.file_id, owner_id=owner_id) as (stored, chunks):
-            if invocation is not None:
-                chunks = interruptible(chunks, invocation.interruption)
-            yield OutboundAttachment(
-                name=stored.name,
-                media_type=stored.media_type,
-                size=stored.size,
-                chunks=chunks,
-            )
-
     async def materialize(
         self, file_id: uuid.UUID, *, invocation: Invocation
     ) -> MaterializedFile:
-        """Copy an owner-authorized file on demand and retain it for the thread.
+        """Copy an owner-authorized stored file into the thread's attachments volume.
 
-        A fresh directory beneath <thread-id> in the attachments volume holds each
-        copy. Successful copies survive invocation completion;
-        only failed transfers are cleaned up. Thread archival is not implemented,
-        so there is currently no automatic reclamation of successful copies.
-        The project checkout and stored source are untouched. Managed habitats receive
-        bytes through RPC, without staging on core. Native habitats use their own
-        local filesystem. Callers needing provider uploads can read stored bytes
-        without calling this operation.
-
-        This is an owner-scoped internal operation. Callers must first authorize
-        conversation visibility; a file ID is not a conversation access grant.
+        Successful copies survive invocation completion; only failed transfers are
+        cleaned up. Callers must first authorize conversation visibility.
         """
-        attachments = invocation.workspace.attachments
-        thread_directory = invocation.attachments
         if (
-            attachments is None
-            or thread_directory is None
+            invocation.workspace.storage.attachments is None
+            or invocation.attachments is None
             or invocation.owner_id is None
         ):
             raise ValueError(
                 "File materialization requires an owned attachments volume"
             )
         invocation.interruption.check()
-        filesystem = invocation.habitat.filesystem
+        async with self.stored(file_id, owner_id=invocation.owner_id) as (
+            stored,
+            chunks,
+        ):
+            invocation.interruption.check()
+            return await invocation.workspace.write_attachment(
+                stored, invocation.interruption.stream(chunks)
+            )
 
-        async def transfer(chunks: AsyncIterator[bytes], path: PurePosixPath) -> None:
-            async with filesystem.open(str(path), "xb") as (writer, _):
-                async for chunk in interruptible(chunks, invocation.interruption):
-                    if await writer.write(chunk) != len(chunk):
-                        raise OSError("Incomplete attachment write")
+    @asynccontextmanager
+    async def open_attachment(
+        self,
+        source: FileData | StoredFileData | HabitatFileData,
+        *,
+        owner_id: uuid.UUID | None,
+        workspaces: WorkspaceManager | None = None,
+        invocation: Invocation | None = None,
+    ) -> AsyncGenerator[OutboundAttachment]:
+        """Stream an authorized attachment from OpenDAL or its source workspace."""
+        if invocation is not None:
+            invocation.interruption.check()
+        if owner_id is None:
+            raise PermissionError("File delivery requires a registered owner")
+        match source:
+            case StoredFileData(file_id=file_id):
+                async with self.stored(file_id, owner_id=owner_id) as (stored, chunks):
+                    if invocation is not None:
+                        chunks = invocation.interruption.stream(chunks)
+                    yield OutboundAttachment(
+                        name=stored.name,
+                        media_type=stored.media_type,
+                        size=stored.size,
+                        chunks=chunks,
+                    )
+            case HabitatFileData() if invocation is not None:
+                if invocation.owner_id != owner_id:
+                    raise PermissionError(
+                        "A habitat file requires its owner's invocation"
+                    )
+                try:
+                    async with invocation.workspace.open_file(source) as attachment:
+                        invocation.interruption.check()
+                        yield replace(
+                            attachment,
+                            chunks=invocation.interruption.stream(attachment.chunks),
+                        )
+                except (HabitatError, WorkspaceUnavailableError) as error:
+                    raise FileUnavailableError(str(error)) from error
+            case HabitatFileData():
+                if workspaces is None:
+                    raise FileUnavailableError("Workspace access is unavailable")
+                try:
+                    async with (
+                        workspaces.mount(
+                            source.thread_id,
+                            owner_id=owner_id,
+                            volume_id=source.volume_id,
+                        ) as workspace,
+                        workspace.open_file(source) as attachment,
+                    ):
+                        yield attachment
+                except (HabitatError, WorkspaceUnavailableError) as error:
+                    raise FileUnavailableError(str(error)) from error
+            case FileData():
+                raise PermissionError("The file has no authorized source")
 
-        allocated: PurePosixPath | None = None
+    async def reply_file(
+        self, segment: FileSegment, invocation: Invocation | None
+    ) -> FileSegment | TextSegment:
+        """Only core may supply a reply file's thread and volume."""
+        unavailable = TextSegment(data={"text": "[file unavailable]"})
+        if invocation is None or invocation.owner_id is None:
+            return unavailable
         try:
-            async with self.stored(file_id, owner_id=invocation.owner_id) as (
-                stored,
-                chunks,
-            ):
-                invocation.interruption.check()
-                validate_writable_filename(stored.name)
-                if not (await filesystem.stat(str(thread_directory.parent))).is_dir:
-                    raise NotADirectoryError(str(thread_directory.parent))
-                if await filesystem.realpath(str(thread_directory)) != str(
-                    thread_directory
-                ):
-                    raise PermissionError(
-                        "Attachment directory resolves outside its allocation"
-                    )
-                await invocation.habitat.mkdir(thread_directory, exist_ok=True)
-                directory = thread_directory / str(uuid7())
-                path = directory / stored.name
-                materialized = MaterializedFile(
-                    file=stored,
-                    thread_id=invocation.thread_id,
-                    volume_id=attachments.id,
-                    relative_path=path.relative_to(thread_directory.parent),
-                )
-                await invocation.habitat.mkdir(directory)
-                allocated = directory
-                if await filesystem.realpath(str(directory)) != str(directory):
-                    raise PermissionError(
-                        "Attachment directory resolves outside its allocation"
-                    )
-                invocation.interruption.check()
-                await transfer(chunks, path)
-                return materialized
-        except BaseException:
-            if allocated is not None:
-                with CancelScope(shield=True):
-                    await filesystem.remove(str(allocated))
-            raise
+            match segment.data:
+                case FileData(file=path):
+                    invocation.interruption.check()
+                    source = invocation.workspace.reference(path)
+                    async with invocation.workspace.open_file(source):
+                        invocation.interruption.check()
+                        return FileSegment(data=source)
+                case StoredFileData(file_id=file_id):
+                    await self.verified(file_id, owner_id=invocation.owner_id)
+                    return segment
+                case HabitatFileData():
+                    return unavailable
+        except OSError, ValueError, HabitatError, NotImplementedError:
+            return unavailable
 
     async def resolve_reply_files[OutputT](
         self, event: ReactStreamEvent[OutputT], invocation: Invocation | None
@@ -996,90 +961,6 @@ class FileManager(Manager, Locks[uuid.UUID]):
             for index, task in pending.items():
                 segments[index] = task.result()
             event.result.output = segments
-
-    async def reply_file(
-        self, segment: FileSegment, invocation: Invocation | None
-    ) -> FileSegment | TextSegment:
-        """Only core may supply a reply file's thread and volume."""
-        unavailable = TextSegment(data={"text": "[file unavailable]"})
-        if invocation is None or invocation.owner_id is None:
-            return unavailable
-        try:
-            match segment.data:
-                case FileData(file=path):
-                    source = await self.reference(path, invocation=invocation)
-                    return FileSegment(data=source)
-                case StoredFileData(file_id=file_id):
-                    await self.verified(file_id, owner_id=invocation.owner_id)
-                    return segment
-                case HabitatFileData():
-                    return unavailable
-        except OSError, ValueError, HabitatError, NotImplementedError:
-            return unavailable
-
-    async def reference(self, path: str, *, invocation: Invocation) -> HabitatFileData:
-        """Bind an agent path to its source volume and check access without reading."""
-        source = invocation.workspace.reference(path)
-        invocation.interruption.check()
-        async with self.live(source, invocation.workspace):
-            invocation.interruption.check()
-            return source
-
-    @asynccontextmanager
-    async def open_attachment(
-        self,
-        source: FileData | StoredFileData | HabitatFileData,
-        *,
-        owner_id: uuid.UUID | None,
-    ) -> AsyncGenerator[OutboundAttachment]:
-        """Stream an authorized reply file, holding its volume through delivery."""
-        if owner_id is None:
-            raise PermissionError("File delivery requires a registered owner")
-        if isinstance(source, StoredFileData):
-            async with self.dematerialize(source, owner_id=owner_id) as attachment:
-                yield attachment
-            return
-        if not isinstance(source, HabitatFileData):
-            raise PermissionError("The file has no authorized source")
-        async with self.live(source, owner_id) as attachment:
-            yield attachment
-
-    @asynccontextmanager
-    async def live(
-        self, source: HabitatFileData, access: Workspace | uuid.UUID
-    ) -> AsyncGenerator[OutboundAttachment]:
-        """Reuse the invocation workspace or mount the source volume for its owner."""
-        if isinstance(access, Workspace):
-            if access.owner_id is None or source.thread_id != access.thread_id:
-                raise PermissionError("A file requires its owning thread's workspace")
-            selected = access.mounts.get(source.volume_id)
-            if selected is None:
-                raise PermissionError("Volume is not selected by this workspace")
-            connection = nullcontext((access.habitat, selected))
-        else:
-            if self.workspaces is None:
-                raise HabitatError("Workspace access is unavailable")
-            connection = self.workspaces.mount(
-                source.thread_id, owner_id=access, volume_id=source.volume_id
-            )
-        async with connection as (habitat, mount):
-            path = mount.resolve(source.relative_path)
-            filesystem = habitat.filesystem
-            resolved = PurePosixPath(await filesystem.realpath(str(path)))
-            if not resolved.is_relative_to(mount.root):
-                raise PermissionError("File resolves outside the authorized directory")
-            async with (
-                filesystem.open(str(resolved), "rb") as (reader, size),
-                aclosing(prefetch(reader, expected_size=size)) as chunks,
-            ):
-                name = source.relative_path.name
-                yield OutboundAttachment(
-                    name=name,
-                    media_type=mimetypes.guess_type(name)[0]
-                    or "application/octet-stream",
-                    size=size,
-                    chunks=chunks,
-                )
 
     async def schedule_expiry(self, session: AsyncSession, file_id: uuid.UUID) -> None:
         """Start retention in the transaction that releases a file reference."""

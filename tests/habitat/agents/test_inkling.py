@@ -29,7 +29,7 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.stream import ReactStreamEvent
 from tentacles.inkling import InklingTentacle
@@ -64,6 +64,7 @@ async def inkling_habitat(
             "home": PurePosixPath(tmp_path),
             "environments": None,
             "attachments": None,
+            "tmp": None,
             "working": {},
         },
     )
@@ -114,21 +115,23 @@ async def test_approved_project_tools_run_in_the_habitat(
         permission_mode="default",
         conversation=conversation,
         workspace=Workspace(
-            habitat=inkling_habitat,
-            thread_id=thread.id,
-            project=project,
-            volume=Volume(
-                owner_id=inkling_habitat.user_id,
-                storage=HostDirectory(core),
+            WorkspaceVolumes(
+                thread_id=thread.id,
+                project=project,
+                volume=Volume(
+                    owner_id=inkling_habitat.user_id,
+                    storage=HostDirectory(core),
+                ),
+                home=Volume(
+                    owner_id=inkling_habitat.user_id,
+                    storage=HostDirectory(core),
+                ),
+                environments=Volume(
+                    owner_id=inkling_habitat.user_id,
+                    storage=HostDirectory(core),
+                ),
             ),
-            home=Volume(
-                owner_id=inkling_habitat.user_id,
-                storage=HostDirectory(core),
-            ),
-            environments=Volume(
-                owner_id=inkling_habitat.user_id,
-                storage=HostDirectory(core),
-            ),
+            inkling_habitat,
         ),
     )
     returned: list[ToolReturnPart] = []
@@ -251,13 +254,15 @@ async def test_workspace_scope_closes_when_the_graph_fails(
         permission_mode="default",
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
         workspace=Workspace(
-            habitat=owner,
-            thread_id=thread,
-            project=a_project(work),
-            volume=Volume(owner_id=owner.user_id, storage=HostDirectory(work)),
-            home=Volume(
-                owner_id=owner.user_id, storage=HostDirectory(tmp_path / "home")
+            WorkspaceVolumes(
+                thread_id=thread,
+                project=a_project(work),
+                volume=Volume(owner_id=owner.user_id, storage=HostDirectory(work)),
+                home=Volume(
+                    owner_id=owner.user_id, storage=HostDirectory(tmp_path / "home")
+                ),
             ),
+            owner,
         ),
     )
     with pytest.raises(error, match="graph failed"):

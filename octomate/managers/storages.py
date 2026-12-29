@@ -28,13 +28,17 @@ class HostStorageManager(Manager):
         """Where registered owners' volumes are allocated."""
         return self.root / "volumes"
 
+    def owner_root(self, owner_id: UUID7) -> Path:
+        """Where one registered owner's volumes live on the host."""
+        return self.volumes_dir / str(owner_id)
+
     def slot(self, owner_id: UUID7, usage: VolumeUsage) -> Path:
         """Where an owner's one volume of this kind lives.
 
         Fixed by owner and kind, so a sandbox can be told where it is before the
         volume's row exists.
         """
-        root = self.volumes_dir / str(owner_id)
+        root = self.owner_root(owner_id)
         if usage in get_args(HabitatUsage):
             return root / PROFILE_DIRECTORY / usage
         return root / usage

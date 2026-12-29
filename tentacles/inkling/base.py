@@ -447,7 +447,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
     ) -> list[AgentCapability[AgentDeps]]:
         """Allow edits to the projects and this thread's attachments and temporary files."""
         roots = [str(invocation.cwd), *map(str, invocation.additional_dirs)]
-        for path in (invocation.attachments, invocation.habitat.tmp_dir):
+        for path in (invocation.attachments, invocation.tmp_dir):
             if path is not None:
                 roots.append(str(path))
         root = Path(commonpath(roots))
@@ -771,7 +771,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
         capabilities = [*(capabilities or []), InklingUploads()]
         if invocation.owner_id is not None:
             capabilities.append(TodoCapability(conversation_id=conversation.id))
-        home = invocation.workspace.home
+        home = invocation.workspace.storage.home
         if home is None and invocation.habitat.mode == "workspace":
             raise ValueError("Managed memory requires a home volume")
         if home is not None:
