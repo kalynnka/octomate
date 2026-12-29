@@ -340,7 +340,7 @@ Logical volume behavior and application usage.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `HabitatUsage` | — | `HabitatType` | — |
-| `VolumeUsage` | — | `Literal['tree', 'memory', 'environments', 'attachments'] \| HabitatUsage` | — |
+| `VolumeUsage` | — | `Literal['tree', 'memory', 'environments', 'attachments', 'tmp'] \| HabitatUsage` | — |
 | `PROFILE_DIRECTORY` | — | `'profiles'` | — |
 
 ### `validate_protected_path`

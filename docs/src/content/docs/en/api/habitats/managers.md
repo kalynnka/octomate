@@ -67,6 +67,19 @@ def resolve(
 ) -> tuple[HabitatManager, HabitatMode]
 ```
 
+#### `for_volume`
+
+```python
+@classmethod
+def for_volume(
+    cls,
+    managers: dict[str, HabitatManager],
+    volume: Volume,
+) -> HabitatManager
+```
+
+Prefer a ready mount, then the first configured provider that can map the volume.
+
 #### `for_workspace`
 
 ```python
@@ -76,7 +89,7 @@ async def for_workspace(
     managers: dict[str, HabitatManager],
     target: Thread | Project,
     users: UserManager,
-    agents: dict[str, AgentTentacle[Any, Any]],
+    agents: Mapping[str, Tentacle],
     entry_agent: str | None = None,
 ) -> HabitatManager
 ```
@@ -93,7 +106,7 @@ async def acquire(
     conversation_id: UUID7,
     owner_id: UUID7 | None,
     mode: HabitatMode,
-) -> AsyncGenerator[tuple[Workspace, Habitat]]
+) -> AsyncGenerator[Workspace]
 ```
 
 Hold the workspace and selected habitat for one invocation.
@@ -113,10 +126,18 @@ async def connect(
     self,
     target: Thread | Project,
     owner_id: UUID7,
-) -> AsyncGenerator[tuple[Workspace, Habitat]]
+) -> AsyncGenerator[Workspace]
 ```
 
 Hold the owner's workspace and habitat for the lifetime of a connection.
+
+#### `connect_volume`
+
+```python
+async def connect_volume(self, volume: Volume) -> AsyncGenerator[Habitat]
+```
+
+Hold existing file storage and the profile required by a managed runtime.
 
 #### `connect_profile`
 
@@ -295,6 +316,14 @@ async def resolve(self, volume: VolumeT) -> VolumeT
 
 Reuse this location's runtime coordination across separately loaded rows.
 
+#### `get`
+
+```python
+async def get(self, owner_id: UUID7, volume_id: UUID7) -> Volume
+```
+
+Look up an existing volume without preparing or acquiring its contents.
+
 #### `find_workspace`
 
 ```python
@@ -402,6 +431,8 @@ Compose direct project volumes or retained worktrees; projectless chats are temp
 |---|---|---|---|
 | `projects` | `ProjectManager` | `projects` | — |
 | `volumes` | `VolumeManager` | `volumes` | — |
+| `threads` | `ThreadManager \| None` | `threads` | — |
+| `habitats` | `dict[str, HabitatManager]` | `habitats if habitats is not None else {}` | — |
 | `host_storage` | `HostStorageManager` | — | — |
 | `volumes_dir` | `Path` | — | — |
 
@@ -425,6 +456,30 @@ async def target(
 
 Authorize the root of a connection or an attached session independently.
 
+#### `owned_thread`
+
+```python
+async def owned_thread(
+    self,
+    owner_id: UUID7,
+    threads: ThreadManager,
+    thread_id: UUID7,
+) -> Thread
+```
+
+#### `mount`
+
+```python
+async def mount(
+    self,
+    thread_id: UUID7,
+    owner_id: UUID7,
+    volume_id: UUID7,
+) -> AsyncGenerator[tuple[Habitat, VolumeMount]]
+```
+
+Authorize one source volume without preparing the rest of the workspace.
+
 #### `resolve`
 
 ```python
@@ -436,7 +491,7 @@ async def resolve(
     habitat: HabitatUsage = 'native',
     additional_projects: list[Project] | None = None,
     worktree: bool = False,
-) -> Workspace
+) -> WorkspaceVolumes
 ```
 
 Resolve storage without cloning, checking out, or changing project files.
@@ -452,16 +507,16 @@ async def open(
     habitat: HabitatUsage = 'native',
     additional_projects: list[Project] | None = None,
     worktree: bool = False,
-) -> AsyncGenerator[Workspace]
+) -> AsyncGenerator[WorkspaceVolumes]
 ```
 
 #### `prepare`
 
 ```python
-async def prepare(self, workspace: Workspace) -> Path
+async def prepare(self, project: Project) -> Path
 ```
 
-Prepare persistent project storage before a handoff binds its thread.
+Prepare only the project's persistent storage for a handoff.
 
 #### `worktree`
 

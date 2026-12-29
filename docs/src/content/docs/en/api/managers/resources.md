@@ -554,6 +554,7 @@ can leave extra bytes in storage; reads and appends reject a size mismatch.
 | `provider` | `FileProviderName` | `'filesystem'` | — |
 | `storage` | `opendal.AsyncOperator` | `field(default_factory=(lambda: opendal.AsyncOperator('fs', root=(str((data_root() / 'files')....` | — |
 | `config` | `FileConfig` | `field(default_factory=FileConfig)` | — |
+| `workspaces` | `WorkspaceManager \| None` | `field(default=None, kw_only=True, repr=False)` | — |
 
 #### `too_many_attachments`
 
@@ -845,19 +846,29 @@ without calling this operation.
 This is an owner-scoped internal operation. Callers must first authorize
 conversation visibility; a file ID is not a conversation access grant.
 
-#### `workspace_reference`
+#### `resolve_reply_files`
 
 ```python
-@staticmethod
-def workspace_reference(
-    path: str,
-    thread_id: uuid.UUID,
-    workspace: Workspace,
-    habitat: Habitat,
-) -> HabitatFileData
+async def resolve_reply_files(
+    self,
+    event: ReactStreamEvent[OutputT],
+    invocation: Invocation | None,
+) -> None
 ```
 
-Map a path inside the mounted workspace. Only live() authorizes a read.
+Bind streamed segments and the final reply independently while the source is open.
+
+#### `reply_file`
+
+```python
+async def reply_file(
+    self,
+    segment: FileSegment,
+    invocation: Invocation | None,
+) -> FileSegment | TextSegment
+```
+
+Only core may supply a reply file's thread and volume.
 
 #### `reference`
 
@@ -867,21 +878,29 @@ async def reference(self, path: str, invocation: Invocation) -> HabitatFileData
 
 Bind an agent path to its source volume and check access without reading.
 
+#### `open_attachment`
+
+```python
+async def open_attachment(
+    self,
+    source: FileData | StoredFileData | HabitatFileData,
+    owner_id: uuid.UUID | None,
+) -> AsyncGenerator[OutboundAttachment]
+```
+
+Stream an authorized reply file, holding its volume through delivery.
+
 #### `live`
 
 ```python
 async def live(
     self,
     source: HabitatFileData,
-    workspace: Workspace,
-    habitat: Habitat,
+    access: Workspace | uuid.UUID,
 ) -> AsyncGenerator[OutboundAttachment]
 ```
 
-Stream a live file from a mounted workspace, leaving the file in place.
-
-Paths are volume-relative, but only the selected checkout or the source
-thread's attachment directory is authorized for delivery.
+Reuse the invocation workspace or mount the source volume for its owner.
 
 #### `schedule_expiry`
 
@@ -983,6 +1002,14 @@ async def interruptible(
 ```
 
 Check for a run stop before waiting for a chunk and after the read settles.
+
+### `is_segment_result`
+
+```python
+def is_segment_result(
+    event: ReactStreamEvent[OutputT],
+) -> TypeGuard[AgentRunResultEvent[Sequence[MessageSegment]]]
+```
 
 ## `octomate.managers.skills`
 

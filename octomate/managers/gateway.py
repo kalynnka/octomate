@@ -23,6 +23,7 @@ from pydantic_ai.tools import DeferredToolRequests
 
 from octomate.config.channels import FastapiChannelConfig
 from octomate.events import SubagentActivityStatus, WireEvent
+from octomate.habitat import HabitatError
 from octomate.managers.base import Manager
 from octomate.managers.invocation import RunInterrupted
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
@@ -675,7 +676,7 @@ class OctomateSession:
             async with asyncio.TaskGroup() as tasks:
                 for segment in attachments:
                     tasks.create_task(resolve(segment))
-        except* (GatewayRefusal, OSError, ValueError) as errors:
+        except* (GatewayRefusal, OSError, ValueError, HabitatError) as errors:
             error = errors.exceptions[0]
             if isinstance(error, GatewayRefusal):
                 raise error from None

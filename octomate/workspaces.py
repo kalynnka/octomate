@@ -480,7 +480,7 @@ async def connect_workspace(
                 "InvalidTarget",
                 "Specify exactly one valid thread_id or project_id.",
             )
-        except (FileNotFoundError, PermissionError):
+        except FileNotFoundError, PermissionError:
             code, message = "NoPermissions", "Cannot access this workspace."
         except WorkspaceUnavailableError as error:
             code, message = "NoWorkspace", str(error)
@@ -604,5 +604,5 @@ async def connect_workspace(
                     await outgoing.send(frame)
             finally:
                 lifetime.cancel_scope.cancel()
-    except* (HabitatError, RehError, WorkspaceUnavailableError, OSError, ValueError):
+    except* HabitatError, RehError, WorkspaceUnavailableError, OSError, ValueError:
         await websocket.close(1011, "Workspace connection failed")
