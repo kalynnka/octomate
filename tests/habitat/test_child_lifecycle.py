@@ -184,10 +184,11 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             conversation_address=origin,
             user_profile=profile,
             nerves=host.nerves,
-            threads=host.threads,
-            workspaces=host.workspaces,
-            users=host.users,
+            files=host.files,
             invocations=host.invocations,
+            projects=host.projects,
+            threads=host.threads,
+            users=host.users,
         )
         peer = (
             host.habitats.pool(child_name).residence(scope).habitat

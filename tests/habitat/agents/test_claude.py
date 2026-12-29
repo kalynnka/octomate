@@ -324,12 +324,14 @@ async def test_driven_teleport_forks_the_guest_session(
         async with core.nerves.events.publish(address) as impulses:
             deps = ReflexDeps(
                 tentacles=core.tentacles,
-                thread_manager=core.threads,
-                conversation_manager=core.conversations,
                 action_manager=core.deferred_actions,
-                users=core.users,
-                invocations=core.invocations,
+                conversation_manager=core.conversations,
+                files=core.files,
                 gateway=core.gateway,
+                invocations=core.invocations,
+                projects=core.projects,
+                thread_manager=core.threads,
+                users=core.users,
                 workspaces=core.workspaces,
                 impulses=impulses,
             )

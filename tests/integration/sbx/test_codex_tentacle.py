@@ -158,9 +158,10 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
             current_agent_id=tentacle.id,
             conversation_id=conversation.id,
             user_profile=profile,
-            users=host.users,
+            files=host.files,
+            projects=host.projects,
             threads=host.threads,
-            workspaces=host.workspaces,
+            users=host.users,
         )
         host.gateway.register(session)
         resources.callback(host.gateway.unregister, session)

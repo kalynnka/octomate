@@ -942,9 +942,10 @@ def a_session(
         nerves=channel.octomate.nerves if channel is not None else Nerves(),
         conversation_address=address,
         user_profile=profile,
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
 
 

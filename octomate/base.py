@@ -262,14 +262,15 @@ class Octomate(FastAPI):
             providers=self.providers,
         )
         self.commands = CommandManager(
-            invocations=self.invocations,
             tentacles=self.tentacles,
-            users=self.users,
             conversations=self.conversations,
             files=self.files,
-            threads=self.threads,
-            workspaces=self.workspaces,
             gateway=self.gateway,
+            invocations=self.invocations,
+            threads=self.threads,
+            users=self.users,
+            volumes=self.volumes,
+            workspaces=self.workspaces,
         )
         self.auth = (
             AuthManager(self.config.auth) if self.config.auth is not None else None
@@ -498,12 +499,13 @@ class Octomate(FastAPI):
         octoate_mcp = octomate_mcp(
             partial(
                 resolve_session,
-                self.gateway,
-                self.invocations,
-                self.users,
-                self.tentacles,
-                self.threads,
-                self.workspaces,
+                tentacles=self.tentacles,
+                files=self.files,
+                gateway=self.gateway,
+                invocations=self.invocations,
+                projects=self.projects,
+                threads=self.threads,
+                users=self.users,
             ),
             self.threads,
             nerves=self.nerves,

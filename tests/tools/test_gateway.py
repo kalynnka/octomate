@@ -109,9 +109,10 @@ def _capability(
             user_id=user_id,
             shared=shared,
         ),
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
     return capability
 
@@ -221,10 +222,11 @@ async def test_destination_discovery_is_cached(monkeypatch: pytest.MonkeyPatch) 
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
+        files=threads.files,
+        projects=a_workspace_manager().projects,
+        threads=threads,
         users=users,
         user_profile=an_owned_profile(),
-        threads=threads,
-        workspaces=a_workspace_manager(),
     )
     discover = AsyncMock(return_value=[])
     monkeypatch.setattr(users, "linked_profiles", discover)
@@ -251,9 +253,10 @@ async def test_a_native_session_cannot_be_summoned() -> None:
         native=True,
         channels={"far": FakeChannelTentacle("far")},
         user_profile=an_owned_profile("far"),
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
 
     operations = await session.operations
@@ -366,9 +369,10 @@ async def test_a_threads_privacy_is_read_from_its_surface_not_its_type(
             channel_thread_id="t-1",
             shared=shared,
         ),
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
 
     assert capability.private_blocked_by == blocked_by
@@ -880,9 +884,10 @@ def _registered_session() -> OctomateSession:
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
     session.conversation_id = uuid7()
     return session
@@ -915,9 +920,10 @@ def test_a_session_without_a_conversation_cannot_be_registered() -> None:
                 nerves=Nerves(),
                 channel_routes={},
                 current_agent_id="inkling",
-                users=threads.users,
+                files=threads.files,
+                projects=a_workspace_manager().projects,
                 threads=threads,
-                workspaces=a_workspace_manager(),
+                users=threads.users,
             )
         )
 
@@ -934,9 +940,10 @@ def test_a_second_turn_on_a_live_conversation_is_refused_not_queued() -> None:
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
     second.conversation_id = first.conversation_id
     assert first.conversation_id is not None
@@ -977,9 +984,10 @@ async def test_driving_tolerates_a_gateway_that_was_never_built() -> None:
             nerves=Nerves(),
             channel_routes={},
             current_agent_id="i",
-            users=threads.users,
+            files=threads.files,
+            projects=a_workspace_manager().projects,
             threads=threads,
-            workspaces=a_workspace_manager(),
+            users=threads.users,
         )
     ):
         assert manager.sessions == {}
@@ -1291,11 +1299,12 @@ async def test_a_native_call_binds_only_an_owned_session_its_caller_wrote(
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="claude",
+        files=threads.files,
+        projects=a_workspace_manager().projects,
+        threads=threads,
         users=users,
         user_profile=profile,
         native=True,
-        threads=threads,
-        workspaces=a_workspace_manager(),
     )
 
     for elsewhere in ("sess-2", "sess-unknown"):
@@ -1324,11 +1333,12 @@ async def test_a_native_call_binds_only_an_owned_session_its_caller_wrote(
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="claude",
+        files=threads.files,
+        projects=a_workspace_manager().projects,
+        threads=threads,
         users=users,
         user_profile=participant,
         native=True,
-        threads=threads,
-        workspaces=a_workspace_manager(),
     )
     with pytest.raises(PermissionError, match="Only the thread owner"):
         await visitor.attach_native_thread("sess-1")

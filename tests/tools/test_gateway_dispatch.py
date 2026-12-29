@@ -88,15 +88,16 @@ async def summon_session(
         channel_routes=host.gateway.available_routes(host.channels, host.agents),
         current_agent_id="inkling",
         channels=host.channels,
-        users=host.users,
-        invocations=host.invocations,
-        user_profile=profile,
         agents=host.agents,
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
+        user_profile=profile,
         thread_id=thread.id,
         conversation_id=conversation.id,
         conversation_address=address,
-        threads=host.threads,
-        workspaces=host.workspaces,
         nerves=host.nerves,
     )
     async with listening(host):
@@ -378,12 +379,13 @@ async def test_native_summon_starts_work_without_a_source_thread(
     host = channel.octomate
     session = await native_session(
         host.tentacles,
-        host.invocations,
-        host.users,
-        host.threads,
-        host.workspaces,
         "coding",
         "someone",
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
     )
     server = octomate_mcp(
         fixed_session(session),
@@ -448,12 +450,13 @@ async def test_native_summon_validates_linked_identity_before_opening(
     username = "unlinked" if user_id == "alice" else "someone"
     session = await native_session(
         host.tentacles,
-        host.invocations,
-        host.users,
-        host.threads,
-        host.workspaces,
         "coding",
         username,
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
     )
     with pytest.raises(GatewayRefusal, match=r"Link your profile|does not belong"):
         await session.summon(
@@ -473,12 +476,13 @@ async def test_native_summon_attributes_a_console_thread_to_its_owner(
     console.self_profile = await console.ink.inspect()
     session = await native_session(
         host.tentacles,
-        host.invocations,
-        host.users,
-        host.threads,
-        host.workspaces,
         "coding",
         "someone",
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
     )
     assert session.user_profile is not None
     user_id = session.user_profile.user_id

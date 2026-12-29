@@ -116,9 +116,10 @@ def _inkling_agent() -> Agent[AgentDeps, InklingOutput]:
                     nerves=Nerves(),
                     channel_routes={},
                     current_agent_id="inkling",
-                    users=threads.users,
+                    files=threads.files,
+                    projects=a_workspace_manager().projects,
                     threads=threads,
-                    workspaces=a_workspace_manager(),
+                    users=threads.users,
                 )
             ),
         ],
@@ -552,9 +553,10 @@ async def test_a_teleport_follows_the_approval_posture(
         conversation_address=ChannelAddress(
             channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
         ),
-        users=host.users,
+        files=host.files,
+        projects=host.projects,
         threads=host.threads,
-        workspaces=host.workspaces,
+        users=host.users,
     )
 
     async with served_inkling_mcp(host, monkeypatch), host.gateway.driving(session):
@@ -661,9 +663,10 @@ async def test_a_question_batched_with_a_teleport_suspends_whole() -> None:
                         chat_id="alice",
                         user_id="alice",
                     ),
-                    users=threads.users,
+                    files=threads.files,
+                    projects=a_workspace_manager().projects,
                     threads=threads,
-                    workspaces=a_workspace_manager(),
+                    users=threads.users,
                 )
             ),
         ],

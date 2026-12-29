@@ -73,9 +73,10 @@ async def link_profile_context(
         channels={channel.id: channel},
         user_profile=signal.messages[-1].sender,
         conversation_address=signal.address,
-        users=app.users,
+        files=app.files,
+        projects=app.projects,
         threads=app.threads,
-        workspaces=app.workspaces,
+        users=app.users,
     )
     server = tentacles_mcp(fixed_session(scope), manager=app.mcp, users=app.users)
     return channel, scope, server

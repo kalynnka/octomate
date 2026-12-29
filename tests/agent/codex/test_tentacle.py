@@ -1133,14 +1133,16 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     state.owner_id = owner.id
     deps = ReflexDeps(
         tentacles={"im": channel, "codex": tentacle},
-        conversation_manager=octomate.conversations,
-        thread_manager=octomate.threads,
         action_manager=octomate.deferred_actions,
-        users=octomate.users,
-        invocations=octomate.invocations,
+        conversation_manager=octomate.conversations,
+        files=octomate.files,
         gateway=octomate.gateway,
-        impulses=unwired(),
+        invocations=octomate.invocations,
+        projects=octomate.projects,
+        thread_manager=octomate.threads,
+        users=octomate.users,
         workspaces=octomate.workspaces,
+        impulses=unwired(),
     )
     async with tentacle:
         async with invocation_for(
@@ -2778,9 +2780,10 @@ async def test_shared_client_reuses_keys_per_user(
                     channel_user_id=user.username,
                     user_id=user.id,
                 ),
-                users=octomate.users,
+                files=octomate.files,
+                projects=octomate.projects,
                 threads=octomate.threads,
-                workspaces=octomate.workspaces,
+                users=octomate.users,
             )
         )
     first_started = list(principals)[start_first]
@@ -2913,9 +2916,10 @@ async def test_expired_user_key_is_replaced_once_and_applied_to_each_thread(
                 current_agent_id="codex",
                 conversation_id=conversation.id,
                 user_profile=profile,
-                users=octomate.users,
+                files=octomate.files,
+                projects=octomate.projects,
                 threads=octomate.threads,
-                workspaces=octomate.workspaces,
+                users=octomate.users,
             )
         )
     assert octomate.auth is not None
@@ -3048,9 +3052,10 @@ async def test_cached_binding_reconfigures_a_changed_caller(
         current_agent_id="codex",
         conversation_id=source.id,
         user_profile=alice,
-        users=octomate.users,
+        files=octomate.files,
+        projects=octomate.projects,
         threads=octomate.threads,
-        workspaces=octomate.workspaces,
+        users=octomate.users,
     )
     octomate.gateway.register(session)
     tentacle = CodexTentacle(
@@ -3077,9 +3082,10 @@ async def test_cached_binding_reconfigures_a_changed_caller(
                 current_agent_id="codex",
                 conversation_id=target.id,
                 user_profile=alice,
-                users=octomate.users,
+                files=octomate.files,
+                projects=octomate.projects,
                 threads=octomate.threads,
-                workspaces=octomate.workspaces,
+                users=octomate.users,
             )
             octomate.gateway.register(session)
         else:
@@ -3168,9 +3174,10 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
             current_agent_id="codex",
             conversation_id=conversation.id,
             user_profile=profile,
-            users=octomate.users,
+            files=octomate.files,
+            projects=octomate.projects,
             threads=octomate.threads,
-            workspaces=octomate.workspaces,
+            users=octomate.users,
         )
     )
     tentacle = CodexTentacle(
@@ -3426,9 +3433,10 @@ async def test_a_turn_kicked_by_an_unregistered_user_launches_clean(
                 user_profile=UserProfile(
                     channel_tentacle_id="im", channel_user_id="visitor"
                 ),
-                users=octomate.users,
+                files=octomate.files,
+                projects=octomate.projects,
                 threads=octomate.threads,
-                workspaces=octomate.workspaces,
+                users=octomate.users,
             )
         )
 
@@ -3491,9 +3499,10 @@ async def test_an_mcp_wiring_flip_reloads_only_the_conversations_thread(
             current_agent_id="codex",
             conversation_id=conversation.id,
             user_profile=profile,
-            users=octomate.users,
+            files=octomate.files,
+            projects=octomate.projects,
             threads=octomate.threads,
-            workspaces=octomate.workspaces,
+            users=octomate.users,
         )
         octomate.gateway.register(session)
         monkeypatch.setattr(tentacle, "runtime_api_key", runtime_api_key)
@@ -3544,9 +3553,10 @@ async def test_a_registered_gateway_uses_the_default_served_endpoint(
             current_agent_id="codex",
             conversation_id=conversation.id,
             user_profile=profile,
-            users=octomate.users,
+            files=octomate.files,
+            projects=octomate.projects,
             threads=octomate.threads,
-            workspaces=octomate.workspaces,
+            users=octomate.users,
         )
     )
     tentacle = CodexTentacle(
@@ -3622,9 +3632,10 @@ async def test_a_teleport_mid_turn_interrupts_it_and_ends_it_as_a_deferral(
         current_agent_id="codex",
         conversation_id=conversation.id,
         user_profile=profile,
-        users=octomate.users,
+        files=octomate.files,
+        projects=octomate.projects,
         threads=octomate.threads,
-        workspaces=octomate.workspaces,
+        users=octomate.users,
     )
     octomate.gateway.register(session)
     BindingFakeTurn.session = session

@@ -111,9 +111,10 @@ def a_turn(
             channel_thread_id="t-1" if in_thread else None,
             shared=True,
         ),
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
     services = Octomate()
     server = octomate_mcp(
@@ -157,11 +158,12 @@ async def a_native_call(
         current_agent_id="coding",
         channels={"im": channel},
         nerves=channel.octomate.nerves,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
+        threads=threads,
         users=users,
         user_profile=profile,
         native=True,
-        threads=threads,
-        workspaces=a_workspace_manager(),
     )
 
     services = Octomate()
@@ -243,7 +245,6 @@ async def test_accomplices_run_and_resume_without_harness_specific_metadata(
         },
         thread_id=thread_id,
         threads=threads,
-        workspaces=a_workspace_manager(),
         conversation_id=parent.id,
     )
     server = core_tool_server(session, conversations=conversations)
@@ -651,9 +652,10 @@ async def test_send_here_reaches_the_console_watching_a_trunkline_thread() -> No
         channels={"trunkline": console},
         nerves=octomate.nerves,
         conversation_address=address,
-        users=octomate.users,
+        files=octomate.files,
+        projects=octomate.projects,
         threads=octomate.threads,
-        workspaces=octomate.workspaces,
+        users=octomate.users,
     )
     services = Octomate()
     server = octomate_mcp(
@@ -964,9 +966,10 @@ async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
         conversation_address=ChannelAddress(
             channel_tentacle_id="im", chat_type="dm", chat_id="landing", user_id="alice"
         ),
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
     services = Octomate()
     return octomate_mcp(
@@ -1064,11 +1067,12 @@ async def test_a_native_session_reads_its_users_history(
         channel_routes={"im": []},
         current_agent_id="coding",
         channels={"im": FakeChannelTentacle()},
+        files=threads.files,
+        projects=a_workspace_manager().projects,
+        threads=threads,
         users=users,
         user_profile=profile,
         native=True,
-        threads=threads,
-        workspaces=a_workspace_manager(),
     )
     services = Octomate()
     server = octomate_mcp(

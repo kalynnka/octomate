@@ -136,10 +136,11 @@ async def _gate(
         agents=agents,
         thread_id=THREAD,
         conversation_address=ADDRESS,
-        threads=threads,
-        workspaces=workspaces,
-        users=users,
+        files=threads.files,
         invocations=invocations,
+        projects=workspaces.projects,
+        threads=threads,
+        users=users,
     )
     parent = await conversations.ensure(THREAD, agent_tentacle_id="inkling")
     return (

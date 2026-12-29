@@ -103,6 +103,9 @@ async def a_harness(
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
+        files=threads.files,
+        projects=workspaces.projects,
+        threads=threads,
         users=users,
         user_profile=(
             profile
@@ -117,8 +120,6 @@ async def a_harness(
             key.channel_thread_id,
         ),
         thread_id=thread.id,
-        threads=threads,
-        workspaces=workspaces,
     )
     return Harness(
         owner_id=profile.user_id,
@@ -314,11 +315,12 @@ async def test_a_gateway_without_a_thread_can_list_projects_but_not_move_or_dism
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
+        files=threads.files,
+        projects=a_workspace_manager().projects,
+        threads=threads,
         users=users,
         user_profile=profile,
         conversation_address=ChannelAddress("im", "thread", "room", "U1", "thread"),
-        threads=threads,
-        workspaces=a_workspace_manager(),
     )
 
     assert not await project_names(session)

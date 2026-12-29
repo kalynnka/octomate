@@ -86,9 +86,10 @@ def a_turn(
             channel_thread_id="t-1" if in_thread else None,
             shared=True,
         ),
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
 
 

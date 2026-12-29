@@ -151,9 +151,10 @@ async def test_driven_html_reaches_the_owned_viewer_and_channel_card(
             current_agent_id="codex",
             conversation_id=conversation.id,
             user_profile=profile,
-            users=host.users,
+            files=host.files,
+            projects=host.projects,
             threads=host.threads,
-            workspaces=host.workspaces,
+            users=host.users,
         )
     )
     tentacle = CodexTentacle(

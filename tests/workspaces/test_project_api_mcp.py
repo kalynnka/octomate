@@ -59,9 +59,10 @@ async def clients(in_memory_engine: AsyncEngine) -> AsyncIterator[Clients]:
     scope = OctomateSession(
         channel_routes={},
         current_agent_id="test",
-        users=app.users,
+        files=app.files,
+        projects=app.projects,
         threads=app.threads,
-        workspaces=app.workspaces,
+        users=app.users,
         nerves=app.nerves,
         user_profile=an_owned_profile(user=user),
     )

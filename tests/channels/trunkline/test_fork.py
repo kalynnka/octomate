@@ -512,12 +512,13 @@ async def test_observed_teleport_resumes_at_destination_while_source_stays_live(
         active = app.active_reflexes[key]
         caller = await native_session(
             app.tentacles,
-            app.invocations,
-            app.users,
-            app.threads,
-            app.workspaces,
             agent.id,
             user.username,
+            files=app.files,
+            invocations=app.invocations,
+            projects=app.projects,
+            threads=app.threads,
+            users=app.users,
         )
         server = gateway_mcp(
             fixed_session(caller),

@@ -168,10 +168,11 @@ async def a_slack_turn(
         conversation_id=uuid7(),
         conversation_address=address,
         nerves=octomate.nerves,
+        files=octomate.files,
+        projects=octomate.projects,
+        threads=octomate.threads,
         users=octomate.users,
         user_profile=profile,
-        threads=octomate.threads,
-        workspaces=octomate.workspaces,
     )
     assert session.user_profile is not None
     await install_tentacle(channel, session.user_profile)

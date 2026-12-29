@@ -520,9 +520,10 @@ async def test_active_chat_turn_prevents_command_execution(
         channel_routes={},
         current_agent_id=agent.id,
         conversation_id=context.conversation.id,
-        users=app.users,
+        files=app.files,
+        projects=app.projects,
         threads=app.threads,
-        workspaces=app.workspaces,
+        users=app.users,
     )
     async with app.gateway.driving(session):
         async with app.commands.validate(
@@ -624,9 +625,10 @@ async def test_stream_owns_guard_until_cleanup_and_forwards_run_hooks(
         channel_routes={},
         current_agent_id=agent.id,
         conversation_id=context.conversation.id,
-        users=app.users,
+        files=app.files,
+        projects=app.projects,
         threads=app.threads,
-        workspaces=app.workspaces,
+        users=app.users,
     )
     suspender = RecordingSuspender()
     capabilities: list[AgentCapability[AgentDeps]] = []
@@ -659,9 +661,10 @@ async def test_stream_owns_guard_until_cleanup_and_forwards_run_hooks(
                 channel_routes={},
                 current_agent_id=agent.id,
                 conversation_id=context.conversation.id,
-                users=app.users,
+                files=app.files,
+                projects=app.projects,
                 threads=app.threads,
-                workspaces=app.workspaces,
+                users=app.users,
             )
             with pytest.raises(RuntimeError, match="already has a turn"):
                 app.gateway.register(other)
@@ -844,13 +847,14 @@ async def test_delivery_replay_uses_the_ledger_after_manager_recreation(
             await session.commit()
     manager = CommandManager(
         tentacles=app.tentacles,
-        users=app.users,
-        invocations=app.invocations,
         conversations=app.conversations,
         files=app.files,
-        threads=app.threads,
-        workspaces=app.workspaces,
         gateway=app.gateway,
+        invocations=app.invocations,
+        threads=app.threads,
+        users=app.users,
+        volumes=app.volumes,
+        workspaces=app.workspaces,
     )
     agent.failure = True
     async with manager.validate(

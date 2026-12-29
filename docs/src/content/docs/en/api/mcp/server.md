@@ -1109,12 +1109,13 @@ A client has not named a driven conversation or native agent.
 
 ```python
 async def resolve_session(
+    tentacles: dict[str, Tentacle],
+    files: FileManager,
     gateway: GatewayManager,
     invocations: InvocationManager,
-    users: UserManager,
-    tentacles: dict[str, Tentacle],
+    projects: ProjectManager,
     threads: ThreadManager,
-    workspaces: WorkspaceManager,
+    users: UserManager,
 ) -> OctomateSession
 ```
 
@@ -1136,11 +1137,12 @@ async def driven_session(
 ```python
 async def native_session(
     tentacles: dict[str, Tentacle],
-    invocations: InvocationManager,
-    users: UserManager,
-    threads: ThreadManager,
-    workspaces: WorkspaceManager,
     agent_tentacle_id: str,
     username: str,
+    files: FileManager,
+    invocations: InvocationManager,
+    projects: ProjectManager,
+    threads: ThreadManager,
+    users: UserManager,
 ) -> OctomateSession
 ```

@@ -86,9 +86,10 @@ async def test_driven_app_survives_its_session_and_reuses_the_owned_viewer(
             current_agent_id="codex",
             conversation_id=conversation.id,
             user_profile=profile,
-            users=host.users,
+            files=host.files,
+            projects=host.projects,
             threads=host.threads,
-            workspaces=host.workspaces,
+            users=host.users,
         )
     )
     tentacle = CodexTentacle(

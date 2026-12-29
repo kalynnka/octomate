@@ -30,6 +30,7 @@ from octomate.events import (
 )
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.invocation import (
     Interruption,
@@ -37,6 +38,7 @@ from octomate.managers.invocation import (
     ResolvedPreferences,
     RunInterrupted,
 )
+from octomate.managers.project import ProjectManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -280,15 +282,17 @@ class ReflexDeps:
     # No defaults for the managers: a deps object must carry the host's own — the
     # ledger, the conversations, the deferred actions, the gateway's live-session
     # registry — never private ones with their own identity or state.
+    action_manager: DeferredActionManager
+    conversation_manager: ConversationManager
+    files: FileManager
+    gateway: GatewayManager
+    invocations: InvocationManager
+    projects: ProjectManager
     thread_manager: ThreadManager
+    users: UserManager
     # For the bookkeeping a finished turn owes and the agent has no part in:
     # leaving the thread's workspace somewhere losing the directory cannot cost it.
     workspaces: WorkspaceManager
-    conversation_manager: ConversationManager
-    action_manager: DeferredActionManager
-    users: UserManager
-    invocations: InvocationManager
-    gateway: GatewayManager
     # The graph's end of the nerve: what the kick does, sent as impulses.
     impulses: ObjectSendStream[Impulse]
     executor: str | None = (
@@ -480,14 +484,15 @@ class ReflexDeps:
             preferences=state.preferences,
             current_agent_id=agent.id,
             channels=self.channels,
-            users=self.users,
-            invocations=self.invocations,
-            user_profile=state.user_profile,
             agents=self.agents,
+            files=self.files,
+            invocations=self.invocations,
+            projects=self.projects,
+            threads=self.thread_manager,
+            users=self.users,
+            user_profile=state.user_profile,
             thread_id=thread_id,
             conversation_address=conversation_address,
-            threads=self.thread_manager,
-            workspaces=self.workspaces,
             reflex=self,
             nerves=agent.deps.nerves,
             native=native,

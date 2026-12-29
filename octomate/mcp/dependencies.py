@@ -17,10 +17,11 @@ from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
 
 if TYPE_CHECKING:
+    from octomate.managers.files import FileManager
     from octomate.managers.invocation import InvocationManager
+    from octomate.managers.project import ProjectManager
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
-    from octomate.managers.workspaces import WorkspaceManager
 
 
 type SessionResolver = Callable[[], Awaitable[OctomateSession]]
@@ -35,12 +36,14 @@ class MissingIdentity(ToolError):
 
 
 async def resolve_session(
+    *,
+    tentacles: dict[str, Tentacle],
+    files: FileManager,
     gateway: GatewayManager,
     invocations: InvocationManager,
-    users: UserManager,
-    tentacles: dict[str, Tentacle],
+    projects: ProjectManager,
     threads: ThreadManager,
-    workspaces: WorkspaceManager,
+    users: UserManager,
 ) -> OctomateSession:
     """Verify the bearer and bind it to a driven turn or a configured native agent."""
     headers = get_http_headers()
@@ -66,7 +69,14 @@ async def resolve_session(
             "`mcp install` command."
         )
     return await native_session(
-        tentacles, invocations, users, threads, workspaces, client, principal
+        tentacles,
+        client,
+        principal,
+        files=files,
+        invocations=invocations,
+        projects=projects,
+        threads=threads,
+        users=users,
     )
 
 
@@ -101,12 +111,14 @@ async def driven_session(
 
 async def native_session(
     tentacles: dict[str, Tentacle],
-    invocations: InvocationManager,
-    users: UserManager,
-    threads: ThreadManager,
-    workspaces: WorkspaceManager,
     agent_tentacle_id: str,
     username: str,
+    *,
+    files: FileManager,
+    invocations: InvocationManager,
+    projects: ProjectManager,
+    threads: ThreadManager,
+    users: UserManager,
 ) -> OctomateSession:
     agents: dict[str, AgentTentacle[Any, AgentDeps]] = {
         id: tentacle
@@ -132,12 +144,13 @@ async def native_session(
             for id, tentacle in tentacles.items()
             if isinstance(tentacle, ChannelTentacle)
         },
-        users=users,
-        invocations=invocations,
-        user_profile=profile,
         agents=agents,
-        native=True,
+        files=files,
+        invocations=invocations,
+        projects=projects,
         threads=threads,
-        workspaces=workspaces,
+        users=users,
+        user_profile=profile,
+        native=True,
         nerves=agent.deps.nerves,
     )

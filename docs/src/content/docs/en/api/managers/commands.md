@@ -71,13 +71,14 @@ discard its pending result. Discovery errors are explicit, never empty lists.
 | `catalogs` | `LRUCache[CommandCatalogKey, CommandCatalog]` | `LRUCache(maxsize=(self.capacity))` | — |
 | `probes` | `dict[CommandCatalogKey, asyncio.Task[CommandCatalog]]` | `{}` | — |
 | `tentacles` | `dict[str, Tentacle]` | `tentacles` | — |
-| `users` | `UserManager` | `users` | — |
-| `invocations` | `InvocationManager` | `invocations` | — |
 | `conversations` | `ConversationManager` | `conversations` | — |
 | `files` | `FileManager` | `files` | — |
-| `threads` | `ThreadManager` | `threads` | — |
-| `workspaces` | `WorkspaceManager` | `workspaces` | — |
 | `gateway` | `GatewayManager` | `gateway` | — |
+| `invocations` | `InvocationManager` | `invocations` | — |
+| `threads` | `ThreadManager` | `threads` | — |
+| `users` | `UserManager` | `users` | — |
+| `volumes` | `VolumeManager` | `volumes` | — |
+| `workspaces` | `WorkspaceManager` | `workspaces` | — |
 
 #### `discover`
 
