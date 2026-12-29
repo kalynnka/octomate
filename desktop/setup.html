@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; form-action 'none'">
+    <title>Octomate</title>
+    <link rel="stylesheet" href="../app/src/styles/motion.css">
+    <link rel="stylesheet" href="setup.css">
+  </head>
+  <body>
+    <main>
+      <img src="Octomate.svg" width="144" height="144" alt="">
+      <section role="status">
+        <h1 id="stage">Preparing Octomate</h1>
+        <p>Stretching all eight arms.</p>
+        <div class="lt-scanbar" role="progressbar" aria-labelledby="stage"></div>
+      </section>
+      <form hidden>
+        <h1>Welcome to Octomate</h1>
+        <p>Work with your coding agents on this habitat.</p>
+        <label>Your name
+          <input name="username" autocomplete="off" spellcheck="false" required aria-describedby="hint">
+        </label>
+        <small id="hint" aria-live="polite"></small>
+        <button type="submit">Continue</button>
+      </form>
+    </main>
+  </body>
+</html>

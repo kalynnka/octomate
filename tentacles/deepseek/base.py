@@ -451,7 +451,10 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
 
     async def discover_models(self) -> None:
         connection = await self.ink.acquire()
-        catalog = await connection.models_catalog()
+        async with asyncio.TaskGroup() as tasks:
+            models_catalog = tasks.create_task(connection.models_catalog())
+            permissions = tasks.create_task(connection.permission_catalog())
+        catalog = models_catalog.result()
         for failure in catalog.failures:
             logger.warning(
                 "dsh provider %s model discovery failed: %s",
@@ -494,14 +497,11 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
                 case _:
                     detected.api_format = detected.auth_type = None
 
-    async def discover_permissions(self) -> None:
-        connection = await self.ink.acquire()
-        catalog = await connection.permission_catalog()
-        self.set_permission_catalog(catalog.options, catalog.default_preset)
+        presets = permissions.result()
+        self.set_permission_catalog(presets.options, presets.default_preset)
 
     async def prepare(self) -> None:
         await self.discover_models()
-        await self.discover_permissions()
         self.deps.commands.invalidate(agent_id=self.id)
 
     async def teardown(self) -> None:

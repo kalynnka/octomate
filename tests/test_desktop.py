@@ -820,6 +820,30 @@ async def test_acp_only_uses_the_granted_agent_profile_for_native_turns(
     await app.habitats["native"].close()
 
 
+async def test_desktop_prompts_during_discovery_but_waits_to_create_owner(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    auth = auth_config()
+    auth.local.enabled = True
+    app = Octomate(config=OctomateConfig(auth=auth))
+    parent, child = socket.socketpair()
+    with parent, child, patch.object(Server, "startup") as startup:
+        server = DesktopServer(app, child, None)
+
+        async def discovering(sockets: list[socket.socket] | None) -> None:
+            parent.setblocking(False)
+            assert json.loads(parent.recv(1024))["chooseUsername"]
+            parent.sendall(b'"alice"\n')
+            await asyncio.sleep(0)
+            assert await server.auth.local_owner() is None
+            with pytest.raises(BlockingIOError):
+                parent.recv(1024)
+
+        startup.side_effect = discovering
+        await server.startup()
+        assert json.loads(parent.recv(8192))["cookies"]
+
+
 @pytest.mark.parametrize("setup", ["prompt", "cancel", "reopen", "explicit"])
 async def test_desktop_hands_session_only_to_parent(
     in_memory_engine: AsyncEngine, setup: str

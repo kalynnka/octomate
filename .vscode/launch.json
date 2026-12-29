@@ -58,6 +58,14 @@
       "runtimeArgs": ["start"],
       "cwd": "${workspaceFolder}/desktop"
     },
+    {
+      "name": "Octomate Desktop (reset and launch)",
+      "type": "node-terminal",
+      "request": "launch",
+      "preLaunchTask": "Octomate: reset Desktop playground",
+      "command": ".venv/bin/python scripts/desktop_playground.py launch",
+      "cwd": "${workspaceFolder}"
+    },
   ],
   "compounds": [
     {

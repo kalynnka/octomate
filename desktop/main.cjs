@@ -1,5 +1,4 @@
 const { app, BrowserWindow, dialog, session } = require('electron')
-const { join } = require('node:path')
 const { launchLocal } = require('./local.cjs')
 
 const remoteUrl = process.env.OCTOMATE_DESKTOP_URL
@@ -13,9 +12,6 @@ function isWebPage(url) {
 }
 
 app.enableSandbox()
-if (process.platform === 'darwin' && !app.isPackaged) {
-  app.once('ready', () => app.dock.setIcon(join(__dirname, 'Octomate.png')))
-}
 
 app.on('web-contents-created', (_, contents) => {
   // Trunkline opens a blank tab during the click, then supplies the authorization URL.
@@ -48,14 +44,16 @@ app.on('web-contents-created', (_, contents) => {
 
 let mainWindow
 
-async function openWorkbench(setup) {
+async function openWorkbench() {
   const window = new BrowserWindow({
     width: 1440, height: 900,
-    webPreferences: setup ? { ...webPreferences, preload: join(__dirname, 'username.cjs') } : webPreferences,
+    webPreferences,
   })
-  setup?.(window)
   mainWindow = window
-  window.on('closed', () => { mainWindow = null })
+  window.on('closed', () => {
+    mainWindow = null
+    if (app.commandLine.hasSwitch('playground')) app.quit()
+  })
   try {
     await window.loadURL(startUrl.href)
   } catch (error) {
@@ -66,13 +64,11 @@ async function openWorkbench(setup) {
 }
 
 async function start() {
-  let setup
   if (remoteUrl === undefined) {
     try {
       const service = await launchLocal(app.commandLine.getSwitchValue('username'))
       if (!service) return app.quit()
       startUrl = service.origin
-      setup = service.setup
       webPreferences.session = service.local
       app.on('second-instance', () => {
         if (!mainWindow) return openWorkbench()
@@ -111,7 +107,7 @@ async function start() {
   app.on('activate', () => {
     if (!mainWindow) openWorkbench()
   })
-  return openWorkbench(setup)
+  return openWorkbench()
 }
 
 start()

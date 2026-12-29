@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import fields
 from types import TracebackType
 from typing import Any
@@ -7,6 +8,7 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 from octomate_protocol.deepseek import (
     OkResult,
+    RpcResult,
 )
 from openai_codex import CodexConfig as RuntimeConfig
 from openai_codex.errors import MethodNotFoundError
@@ -20,7 +22,7 @@ from openai_codex.generated.v2_all import (
     Model as CodexModel,
 )
 from openai_codex.models import InitializeResponse
-from pydantic import HttpUrl
+from pydantic import BaseModel, HttpUrl
 from pydantic_ai.models.test import TestModel
 from uuid_utils.compat import uuid7
 
@@ -32,6 +34,7 @@ from octomate.config.providers import ProvidersConfig
 from octomate.providers import ProviderRegistry
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.fastapi import FastapiTentacle
+from octomate.types.json import JsonObject
 from octomate.types.model import ModelCatalog, ModelMeta
 from octomate.types.providers import HostProvider, ProviderAuthType
 from tentacles.claude import ClaudeTentacle
@@ -379,6 +382,33 @@ async def test_codex_reports_the_effort_a_turn_runs_at_by_default(
     assert tentacle.catalog.models["openai:recommended"].default_effort == default
 
 
+async def test_codex_starts_independent_catalog_reads_together(
+    codex_catalog: AsyncMock,
+) -> None:
+    reads = asyncio.Barrier(3)
+
+    async def request(
+        method: str, params: JsonObject, *, response_model: type[BaseModel]
+    ) -> ConfigReadResponse | ModelListResponse:
+        await reads.wait()
+        match method:
+            case "config/read":
+                return ConfigReadResponse.model_validate({"config": {}, "origins": {}})
+            case "modelProvider/list":
+                raise MethodNotFoundError(-32601, "unavailable")
+            case "model/list":
+                return ModelListResponse(data=[codex_model("test")])
+            case _:
+                pytest.fail(method)
+
+    codex_catalog.request.side_effect = request
+    host = Octomate()
+    agent = CodexTentacle(host, config=CodexConfig(), deps=host.managers)
+    host.providers.discovered[agent.id] = HostProvider("codex", available=True)
+    async with asyncio.timeout(2), agent:
+        assert list(agent.catalog.models) == ["openai:test"]
+
+
 async def test_codex_empty_catalog_fails_without_fabricating_models(
     codex_catalog: AsyncMock,
 ) -> None:
@@ -397,6 +427,29 @@ async def test_codex_empty_catalog_fails_without_fabricating_models(
         tentacle.ink.pool.notification_readers.get(tentacle.ink.pool.core_client)
         is None
     )
+
+
+async def test_deepseek_reads_models_and_permissions_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_gateway(monkeypatch)
+    FakeDeepseekApi.reset()
+    reads = asyncio.Barrier(2)
+    remote = FakeDeepseekApi.remote
+
+    async def request(
+        self: FakeDeepseekApi, endpoint: str, args: JsonObject
+    ) -> RpcResult:
+        if endpoint in {"models/catalog", "permissionPresets/catalog"}:
+            await reads.wait()
+        return await remote(self, endpoint, args)
+
+    monkeypatch.setattr(FakeDeepseekApi, "remote", request)
+    host = Octomate()
+    agent = DeepseekTentacle(host, config=DeepseekConfig(), deps=host.managers)
+    async with asyncio.timeout(2), agent:
+        assert agent.catalog.models
+        assert agent.permission_modes
 
 
 async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(

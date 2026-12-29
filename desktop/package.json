@@ -5,7 +5,7 @@
   "version": "0.0.0",
   "main": "main.cjs",
   "scripts": {
-    "start": "env -u ELECTRON_RUN_AS_NODE electron ."
+    "start": "bash start.sh"
   },
   "devDependencies": {
     "electron": "45.8.2"

@@ -41,6 +41,7 @@ from octomate.config.trunkline import TrunklineConfig
 from octomate.habitat import NativeHabitat
 from octomate.managers.auth import AuthManager
 from octomate.providers import probe_host_agents
+from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.habitat import HabitatScope
 from octomate.server import ReplicaAlreadyRunning, Server, single_replica
 from octomate.types.providers import AgentProbeResult
@@ -312,14 +313,21 @@ class DesktopServer(Server):
         self.username: str | None = username
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        url = str(URL(scheme="http", hostname=self.config.host, port=self.config.port))
+        # Let the owner type while the agents discover their models and permissions.
+        with sqlalchemy_materia():
+            prompt_owner = (
+                self.username is None and await self.auth.local_owner() is None
+            )
+        if prompt_owner:
+            prompt = {"url": url, "chooseUsername": True}
+            self.pipe.sendall(json.dumps(prompt).encode() + b"\n")
+
         await super().startup(sockets)
         if self.should_exit:
             return
 
-        url = str(URL(scheme="http", hostname=self.config.host, port=self.config.port))
-        if self.username is None and await self.auth.local_owner() is None:
-            prompt = {"url": url, "chooseUsername": True}
-            self.pipe.sendall(json.dumps(prompt).encode() + b"\n")
+        if prompt_owner:
             with self.pipe.makefile("rb") as stream:
                 reply = await asyncio.to_thread(stream.readline)
             if not reply:

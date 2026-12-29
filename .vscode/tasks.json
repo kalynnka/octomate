@@ -2,6 +2,16 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Octomate: reset Desktop playground",
+      "detail": "Clear this checkout’s playground profile without starting Desktop or changing your regular profile.",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": ["${workspaceFolder}/scripts/desktop_playground.py", "reset"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "reveal": "always" }
+    },
+    {
       "label": "Octomate: debug attachment install",
       "type": "process",
       "command": "${workspaceFolder}/.venv/bin/python",
