@@ -1022,9 +1022,13 @@ async def test_reflex_owns_dispatch_and_history(
         item["params"] for item in messages if item.get("method") == "session/new"
     )
     assert sender.user_id is not None
-    volume = await app.volumes.find_workspace(
-        sender.user_id, thread.id, thread.project_id
-    )
+    project = await thread.project
+    if project is not None:
+        volume = await app.volumes.get(sender.user_id, project.volume_id)
+    else:
+        volume = await app.volumes.get(
+            sender.user_id, thread_id=thread.id, usage="tree"
+        )
     assert volume is not None
     assert new["cwd"] == str(volume.path)
     [mcp] = new["mcpServers"]

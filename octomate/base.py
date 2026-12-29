@@ -507,11 +507,16 @@ class Octomate(FastAPI):
             ),
             self.threads,
             nerves=self.nerves,
-            bearers=self.bearers,
-            manager=self.mcp,
-            conversations=self.conversations,
-            skills=self.skills,
             artifacts=self.artifacts,
+            conversations=self.conversations,
+            files=self.files,
+            manager=self.mcp,
+            projects=self.projects,
+            skills=self.skills,
+            users=self.users,
+            volumes=self.volumes,
+            auth=self.auth,
+            bearers=self.bearers,
         )
         octoate_mcp.add_middleware(ArtifactMcpMiddleware(self.artifacts))
         return octoate_mcp.http_app(path=OCTOMATE_MCP_PATH, stateless_http=True)

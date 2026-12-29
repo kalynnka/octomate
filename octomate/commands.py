@@ -14,7 +14,7 @@ from octomate.dependencies import (
     invocation_manager,
     thread_manager,
     user_manager,
-    workspace_manager,
+    volume_manager,
 )
 from octomate.dependencies import (
     nerves as nervous_system,
@@ -24,7 +24,7 @@ from octomate.managers.conversation import ConversationManager
 from octomate.managers.invocation import InvocationManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
-from octomate.managers.workspaces import WorkspaceManager
+from octomate.managers.volumes import VolumeManager
 from octomate.nerve import AgentTopic, Nerves, ThreadTopic
 from octomate.schemas.commands import (
     CommandCatalog,
@@ -58,11 +58,11 @@ async def command_context(
     channels: Annotated[
         dict[str, ChannelTentacle[Any, Any]], Depends(channel_tentacles)
     ],
-    users: Annotated[UserManager, Depends(user_manager)],
-    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
     conversations: Annotated[ConversationManager, Depends(conversation_manager)],
+    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
-    workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
+    users: Annotated[UserManager, Depends(user_manager)],
+    volumes: Annotated[VolumeManager, Depends(volume_manager)],
     conversation_id: Annotated[
         uuid.UUID | None,
         Body(description="An existing conversation; omit for a new composer."),
@@ -118,9 +118,10 @@ async def command_context(
         model = conversation.model
         permission_mode = conversation.permission_mode
         project = await thread.project
-        volume = await workspaces.volumes.find_workspace(
-            user.id, thread.id, project.id if project is not None else None
-        )
+        if project is not None:
+            volume = await volumes.get(user.id, project.volume_id)
+        else:
+            volume = await volumes.get(user.id, thread_id=thread.id, usage="tree")
         cwd = volume.path if volume is not None else None
 
     saved = await users.saved_preferences(user.id)

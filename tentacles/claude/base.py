@@ -1176,10 +1176,14 @@ class ClaudeTentacle(
             mcp_servers[OCTOMATE_SERVER_NAME] = await octomate_mcp_server(
                 octomate_session,
                 self.deps.threads,
-                manager=self.deps.mcp,
-                conversations=self.deps.conversations,
-                skills=self.deps.skills,
                 artifacts=self.deps.artifacts,
+                conversations=self.deps.conversations,
+                files=self.deps.files,
+                manager=self.deps.mcp,
+                projects=self.deps.projects,
+                skills=self.deps.skills,
+                users=self.deps.users,
+                volumes=self.deps.volumes,
             )
         appended = "\n\n".join(
             part

@@ -80,8 +80,8 @@ class DeepseekCommands:
             else:
                 name, mode = context.profile
                 pool = self.agent.deps.habitats.pool(name)
-                profile = await self.agent.deps.volumes.find_profile(
-                    context.user_id, pool.type
+                profile = await self.agent.deps.volumes.get(
+                    context.user_id, usage=pool.type
                 )
                 if profile is None:
                     return CommandCatalog(

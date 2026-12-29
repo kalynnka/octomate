@@ -77,7 +77,7 @@ async def link_profile_context(
         threads=app.threads,
         workspaces=app.workspaces,
     )
-    server = tentacles_mcp(fixed_session(scope), manager=app.mcp)
+    server = tentacles_mcp(fixed_session(scope), manager=app.mcp, users=app.users)
     return channel, scope, server
 
 

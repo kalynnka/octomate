@@ -71,7 +71,9 @@ async def clients(in_memory_engine: AsyncEngine) -> AsyncIterator[Clients]:
             base_url="http://octomate",
             headers={"X-Octomate-Request": "1"},
         ) as http,
-        Client(core_tool_server(scope)) as mcp,
+        Client(
+            core_tool_server(scope, projects=app.projects, volumes=app.volumes)
+        ) as mcp,
     ):
         login = await http.post(
             "/api/auth/login",

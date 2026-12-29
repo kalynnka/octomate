@@ -56,7 +56,11 @@ def octomate_instructions() -> str
 ### `proxy_mcp`
 
 ```python
-def proxy_mcp(resolve_session: SessionResolver, manager: McpManager) -> FastMCP
+def proxy_mcp(
+    resolve_session: SessionResolver,
+    manager: McpManager,
+    users: UserManager,
+) -> FastMCP
 ```
 
 Serve Octomate's installation management and authorization tools.
@@ -68,11 +72,16 @@ def octomate_mcp(
     resolve_session: SessionResolver,
     thread_manager: ThreadManager,
     nerves: Nerves,
-    bearers: KnownBearers | None = None,
-    manager: McpManager,
-    conversations: ConversationManager,
-    skills: SkillManager,
     artifacts: ArtifactManager,
+    conversations: ConversationManager,
+    files: FileManager,
+    manager: McpManager,
+    projects: ProjectManager,
+    skills: SkillManager,
+    users: UserManager,
+    volumes: VolumeManager,
+    auth: AuthManager | None = None,
+    bearers: KnownBearers | None = None,
 ) -> FastMCP
 ```
 
@@ -474,6 +483,8 @@ def project_instructions() -> str
 ```python
 def projects_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
+    projects: ProjectManager,
+    volumes: VolumeManager,
 ) -> FastMCP
 ```
 
@@ -650,6 +661,7 @@ Translate expected CRUD refusals at the MCP boundary.
 def artifacts_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
     manager: ArtifactManager,
+    files: FileManager,
 ) -> FastMCP
 ```
 
@@ -800,6 +812,7 @@ def mount_oauth(
     mcp: FastMCP,
     resolve_session: Callable[[], Awaitable[OctomateSession]],
     manager: McpManager,
+    users: UserManager,
     resolve_owner: Callable[[], Awaitable[User]],
 ) -> None
 ```

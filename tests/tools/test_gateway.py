@@ -1033,10 +1033,14 @@ async def test_summon_refuses_a_brief_over_the_cap() -> None:
         fixed_session(capability),
         FakeThreadManager(),
         nerves=capability.nerves,
-        manager=McpManager(users=UserManager(), cipher=None),
-        conversations=FakeConversationManager(),
-        skills=services.skills,
         artifacts=services.artifacts,
+        conversations=FakeConversationManager(),
+        files=services.files,
+        manager=McpManager(users=UserManager(), cipher=None),
+        projects=services.projects,
+        skills=services.skills,
+        users=services.users,
+        volumes=services.volumes,
     )
     async with Client(server) as client:
         with pytest.raises(ToolError, match="at most 8000 characters"):
@@ -1077,10 +1081,14 @@ async def test_scheme_refuses_a_brief_over_the_cap() -> None:
         fixed_session(capability),
         FakeThreadManager(),
         nerves=capability.nerves,
-        manager=McpManager(users=UserManager(), cipher=None),
-        conversations=FakeConversationManager(),
-        skills=services.skills,
         artifacts=services.artifacts,
+        conversations=FakeConversationManager(),
+        files=services.files,
+        manager=McpManager(users=UserManager(), cipher=None),
+        projects=services.projects,
+        skills=services.skills,
+        users=services.users,
+        volumes=services.volumes,
     )
     async with Client(server) as client:
         with pytest.raises(ToolError, match="at most 8000 characters"):

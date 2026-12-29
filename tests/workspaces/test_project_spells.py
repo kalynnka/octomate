@@ -381,10 +381,14 @@ async def test_an_mcp_runtime_reads_the_list_and_hears_a_refusal_as_a_tool_error
         fixed_session(harness.session),
         FakeThreadManager(),
         nerves=harness.session.nerves,
-        manager=McpManager(users=harness.threads.users, cipher=None),
-        conversations=FakeConversationManager(),
-        skills=services.skills,
         artifacts=services.artifacts,
+        conversations=FakeConversationManager(),
+        files=services.files,
+        manager=McpManager(users=harness.threads.users, cipher=None),
+        projects=harness.workspaces.projects,
+        skills=services.skills,
+        users=harness.threads.users,
+        volumes=harness.workspaces.volumes,
     )
 
     async with Client(server) as client:

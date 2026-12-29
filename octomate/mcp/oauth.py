@@ -25,6 +25,7 @@ from octomate.managers.user import (
     InvalidLinkProfile,
     LinkProfileUnavailable,
     ProfileAlreadyLinked,
+    UserManager,
 )
 from octomate.mcp.base import REFRESH_MCP_CATALOG
 from octomate.schemas.mcp import (
@@ -53,6 +54,7 @@ def mount_oauth(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
     manager: McpManager,
     *,
+    users: UserManager,
     resolve_owner: Callable[[], Awaitable[User]],
 ) -> None:
     """Link profiles and authorize MCPs for the person driving the current turn."""
@@ -199,7 +201,7 @@ def mount_oauth(
                 "This channel has no private surface for a profile link."
             ) from error
         try:
-            authorization = await manager.users.start_link_profile(profile)
+            authorization = await users.start_link_profile(profile)
         except (
             InvalidLinkProfile,
             ProfileAlreadyLinked,

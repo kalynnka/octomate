@@ -120,10 +120,14 @@ def a_turn(
         fixed_session(session),
         threads,
         nerves=session.nerves,
-        manager=McpManager(users=threads.users, cipher=None),
-        conversations=FakeConversationManager(),
-        skills=services.skills,
         artifacts=services.artifacts,
+        conversations=FakeConversationManager(),
+        files=services.files,
+        manager=McpManager(users=threads.users, cipher=None),
+        projects=services.projects,
+        skills=services.skills,
+        users=threads.users,
+        volumes=services.volumes,
     )
     return server, session, channel, threads
 
@@ -165,10 +169,14 @@ async def a_native_call(
         fixed_session(session),
         threads,
         nerves=Nerves(signals=RecordingSignals(kicks)),
-        manager=McpManager(users=threads.users, cipher=None),
-        conversations=FakeConversationManager(),
-        skills=services.skills,
         artifacts=services.artifacts,
+        conversations=FakeConversationManager(),
+        files=services.files,
+        manager=McpManager(users=threads.users, cipher=None),
+        projects=services.projects,
+        skills=services.skills,
+        users=users,
+        volumes=services.volumes,
     )
     return server, session, channel, threads, kicks
 
@@ -652,10 +660,14 @@ async def test_send_here_reaches_the_console_watching_a_trunkline_thread() -> No
         fixed_session(session),
         threads,
         nerves=session.nerves,
-        manager=McpManager(users=threads.users, cipher=None),
-        conversations=FakeConversationManager(),
-        skills=services.skills,
         artifacts=services.artifacts,
+        conversations=FakeConversationManager(),
+        files=services.files,
+        manager=McpManager(users=threads.users, cipher=None),
+        projects=services.projects,
+        skills=services.skills,
+        users=threads.users,
+        volumes=services.volumes,
     )
     async with octomate.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(address))
@@ -961,10 +973,14 @@ async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
         fixed_session(session),
         threads,
         nerves=session.nerves,
-        manager=McpManager(users=threads.users, cipher=None),
-        conversations=FakeConversationManager(),
-        skills=services.skills,
         artifacts=services.artifacts,
+        conversations=FakeConversationManager(),
+        files=services.files,
+        manager=McpManager(users=threads.users, cipher=None),
+        projects=services.projects,
+        skills=services.skills,
+        users=threads.users,
+        volumes=services.volumes,
     )
 
 
@@ -1059,10 +1075,14 @@ async def test_a_native_session_reads_its_users_history(
         fixed_session(session),
         threads,
         nerves=session.nerves,
-        manager=McpManager(users=threads.users, cipher=None),
-        conversations=FakeConversationManager(),
-        skills=services.skills,
         artifacts=services.artifacts,
+        conversations=FakeConversationManager(),
+        files=services.files,
+        manager=McpManager(users=threads.users, cipher=None),
+        projects=services.projects,
+        skills=services.skills,
+        users=threads.users,
+        volumes=services.volumes,
     )
 
     async with Client(server) as client:

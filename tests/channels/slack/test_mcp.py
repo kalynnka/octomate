@@ -285,10 +285,14 @@ async def in_memory(
         fixed_session(session),
         FakeThreadManager(),
         nerves=session.nerves,
-        manager=channel.octomate.mcp,
-        conversations=channel.octomate.conversations,
-        skills=channel.octomate.skills,
         artifacts=channel.octomate.artifacts,
+        conversations=channel.octomate.conversations,
+        files=channel.octomate.files,
+        manager=channel.octomate.mcp,
+        projects=channel.octomate.projects,
+        skills=channel.octomate.skills,
+        users=channel.octomate.users,
+        volumes=channel.octomate.volumes,
     )
     async with Client(server) as client:
         yield client

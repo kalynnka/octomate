@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 from pydantic import UUID7
-from sqlalchemy import select
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.managers.base import Locks, Manager
 from octomate.managers.storages import HostStorageManager
-from octomate.schemas.project import Project
 from octomate.schemas.volumes import Volume
 from octomate.tentacles.base import Tentacle
-from octomate.types.volumes import HabitatUsage, VolumeUsage
+from octomate.types.volumes import VolumeUsage
 
 
 class VolumeManager(Manager, Locks[UUID7]):
@@ -32,45 +30,28 @@ class VolumeManager(Manager, Locks[UUID7]):
         volume.storage = self.host_storage.get(volume.storage.path)
         return volume
 
-    async def get(self, owner_id: UUID7, volume_id: UUID7) -> Volume:
-        """Look up an existing volume without preparing or acquiring its contents."""
-        async with async_session() as session:
-            volume = await session.one_or_none(
-                Volume,
-                expressions=[Volume["owner_id"] == owner_id, Volume["id"] == volume_id],
-            )
-        if volume is None:
-            raise FileNotFoundError("Volume not found")
-        return await self.resolve(volume)
-
-    async def find_workspace(
-        self, owner_id: UUID7, thread_id: UUID7, project_id: UUID7 | None = None
+    async def get(
+        self,
+        owner_id: UUID7,
+        volume_id: UUID7 | None = None,
+        *,
+        thread_id: UUID7 | None = None,
+        usage: VolumeUsage | None = None,
     ) -> Volume | None:
-        """Read the selected project volume or an existing temporary chat volume."""
+        """Look up an existing volume matching the supplied filters without registering or touching it."""
+        if volume_id is None and thread_id is None and usage is None:
+            raise ValueError("Volume lookup requires an ID, thread, or usage")
+        if volume_id is None and thread_id is None and usage == "tree":
+            raise ValueError("Tree volume lookup requires thread_id")
         expressions = [Volume["owner_id"] == owner_id]
-        if project_id is not None:
-            project_volume = select(Project["volume_id"]).where(
-                Project["id"] == project_id, Project["owner_id"] == owner_id
-            )
-            expressions.append(Volume["id"] == project_volume.scalar_subquery())
-        else:
+        if volume_id is not None:
+            expressions.append(Volume["id"] == volume_id)
+        if thread_id is not None:
             expressions.append(Volume["thread_id"] == thread_id)
-            expressions.append(Volume["usage"] == "tree")
-
+        if usage is not None:
+            expressions.append(Volume["usage"] == usage)
         async with async_session() as session:
             volume = await session.one_or_none(Volume, expressions=expressions)
-        return await self.resolve(volume) if volume is not None else None
-
-    async def find_profile(self, owner_id: UUID7, usage: HabitatUsage) -> Volume | None:
-        """Read an existing habitat profile without registering or touching it."""
-        async with async_session() as session:
-            volume = await session.one_or_none(
-                Volume,
-                expressions=[
-                    Volume["owner_id"] == owner_id,
-                    Volume["usage"] == usage,
-                ],
-            )
         return await self.resolve(volume) if volume is not None else None
 
     async def tree(self, owner_id: UUID7, thread_id: UUID7) -> Volume:

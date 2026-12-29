@@ -293,9 +293,9 @@ async def test_summon_validates_project_access_before_binding(
         assert thread is not None
         assert thread.project_id is not None
         assert profile.user_id is not None
-        volume = await host.volumes.find_workspace(
-            profile.user_id, thread.id, thread.project_id
-        )
+        project = await thread.project
+        assert project is not None
+        volume = await host.volumes.get(profile.user_id, project.volume_id)
         assert volume is not None
         workspace = volume.path
         assert (workspace / "task.txt").read_text() == "project work"
@@ -321,10 +321,14 @@ async def test_summon_is_exposed_with_the_same_schema_and_result(
         resolve_session,
         host.threads,
         nerves=host.nerves,
-        manager=host.mcp,
-        conversations=host.conversations,
-        skills=host.skills,
         artifacts=host.artifacts,
+        conversations=host.conversations,
+        files=host.files,
+        manager=host.mcp,
+        projects=host.projects,
+        skills=host.skills,
+        users=host.users,
+        volumes=host.volumes,
     )
     tool = next(
         tool for tool in await server.list_tools() if tool.name == "gateway_summon"
@@ -385,10 +389,14 @@ async def test_native_summon_starts_work_without_a_source_thread(
         fixed_session(session),
         host.threads,
         nerves=session.nerves,
-        manager=host.mcp,
-        conversations=host.conversations,
-        skills=host.skills,
         artifacts=host.artifacts,
+        conversations=host.conversations,
+        files=host.files,
+        manager=host.mcp,
+        projects=host.projects,
+        skills=host.skills,
+        users=host.users,
+        volumes=host.volumes,
     )
     async with drawing(channel), Client(server) as client:
         assert "gateway_summon" in {tool.name for tool in await client.list_tools()}

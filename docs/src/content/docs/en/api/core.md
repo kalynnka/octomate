@@ -251,6 +251,12 @@ def artifact_manager(
 ) -> ArtifactManager
 ```
 
+### `volume_manager`
+
+```python
+def volume_manager(app: Annotated[Octomate, Depends(application)]) -> VolumeManager
+```
+
 ### `workspace_manager`
 
 ```python

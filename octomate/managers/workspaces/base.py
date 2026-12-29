@@ -269,6 +269,8 @@ class WorkspaceManager(Manager):
         ):
             raise FileNotFoundError("Project not found")
         volume = await self.volumes.get(owner_id, volume_id)
+        if volume is None:
+            raise FileNotFoundError("Volume not found")
         if volume.usage not in ("tmp", "attachments"):
             chat = (
                 thread.project_id is None

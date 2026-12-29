@@ -500,7 +500,7 @@ async def test_desktop_grants_only_the_local_owner_native_host_profiles(
                 assert (agent.ink.pool.config.env or {})["CODEX_HOME"] == str(
                     profiles[name]
                 )
-    profile = await app.volumes.find_profile(owner.id, "native")
+    profile = await app.volumes.get(owner.id, usage="native")
     assert profile is not None
     async with (
         profile(),

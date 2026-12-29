@@ -38,7 +38,7 @@ from octomate.config.auth import AuthConfig
 from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.dependencies import nerves as nervous_system
-from octomate.dependencies import workspace_manager
+from octomate.dependencies import volume_manager
 from octomate.events import (
     ActionBatchEvent,
     MessageSentEvent,
@@ -119,14 +119,14 @@ async def discover(
     context = await command_context(
         agents=app.agents,
         channels=app.channels,
-        users=app.users,
+        conversations=app.conversations,
         invocations=app.invocations,
+        threads=app.threads,
+        users=app.users,
+        volumes=app.volumes,
         user=user,
         agent_id=agent_id,
         address=address,
-        conversations=app.conversations,
-        threads=app.threads,
-        workspaces=app.workspaces,
         conversation_id=conversation_id,
         model=model,
         permission_mode=permission_mode,
@@ -261,7 +261,7 @@ async def test_participant_cannot_control_another_owners_conversation(
     assert await app.threads.get(conversation.thread_id, user_id=bob.id) is not None
     app.dependency_overrides[current_user] = lambda: bob
     find_volume = AsyncMock()
-    monkeypatch.setattr(app.workspaces.volumes, "find_workspace", find_volume)
+    monkeypatch.setattr(app.volumes, "get", find_volume)
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -472,7 +472,7 @@ async def test_http_uses_injected_managers(
 ) -> None:
     workspaces = a_workspace_manager(root=tmp_path / "injected")
     workspace = await workspaces.resolve(conversation.thread_id, None, user.id)
-    app.dependency_overrides[workspace_manager] = lambda: workspaces
+    app.dependency_overrides[volume_manager] = lambda: workspaces.volumes
     body = {
         "agent_id": "inkling",
         "address": asdict(address),

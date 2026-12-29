@@ -19,6 +19,7 @@ from octomate.managers.project import ProjectManager
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
+from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
 from octomate.tentacles.agent import AgentDeps, AgentTentacle
@@ -90,6 +91,10 @@ def skill_manager(app: Annotated[Octomate, Depends(application)]) -> SkillManage
 
 def artifact_manager(app: Annotated[Octomate, Depends(application)]) -> ArtifactManager:
     return app.artifacts
+
+
+def volume_manager(app: Annotated[Octomate, Depends(application)]) -> VolumeManager:
+    return app.volumes
 
 
 def workspace_manager(

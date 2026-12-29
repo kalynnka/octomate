@@ -331,31 +331,16 @@ Reuse this location's runtime coordination across separately loaded rows.
 #### `get`
 
 ```python
-async def get(self, owner_id: UUID7, volume_id: UUID7) -> Volume
-```
-
-Look up an existing volume without preparing or acquiring its contents.
-
-#### `find_workspace`
-
-```python
-async def find_workspace(
+async def get(
     self,
     owner_id: UUID7,
-    thread_id: UUID7,
-    project_id: UUID7 | None = None,
+    volume_id: UUID7 | None = None,
+    thread_id: UUID7 | None = None,
+    usage: VolumeUsage | None = None,
 ) -> Volume | None
 ```
 
-Read the selected project volume or an existing temporary chat volume.
-
-#### `find_profile`
-
-```python
-async def find_profile(self, owner_id: UUID7, usage: HabitatUsage) -> Volume | None
-```
-
-Read an existing habitat profile without registering or touching it.
+Look up an existing volume matching the supplied filters without registering or touching it.
 
 #### `tree`
 

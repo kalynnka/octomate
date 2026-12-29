@@ -326,11 +326,14 @@ class CommandManager(Manager):
                     and surface.active_agent_tentacle_id == agent.id
                 )
                 project = await thread.project
-                volume = await self.workspaces.volumes.find_workspace(
-                    context.user_id,
-                    thread.id,
-                    project.id if project is not None else None,
-                )
+                if project is not None:
+                    volume = await self.workspaces.volumes.get(
+                        context.user_id, project.volume_id
+                    )
+                else:
+                    volume = await self.workspaces.volumes.get(
+                        context.user_id, thread_id=thread.id, usage="tree"
+                    )
                 current = replace(
                     context,
                     conversation=conversation,

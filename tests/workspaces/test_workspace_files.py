@@ -1103,7 +1103,7 @@ async def test_startup_failure_releases_storage(
             pytest.fail("Failed habitat must not connect")
     assert not residence.connections
     assert residence.status.phase == "failed"
-    volume = await c.app.volumes.find_workspace(c.user.id, c.thread.id, c.project.id)
+    volume = await c.app.volumes.get(c.user.id, c.project.volume_id)
     assert volume is not None
     assert volume.storage.uses == 0
 
@@ -1234,7 +1234,7 @@ async def test_disconnect_during_cold_start_releases_connection(
     assert not residence.connections
     assert not residence.invocations
     assert not residence.needs_cleanup
-    volume = await c.app.volumes.find_workspace(c.user.id, c.thread.id, c.project.id)
+    volume = await c.app.volumes.get(c.user.id, c.project.volume_id)
     assert volume is not None
     assert volume.storage.uses == 0
 

@@ -12,6 +12,8 @@ from pydantic import UUID7, BaseModel, Field, WithJsonSchema
 from sqlalchemy.exc import IntegrityError
 
 from octomate.managers.gateway import OctomateSession
+from octomate.managers.project import ProjectManager
+from octomate.managers.volumes import VolumeManager
 from octomate.schemas.project import ProjectMetadata, ProjectSummary
 
 PROJECTS_NAMESPACE = "projects"
@@ -32,6 +34,9 @@ def project_instructions() -> str:
 
 def projects_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
+    *,
+    projects: ProjectManager,
+    volumes: VolumeManager,
 ) -> FastMCP:
     server = FastMCP(
         PROJECTS_NAMESPACE,
@@ -52,7 +57,7 @@ def projects_mcp(
         Follow next_cursor while has_more is true. Names select projects in Gateway.
         """
         try:
-            page = await scope.workspaces.projects.list(
+            page = await projects.list(
                 scope.owner_id, cursor=cursor, limit=limit, enabled=True, query=query
             )
         except ValueError as error:
@@ -65,7 +70,7 @@ def projects_mcp(
         scope: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> ProjectSummary:
         """Read one available project owned by the caller."""
-        project = await scope.workspaces.projects.get(
+        project = await projects.get(
             scope.owner_id, project_id=project_id, enabled=True
         )
         if project is None:
@@ -79,9 +84,7 @@ def projects_mcp(
     ) -> ProjectSummary:
         """Create a named empty persistent volume; does not initialize or clone Git."""
         try:
-            project = await scope.workspaces.projects.create(
-                scope.owner_id, **body.model_dump()
-            )
+            project = await projects.create(scope.owner_id, **body.model_dump())
         except (FileNotFoundError, ValueError) as error:
             raise ToolError(str(error)) from error
         except IntegrityError as error:
@@ -101,7 +104,7 @@ def projects_mcp(
         Omit a field to preserve it. description=null clears the description.
         """
         try:
-            project = await scope.workspaces.projects.update(
+            project = await projects.update(
                 scope.owner_id, project_id, body, enabled=True
             )
         except (FileNotFoundError, ValueError) as error:
@@ -124,14 +127,14 @@ def projects_mcp(
         if volume_id is None:
             if scope.thread_id is None:
                 raise ToolError("Promotion requires a current thread or volume_id")
-            volume = await scope.workspaces.volumes.find_workspace(
-                scope.owner_id, scope.thread_id
+            volume = await volumes.get(
+                scope.owner_id, thread_id=scope.thread_id, usage="tree"
             )
             if volume is None:
                 raise ToolError("Volume not found")
             volume_id = volume.id
         try:
-            project = await scope.workspaces.projects.promote(
+            project = await projects.promote(
                 scope.owner_id, volume_id, **body.model_dump()
             )
         except (FileNotFoundError, ValueError) as error:
