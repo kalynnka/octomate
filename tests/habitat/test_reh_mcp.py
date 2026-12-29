@@ -72,15 +72,20 @@ async def test_gateway_reuse_requires_a_new_invocation_grant(
             id=session.conversation_id, thread_id=thread_id, agent_tentacle_id="codex"
         ),
         workspace=Workspace(
+            habitat=habitat,
             thread_id=thread_id,
             volume=Volume(storage=HostDirectory(tmp_path), owner_id=owner.id),
         ),
-        habitat=habitat,
     )
     with pytest.raises(HabitatError, match="hosted"):
         await RehMcpGateway.endpoint(
             host,
-            replace(invocation, habitat=replace(habitat, mode="workspace")),
+            replace(
+                invocation,
+                workspace=replace(
+                    invocation.workspace, habitat=replace(habitat, mode="workspace")
+                ),
+            ),
         )
     with pytest.raises(HabitatError, match="deny-all"):
         await RehMcpGateway.endpoint(host, invocation)

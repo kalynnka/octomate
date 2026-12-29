@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import copy
 from dataclasses import dataclass, field
@@ -35,7 +35,6 @@ from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.volumes import VolumeManager
-from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import (
     HabitatTopic,
     Impulse,
@@ -52,7 +51,9 @@ from octomate.telemetry import habitat_logfire
 
 if TYPE_CHECKING:
     from octomate.managers.user import UserManager
+    from octomate.managers.workspaces import WorkspaceManager
     from octomate.tentacles.agent import AgentTentacle
+    from octomate.tentacles.base import Tentacle
 
 
 @dataclass
@@ -130,16 +131,55 @@ class HabitatManager:
         )
 
     @classmethod
+    def for_volume(
+        cls, managers: dict[str, HabitatManager], volume: Volume
+    ) -> HabitatManager:
+        """Prefer a ready mount, then the first configured provider that can map the volume."""
+        if volume.owner_id is None or volume.usage not in (
+            None,
+            "tree",
+            "attachments",
+            "tmp",
+        ):
+            raise PermissionError("File delivery requires an owned workspace volume")
+        available = [manager for manager in managers.values() if not manager.closed]
+        for manager in available:
+            residence = manager.residences.get(volume.owner_id)
+            if residence is None or residence.status.phase != "ready":
+                continue
+            mounts = residence.habitat.mounts
+            if volume.id in mounts["working"] or (
+                volume.usage in ("attachments", "tmp")
+                and mounts.get(volume.usage) is not None
+            ):
+                return manager
+
+        for manager in available:
+            residence = manager.residences.get(volume.owner_id)
+            try:
+                if residence is None:
+                    manager.path(volume)
+                else:
+                    residence.habitat.path(volume)
+            except HabitatError:
+                continue
+            return manager
+        raise HabitatError("No habitat can mount the source volume")
+
+    @classmethod
     async def for_workspace(
         cls,
         managers: dict[str, HabitatManager],
         target: Thread | Project,
         users: UserManager,
-        agents: dict[str, AgentTentacle[Any, Any]],
+        agents: Mapping[str, Tentacle],
         *,
         entry_agent: str | None = None,
     ) -> HabitatManager:
         """Use the active thread agent or the project owner's preferred entry agent."""
+        # AgentTentacle imports the habitat and workspace managers.
+        from octomate.tentacles.agent import AgentTentacle
+
         preferences = users.preference(await users.saved_preferences(target.owner_id))
         if isinstance(target, Thread):
             if target.kind == "native_thread":
@@ -150,7 +190,7 @@ class HabitatManager:
             if agent_id is None:
                 raise WorkspaceUnavailableError("This thread has no workspace agent.")
             agent = agents.get(agent_id)
-            if agent is None:
+            if not isinstance(agent, AgentTentacle):
                 raise HabitatError(
                     "The workspace agent for this thread is unavailable."
                 )
@@ -161,7 +201,7 @@ class HabitatManager:
                 or next(iter(users.defaults["agents"]), None)
             )
             agent = agents.get(agent_id) if agent_id else None
-            if agent is None:
+            if not isinstance(agent, AgentTentacle):
                 raise HabitatError(
                     "The default agent is unavailable. Check your agent settings."
                 )
@@ -184,7 +224,7 @@ class HabitatManager:
         conversation_id: UUID7,
         owner_id: UUID7 | None,
         mode: HabitatMode,
-    ) -> AsyncGenerator[tuple[Workspace, Habitat]]:
+    ) -> AsyncGenerator[Workspace]:
         """Hold the workspace and selected habitat for one invocation."""
         if mode not in self.config.modes:
             raise HabitatError(f"Habitat {self.name!r} does not enable mode {mode!r}")
@@ -225,7 +265,7 @@ class HabitatManager:
                     thread_id=thread.id,
                 )
                 habitat = self.residence(scope).habitat
-            workspace = await resources.enter_async_context(
+            storage = await resources.enter_async_context(
                 self.workspaces.open(
                     thread.id,
                     project,
@@ -236,24 +276,27 @@ class HabitatManager:
                 )
             )
             if scope is None:
-                await habitat.prepare(*workspace.volumes)
+                await habitat.prepare(*storage.volumes)
             else:
                 await resources.enter_async_context(
-                    self.enter(scope, invocation_id, *workspace.volumes)
+                    self.enter(scope, invocation_id, *storage.volumes)
                 )
                 # Copy after preparation so both modes borrow the same live runtime.
                 habitat = copy(habitat)
                 habitat.mode = mode
             async with asyncio.TaskGroup() as tasks:
                 for volume in (
-                    [workspace.volume, *workspace.additional_volumes]
-                    if workspace.worktree
+                    [storage.volume, *storage.additional_volumes]
+                    if storage.worktree
                     else []
                 ):
                     tasks.create_task(
                         self.workspaces.worktree(habitat, volume, thread.id)
                     )
-            yield workspace, habitat
+            workspace = Workspace.from_volumes(storage, habitat)
+            if storage.tmp is not None and storage.tmp.id in workspace.mounts:
+                habitat.tmp_dir = workspace.mounts[storage.tmp.id].root
+            yield workspace
 
     def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool:
         """Whether an invocation of the conversation is inside the user's sandbox now."""
@@ -263,7 +306,7 @@ class HabitatManager:
     @asynccontextmanager
     async def connect(
         self, target: Thread | Project, owner_id: UUID7
-    ) -> AsyncGenerator[tuple[Workspace, Habitat]]:
+    ) -> AsyncGenerator[Workspace]:
         """Hold the owner's workspace and habitat for the lifetime of a connection."""
         if target.owner_id != owner_id:
             raise PermissionError("Only the owner may connect to this workspace")
@@ -289,24 +332,42 @@ class HabitatManager:
                 habitat=self.config.type,
                 additional_projects=selected[1:],
                 worktree=worktree,
-            ) as workspace,
+            ) as storage,
             self.enter(
                 HabitatScope(user_id=owner_id, thread_id=thread_id),
                 uuid7(),
-                *workspace.volumes,
+                *storage.volumes,
             ) as residence,
         ):
             habitat = residence.habitat
             async with asyncio.TaskGroup() as tasks:
                 for volume in (
-                    [workspace.volume, *workspace.additional_volumes]
-                    if workspace.worktree
+                    [storage.volume, *storage.additional_volumes]
+                    if storage.worktree
                     else []
                 ):
                     tasks.create_task(
                         self.workspaces.worktree(habitat, volume, target.id)
                     )
-            yield workspace, habitat
+            yield Workspace.from_volumes(storage, habitat)
+
+    @asynccontextmanager
+    async def connect_volume(self, volume: Volume) -> AsyncGenerator[Habitat]:
+        """Hold existing file storage and the profile required by a managed runtime."""
+        if volume.owner_id is None:
+            raise PermissionError("File delivery requires an owned volume")
+        scope = HabitatScope(user_id=volume.owner_id)
+        async with (
+            volume.storage.acquire(ephemeral=volume.ephemeral, existing_only=True),
+            AsyncExitStack() as stack,
+        ):
+            volumes = [volume]
+            if not isinstance(self.config, NativeHabitatConfig):
+                home = await self.volumes.slot(volume.owner_id, self.config.type)
+                await stack.enter_async_context(home())
+                volumes.append(home)
+            async with self.enter(scope, uuid7(), *volumes) as residence:
+                yield residence.habitat
 
     @asynccontextmanager
     async def connect_profile(
@@ -344,7 +405,8 @@ class HabitatManager:
         """Run a core-selected transport helper in the owner's primary workspace."""
         if isinstance(self.config, NativeHabitatConfig):
             raise HabitatError("Workspace stdio requires a managed habitat")
-        async with self.connect(thread, owner_id) as (workspace, habitat):
+        async with self.connect(thread, owner_id) as workspace:
+            habitat = workspace.habitat
             # TODO: Support detached habitats via REH RPC when core cannot open provider stdio.
             async with habitat.bootstrap(
                 executable,
@@ -515,6 +577,9 @@ class HabitatManager:
         try:
             if ready and volumes:
                 await residence.habitat.prepare(*volumes)
+            tmp = residence.habitat.mounts.get("tmp")
+            if scope.thread_id is not None and tmp is not None:
+                await residence.habitat.mkdir(tmp / str(scope.thread_id), exist_ok=True)
             yield residence
         finally:
             with anyio.CancelScope(shield=True):

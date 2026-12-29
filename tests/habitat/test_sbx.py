@@ -73,8 +73,8 @@ def test_volume_paths_and_invocation_context_are_guest_local(
     invocation = Invocation(
         id=uuid7(),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="codex"),
-        habitat=habitat,
         workspace=Workspace(
+            habitat=habitat,
             thread_id=thread,
             volume=trees[0],
             additional_volumes=trees[1:],

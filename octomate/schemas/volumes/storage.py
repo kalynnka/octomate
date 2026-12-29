@@ -39,7 +39,9 @@ class Storage(Protocol):
         """Number of active uses retaining the contents."""
         ...
 
-    def acquire(self, *, ephemeral: bool) -> AbstractAsyncContextManager[Path]:
+    def acquire(
+        self, *, ephemeral: bool, existing_only: bool = False
+    ) -> AbstractAsyncContextManager[Path]:
         """Retain contents until exit; reclaim temporary contents after last use."""
         ...
 
@@ -76,14 +78,17 @@ class HostDirectory:
         can move without touching a row."""
         return path.relative_to(self.root) if self.root is not None else path
 
-    async def claim(self, *, ephemeral: bool) -> None:
+    async def claim(self, *, ephemeral: bool, existing_only: bool = False) -> None:
         """Retain this storage, clearing abandoned temporary contents first."""
         if not self.path.is_absolute():
             raise RuntimeError("A recorded host directory must be resolved before use")
         async with self.lock:
             self.retained = self.retained or not ephemeral
-            if not self.retained and not self.uses and self.path.exists():
-                await asyncio.to_thread(shutil.rmtree, self.path)
+            if not self.retained and not self.uses:
+                if existing_only:
+                    raise FileNotFoundError("Temporary workspace has expired")
+                if self.path.exists():
+                    await asyncio.to_thread(shutil.rmtree, self.path)
             self.uses += 1
 
     async def discard(self, *, ephemeral: bool) -> None:
@@ -96,9 +101,11 @@ class HostDirectory:
                 await asyncio.to_thread(shutil.rmtree, self.path)
 
     @asynccontextmanager
-    async def acquire(self, *, ephemeral: bool) -> AsyncGenerator[Path]:
+    async def acquire(
+        self, *, ephemeral: bool, existing_only: bool = False
+    ) -> AsyncGenerator[Path]:
         """Balance a claim through preparation failures, exceptions and cancellation."""
-        await self.claim(ephemeral=ephemeral)
+        await self.claim(ephemeral=ephemeral, existing_only=existing_only)
         try:
             yield self.path
         finally:

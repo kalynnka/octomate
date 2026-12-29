@@ -1938,9 +1938,13 @@ async def test_same_conversation_waits_with_both_workspaces_claimed(
         for event in FakeCodex.script:
             yield event
 
-    async def open_workspace(workspace: HostDirectory, *, ephemeral: bool) -> None:
+    async def open_workspace(
+        workspace: HostDirectory, *, ephemeral: bool, existing_only: bool = False
+    ) -> None:
         opened.append(workspace)
-        await workspace_enter(workspace, ephemeral=ephemeral)
+        await workspace_enter(
+            workspace, ephemeral=ephemeral, existing_only=existing_only
+        )
 
     # Signal the actual lock wait, rather than relying on task scheduling speed.
     lock = asyncio.Lock()
@@ -2105,10 +2109,14 @@ async def test_session_is_driven_before_turn_dispatch_and_released_afterward(
     workspace_enter = HostDirectory.claim
     workspace_exit = HostDirectory.discard
 
-    async def open_workspace(workspace: HostDirectory, *, ephemeral: bool) -> None:
+    async def open_workspace(
+        workspace: HostDirectory, *, ephemeral: bool, existing_only: bool = False
+    ) -> None:
         assert tentacle.driven_sessions == {}
         lifecycle.append("workspace-enter")
-        await workspace_enter(workspace, ephemeral=ephemeral)
+        await workspace_enter(
+            workspace, ephemeral=ephemeral, existing_only=existing_only
+        )
         assert tentacle.driven_sessions == {}
 
     async def close_workspace(
@@ -2346,10 +2354,13 @@ async def test_mount_change_reconfigures_a_warm_threads_dependency_access(
     assert call.developer_instructions is not None
     assert str(invocation.habitat.mounts["environments"]) in call.developer_instructions
     assert call.config is not None
+    assert FakeCodex.last_config is not None
+    assert "TMPDIR" not in (FakeCodex.last_config.env or {})
+    assert invocation.habitat.tmp_dir is not None
     assert call.config["shell_environment_policy"] == {
         "set": {
             key: value
-            for key, value in invocation.habitat.environment.items()
+            for key, value in invocation.habitat.tool_environment.items()
             if key != "HOME"
         }
     }
@@ -2359,6 +2370,8 @@ async def test_mount_change_reconfigures_a_warm_threads_dependency_access(
     assert isinstance(profile, dict)
     filesystem = profile["filesystem"]
     assert isinstance(filesystem, dict)
+    assert filesystem[str(invocation.habitat.tmp_dir)] == "write"
+    assert str(invocation.habitat.tmp_dir.parent) not in filesystem
     assert invocation.workspace.environments is not None
     assert (
         filesystem[str(invocation.habitat.path(invocation.workspace.environments))]

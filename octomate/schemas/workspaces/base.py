@@ -5,19 +5,21 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
+from functools import cached_property
+from pathlib import Path, PurePosixPath
 
 from pydantic import UUID7
 
-from octomate.habitat.base import Habitat
+from octomate.habitat.base import Habitat, ManagedHabitat
 from octomate.habitat.reh.filesystem import RemoteFileSystem
 from octomate.schemas.project import Project
-from octomate.schemas.volumes import Volume
+from octomate.schemas.segments import HabitatFileData
+from octomate.schemas.volumes import Volume, VolumeMount
 from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
 
 
 @dataclass(frozen=True, kw_only=True)
-class Workspace:
+class WorkspaceVolumes:
     """Volumes used together for a run; entry owns their combined lifetime.
 
     Volumes supply their own storage. This context prepares storage only;
@@ -39,6 +41,7 @@ class Workspace:
     attachments: Volume | None = (
         None  # The registered owner's thread attachment copies.
     )
+    tmp: Volume | None = None  # Owner storage for thread-scoped temporary files.
     home: Volume | None = None  # The registered owner's persistent agent home.
 
     def __post_init__(self) -> None:
@@ -62,7 +65,7 @@ class Workspace:
             *self.additional_volumes,
             *(
                 volume
-                for volume in (self.environments, self.attachments, self.home)
+                for volume in (self.environments, self.attachments, self.tmp, self.home)
                 if volume is not None
             ),
         ]
@@ -79,32 +82,112 @@ class Workspace:
     @property
     def directory(self) -> Path:
         """The working directory relative to each selected project volume."""
-        return Path(".worktrees") / str(self.thread_id) if self.worktree else Path(".")
+        return self.volume.directory(self.thread_id, worktree=self.worktree)
 
     @property
     def path(self) -> Path:
         """The working directory on the host."""
         return self.volume.path / self.directory
 
-    async def filesystem(self, habitat: Habitat) -> WorkspaceFileSystem:
-        """Expose only selected working volumes through the filesystem channel."""
-        roots = {
-            volume.id: str(habitat.path(volume) / self.directory)
-            for volume in [self.volume, *self.additional_volumes]
-        }
-        backend = RemoteFileSystem(await habitat.rpc())
-        return WorkspaceFileSystem(
-            habitat,
-            backend,
-            roots,
-            max_message_bytes=habitat.config.rpc_max_message_bytes,
-            worktree=self.worktree,
-        )
-
     @asynccontextmanager
-    async def __call__(self) -> AsyncGenerator[Workspace]:
+    async def __call__(self) -> AsyncGenerator[WorkspaceVolumes]:
         """Prepare all entries and unwind them in reverse order, including on failure."""
         async with AsyncExitStack() as resources:
             for volume in self.volumes:
                 await resources.enter_async_context(volume())
             yield self
+
+
+@dataclass(frozen=True, kw_only=True)
+class Workspace(WorkspaceVolumes):
+    """Volumes exposed through a single prepared habitat."""
+
+    habitat: Habitat = field(repr=False)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not isinstance(self.habitat, Habitat):
+            raise TypeError("A workspace requires a habitat")
+        if isinstance(self.habitat, ManagedHabitat):
+            if self.owner_id is None:
+                raise ValueError("Habitat execution requires a registered user")
+            if self.habitat.user_id != self.owner_id:
+                raise PermissionError("Habitat and workspace owners do not match")
+
+    @classmethod
+    def from_volumes(cls, volumes: WorkspaceVolumes, habitat: Habitat) -> Workspace:
+        return cls(
+            habitat=habitat,
+            thread_id=volumes.thread_id,
+            project=volumes.project,
+            additional_projects=volumes.additional_projects,
+            volume=volumes.volume,
+            additional_volumes=volumes.additional_volumes,
+            worktree=volumes.worktree,
+            environments=volumes.environments,
+            attachments=volumes.attachments,
+            tmp=volumes.tmp,
+            home=volumes.home,
+        )
+
+    @cached_property
+    def mounts(self) -> dict[UUID7, VolumeMount]:
+        """Index the selected checkouts and thread copies by volume ID."""
+        mounts = {
+            volume.id: volume.mount(
+                PurePosixPath(self.habitat.path(volume)),
+                self.thread_id,
+                worktree=self.worktree,
+            )
+            for volume in (self.volume, *self.additional_volumes)
+        }
+        if self.thread_id is None:
+            return mounts
+        for volume, root in (
+            (self.attachments, self.habitat.mounts["attachments"]),
+            (self.tmp, self.habitat.mounts.get("tmp")),
+        ):
+            if volume is not None and root is not None:
+                mounts[volume.id] = volume.mount(root, self.thread_id)
+        return mounts
+
+    @cached_property
+    def mounts_by_root(self) -> dict[PurePosixPath, VolumeMount | None]:
+        roots: dict[PurePosixPath, VolumeMount | None] = {}
+        for mount in self.mounts.values():
+            roots[mount.root] = None if mount.root in roots else mount
+        return roots
+
+    def reference(self, path: str) -> HabitatFileData:
+        """Find the innermost mount. Duplicate roots are ambiguous."""
+        if self.thread_id is None or self.owner_id is None:
+            raise PermissionError("A file requires its owning thread's workspace")
+        target = self.mounts[self.volume.id].root / path
+        root = target
+        while root not in self.mounts_by_root:
+            if root == root.parent:
+                raise PermissionError("File is outside the selected workspace")
+            root = root.parent
+        mount = self.mounts_by_root[root]
+        if mount is None:
+            raise PermissionError("File matches multiple volumes at the same root")
+        return HabitatFileData(
+            thread_id=self.thread_id,
+            volume_id=mount.volume.id,
+            relative_path=mount.relative(target),
+        )
+
+    async def filesystem(self) -> WorkspaceFileSystem:
+        """Expose only selected working volumes through the filesystem channel."""
+        roots = {
+            volume.id: str(self.mounts[volume.id].root)
+            for volume in [self.volume, *self.additional_volumes]
+        }
+        backend = RemoteFileSystem(await self.habitat.rpc())
+        return WorkspaceFileSystem(
+            self.habitat,
+            backend,
+            roots,
+            max_message_bytes=self.habitat.config.rpc_max_message_bytes,
+            worktree=self.worktree,
+        )

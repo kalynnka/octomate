@@ -49,6 +49,9 @@ capabilities:
       path: "${{ kit.args.mount_path }}/attachments"
   - type: com.docker.sandbox/host-mount@1
     config:
+      path: "${{ kit.args.mount_path }}/tmp"
+  - type: com.docker.sandbox/host-mount@1
+    config:
       path: "${{ kit.args.mount_path }}/environments"
   - type: com.docker.sandbox/host-mount@1
     config:

@@ -445,10 +445,11 @@ class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
     def workspace_capabilities(
         self, invocation: Invocation
     ) -> list[AgentCapability[AgentDeps]]:
-        """Allow edits to the projects and this thread's materialized attachments."""
+        """Allow edits to the projects and this thread's attachments and temporary files."""
         roots = [str(invocation.cwd), *map(str, invocation.additional_dirs)]
-        if invocation.attachments is not None:
-            roots.append(str(invocation.attachments))
+        for path in (invocation.attachments, invocation.habitat.tmp_dir):
+            if path is not None:
+                roots.append(str(path))
         root = Path(commonpath(roots))
         patterns = (
             [
@@ -909,7 +910,13 @@ class InklingTentacle(AgentTentacle[InklingOutput, AgentDeps]):
                         graph_deps.capabilities = [
                             *capabilities,
                             *self.workspace_capabilities(
-                                replace(invocation, habitat=habitat)
+                                replace(
+                                    invocation,
+                                    workspace=replace(
+                                        invocation.workspace,
+                                        habitat=habitat,
+                                    ),
+                                )
                             ),
                         ]
                     first = await anext(events)

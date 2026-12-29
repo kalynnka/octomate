@@ -114,6 +114,7 @@ async def test_approved_project_tools_run_in_the_habitat(
         permission_mode="default",
         conversation=conversation,
         workspace=Workspace(
+            habitat=inkling_habitat,
             thread_id=thread.id,
             project=project,
             volume=Volume(
@@ -129,7 +130,6 @@ async def test_approved_project_tools_run_in_the_habitat(
                 storage=HostDirectory(core),
             ),
         ),
-        habitat=inkling_habitat,
     )
     returned: list[ToolReturnPart] = []
 
@@ -251,6 +251,7 @@ async def test_workspace_scope_closes_when_the_graph_fails(
         permission_mode="default",
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
         workspace=Workspace(
+            habitat=owner,
             thread_id=thread,
             project=a_project(work),
             volume=Volume(owner_id=owner.user_id, storage=HostDirectory(work)),
@@ -258,7 +259,6 @@ async def test_workspace_scope_closes_when_the_graph_fails(
                 owner_id=owner.user_id, storage=HostDirectory(tmp_path / "home")
             ),
         ),
-        habitat=owner,
     )
     with pytest.raises(error, match="graph failed"):
         async for _event in tentacle.iter_graph_events(

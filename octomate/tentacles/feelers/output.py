@@ -28,7 +28,7 @@ from typing import (
 )
 
 from octomate_protocol.gateway import GatewayTool
-from pydantic import JsonValue
+from pydantic import UUID7, JsonValue
 from pydantic_ai import AgentRunResultEvent, AgentStreamEvent
 
 # pydantic-ai's default output-tool name lives in a private module (no public
@@ -82,6 +82,7 @@ from octomate.types.todos import STATUS_MARKERS
 
 if TYPE_CHECKING:
     from octomate.managers.deferred import DeferredActionManager
+    from octomate.managers.files import FileManager
     from octomate.tentacles.channel import ChannelInk, ChannelOutput, Chromo
     from octomate.tentacles.feelers.artifacts import ArtifactFeeler
     from octomate.tentacles.feelers.deferred import (
@@ -89,7 +90,6 @@ if TYPE_CHECKING:
         QuestionFeeler,
     )
     from octomate.tentacles.feelers.oauth import OAuthFeeler
-    from octomate.tentacles.siphon import ReplyFiles
 
 logger = logging.getLogger(__name__)
 
@@ -623,7 +623,8 @@ class TimelineState:
     deferred_actions: DeferredActionManager
     # Bound by the siphon before driving a run, alongside its channel's timeline.
     artifacts: ArtifactFeeler
-    files: ReplyFiles
+    files: FileManager
+    owner_id: UUID7 | None
     subagent_timelines: dict[str, OpenSubagentTimeline] | None = None
 
     @asynccontextmanager
@@ -867,8 +868,10 @@ class TimelineState:
     ) -> None:
         """Flush buffered text before a file so later deltas start below it."""
         await self.rotate()
-        self.message_id = await self.files.send(
-            ink, self.address, segment, self.reply_to
+        self.message_id = await ink.send_reply_file(
+            self.address,
+            self.files.open_attachment(segment.data, owner_id=self.owner_id),
+            reply_to=self.reply_to,
         )
         if self.message_id is None:
             await self.answer_delta("[file unavailable]")

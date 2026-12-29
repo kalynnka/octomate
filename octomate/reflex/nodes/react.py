@@ -220,6 +220,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                             )
                         case AgentRunResultEvent() | RunEndedEvent():
                             await controls.aclose()
+                    await agent.deps.files.resolve_reply_files(event, invocation)
                     yield event
 
         channel = deps.channels.get(target.channel_id)

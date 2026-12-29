@@ -454,6 +454,14 @@ Write the agent's reply to the thread's ledger.
 Pass `happened_at` only when something knows better than this moment — a
 transcript replay does; an agent answering now does not.
 
+#### `attachment_source`
+
+```python
+async def attachment_source(self, message_id: UUID7, index: int) -> HabitatFileData
+```
+
+Read a live reference from the outbound ledger, without opening its storage.
+
 #### `mark_presented`
 
 ```python

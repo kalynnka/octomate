@@ -423,7 +423,8 @@ streamed in between. Overrides must keep doing both.
 | `oauth` | `OAuthFeeler[Any]` | — | — |
 | `deferred_actions` | `DeferredActionManager` | — | — |
 | `artifacts` | `ArtifactFeeler` | — | — |
-| `files` | `ReplyFiles` | — | — |
+| `files` | `FileManager` | — | — |
+| `owner_id` | `UUID7 \| None` | — | — |
 | `subagent_timelines` | `dict[str, OpenSubagentTimeline] \| None` | `None` | — |
 
 #### `open_subagent`

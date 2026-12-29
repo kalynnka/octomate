@@ -192,6 +192,10 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     assert isinstance(options, ClaudeAgentOptions)
     assert invocation.habitat.environment
     assert invocation.habitat.environment.items() <= options.env.items()
+    assert invocation.habitat.tmp_dir is not None
+    assert options.env["TMPDIR"] == str(invocation.habitat.tmp_dir)
+    assert options.env["TMPDIR"] in options.add_dirs
+    assert options.env["CLAUDE_CODE_TMPDIR"] != options.env["TMPDIR"]
     home = invocation.workspace.home
     assert home is not None
     memory = home.path / ".claude/memory"
@@ -610,10 +614,14 @@ async def test_sdk_ingest_claim_brackets_client_lifetime(
     workspace_enter = HostDirectory.claim
     workspace_exit = HostDirectory.discard
 
-    async def open_workspace(workspace: HostDirectory, *, ephemeral: bool) -> None:
+    async def open_workspace(
+        workspace: HostDirectory, *, ephemeral: bool, existing_only: bool = False
+    ) -> None:
         assert tentacle.driven_sessions == {}
         lifecycle.append("workspace-enter")
-        await workspace_enter(workspace, ephemeral=ephemeral)
+        await workspace_enter(
+            workspace, ephemeral=ephemeral, existing_only=existing_only
+        )
         assert tentacle.driven_sessions == {}
 
     async def close_workspace(

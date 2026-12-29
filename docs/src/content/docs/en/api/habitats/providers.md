@@ -86,6 +86,7 @@ Habitat-visible storage, with shared roles and arbitrary working-volume IDs.
 | `home` | `PurePosixPath \| None` | — | — |
 | `environments` | `PurePosixPath \| None` | — | — |
 | `attachments` | `PurePosixPath \| None` | — | — |
+| `tmp` | `NotRequired[PurePosixPath]` | — | — |
 | `working` | `dict[UUID7, PurePosixPath]` | — | — |
 
 ### `RehPaths`
@@ -150,10 +151,12 @@ The execution environment core prepares for an agent invocation.
 | `config` | `HabitatConfig` | — | — |
 | `mode` | `HabitatMode` | — | — |
 | `host_path` | `Path` | — | — |
+| `tmp_dir` | `PurePosixPath \| None` | `None` | — |
 | `reh` | `RehState` | `field(default_factory=RehState, init=False, repr=False)` | — |
 | `mounts` | `Mounts` | `field(default_factory=(lambda: Mounts(home=None, environments=None, attachments=None, working...` | — |
 | `resources` | `AsyncExitStack` | `field(default_factory=AsyncExitStack, init=False, repr=False, compare=False)` | — |
 | `environment` | `dict[str, str]` | — | Process settings derived from this habitat's prepared shared storage. |
+| `tool_environment` | `dict[str, str]` | — | Thread-local settings for tools, separate from the shared runtime. |
 | `writable_dirs` | `list[PurePosixPath]` | — | Shared dependency storage authorized for every run in this habitat. |
 | `environment_instruction` | `str` | — | Tell every harness where package managers can retain dependencies. |
 | `core_url` | `str` | — | Core's HTTP origin as reached from this runtime. |
@@ -203,7 +206,7 @@ Create one directory. Only an existing non-symlink directory may be reused.
 def mount_key(
     self,
     volume: Volume,
-) -> Literal['home', 'environments', 'attachments'] | None
+) -> Literal['home', 'environments', 'attachments', 'tmp'] | None
 ```
 
 #### `path`
@@ -342,7 +345,7 @@ One registered user's storage and managed execution lifetime.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `host_executables` | `bool` | `False` | — |
-| `shared_directories` | `tuple[str, ...]` | `('tree', 'projects', 'attachments', 'environments')` | — |
+| `shared_directories` | `tuple[str, ...]` | `('tree', 'projects', 'attachments', 'tmp', 'environments')` | — |
 | `name` | `str` | `'default'` | — |
 | `user_id` | `UUID7` | — | — |
 | `protected_paths` | `frozenset[PurePosixPath] \| None` | `None` | — |

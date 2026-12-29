@@ -1678,47 +1678,6 @@ rendered as.
 |---|---|---|---|
 | `logger` | — | `logging.getLogger(__name__)` | — |
 
-### `ReplyFiles`
-
-`dataclass`
-
-```python
-@dataclass(frozen=True, kw_only=True)
-class ReplyFiles
-```
-
-Open each answer file for its upload, independently of the agent's lifetime.
-
-**Attributes**
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `threads` | `ThreadManager` | — | — |
-| `habitats` | `HabitatManager \| None` | — | — |
-| `owner_id` | `UUID7 \| None` | — | — |
-
-#### `open`
-
-```python
-async def open(
-    self,
-    address: ChannelAddress,
-    segment: FileSegment,
-) -> AsyncGenerator[OutboundAttachment]
-```
-
-#### `send`
-
-```python
-async def send(
-    self,
-    ink: ChannelInk[MessageT],
-    address: ChannelAddress,
-    segment: FileSegment,
-    reply_to: str | None,
-) -> IMMessageID | None
-```
-
 ### `Siphon`
 
 ```python
@@ -1732,6 +1691,7 @@ Draws what the nerve carries to one channel, thread by thread.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `channel` | — | `channel` | — |
+| `files` | `FileManager` | `files` | — |
 | `lanes` | `dict[ThreadKey, MemoryObjectSendStream[Impulse]]` | `{}` | — |
 | `subscription` | `AbstractAsyncContextManager[ObjectReceiveStream[Impulse]] \| None` | `None` | — |
 | `reading` | `asyncio.Task[None] \| None` | `None` | — |
@@ -1791,7 +1751,7 @@ async def quietly(
     self,
     address: ChannelAddress,
     events: AsyncGenerator[WireEvent],
-    files: ReplyFiles,
+    owner_id: UUID7 | None,
 ) -> IMMessageID | None
 ```
 

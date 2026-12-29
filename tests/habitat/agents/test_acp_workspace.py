@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 from collections.abc import AsyncGenerator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
 import acp
@@ -185,6 +185,7 @@ async def test_rejects_cross_session_outside_and_symlink_paths(
 async def test_terminal_exit_environment_stderr_and_release(
     client: AcpWorkspace,
 ) -> None:
+    client.habitat.tmp_dir = PurePosixPath(client.cwd) / str(uuid7())
     created = schema.CreateTerminalResponse.model_validate(
         await client.handle(
             "terminal/create",
@@ -193,7 +194,7 @@ async def test_terminal_exit_environment_stderr_and_release(
                 "command": sys.executable,
                 "args": [
                     "-c",
-                    "import os,sys; print(os.environ['PROBE']); print('diagnostic',file=sys.stderr); sys.exit(7)",
+                    "import os,sys; print(os.environ['PROBE'], os.environ['TMPDIR']); print('diagnostic',file=sys.stderr); sys.exit(7)",
                 ],
                 "env": [{"name": "PROBE", "value": "explicit"}],
             },
@@ -207,7 +208,7 @@ async def test_terminal_exit_environment_stderr_and_release(
     output = schema.TerminalOutputResponse.model_validate(
         await client.handle("terminal/output", params)
     )
-    assert "explicit" in output.output
+    assert f"explicit {client.habitat.tmp_dir}" in output.output
     assert "diagnostic" in output.output
     assert not output.truncated
     assert await client.handle("terminal/release", params) == {}

@@ -294,13 +294,14 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
     )
     message = await c.app.threads.record_outbound(
         c.thread,
-        agent_tentacle_id=next(iter(c.app.agents)),
+        agent_tentacle_id="retired",
         segments=[TextSegment(data={"text": "report"}), FileSegment(data=source)],
         sender=UserProfile(channel_user_id="bot", name="Bot"),
     )
     url = f"/api/files/messages/{message.id}"
     data = bytes(range(256)) * 4097
     path.write_bytes(data)
+    c.app.tentacles.pop("inkling")
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=c.app), base_url="http://octomate"
     ) as client:
@@ -310,6 +311,12 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
         assert response.headers["content-length"] == str(len(data))
         assert response.headers["content-type"] == "application/pdf"
         assert response.headers["content-disposition"].endswith("''report.pdf")
+        if c.remote:
+            assert not (await c.project.volume).path.exists()
+        mounts = c.manager.residences[c.user.id].habitat.mounts
+        assert not mounts.get("tmp")
+        assert not mounts["attachments"]
+        assert not mounts["environments"]
         assert (await client.get(f"{url}/0/content")).status_code == 404
         assert (await client.get(f"{url}/2/content")).status_code == 404
         assert (await client.get(f"{url}/-1/content")).status_code == 422
@@ -330,6 +337,97 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
         other = await a_user("other")
         c.principal.user_id = other.id
         assert (await client.get(f"{url}/1/content")).status_code == 404
+        c.principal.user_id = c.user.id
+        c.app.habitats.clear()
+        assert (await client.get(f"{url}/1/content")).status_code == 409
+
+
+@pytest.mark.parametrize("workspace_client", ["native"], indirect=True)
+async def test_download_holds_an_active_chat_volume_without_reopening_expired_storage(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    volume = await c.app.volumes.tree(c.user.id, c.thread.id)
+    async with volume() as root:
+        path = root / "output.txt"
+        path.write_text("active")
+        async with c.manager.connect_volume(volume):
+            assert volume.storage.uses == 2
+        assert path.read_text() == "active"
+    root.mkdir()
+    path.write_text("abandoned")
+    with pytest.raises(FileNotFoundError):
+        async with c.manager.connect_volume(volume):
+            pytest.fail("A download revived an expired workspace")
+    assert path.read_text() == "abandoned"
+    assert volume.storage.uses == 0
+
+
+@pytest.mark.parametrize("workspace_client", ["native"], indirect=True)
+async def test_download_uses_only_the_selected_volume_without_preparing_checkouts(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    additional = await c.app.projects.create(c.user.id, name="additional")
+    thread = await c.app.threads.ensure(
+        c.thread.key.model_copy(update={"chat_id": "worktree"}),
+        owner_id=c.user.id,
+        project=c.project,
+        additional_projects=[additional],
+        worktree=True,
+    )
+    original = await c.app.threads.get(c.thread.id)
+    assert original is not None
+    await c.app.threads.store_messages(
+        [
+            ThreadMessage(
+                thread_id=thread.id,
+                direction="inbound",
+                actor_kind="human",
+                sender_id=original.messages[0].sender_id,
+            )
+        ],
+        thread,
+    )
+    tmp = await c.app.volumes.slot(c.user.id, "tmp")
+    path = tmp.path / str(thread.id) / "result.txt"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"temporary")
+    source = HabitatFileData(
+        thread_id=thread.id,
+        volume_id=tmp.id,
+        relative_path=PurePosixPath(str(thread.id), path.name),
+    )
+    async with c.app.files.open_attachment(source, owner_id=c.user.id) as file:
+        assert tmp.storage.uses == 1
+        assert b"".join([chunk async for chunk in file.chunks]) == b"temporary"
+    assert tmp.storage.uses == 0
+    assert not c.manager.residences[c.user.id].habitat.mounts["working"]
+    with pytest.raises(PermissionError):
+        async with c.app.files.open_attachment(
+            replace(source, thread_id=c.thread.id), owner_id=c.user.id
+        ):
+            pytest.fail("Another thread accessed the temporary file")
+
+    checkout = PurePosixPath(".worktrees", str(thread.id), "result.txt")
+    report = replace(source, volume_id=additional.volume_id, relative_path=checkout)
+    volume = await additional.volume
+    with pytest.raises(FileNotFoundError):
+        async with c.app.files.open_attachment(report, owner_id=c.user.id):
+            pytest.fail("A missing checkout was readable")
+    assert not (volume.path / ".worktrees").exists()
+    (volume.path / checkout).parent.mkdir(parents=True)
+    (volume.path / checkout).write_bytes(b"additional")
+    async with c.app.files.open_attachment(report, owner_id=c.user.id) as file:
+        assert b"".join([chunk async for chunk in file.chunks]) == b"additional"
+    assert not (c.root / ".worktrees").exists()
+    for invalid in (
+        replace(report, relative_path=PurePosixPath("result.txt")),
+        replace(report, thread_id=c.thread.id),
+    ):
+        with pytest.raises(PermissionError):
+            async with c.app.files.open_attachment(invalid, owner_id=c.user.id):
+                pytest.fail("A file outside the selected checkout was readable")
 
 
 async def test_editor_target_uses_primary_habitat_directory(
@@ -883,8 +981,12 @@ async def test_cold_connection_reuses_habitat_and_balances_uses(
 ) -> None:
     c = workspace_client
     residence = c.manager.residences.get(c.user.id)
-    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
+    async with c.manager.connect(c.thread, c.user.id) as workspace:
         volume = workspace.volume
+        assert (
+            workspace.habitat.mounts["working"][volume.id]
+            == workspace.mounts[volume.id].root
+        )
         assert volume.storage.uses == 1
         if residence is not None:
             assert residence.status.phase == "ready"
@@ -892,10 +994,10 @@ async def test_cold_connection_reuses_habitat_and_balances_uses(
             assert not residence.invocations
             assert not residence.conversations
             assert residence.idle is None
-        async with c.manager.connect(c.thread, c.user.id) as (peer, peer_habitat):
+        async with c.manager.connect(c.thread, c.user.id) as peer:
             assert peer.volume.storage.uses == 2
             if residence is not None:
-                assert peer_habitat is habitat
+                assert peer.habitat is workspace.habitat
                 await c.manager.stop(residence)
                 assert residence.status.phase == "ready"
                 assert len(residence.connections) == 2
@@ -1002,8 +1104,8 @@ async def test_concurrent_calls_and_cancellation(
     cancel_request: bool,
 ) -> None:
     c = workspace_client
-    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
-        filesystem = await workspace.filesystem(habitat)
+    async with c.manager.connect(c.thread, c.user.id) as workspace:
+        filesystem = await workspace.filesystem()
         started, cancelled = asyncio.Event(), asyncio.Event()
         socket = AsyncMock(spec=WebSocket)
         original = filesystem.call
@@ -1132,13 +1234,13 @@ async def test_worktree_filesystem_uses_checkout_root(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
+    async with c.manager.connect(c.thread, c.user.id) as workspace:
         checkout = c.root / ".worktrees" / str(c.thread.id)
         checkout.mkdir(parents=True)
         (checkout / "file").write_bytes(b"checkout")
         (c.root / "file").write_bytes(b"main")
         (checkout / "escape").symlink_to("../../file")
-        filesystem = await replace(workspace, worktree=True).filesystem(habitat)
+        filesystem = await replace(workspace, worktree=True).filesystem()
         assert await filesystem.call("readFile", [c.resource("file")]) == b"checkout"
         reference = await filesystem.reference(["file", None])
         assert reference.path == c.resource("file")["path"]
@@ -1164,13 +1266,13 @@ async def test_additional_projects_are_selected_once_per_connection(
     async with async_session() as session:
         session.add(extra)
         await session.commit()
-    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
-        filesystem = await workspace.filesystem(habitat)
+    async with c.manager.connect(c.thread, c.user.id) as workspace:
+        filesystem = await workspace.filesystem()
         with pytest.raises(PermissionError):
             await filesystem.call("readFile", [c.resource("file", extra.volume_id)])
     thread = await c.app.threads.set_additional_projects(c.thread, [extra])
-    async with c.manager.connect(thread, c.user.id) as (workspace, habitat):
-        filesystem = await workspace.filesystem(habitat)
+    async with c.manager.connect(thread, c.user.id) as workspace:
+        filesystem = await workspace.filesystem()
         assert (
             await filesystem.call("readFile", [c.resource("file", extra.volume_id)])
             == b"extra"

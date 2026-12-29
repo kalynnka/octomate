@@ -2041,6 +2041,25 @@ runtime state.
 | `is_profile` | `bool` | — | — |
 | `path` | `Path` | — | Where the contents are on the host; a harness may see them elsewhere. |
 
+#### `directory`
+
+```python
+def directory(self, thread_id: UUID7 | None, worktree: bool = False) -> Path
+```
+
+The subtree visible to this thread, relative to the volume root.
+
+#### `mount`
+
+```python
+def mount(
+    self,
+    root: PurePosixPath,
+    thread_id: UUID7 | None,
+    worktree: bool = False,
+) -> VolumeMount
+```
+
 #### `touch`
 
 ```python
@@ -2048,6 +2067,48 @@ def touch(self) -> None
 ```
 
 Record application use; the caller commits it with the owning session.
+
+### `VolumeMount`
+
+`dataclass`
+
+```python
+@dataclass(frozen=True, kw_only=True)
+class VolumeMount
+```
+
+Translate paths lexically. The filesystem must still check symlink targets.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `volume` | `Volume` | — | — |
+| `root` | `PurePosixPath` | — | — |
+| `directory` | `PurePosixPath` | — | — |
+
+#### `suffix`
+
+```python
+@staticmethod
+def suffix(path: PurePosixPath, base: PurePosixPath) -> PurePosixPath
+```
+
+#### `resolve`
+
+```python
+def resolve(self, path: PurePosixPath) -> PurePosixPath
+```
+
+Translate a volume-relative path to an absolute habitat path.
+
+#### `relative`
+
+```python
+def relative(self, path: PurePosixPath) -> PurePosixPath
+```
+
+Translate an absolute habitat path to a volume-relative path.
 
 ## `octomate.schemas.volumes.storage`
 
@@ -2076,7 +2137,11 @@ lifetime. Habitat destination paths and access modes belong to habitats.
 #### `acquire`
 
 ```python
-def acquire(self, ephemeral: bool) -> AbstractAsyncContextManager[Path]
+def acquire(
+    self,
+    ephemeral: bool,
+    existing_only: bool = False,
+) -> AbstractAsyncContextManager[Path]
 ```
 
 Retain contents until exit; reclaim temporary contents after last use.
@@ -2121,7 +2186,7 @@ can move without touching a row.
 #### `claim`
 
 ```python
-async def claim(self, ephemeral: bool) -> None
+async def claim(self, ephemeral: bool, existing_only: bool = False) -> None
 ```
 
 Retain this storage, clearing abandoned temporary contents first.
@@ -2137,7 +2202,11 @@ Drop one use, deleting temporary contents only after the last use.
 #### `acquire`
 
 ```python
-async def acquire(self, ephemeral: bool) -> AsyncGenerator[Path]
+async def acquire(
+    self,
+    ephemeral: bool,
+    existing_only: bool = False,
+) -> AsyncGenerator[Path]
 ```
 
 Balance a claim through preparation failures, exceptions and cancellation.
@@ -2157,13 +2226,13 @@ use can begin until the contents are gone.
 
 A run's volume composition, independent of persisted volume identities.
 
-### `Workspace`
+### `WorkspaceVolumes`
 
 `dataclass`
 
 ```python
 @dataclass(frozen=True, kw_only=True)
-class Workspace
+class WorkspaceVolumes
 ```
 
 Volumes used together for a run; entry owns their combined lifetime.
@@ -2183,6 +2252,7 @@ making those paths accessible belongs to the habitat provider.
 | `worktree` | `bool` | `False` | — |
 | `environments` | `Volume \| None` | `None` | — |
 | `attachments` | `Volume \| None` | `None` | — |
+| `tmp` | `Volume \| None` | `None` | — |
 | `home` | `Volume \| None` | `None` | — |
 | `volumes` | `list[Volume]` | — | The volumes present, in the order a run enters them. |
 | `projects` | `list[Project]` | — | Selected projects, with the primary first. |
@@ -2190,10 +2260,44 @@ making those paths accessible belongs to the habitat provider.
 | `directory` | `Path` | — | The working directory relative to each selected project volume. |
 | `path` | `Path` | — | The working directory on the host. |
 
+### `Workspace`
+
+`dataclass`
+
+```python
+@dataclass(frozen=True, kw_only=True)
+class Workspace(WorkspaceVolumes)
+```
+
+Volumes exposed through a single prepared habitat.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `habitat` | `Habitat` | `field(repr=False)` | — |
+| `mounts` | `dict[UUID7, VolumeMount]` | — | Index the selected checkouts and thread copies by volume ID. |
+| `mounts_by_root` | `dict[PurePosixPath, VolumeMount \| None]` | — | — |
+
+#### `from_volumes`
+
+```python
+@classmethod
+def from_volumes(cls, volumes: WorkspaceVolumes, habitat: Habitat) -> Workspace
+```
+
+#### `reference`
+
+```python
+def reference(self, path: str) -> HabitatFileData
+```
+
+Find the innermost mount. Duplicate roots are ambiguous.
+
 #### `filesystem`
 
 ```python
-async def filesystem(self, habitat: Habitat) -> WorkspaceFileSystem
+async def filesystem(self) -> WorkspaceFileSystem
 ```
 
 Expose only selected working volumes through the filesystem channel.

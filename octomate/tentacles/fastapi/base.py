@@ -314,7 +314,7 @@ class FastapiTentacle(ChannelTentacle[FastapiDirective, WireEvent]):
         self.threads = octomate.threads
         self.conversations = octomate.conversations
         self.invocations = octomate.invocations
-        self.siphon = FastapiSiphon(self)
+        self.siphon = FastapiSiphon(self, files=self.files)
 
     def routers(self) -> tuple[APIRouter]:
         """The REST HTTP surface and its live sockets, mounted by

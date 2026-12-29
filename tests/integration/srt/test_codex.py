@@ -82,8 +82,8 @@ async def scenario(
     thread_id = uuid7()
     invocation = Invocation(
         id=uuid7(),
-        habitat=habitat,
         workspace=Workspace(
+            habitat=habitat,
             thread_id=thread_id,
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(workspace)),
             home=Volume(
@@ -201,9 +201,9 @@ async def test_native_and_srt_resume_separate_sessions_in_the_same_project(
     native_home.mkdir()
     native = replace(
         invocation,
-        habitat=NativeHabitat(mode="native"),
         workspace=replace(
             invocation.workspace,
+            habitat=NativeHabitat(mode="native"),
             home=Volume(
                 owner_id=invocation.owner_id,
                 usage="native",
@@ -503,6 +503,7 @@ async def test_two_workspaces_share_host_without_sharing_execution(
         id=uuid7(),
         conversation=Conversation(thread_id=peer_thread, agent_tentacle_id="codex"),
         workspace=Workspace(
+            habitat=invocation.habitat,
             thread_id=peer_thread,
             volume=Volume(
                 owner_id=invocation.owner_id, storage=HostDirectory(other_path)

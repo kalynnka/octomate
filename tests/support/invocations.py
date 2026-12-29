@@ -39,8 +39,8 @@ def a_native_invocation(conversation: Conversation, cwd: Path) -> Invocation:
     return Invocation(
         id=uuid7(),
         conversation=conversation,
-        habitat=NativeHabitat(mode="native", config=NativeHabitatConfig()),
         workspace=Workspace(
+            habitat=NativeHabitat(mode="native", config=NativeHabitatConfig()),
             thread_id=conversation.thread_id,
             volume=Volume(storage=HostDirectory(cwd), ephemeral=True),
         ),

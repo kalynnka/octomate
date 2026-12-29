@@ -150,7 +150,7 @@ class AcpInk(AgentInk):
         | None = None,
     ) -> AsyncGenerator[NativeAcpClient]:
         """Connect to an ACP harness advertising only the negotiated client features."""
-        env = habitat.environment
+        env = habitat.tool_environment
         if isinstance(habitat, NativeHabitat) and (
             profile := habitat.host_profiles.get(agent_id)
         ):

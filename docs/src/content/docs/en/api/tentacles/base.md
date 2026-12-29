@@ -1024,6 +1024,19 @@ async def send_file(
 
 Consume the attachment before returning its platform identifier.
 
+#### `send_reply_file`
+
+```python
+async def send_reply_file(
+    self,
+    address: ChannelAddress,
+    source: AbstractAsyncContextManager[OutboundAttachment],
+    reply_to: str | None,
+) -> IMMessageID | None
+```
+
+Keep the source open through upload and let the reply render unavailable files.
+
 #### `send_message`
 
 ```python
@@ -1158,7 +1171,7 @@ messages are encoded by Chromo and sent by the configured ink implementation.
 | `surfaces` | `ChannelSurfaces` | `ChannelSurfaces()` | — |
 | `self_profile` | `UserProfile` | — | — |
 | `feelers` | `Feelers` | `Feelers(status=(PlainTextStatusFeeler(segments_feeler)), markdown=markdown_feeler, timeline=(...` | — |
-| `siphon` | `Siphon` | `Siphon(self)` | — |
+| `siphon` | `Siphon` | `Siphon(self, files=files)` | — |
 | `ink` | `ChannelInk[MessageT]` | `ink` | — |
 | `chromo` | `Chromo[RawT, MessageT]` | `chromo` | — |
 | `nerves` | `Nerves` | `nerves` | — |

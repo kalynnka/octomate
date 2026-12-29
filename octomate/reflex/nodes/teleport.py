@@ -318,10 +318,5 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             raise RuntimeError(
                 f"project {name!r} vanished between the gate and the move"
             )
-        workspace = await ctx.deps.workspaces.resolve(
-            thread.id,
-            project,
-            ctx.state.owner_id,
-        )
-        await ctx.deps.workspaces.prepare(workspace)
+        await ctx.deps.workspaces.prepare(project)
         return await ctx.deps.thread_manager.bind(thread.id, project)
