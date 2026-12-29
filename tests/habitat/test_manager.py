@@ -29,7 +29,7 @@ from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from tests.habitat.test_contracts import IMAGE
-from tests.support.managers import a_workspace_manager
+from tests.support.managers import a_habitat_manager, a_workspace_manager
 from tests.support.nerve import held
 
 
@@ -85,6 +85,26 @@ def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatM
 
     monkeypatch.setattr(SbxHabitat, "control", AsyncMock(side_effect=command))
     return manager
+
+
+def test_file_habitat_selection_checks_volume_visibility_before_starting(
+    manager: HabitatManager, scope: InvocationScope, tmp_path: Path
+) -> None:
+    native = a_habitat_manager(manager.workspaces)
+    managers = {"sandbox": manager, "native": native}
+    shared = Volume(
+        owner_id=scope.user_id,
+        storage=HostDirectory(manager.workspaces.root(scope.user_id) / "project"),
+    )
+    outside = Volume(owner_id=scope.user_id, storage=HostDirectory(tmp_path))
+    assert HabitatManager.for_volume(managers, shared) is manager
+    assert HabitatManager.for_volume(managers, outside) is native
+    assert not native.residences
+    assert manager.status(scope).phase == "unknown"
+    with pytest.raises(HabitatError, match="No habitat"):
+        HabitatManager.for_volume({"sandbox": manager}, outside)
+    with pytest.raises(PermissionError):
+        HabitatManager.for_volume(managers, shared.model_copy(update={"usage": "sbx"}))
 
 
 async def test_concurrent_acquisitions_share_one_vm_and_keep_peer_alive(
@@ -251,8 +271,9 @@ async def test_create_mounts_only_shared_owner_directories(
     mounts = create.kwargs["mount"]
     assert f"{root}:/volumes" not in mounts
     assert f"{root}/projects:/volumes/projects" in mounts
+    assert f"{root}/tmp:/volumes/tmp" in mounts
     assert f"{root}/profiles/sbx:{home}" in mounts
-    assert len(mounts) == 5
+    assert len(mounts) == 6
     assert not any(call.args[0] == "mount" for call in command.await_args_list)
     assert create.kwargs["kit_arg"] == [
         f"user_id={scope.user_id}",

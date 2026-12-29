@@ -29,10 +29,13 @@ from fastapi import UploadFile
 from opentelemetry import trace
 from pydantic import UUID7
 from pydantic_ai.tools import DeferredToolRequests
+from pydantic_ai.workspaces import WorkspaceUnavailableError
 from starlette.datastructures import Headers
 
 from octomate.config.channels import ChannelConfig
+from octomate.habitat import HabitatError
 from octomate.managers.files import thumbnail_media_type
+from octomate.managers.gateway import GatewayRefusal
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
@@ -167,6 +170,32 @@ class ChannelInk[MessageT](ABC):
     ) -> IMMessageID | None:
         """Consume the attachment before returning its platform identifier."""
         raise NotImplementedError("This channel does not support file uploads")
+
+    async def send_reply_file(
+        self,
+        address: ChannelAddress,
+        source: AbstractAsyncContextManager[OutboundAttachment],
+        *,
+        reply_to: str | None,
+    ) -> IMMessageID | None:
+        """Keep the source open through upload and let the reply render unavailable files."""
+        try:
+            async with source as attachment:
+                return await self.send_file(address, attachment, reply_to=reply_to)
+        except (
+            OSError,
+            ValueError,
+            GatewayRefusal,
+            HabitatError,
+            WorkspaceUnavailableError,
+            NotImplementedError,
+        ):
+            logger.warning(
+                "Channel %s: answer file unavailable",
+                address.channel_tentacle_id,
+                exc_info=True,
+            )
+            return None
 
     @abstractmethod
     async def send_message(
@@ -375,7 +404,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                 segments=segments_feeler,
             ),
         )
-        self.siphon = Siphon(self)
+        self.siphon = Siphon(self, files=files)
 
     @property
     def agent_ids(self) -> list[str]:

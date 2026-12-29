@@ -413,6 +413,7 @@ class SbxHabitat(ManagedHabitat):
             "--setenv",
             "HOME",
             "/tmp",
+            *(("--setenv", "TMPDIR", str(self.tmp_dir)) if self.tmp_dir else ()),
             *(
                 arg
                 for path in (cwd, *additional_dirs)

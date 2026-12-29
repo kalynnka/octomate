@@ -192,10 +192,11 @@ def lark_channel(
 ) -> LarkTentacle:
     channel = object.__new__(LarkTentacle)
     channel.id = "lark"
-    channel.octomate = FakeOctomate()
-    channel.files = channel.octomate.files
-    channel.users = channel.octomate.users
-    channel.siphon = Siphon(channel)
+    host = FakeOctomate()
+    channel.octomate = host
+    channel.files = host.files
+    channel.users = host.users
+    channel.siphon = Siphon(channel, files=host.files)
     channel.ink = ink
     channel.chromo = LarkChromo()
     channel.config = LarkChannelConfig(

@@ -82,6 +82,7 @@ from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.schemas.segments import (
     FileSegment,
+    HabitatFileData,
     MarkdownSegment,
     MessageSegment,
     QuoteSegment,
@@ -1189,6 +1190,22 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         )
         await self.store_messages([message], thread)
         return message
+
+    async def attachment_source(self, message_id: UUID7, index: int) -> HabitatFileData:
+        """Read a live reference from the outbound ledger, without opening its storage."""
+        async with async_session() as session:
+            message = await session.get(ThreadMessage, message_id)
+            if (
+                message is not None
+                and message.direction == "outbound"
+                and 0 <= index < len(message.segments)
+            ):
+                segment = message.segments[index]
+                if isinstance(segment, FileSegment) and isinstance(
+                    segment.data, HabitatFileData
+                ):
+                    return segment.data
+        raise FileNotFoundError("Attachment not found")
 
     async def mark_presented(
         self, message_id: UUID7, platform_message_id: str | None

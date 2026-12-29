@@ -135,8 +135,7 @@ async def native_call(
         additional_projects=[extra],
         owner_id=project.owner_id,
     )
-    workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
-    sandbox_tree.workspace = await octomate.workspaces.prepare(workspace)
+    sandbox_tree.workspace = await octomate.workspaces.prepare(project)
     started: list[DeepseekProcess] = []
     start = DeepseekProcess.start
 

@@ -166,11 +166,10 @@ class DiscordTimelineState(TimelineState):
                 await self.finish_text()
                 if self.render_error is not None:
                     raise self.render_error
-                message_id = await self.files.send(
-                    self.ink,
+                message_id = await self.ink.send_reply_file(
                     self.address,
-                    segment,
-                    self.reply_to if not self.sent_any_message else None,
+                    self.files.open_attachment(segment.data, owner_id=self.owner_id),
+                    reply_to=self.reply_to if not self.sent_any_message else None,
                 )
                 if message_id is None:
                     await self.answer_delta("[file unavailable]")

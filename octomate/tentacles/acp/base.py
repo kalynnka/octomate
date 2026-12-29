@@ -222,7 +222,7 @@ class AcpAgentTentacle(AgentTentacle[str, AgentDeps], DrivingTrait):
             StreamEvent | ActionBatchEvent | ActionBatchAnsweredEvent | None
         ] = asyncio.Queue()
         session_id: str | None = None
-        env = invocation.habitat.environment
+        env = invocation.habitat.tool_environment
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool

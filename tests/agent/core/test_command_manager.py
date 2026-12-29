@@ -98,6 +98,7 @@ def test_command_manager_uses_the_hosts_registry_and_managers() -> None:
     assert app.commands.users is app.users
     assert app.commands.invocations is app.invocations
     assert app.commands.conversations is app.conversations
+    assert app.commands.files is app.files
     assert app.commands.threads is app.threads
     assert app.commands.workspaces is app.workspaces
     assert app.commands.gateway is app.gateway

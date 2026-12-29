@@ -25,7 +25,7 @@ from octomate import Octomate
 from octomate.config import ChannelConfig, SlackChannelConfig
 from octomate.config.channels import FastapiChannelConfig
 from octomate.events import MessageSentEvent
-from octomate.habitat import NativeHabitat
+from octomate.habitat import HabitatError, NativeHabitat
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager, OctomateSession, delivery_groups
 from octomate.managers.invocation import Invocation
@@ -568,7 +568,10 @@ async def test_partial_send_reports_and_records_only_confirmed_segments(
 
 
 async def test_invalid_files_refuse_the_entire_send_before_opening_a_dm(
-    destination: tuple[Invocation, Path], files: FileManager, stored: FileVariant
+    destination: tuple[Invocation, Path],
+    files: FileManager,
+    stored: FileVariant,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     invocation, attachments = destination
     copy = await files.materialize(stored.id, invocation=invocation)
@@ -620,6 +623,13 @@ async def test_invalid_files_refuse_the_entire_send_before_opening_a_dm(
         await refuse({"file": str(path.parent / "escape")})
         await refuse({"file": str(path.parent / ".." / path.parent.name / path.name)})
         await refuse({"file": "/outside"})
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                files,
+                "reference",
+                AsyncMock(side_effect=HabitatError("Habitat RPC is unavailable")),
+            )
+            await refuse({"file": str(path)})
         await files.storage.delete(stored.key)
         await refuse({"file_id": str(stored.id)})
         assert not held(events)

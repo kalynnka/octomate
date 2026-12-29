@@ -74,6 +74,7 @@ discard its pending result. Discovery errors are explicit, never empty lists.
 | `users` | `UserManager` | `users` | — |
 | `invocations` | `InvocationManager` | `invocations` | — |
 | `conversations` | `ConversationManager` | `conversations` | — |
+| `files` | `FileManager` | `files` | — |
 | `threads` | `ThreadManager` | `threads` | — |
 | `workspaces` | `WorkspaceManager` | `workspaces` | — |
 | `gateway` | `GatewayManager` | `gateway` | — |

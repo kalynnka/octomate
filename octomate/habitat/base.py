@@ -19,6 +19,7 @@ from typing import (
     TYPE_CHECKING,
     ClassVar,
     Literal,
+    NotRequired,
     Protocol,
     Self,
     TypedDict,
@@ -94,6 +95,7 @@ class Mounts(TypedDict):
     home: PurePosixPath | None
     environments: PurePosixPath | None
     attachments: PurePosixPath | None
+    tmp: NotRequired[PurePosixPath]
     working: dict[UUID7, PurePosixPath]
 
 
@@ -135,6 +137,7 @@ class Habitat(ABC):
     config: HabitatConfig  # This environment's settings, including core access.
     mode: HabitatMode  # Execution mode selected for this invocation.
     host_path: Path  # Host storage root, also exported by hosted providers.
+    tmp_dir: PurePosixPath | None = None  # Only set on an invocation's habitat copy.
     reh: RehState = field(default_factory=RehState, init=False, repr=False)
 
     mounts: Mounts = field(
@@ -167,6 +170,14 @@ class Habitat(ABC):
                 npm_config_store_dir=str(root / "pnpm"),
             )
         return settings
+
+    @property
+    def tool_environment(self) -> dict[str, str]:
+        """Thread-local settings for tools, separate from the shared runtime."""
+        env = self.environment
+        if self.tmp_dir is not None:
+            env["TMPDIR"] = str(self.tmp_dir)
+        return env
 
     @property
     def writable_dirs(self) -> list[PurePosixPath]:
@@ -239,19 +250,19 @@ class Habitat(ABC):
 
     def mount_key(
         self, volume: Volume
-    ) -> Literal["home", "environments", "attachments"] | None:
+    ) -> Literal["home", "environments", "attachments", "tmp"] | None:
         if volume.is_profile:
             if volume.usage != self.type:
                 raise HabitatError("Profile belongs to another habitat provider")
             return "home"
-        if volume.usage in ("environments", "attachments"):
+        if volume.usage in ("environments", "attachments", "tmp"):
             return volume.usage
         return None
 
     def path(self, volume: Volume) -> Path | PurePosixPath:
         """The volume location visible to the harness in this environment."""
         key = self.mount_key(volume)
-        if key is not None:
+        if key is not None and key in self.mounts:
             return self.mounts[key] or volume.path
         return self.mounts["working"].get(volume.id, volume.path)
 
@@ -503,6 +514,7 @@ class ManagedHabitat(Habitat, ABC):
         "tree",
         "projects",
         "attachments",
+        "tmp",
         "environments",
     )
     name: str = "default"  # Configured habitat name, independent of the owner.

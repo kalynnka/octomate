@@ -56,7 +56,7 @@ async def test_profile_lookup_is_read_only_and_scoped_to_owner_and_habitat(
         assert await session.count(Volume) == 1
 
 
-@pytest.mark.parametrize("usage", ["native", "srt", "sbx", "environments"])
+@pytest.mark.parametrize("usage", ["native", "srt", "sbx", "environments", "tmp"])
 async def test_shared_slots_survive_new_manager_instances(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
@@ -116,6 +116,11 @@ async def test_project_lookup_is_shared_read_only_and_owner_scoped(
     manager = VolumeManager(host_storage=HostStorageManager(tmp_path))
     project = await ProjectManager(volumes=manager).create(owner.id, name="shared")
     original = await project.volume
+    volume = await manager.get(owner.id, original.id)
+    assert volume.storage is original.storage
+    assert volume.last_used_at == original.last_used_at
+    with pytest.raises(FileNotFoundError):
+        await manager.get(other.id, original.id)
     for thread in (await a_thread("first"), await a_thread("second")):
         loaded = await manager.find_workspace(owner.id, thread, project.id)
         assert loaded is not None

@@ -160,6 +160,7 @@ class SrtHabitat(ManagedHabitat):
                     "root": str(self.host_path),
                     "additional_dirs": [str(path) for path in self.additional_dirs],
                     "read_only": self.read_only,
+                    "tmp_dir": str(self.tmp_dir) if self.tmp_dir else None,
                 }
             ),
         ]

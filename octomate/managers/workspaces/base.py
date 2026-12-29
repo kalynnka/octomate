@@ -5,20 +5,21 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from pydantic import UUID7
 
 from octomate.habitat.base import Habitat, HabitatError
 from octomate.managers.base import Manager
+from octomate.managers.habitat import HabitatManager
 from octomate.managers.project import ProjectManager
 from octomate.managers.storages import HostStorageManager
 from octomate.managers.volumes import VolumeManager
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
-from octomate.schemas.volumes import UnregisteredProjectError, Volume
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.volumes import UnregisteredProjectError, Volume, VolumeMount
+from octomate.schemas.workspaces import WorkspaceVolumes
 from octomate.types.volumes import HabitatUsage
 
 if TYPE_CHECKING:
@@ -28,9 +29,20 @@ if TYPE_CHECKING:
 class WorkspaceManager(Manager):
     """Compose direct project volumes or retained worktrees; projectless chats are temporary."""
 
-    def __init__(self, *, projects: ProjectManager, volumes: VolumeManager) -> None:
+    def __init__(
+        self,
+        *,
+        projects: ProjectManager,
+        volumes: VolumeManager,
+        threads: ThreadManager | None = None,
+        habitats: dict[str, HabitatManager] | None = None,
+    ) -> None:
         self.projects: ProjectManager = projects
         self.volumes: VolumeManager = volumes
+        self.threads: ThreadManager | None = threads
+        self.habitats: dict[str, HabitatManager] = (
+            habitats if habitats is not None else {}
+        )
 
     @property
     def host_storage(self) -> HostStorageManager:
@@ -61,12 +73,53 @@ class WorkspaceManager(Manager):
             return project
         if thread_id is None:
             raise ValueError("A workspace requires a thread or project")
+        return await self.owned_thread(owner_id, threads, thread_id)
+
+    async def owned_thread(
+        self, owner_id: UUID7, threads: ThreadManager, thread_id: UUID7
+    ) -> Thread:
         thread = await threads.get(thread_id, with_messages=False, user_id=owner_id)
         if thread is None:
             raise FileNotFoundError("Thread not found")
         if thread.owner_id != owner_id:
             raise PermissionError("Only the thread owner may connect to its workspace")
         return thread
+
+    @asynccontextmanager
+    async def mount(
+        self, thread_id: UUID7, *, owner_id: UUID7, volume_id: UUID7
+    ) -> AsyncGenerator[tuple[Habitat, VolumeMount]]:
+        """Authorize one source volume without preparing the rest of the workspace."""
+        if self.threads is None:
+            raise HabitatError("Thread access is unavailable")
+        thread = await self.owned_thread(owner_id, self.threads, thread_id)
+        if thread.kind == "native_thread":
+            raise HabitatError(
+                "External native session files are not available on core"
+            )
+        primary = thread.project.value
+        if thread.project_id is not None and (
+            primary is None or primary.owner_id != owner_id or not primary.enabled
+        ):
+            raise FileNotFoundError("Project not found")
+        volume = await self.volumes.get(owner_id, volume_id)
+        if volume.usage not in ("tmp", "attachments"):
+            chat = (
+                thread.project_id is None
+                and volume.usage == "tree"
+                and volume.thread_id == thread_id
+            )
+            if not chat and not any(
+                project.volume_id == volume_id
+                and project.owner_id == owner_id
+                and project.enabled
+                for project in thread.selected_projects
+            ):
+                raise PermissionError("Volume is not selected by this workspace")
+        manager = HabitatManager.for_volume(self.habitats, volume)
+        async with manager.connect_volume(volume) as habitat:
+            root = PurePosixPath(habitat.path(volume))
+            yield habitat, volume.mount(root, thread_id, worktree=thread.worktree)
 
     async def resolve(
         self,
@@ -77,7 +130,7 @@ class WorkspaceManager(Manager):
         habitat: HabitatUsage = "native",
         additional_projects: list[Project] | None = None,
         worktree: bool = False,
-    ) -> Workspace:
+    ) -> WorkspaceVolumes:
         """Resolve storage without cloning, checking out, or changing project files."""
         additional_projects = additional_projects or []
         if additional_projects and project is None:
@@ -89,7 +142,7 @@ class WorkspaceManager(Manager):
                 raise UnregisteredProjectError("Projects require a registered user")
             if thread_id is None:
                 raise ValueError("Temporary workspaces require a thread")
-            return Workspace(
+            return WorkspaceVolumes(
                 thread_id=thread_id,
                 volume=Volume(
                     storage=self.host_storage.temporary(thread_id),
@@ -108,6 +161,11 @@ class WorkspaceManager(Manager):
                 self.volumes.slot(owner_id, "environments")
             )
             attachments = tasks.create_task(self.volumes.slot(owner_id, "attachments"))
+            tmp = (
+                tasks.create_task(self.volumes.slot(owner_id, "tmp"))
+                if thread_id is not None
+                else None
+            )
             home = tasks.create_task(self.volumes.slot(owner_id, habitat))
             project_tasks = [
                 tasks.create_task(self.volumes.resolve(await item.volume))
@@ -120,7 +178,7 @@ class WorkspaceManager(Manager):
             )
         project_volumes = [item.result() for item in project_tasks]
         work = chat.result() if chat is not None else project_volumes[0]
-        return Workspace(
+        return WorkspaceVolumes(
             thread_id=thread_id,
             project=project,
             additional_projects=additional_projects,
@@ -129,6 +187,7 @@ class WorkspaceManager(Manager):
             worktree=worktree,
             environments=environments.result(),
             attachments=attachments.result(),
+            tmp=tmp.result() if tmp is not None else None,
             home=home.result(),
         )
 
@@ -142,7 +201,7 @@ class WorkspaceManager(Manager):
         habitat: HabitatUsage = "native",
         additional_projects: list[Project] | None = None,
         worktree: bool = False,
-    ) -> AsyncGenerator[Workspace]:
+    ) -> AsyncGenerator[WorkspaceVolumes]:
         workspace = await self.resolve(
             thread_id,
             project,
@@ -154,12 +213,13 @@ class WorkspaceManager(Manager):
         async with workspace():
             yield workspace
 
-    async def prepare(self, workspace: Workspace) -> Path:
-        """Prepare persistent project storage before a handoff binds its thread."""
-        if workspace.project is None:
-            raise ValueError("A project handoff requires a project")
-        async with workspace():
-            return workspace.path
+    async def prepare(self, project: Project) -> Path:
+        """Prepare only the project's persistent storage for a handoff."""
+        volume = await self.volumes.resolve(await project.volume)
+        if volume.owner_id != project.owner_id:
+            raise PermissionError("Project and volume owners do not match")
+        async with volume() as path:
+            return path
 
     async def worktree(
         self,

@@ -16,7 +16,7 @@ from lark_oapi.core.token.manager import TokenManager
 from pydantic import SecretStr
 from pydantic_ai.usage import RunUsage
 
-from octomate.config import ChannelConfig, ChannelStreamConfig, CodexConfig
+from octomate.config import ChannelConfig, ChannelStreamConfig
 from octomate.events import (
     ResultSegmentEvent,
     RunEndedEvent,
@@ -41,7 +41,7 @@ from tentacles.napcat import NapcatInk
 from tentacles.slack.ink import SlackInk
 from tests.channels.discord.fakes import a_message, a_thread
 from tests.support.channels import FakeChannelTentacle, stored_segment
-from tests.support.managers import a_habitat_manager, a_workspace_manager
+from tests.support.managers import a_habitat_manager
 from tests.support.nerve import drawing
 from tests.support.users import a_user, an_owned_profile
 
@@ -60,25 +60,23 @@ def attachment(image: bool = False) -> OutboundAttachment:
 
 
 @pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("location", ["project", "tmp", "attachments"])
 @pytest.mark.usefixtures("in_memory_engine")
-async def test_reply_files_use_the_channel_workspace_and_preserve_order(
-    stream: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_reply_files_use_the_source_workspace_and_preserve_order(
+    stream: bool, location: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     channel = FakeChannelTentacle(
         config=ChannelConfig(
-            type="fake", stream=ChannelStreamConfig(enabled=stream), agents=["codex"]
+            type="fake", stream=ChannelStreamConfig(enabled=stream), agents=["inkling"]
         )
     )
     host = channel.octomate
-    host.config.tentacles["codex"] = CodexConfig()
-    workspaces = a_workspace_manager(root=tmp_path / "volumes")
-    host.habitats["native"] = a_habitat_manager(workspaces)
-    host.threads.projects = workspaces.projects
+    host.habitats["selected"] = a_habitat_manager(host.workspaces)
     owner = await a_user(profiles={"im": "alice"})
     sender = an_owned_profile(user=owner)
     address = ChannelAddress("im", "thread", "room", "alice", "task")
-    project = await workspaces.projects.create(owner.id, name="demo")
-    await host.threads.ensure(address, owner_id=owner.id, project=project)
+    project = await host.projects.create(owner.id, name="demo")
+    thread = await host.threads.ensure(address, owner_id=owner.id, project=project)
     await host.threads.record_inbounds(
         [
             MessageEvent(
@@ -92,34 +90,46 @@ async def test_reply_files_use_the_channel_workspace_and_preserve_order(
             )
         ]
     )
-    checkout = (await project.volume).path
-    (checkout / "result.txt").write_bytes(b"workspace")
-    outside = tmp_path / "host.txt"
-    outside.write_bytes(b"private")
+    async with host.habitats["selected"].connect(thread, owner.id) as workspace:
+        volume = {
+            "project": workspace.volume,
+            "tmp": workspace.tmp,
+            "attachments": workspace.attachments,
+        }[location]
+        assert volume is not None
+        path = Path(workspace.mounts[volume.id].root) / "result.txt"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"workspace")
+        source = workspace.reference(str(path))
     segments: list[MessageSegment] = [
         ReplySegment(data={"id": "question"}),
         MarkdownSegment(data={"text": "before"}),
-        FileSegment(data=FileData(file="result.txt")),
+        FileSegment(data=source),
         await stored_segment(channel, owner.id, tmp_path / "report.pdf", b"stored"),
-        FileSegment(data=FileData(file=str(outside))),
+        FileSegment(data=FileData(file="result.txt")),
         await stored_segment(
             channel, (await a_user("bob")).id, tmp_path / "hidden.pdf", b"private"
         ),
         MarkdownSegment(data={"text": "after"}),
     ]
+    address = ChannelAddress("im", "group", "room", "alice")
     uploads: list[tuple[int, str | None, bytes]] = []
 
     async def upload(
         address: ChannelAddress, attachment: OutboundAttachment, *, reply_to: str | None
     ) -> str:
         data = b"".join([chunk async for chunk in attachment.chunks])
+        connections = host.habitats["selected"].residences[owner.id].connections
+        assert bool(connections) == (attachment.name == "result.txt")
         uploads.append((len(channel.sent), reply_to, data))
         return "uploaded"
 
     monkeypatch.setattr(channel.ink, "send_file", upload)
     async with drawing(channel):
         for event in (
-            RunStartedEvent(address=address, sender=sender, agent_tentacle_id="codex"),
+            RunStartedEvent(
+                address=address, sender=sender, agent_tentacle_id="retired"
+            ),
             *(ResultSegmentEvent(segment=segment) for segment in segments),
             RunResultEvent(output=segments, usage=RunUsage()),
             RunEndedEvent(),
@@ -128,13 +138,15 @@ async def test_reply_files_use_the_channel_workspace_and_preserve_order(
                 ChannelTopic(channel.id), Impulse(event, address)
             )
 
+    assert not host.habitats["selected"].residences[owner.id].connections
+    assert owner.id not in host.habitats["native"].residences
     assert uploads == [(1, "question", b"workspace"), (1, "question", b"stored")]
     text = "\n\n".join(
         message["text"] for _, _, messages, *_ in channel.sent for message in messages
     )
     assert text == "before\n\n[file unavailable]\n\n[file unavailable]\n\nafter"
     assert isinstance(segments[2], FileSegment)
-    assert segments[2].data == FileData(file="result.txt")
+    assert segments[2].data == source
 
 
 @pytest.mark.parametrize("outcome", ["success", "rejected", "cancelled", "wrong_id"])

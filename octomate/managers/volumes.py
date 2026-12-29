@@ -32,6 +32,17 @@ class VolumeManager(Manager, Locks[UUID7]):
         volume.storage = self.host_storage.get(volume.storage.path)
         return volume
 
+    async def get(self, owner_id: UUID7, volume_id: UUID7) -> Volume:
+        """Look up an existing volume without preparing or acquiring its contents."""
+        async with async_session() as session:
+            volume = await session.one_or_none(
+                Volume,
+                expressions=[Volume["owner_id"] == owner_id, Volume["id"] == volume_id],
+            )
+        if volume is None:
+            raise FileNotFoundError("Volume not found")
+        return await self.resolve(volume)
+
     async def find_workspace(
         self, owner_id: UUID7, thread_id: UUID7, project_id: UUID7 | None = None
     ) -> Volume | None:

@@ -135,8 +135,8 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
             id=uuid7(),
             permission_mode="default",
             conversation=conversation,
-            habitat=habitat,
             workspace=Workspace(
+                habitat=habitat,
                 thread_id=thread.id,
                 project=a_project(work) if project else None,
                 volume=Volume(owner_id=owner, storage=HostDirectory(work)),

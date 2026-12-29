@@ -22,6 +22,7 @@ from octomate.managers.invocation import Invocation
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import InvocationScope
+from octomate.schemas.workspaces import Workspace
 from tentacles.codex.client import SharedCodex
 from tentacles.codex.ink import (
     DRIVEN_CONFIG_OVERRIDES,
@@ -249,8 +250,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
                 conversation=Conversation(
                     thread_id=workspace.thread_id, agent_tentacle_id="codex"
                 ),
-                habitat=sandbox,
-                workspace=workspace,
+                workspace=Workspace.from_volumes(workspace, sandbox),
             )
             config = CodexConfig(
                 codex_bin="/usr/local/bin/codex",

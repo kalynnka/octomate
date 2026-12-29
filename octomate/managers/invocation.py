@@ -90,7 +90,6 @@ class Invocation:
     id: UUID7  # Allocated by core before acquisition, shared with lifecycle events.
     conversation: Conversation  # Resolved by core; the run's history and settings.
     workspace: Workspace  # Prepared volume composition, owned by core for this call.
-    habitat: Habitat  # Prepared environment, owned by core for this call.
     provider: Provider[Any] | None = field(default=None, repr=False)
     model: Model | str | None = field(default=None, repr=False)
     effort: str | None = None
@@ -100,11 +99,14 @@ class Invocation:
     parent_tool_call_id: str | None = None  # The commission or whisper call it answers.
 
     def __post_init__(self) -> None:
-        if isinstance(self.habitat, ManagedHabitat):
-            if self.owner_id is None:
-                raise ValueError("Habitat execution requires a registered user")
-            if self.habitat.user_id != self.owner_id:
-                raise ValueError("Habitat and volume owners do not match")
+        if self.thread_id != self.workspace.thread_id:
+            raise PermissionError(
+                "An invocation requires its owning thread's workspace"
+            )
+
+    @property
+    def habitat(self) -> Habitat:
+        return self.workspace.habitat
 
     @property
     def model_name(self) -> str | None:
@@ -147,12 +149,15 @@ class Invocation:
 
     @property
     def writable_dirs(self) -> list[Path | PurePosixPath]:
-        """Extra projects, shared dependencies and this thread's attachment copies."""
-        attachments = self.attachments
+        """Extra projects, shared dependencies and this thread's files."""
         return [
             *self.additional_dirs,
             *self.habitat.writable_dirs,
-            *([attachments] if attachments is not None else []),
+            *(
+                path
+                for path in (self.attachments, self.habitat.tmp_dir)
+                if path is not None
+            ),
         ]
 
     @property
@@ -429,12 +434,11 @@ class InvocationManager(Manager):
             conversation_id=conversation.id,
             owner_id=owner_id,
             mode=selection.mode,
-        ) as (workspace, habitat):
+        ) as workspace:
             invocation = Invocation(
                 id=invocation_id,
                 conversation=conversation,
                 workspace=workspace,
-                habitat=habitat,
                 provider=provider,
                 model=runtime_model,
                 effort=effort,

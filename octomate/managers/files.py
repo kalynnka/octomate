@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from functools import cache, partial
 from io import BytesIO
 from pathlib import PurePosixPath
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, TypeGuard
 
 import opendal
 from anyio import CancelScope, to_thread
@@ -22,6 +22,7 @@ from arcanus.materia.sqlalchemy import AsyncSession, joinedload
 from fastapi import UploadFile
 from octomate_protocol.config import data_root
 from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
+from pydantic_ai import AgentRunResultEvent
 from sqlalchemy import (
     ColumnElement,
     and_,
@@ -38,9 +39,10 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.file import FileConfig
 from octomate.database import async_session
-from octomate.habitat import Habitat, ManagedHabitat
+from octomate.events import ResultSegmentEvent
+from octomate.habitat import HabitatError
 from octomate.managers.base import Locks, Manager
-from octomate.managers.invocation import Interruption, Invocation
+from octomate.managers.invocation import Interruption, Invocation, RunInterrupted
 from octomate.schemas.artifacts import FileArtifact, HtmlArtifact, McpAppArtifact
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import (
@@ -56,10 +58,13 @@ from octomate.schemas.files import (
 )
 from octomate.schemas.messages import ModelMessage
 from octomate.schemas.segments import (
+    FileData,
     FileSegment,
     HabitatFileData,
     MessageSegment,
+    Segment,
     StoredFileData,
+    TextSegment,
     replace_attachments_with_limit_notice,
 )
 from octomate.schemas.skills import Skill
@@ -73,6 +78,10 @@ from octomate.types.files import (
     detect_media_type,
 )
 from octomate.utils import complete_on_cancel
+
+if TYPE_CHECKING:
+    from octomate.managers.workspaces import WorkspaceManager
+    from octomate.tentacles.stream import ReactStreamEvent
 
 CHUNK_SIZE = 512 * 1024
 FRAME_WINDOW_LOG = 23  # 8 MiB for repeated images in transcript history.
@@ -232,6 +241,19 @@ async def interruptible(
         yield chunk
 
 
+def is_segment_result[OutputT](
+    event: ReactStreamEvent[OutputT],
+) -> TypeGuard[AgentRunResultEvent[Sequence[MessageSegment]]]:
+    if not isinstance(event, AgentRunResultEvent):
+        return False
+    output = event.result.output
+    return (
+        isinstance(output, Sequence)
+        and not isinstance(output, str)
+        and all(isinstance(segment, Segment) for segment in output)
+    )
+
+
 class FileLimitExceeded(ValueError):
     """An upload exceeds a configured attachment limit."""
 
@@ -272,6 +294,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         )
     )
     config: FileConfig = field(default_factory=FileConfig)
+    workspaces: WorkspaceManager | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self) -> None:
         if not self.storage.capability().write_with_if_not_exists:
@@ -856,9 +879,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if isinstance(source, HabitatFileData):
             if invocation is None or invocation.owner_id != owner_id:
                 raise PermissionError("A habitat file requires its owner's invocation")
-            async with self.live(
-                source, workspace=invocation.workspace, habitat=invocation.habitat
-            ) as attachment:
+            async with self.live(source, invocation.workspace) as attachment:
                 yield replace(
                     attachment,
                     chunks=interruptible(attachment.chunks, invocation.interruption),
@@ -951,103 +972,114 @@ class FileManager(Manager, Locks[uuid.UUID]):
                     await filesystem.remove(str(allocated))
             raise
 
-    @staticmethod
-    def workspace_reference(
-        path: str, *, thread_id: uuid.UUID, workspace: Workspace, habitat: Habitat
-    ) -> HabitatFileData:
-        """Map a path inside the mounted workspace. Only live() authorizes a read."""
-        target = (
-            PurePosixPath(habitat.path(workspace.volume)) / workspace.directory / path
-        )
-        roots = {
-            volume.id: habitat.path(volume)
-            for volume in (workspace.volume, *workspace.additional_volumes)
-        }
-        attachments = habitat.mounts["attachments"]
-        if workspace.attachments is not None and attachments is not None:
-            roots[workspace.attachments.id] = attachments
+    async def resolve_reply_files[OutputT](
+        self, event: ReactStreamEvent[OutputT], invocation: Invocation | None
+    ) -> None:
+        """Bind streamed segments and the final reply independently while the source is open."""
+        if isinstance(event, ResultSegmentEvent) and isinstance(
+            event.segment, FileSegment
+        ):
+            event.segment = await self.reply_file(event.segment, invocation)
+        if not is_segment_result(event):
+            return
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                pending = {
+                    index: tasks.create_task(self.reply_file(segment, invocation))
+                    for index, segment in enumerate(event.result.output)
+                    if isinstance(segment, FileSegment)
+                }
+        except* RunInterrupted as errors:
+            raise errors.exceptions[0] from None
+        if pending:
+            segments = list(event.result.output)
+            for index, task in pending.items():
+                segments[index] = task.result()
+            event.result.output = segments
 
-        volume_id = next(
-            (key for key, root in roots.items() if target.is_relative_to(root)), None
-        )
-        if volume_id is None:
-            raise PermissionError("File is outside the selected workspace")
-
-        return HabitatFileData(
-            thread_id=thread_id,
-            volume_id=volume_id,
-            relative_path=target.relative_to(roots[volume_id]),
-        )
+    async def reply_file(
+        self, segment: FileSegment, invocation: Invocation | None
+    ) -> FileSegment | TextSegment:
+        """Only core may supply a reply file's thread and volume."""
+        unavailable = TextSegment(data={"text": "[file unavailable]"})
+        if invocation is None or invocation.owner_id is None:
+            return unavailable
+        try:
+            match segment.data:
+                case FileData(file=path):
+                    source = await self.reference(path, invocation=invocation)
+                    return FileSegment(data=source)
+                case StoredFileData(file_id=file_id):
+                    await self.verified(file_id, owner_id=invocation.owner_id)
+                    return segment
+                case HabitatFileData():
+                    return unavailable
+        except OSError, ValueError, HabitatError, NotImplementedError:
+            return unavailable
 
     async def reference(self, path: str, *, invocation: Invocation) -> HabitatFileData:
         """Bind an agent path to its source volume and check access without reading."""
-        workspace = invocation.workspace
-        source = self.workspace_reference(
-            path,
-            thread_id=invocation.thread_id,
-            workspace=workspace,
-            habitat=invocation.habitat,
-        )
+        source = invocation.workspace.reference(path)
         invocation.interruption.check()
-        async with self.live(source, workspace=workspace, habitat=invocation.habitat):
+        async with self.live(source, invocation.workspace):
             invocation.interruption.check()
             return source
 
     @asynccontextmanager
-    async def live(
+    async def open_attachment(
         self,
-        source: HabitatFileData,
+        source: FileData | StoredFileData | HabitatFileData,
         *,
-        workspace: Workspace,
-        habitat: Habitat,
+        owner_id: uuid.UUID | None,
     ) -> AsyncGenerator[OutboundAttachment]:
-        """Stream a live file from a mounted workspace, leaving the file in place.
+        """Stream an authorized reply file, holding its volume through delivery."""
+        if owner_id is None:
+            raise PermissionError("File delivery requires a registered owner")
+        if isinstance(source, StoredFileData):
+            async with self.dematerialize(source, owner_id=owner_id) as attachment:
+                yield attachment
+            return
+        if not isinstance(source, HabitatFileData):
+            raise PermissionError("The file has no authorized source")
+        async with self.live(source, owner_id) as attachment:
+            yield attachment
 
-        Paths are volume-relative, but only the selected checkout or the source
-        thread's attachment directory is authorized for delivery.
-        """
-        if workspace.owner_id is None or source.thread_id != workspace.thread_id:
-            raise PermissionError("A file requires its owning thread's workspace")
-
-        if (
-            isinstance(habitat, ManagedHabitat)
-            and habitat.user_id != workspace.owner_id
-        ):
-            raise PermissionError("Habitat and workspace owners do not match")
-
-        attachments = workspace.attachments
-        if attachments is not None and source.volume_id == attachments.id:
-            mount = habitat.mounts["attachments"]
-            if mount is None:
-                raise PermissionError("The attachments volume is not mounted")
-            root = mount / str(workspace.thread_id)
-            path = mount / source.relative_path
-        else:
-            working = (workspace.volume, *workspace.additional_volumes)
-            volume = next((v for v in working if v.id == source.volume_id), None)
-            if volume is None:
+    @asynccontextmanager
+    async def live(
+        self, source: HabitatFileData, access: Workspace | uuid.UUID
+    ) -> AsyncGenerator[OutboundAttachment]:
+        """Reuse the invocation workspace or mount the source volume for its owner."""
+        if isinstance(access, Workspace):
+            if access.owner_id is None or source.thread_id != access.thread_id:
+                raise PermissionError("A file requires its owning thread's workspace")
+            selected = access.mounts.get(source.volume_id)
+            if selected is None:
                 raise PermissionError("Volume is not selected by this workspace")
-            base = habitat.path(volume)
-            root = base / workspace.directory
-            path = base / source.relative_path
-
-        if not path.is_relative_to(root):
-            raise PermissionError("File is outside the authorized directory")
-        filesystem = habitat.filesystem
-        resolved = PurePosixPath(await filesystem.realpath(str(path)))
-        if not resolved.is_relative_to(root):
-            raise PermissionError("File resolves outside the authorized directory")
-        async with (
-            filesystem.open(str(resolved), "rb") as (reader, size),
-            aclosing(prefetch(reader, expected_size=size)) as chunks,
-        ):
-            name = source.relative_path.name
-            yield OutboundAttachment(
-                name=name,
-                media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
-                size=size,
-                chunks=chunks,
+            connection = nullcontext((access.habitat, selected))
+        else:
+            if self.workspaces is None:
+                raise HabitatError("Workspace access is unavailable")
+            connection = self.workspaces.mount(
+                source.thread_id, owner_id=access, volume_id=source.volume_id
             )
+        async with connection as (habitat, mount):
+            path = mount.resolve(source.relative_path)
+            filesystem = habitat.filesystem
+            resolved = PurePosixPath(await filesystem.realpath(str(path)))
+            if not resolved.is_relative_to(mount.root):
+                raise PermissionError("File resolves outside the authorized directory")
+            async with (
+                filesystem.open(str(resolved), "rb") as (reader, size),
+                aclosing(prefetch(reader, expected_size=size)) as chunks,
+            ):
+                name = source.relative_path.name
+                yield OutboundAttachment(
+                    name=name,
+                    media_type=mimetypes.guess_type(name)[0]
+                    or "application/octet-stream",
+                    size=size,
+                    chunks=chunks,
+                )
 
     async def schedule_expiry(self, session: AsyncSession, file_id: uuid.UUID) -> None:
         """Start retention in the transaction that releases a file reference."""

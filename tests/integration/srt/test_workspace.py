@@ -52,8 +52,8 @@ def invocation(habitat: SrtHabitat, tmp_path: Path) -> Invocation:
     thread = uuid7()
     return Invocation(
         id=uuid7(),
-        habitat=habitat,
         workspace=Workspace(
+            habitat=habitat,
             thread_id=thread,
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(root)),
         ),

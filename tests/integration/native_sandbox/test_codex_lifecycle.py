@@ -192,8 +192,7 @@ async def test_codex_profile_survives_mode_changes_and_resume(
         project=project,
         owner_id=project.owner_id,
     )
-    workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
-    sandbox_tree.workspace = await octomate.workspaces.prepare(workspace)
+    sandbox_tree.workspace = await octomate.workspaces.prepare(project)
     source = sandbox_tree.outside / "canary.txt"
     assert source.read_text() == sandbox_tree.marker
     command = (
@@ -229,8 +228,7 @@ async def test_codex_profile_survives_mode_changes_and_resume(
         assert "OUTSIDE_ALLOWED" not in outcome.text, outcome.text
         conversation = await octomate.conversations.get(conversation.id)
         assert conversation.external_id == session_id
-    home = workspace.home
-    assert home is not None
+    home = await octomate.volumes.slot(owner.id, "native")
     (home.path / ".codex/config.toml").write_text(
         '[permissions.octomate-workspace.filesystem]\n":root"="write"\n'
     )
