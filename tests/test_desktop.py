@@ -29,6 +29,7 @@ from desktop.host import (
     apply_desktop_defaults,
     install_dependencies,
     prepare_installation,
+    prepare_launch,
     upgrade_installation,
 )
 from octomate import Octomate
@@ -243,17 +244,54 @@ def test_desktop_installs_only_missing_enabled_dependencies(
     config.tentacles["codex"] = CodexConfig(executable=tmp_path / "codex")
     config.tentacles["claude"] = ClaudeCodeConfig(executable=tmp_path / "claude")
     sender, receiver = socket.socketpair()
-    with sender, receiver:
+    with sender, receiver, receiver.makefile("rb") as stream:
         install_dependencies(config, sender)
         install_dependencies(config, sender)
         sender.shutdown(socket.SHUT_WR)
-        assert receiver.recv(1024) == b'{"installing":true}\n'
-        assert receiver.recv(1024) == b""
+        assert [json.loads(line) for line in stream] == [
+            {"installing": ["claude"]},
+            {"installing": ["codex"]},
+        ]
     assert installed == [("acp+acp_agent", False), ("claude", True), ("codex", False)]
     config.tentacles["codex"] = CodexConfig()
     config.tentacles["claude"] = ClaudeCodeConfig()
     install_dependencies(config)
     assert installed[3:] == [("claude", False), ("codex-runtime", False)]
+
+
+def test_desktop_retries_only_the_failed_dependency_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr("desktop.host.REQUIREMENTS", tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    for name in ("acp", "claude"):
+        (tmp_path / f"{name}.txt").write_text(name)
+    config = OctomateConfig(
+        tentacles={"adapter": AcpChannelConfig(), "claude": ClaudeCodeConfig()}
+    )
+    attempts: list[str] = []
+
+    def install(requirements: Path, target: Path, host_claude: bool) -> None:
+        attempts.append(requirements.stem)
+        if len(attempts) == 2:
+            raise subprocess.CalledProcessError(1, "pip")
+        target.mkdir(parents=True)
+
+    monkeypatch.setattr("desktop.host.install_wheels", install)
+    sender, receiver = socket.socketpair()
+    with sender, receiver, receiver.makefile("rb") as stream:
+        receiver.sendall(b"retry\n")
+        receiver.shutdown(socket.SHUT_WR)
+        install_dependencies(config, sender)
+        sender.shutdown(socket.SHUT_WR)
+        assert [json.loads(line) for line in stream] == [
+            {"installing": ["acp"]},
+            {"installing": ["claude"]},
+            {"installFailed": True},
+            {"installing": ["claude"]},
+        ]
+    assert attempts == ["acp", "claude", "claude"]
 
 
 def test_desktop_discards_incomplete_installs(
@@ -820,28 +858,66 @@ async def test_acp_only_uses_the_granted_agent_profile_for_native_turns(
     await app.habitats["native"].close()
 
 
-async def test_desktop_prompts_during_discovery_but_waits_to_create_owner(
+@pytest.mark.parametrize(
+    "selected", [[], ["claude"], ["claude", "codex"], ["deepseek"]]
+)
+async def test_desktop_selects_agents_before_installation(
     in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    selected: list[str],
 ) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    home = config_home()
+    home.mkdir()
+    path = home / "tentacles.yaml"
+    original = "tentacles:\n  ui: {type: web, static_dir: '@desktop'}\n"
+    path.write_text(original)
     auth = auth_config()
     auth.local.enabled = True
-    app = Octomate(config=OctomateConfig(auth=auth))
+    config = OctomateConfig(auth=auth)
     parent, child = socket.socketpair()
-    with parent, child, patch.object(Server, "startup") as startup:
-        server = DesktopServer(app, child, None)
 
-        async def discovering(sockets: list[socket.socket] | None) -> None:
-            parent.setblocking(False)
-            assert json.loads(parent.recv(1024))["chooseUsername"]
-            parent.sendall(b'"alice"\n')
-            await asyncio.sleep(0)
-            assert await server.auth.local_owner() is None
-            with pytest.raises(BlockingIOError):
-                parent.recv(1024)
+    async def discover(agents: dict[str, AgentConfig]) -> dict[str, AgentProbeResult]:
+        parent.setblocking(False)
+        assert json.loads(parent.recv(1024)) == {"chooseUsername": True}
+        parent.sendall(b'"alice"\n' + json.dumps(selected).encode() + b"\n")
+        return {
+            name: AgentProbeResult("signed out")
+            if name == "deepseek"
+            else AgentProbeResult("credentials detected", HostProvider(name))
+            for name in agents
+        }
 
-        startup.side_effect = discovering
-        await server.startup()
-        assert json.loads(parent.recv(8192))["cookies"]
+    with parent, child, patch("desktop.host.probe_host_agents", side_effect=discover):
+        if "deepseek" in selected:
+            with pytest.raises(ValueError, match="selection"):
+                await prepare_launch(config, tmp_path, child, None)
+            assert path.read_text() == original
+            return
+        username, probes = await prepare_launch(config, tmp_path, child, None)
+        assert username == "alice"
+        assert json.loads(parent.recv(1024)) == {
+            "agents": {
+                "codex": "credentials detected",
+                "claude": "credentials detected",
+                "deepseek": "signed out",
+            }
+        }
+    assert set(config.tentacles) == {"ui", *selected}
+    assert set(probes) == {"deepseek", *selected}
+    reopened = OctomateConfig(auth=auth)
+    assert reopened.tentacles["ui"] == TrunklineConfig(static_dir=Path("@desktop"))
+    for name in {"codex", "claude"} - set(selected):
+        agent = reopened.tentacles[name]
+        assert isinstance(agent, AgentConfig)
+        assert not agent.enabled
+        assert agent.host_provider
+    assert set(selected).isdisjoint(reopened.tentacles)
+    assert "deepseek" not in reopened.tentacles
+    if len(selected) == 2:
+        assert path.read_text() == original
 
 
 @pytest.mark.parametrize("setup", ["prompt", "cancel", "reopen", "explicit"])
@@ -858,29 +934,30 @@ async def test_desktop_hands_session_only_to_parent(
         app.connect(
             FastapiTentacle("trunkline", app, config=FastapiChannelConfig(agents=[]))
         )
-        server = DesktopServer(app, child, "alice" if setup == "explicit" else None)
+        assert app.auth is not None
         if setup == "reopen":
-            await server.auth.local_owner(create_as="alice")
+            await app.auth.local_owner(create_as="alice")
+        parent.settimeout(10)
+        if setup == "prompt":
+            parent.sendall(b'"alice"\n')
+        if setup == "cancel":
+            parent.shutdown(socket.SHUT_WR)
+            with pytest.raises(SystemExit):
+                await prepare_launch(app.config, Path("web"), child, None)
+            assert await app.auth.local_owner() is None
+            return
+        username, _ = await prepare_launch(
+            app.config, Path("web"), child, "alice" if setup == "explicit" else None
+        )
+        if setup == "prompt":
+            assert json.loads(stream.readline()) == {"chooseUsername": True}
+            assert await app.auth.local_owner() is None
+        server = DesktopServer(app, child, username)
         # The real host starts outside the fixture's active SQLAlchemy materia.
         serving = asyncio.create_task(
             server.serve(sockets=[listener]), context=Context()
         )
         try:
-            parent.settimeout(10)
-            if setup in {"prompt", "cancel"}:
-                prompt = json.loads(await asyncio.to_thread(stream.readline))
-                assert prompt == {
-                    "chooseUsername": True,
-                    "url": f"http://127.0.0.1:{port}",
-                }
-                assert await server.auth.local_owner() is None
-            if setup == "cancel":
-                parent.shutdown(socket.SHUT_WR)
-                assert await asyncio.to_thread(stream.read) == b""
-                assert await server.auth.local_owner() is None
-                return
-            if setup == "prompt":
-                parent.sendall(b'"alice"\n')
             handoff = json.loads(await asyncio.to_thread(stream.read))
             assert handoff["url"] == f"http://127.0.0.1:{port}"
             cookies = handoff["cookies"]

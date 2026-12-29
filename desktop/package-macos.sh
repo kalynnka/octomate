@@ -39,7 +39,7 @@ else
   cp "$electron/LICENSE" "$electron/LICENSES.chromium.html" "$resources/"
   mkdir -p "$resources/app/config" "$resources/app/src/styles" "$runtime/bin"
   cp desktop/{main.cjs,local.cjs,username.cjs,setup.html,setup.css,Octomate.svg,package.json,host.py} "$resources/app/"
-  cp app/src/styles/motion.css "$resources/app/src/styles/"
+  cp app/src/styles/{lonetrail,motion}.css "$resources/app/src/styles/"
   cp desktop/config/auth.yaml "$resources/app/config/"
   cp -R app/dist "$resources/app/"
   cp "$python" "$interpreter"

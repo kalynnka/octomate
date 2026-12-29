@@ -260,7 +260,7 @@ test('channel selectors are nested and only external profiles offer disconnect',
   assert.match(html, /trk-profile-picker-heading[^>]*><span[^>]*>Channels<\/span><span[^>]*>02<\/span>/)
   assert.match(buttons.find((button) => button.includes('Show Octomate')) ?? '', /data-channel="false"/)
   assert.match(buttons.find((button) => button.includes('Show Octomate')) ?? '', />U01<\/span>/)
-  for (const name of ['Discord', 'Web']) {
+  for (const name of ['Discord', 'Trunkline']) {
     const button = buttons.find((button) => button.includes(`Show ${name}`)) ?? ''
     assert.match(button, /data-channel="true"/)
     assert.match(button, /trk-profile-picker-index/)
@@ -276,7 +276,7 @@ test('channel selectors are nested and only external profiles offer disconnect',
 
 test('channel names blend their brand colors with theme text for a muted palette', () => {
   const channels = [
-    { id: 'trunkline', name: 'Web', color: 'var(--color-accent)' },
+    { id: 'trunkline', name: 'Trunkline', color: 'var(--color-accent)' },
     { id: 'discord', name: 'Discord', color: '#5865F2' },
     { id: 'slack', name: 'Slack', color: '#746576' },
     { id: 'lark', name: 'Lark', color: '#666D82' },

@@ -68,8 +68,7 @@ function highlight(text: string, pattern?: RegExp) {
 function ThreadCard({ row, depth, pattern }: { row: ThreadRow; depth?: number; pattern?: RegExp }) {
   const button = useRef<HTMLButtonElement>(null)
   const match = pattern?.exec(row.title)
-  const channel = row.native ? ['uploads', 'native'].find(name => pattern?.test(name))
-    : row.channel === 'trunkline' && !pattern?.test('trunkline') ? 'Web' : row.channel
+  const channel = row.native ? ['uploads', 'native'].find(name => pattern?.test(name)) : row.channel
   const phase = row.activity?.attention ? 'attention' : row.running ? 'running' : 'idle'
   const label = row.native && phase === 'running' ? 'live' : row.activity?.text
   const previous = useRef({ phase, label })
@@ -553,7 +552,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   const currentIndex = order.findIndex(t => t.on)
   const railProjects = catalog.filter(p => managed.has(p.id) || projectIds.includes(p.id)).sort((a, b) => compareGroups(a.id, b.id))
   const summary = [
-    agents.join('+'), channels.map(id => id === 'trunkline' ? 'web' : id).join('+'),
+    agents.join('+'), channels.join('+'),
     railProjects.filter(p => projectIds.includes(p.id)).map(p => p.name).join('+'),
   ].filter(Boolean).join(' · ') || 'all'
   const setSearch = (value: string) => {

@@ -1,4 +1,5 @@
 const { spawn } = require('node:child_process')
+const { once } = require('node:events')
 const { closeSync, mkdirSync, openSync, realpathSync } = require('node:fs')
 const { homedir } = require('node:os')
 const { isAbsolute, join } = require('node:path')
@@ -43,7 +44,13 @@ async function launchLocal(username) {
   const pipe = child.stdio[3]
   child.once('error', error => pipe.destroy(error))
   const messages = createInterface({ input: pipe })[Symbol.asyncIterator]()
-  const nextReply = async () => JSON.parse((await messages.next()).value)
+  async function nextReply(contents) {
+    while (true) {
+      const message = JSON.parse((await messages.next()).value)
+      if (!message.stage) return message
+      contents?.send('progress', message.stage, message.ids)
+    }
+  }
   let reply = firstLaunch ? null : await nextReply()
   let prompted = false
   if (!reply || reply.installing || reply.chooseUsername) {
@@ -57,6 +64,19 @@ async function launchLocal(username) {
     })
     const contents = setup.webContents
     contents.on('will-navigate', event => event.preventDefault())
+    async function ask(stage, data) {
+      const show = () => {
+        if (contents.getURL() === page) contents.send(stage, data)
+      }
+      contents.on('did-finish-load', show)
+      show()
+      const [event, answer] = await once(contents.ipc, stage)
+      contents.off('did-finish-load', show)
+      if (event.senderFrame !== contents.mainFrame || event.senderFrame.url !== page) {
+        throw new Error('Unexpected setup response')
+      }
+      return answer
+    }
     const cancel = () => {
       pipe.end()
       app.quit()
@@ -65,25 +85,32 @@ async function launchLocal(username) {
     try {
       await setup.loadURL(page)
       setup.show()
-      reply ??= await nextReply()
-      if (reply.installing) {
-        contents.send('installing')
-        reply = await nextReply()
-      }
+      reply ??= await nextReply(contents)
       if (reply.chooseUsername) {
         prompted = true
-        const showPrompt = () => {
-          if (contents.getURL() === page) contents.send('prompt-username')
+        const name = await ask('prompt-username')
+        if (typeof name !== 'string' || !name.trim() || [...name].length > 100) {
+          throw new Error('Invalid local username')
         }
-        contents.on('did-finish-load', showPrompt)
-        contents.ipc.once('choose-username', (event, name) => {
-          if (event.senderFrame !== contents.mainFrame || event.senderFrame.url !== page) return
-          if (typeof name !== 'string' || !name.trim() || [...name].length > 100) return
-          contents.off('did-finish-load', showPrompt)
-          pipe.write(JSON.stringify(name.trim()) + '\n')
-        })
-        showPrompt()
-        reply = await nextReply()
+        pipe.write(JSON.stringify(name.trim()) + '\n')
+        contents.send('progress', 'discovery')
+        reply = await nextReply(contents)
+        if (reply.agents) {
+          const selected = await ask('review-agents', reply.agents)
+          pipe.write(JSON.stringify(selected) + '\n')
+          contents.send('progress', 'dependencies')
+          reply = await nextReply(contents)
+        }
+      }
+      while (reply.installing) {
+        const integrations = reply.installing
+        contents.send('installing', integrations)
+        reply = await nextReply(contents)
+        if (reply.installFailed) {
+          await ask('retry-install', integrations)
+          pipe.write('retry\n')
+          reply = await nextReply(contents)
+        }
       }
     } catch (error) {
       if (setup.isDestroyed()) return null

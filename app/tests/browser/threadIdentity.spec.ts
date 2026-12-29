@@ -65,7 +65,7 @@ for (const width of [1280, 390]) {
     await expect(loading).toBeVisible()
     await expect(page.locator('#trk-timeline .trk-timeline-placeholder')).toHaveCount(1)
     await expect(page.locator('#trk-chathead')).not.toContainText(second.id)
-    await expect(page.locator('[title="owning route"] [data-text-current]')).toHaveText('web/trunkline-second')
+    await expect(page.locator('[title="owning route"] [data-text-current]')).toHaveText('trunkline/trunkline-second')
     if (width === 390) await page.getByRole('button', { name: 'Show channels', exact: true }).first().click()
     await sidebar.getByRole('button', { name: /First thread/ }).click()
     if (width === 390) await page.keyboard.press('Escape')

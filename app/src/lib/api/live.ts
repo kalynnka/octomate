@@ -35,7 +35,7 @@ import type {
  * unknown id falls back to its own name in neutral ink.
  */
 const CHANNEL_DISPLAY: Record<string, Omit<ChannelMeta, 'id'>> = {
-  trunkline: { label: 'Web', sub: 'mention-free', brand: 'var(--color-accent)' },
+  trunkline: { label: 'Trunkline', sub: 'mention-free', brand: 'var(--color-accent)' },
   discord: { label: 'Discord', sub: 'gateway', brand: '#5865F2' },
   slack: { label: 'Slack', sub: 'socket', brand: '#746576' },
   lark: { label: 'Lark', sub: 'webhook', brand: '#666D82' },

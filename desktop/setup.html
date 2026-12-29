@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; form-action 'none'">
     <title>Octomate</title>
+    <link rel="stylesheet" href="../app/src/styles/lonetrail.css">
     <link rel="stylesheet" href="../app/src/styles/motion.css">
     <link rel="stylesheet" href="setup.css">
   </head>
@@ -12,8 +13,16 @@
       <img src="Octomate.svg" width="144" height="144" alt="">
       <section role="status">
         <h1 id="stage">Preparing Octomate</h1>
-        <p>Stretching all eight arms.</p>
+        <p>Loading the local service.</p>
         <div class="lt-scanbar" role="progressbar" aria-labelledby="stage"></div>
+        <div id="installation" hidden>
+          <ul aria-label="Installation progress"></ul>
+          <details>
+            <summary>Details</summary>
+            Octomate installs missing components in its data folder using bundled Python. Your existing tools and profiles stay in place.
+          </details>
+        </div>
+        <button id="retry" hidden>Try Again</button>
       </section>
       <form hidden>
         <h1>Welcome to Octomate</h1>
@@ -24,6 +33,13 @@
         <small id="hint" aria-live="polite"></small>
         <button type="submit">Continue</button>
       </form>
+      <div id="agents" hidden>
+        <h1>Choose your coding agents</h1>
+        <p id="summary"></p>
+        <ul aria-label="Agent discovery"></ul>
+        <p id="guidance"></p>
+        <button id="open">Open Octomate</button>
+      </div>
     </main>
   </body>
 </html>

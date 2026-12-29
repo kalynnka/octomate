@@ -15,7 +15,7 @@ from email.utils import parsedate_to_datetime
 from http.cookies import SimpleCookie
 from importlib.resources import files
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import uvicorn
 import yaml
@@ -210,6 +210,69 @@ async def apply_desktop_defaults(
     return results
 
 
+def disable_agents(disabled: set[str]) -> None:
+    """Persist only opt-outs so later sign-ins still participate in discovery."""
+    path = config_home() / "tentacles.yaml"
+    settings = yaml.safe_load(path.read_text())
+    for name in sorted(disabled):
+        settings["tentacles"][name] = {
+            "type": name,
+            "host_provider": True,
+            "enabled": False,
+        }
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as pending:
+        yaml.safe_dump(settings, pending, sort_keys=False)
+    Path(pending.name).replace(path)
+
+
+async def prepare_launch(
+    config: OctomateConfig, static_dir: Path, pipe: socket.socket, username: str | None
+) -> tuple[str | None, dict[str, AgentProbeResult]]:
+    """Choose automatic host integrations before installing or starting their SDKs."""
+    if config.auth is None or not config.auth.local.enabled:
+        raise ValueError("Desktop requires auth.local.enabled")
+    with sqlalchemy_materia():
+        prompt = (
+            username is None and await AuthManager(config.auth).local_owner() is None
+        )
+    if prompt:
+        pipe.sendall(b'{"chooseUsername":true}\n')
+    probes = await apply_desktop_defaults(config, static_dir)
+    if not prompt:
+        return username, probes
+
+    with pipe.makefile("rb") as stream:
+        reply = await asyncio.to_thread(stream.readline)
+        if not reply:
+            raise SystemExit(0)
+        username = json.loads(reply)
+        if not isinstance(username, str):
+            raise ValueError("Expected a local username")
+        AuthManager.validate_username(username)
+        if not probes:
+            return username, probes
+
+        statuses = {name: result.status for name, result in probes.items()}
+        pipe.sendall(json.dumps({"agents": statuses}).encode() + b"\n")
+        reply = await asyncio.to_thread(stream.readline)
+        if not reply:
+            raise SystemExit(0)
+        selected = json.loads(reply)
+
+    detected = {name for name, result in probes.items() if result.provider is not None}
+    if not isinstance(selected, list) or not all(
+        isinstance(name, str) and name in detected for name in selected
+    ):
+        raise ValueError("Expected a selection of detected agents")
+    disabled = detected.difference(selected)
+    if disabled:
+        await asyncio.to_thread(disable_agents, disabled)
+        for name in disabled:
+            del config.tentacles[name]
+            del probes[name]
+    return username, probes
+
+
 def install_dependencies(
     config: OctomateConfig, pipe: socket.socket | None = None
 ) -> None:
@@ -242,19 +305,35 @@ def install_dependencies(
         digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
         target = root / (digest + ("-host" if host_claude else ""))
         if not target.is_dir():
-            if pipe is not None:
-                pipe.sendall(b'{"installing":true}\n')
-                pipe = None
-            try:
-                install_wheels(requirements, target, host_claude)
-            except (OSError, subprocess.CalledProcessError) as error:
-                raise DesktopDependencyError(
-                    f"Could not install dependencies for {', '.join(sorted(selected))}. "
-                    f"See {data_root() / 'logs/server.log'} for details."
-                ) from error
+            install_group(requirements, target, host_claude, sorted(selected), pipe)
         if str(target) not in sys.path:
             paths.append(str(target))
     sys.path.extend(paths)
+
+
+def install_group(
+    requirements: Path,
+    target: Path,
+    host_claude: bool,
+    integrations: list[str],
+    pipe: socket.socket | None,
+) -> None:
+    while True:
+        if pipe is not None:
+            pipe.sendall(json.dumps({"installing": integrations}).encode() + b"\n")
+        try:
+            install_wheels(requirements, target, host_claude)
+            return
+        except (OSError, subprocess.CalledProcessError) as error:
+            if pipe is None:
+                raise DesktopDependencyError(
+                    f"Could not install dependencies for {', '.join(integrations)}."
+                ) from error
+            print(error, file=sys.stderr, flush=True)
+            pipe.sendall(b'{"installFailed":true}\n')
+        with pipe.makefile("rb") as stream:
+            if stream.readline() != b"retry\n":
+                raise SystemExit(1)
 
 
 def install_wheels(requirements: Path, target: Path, host_claude: bool) -> None:
@@ -314,30 +393,9 @@ class DesktopServer(Server):
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         url = str(URL(scheme="http", hostname=self.config.host, port=self.config.port))
-        # Let the owner type while the agents discover their models and permissions.
-        with sqlalchemy_materia():
-            prompt_owner = (
-                self.username is None and await self.auth.local_owner() is None
-            )
-        if prompt_owner:
-            prompt = {"url": url, "chooseUsername": True}
-            self.pipe.sendall(json.dumps(prompt).encode() + b"\n")
-
         await super().startup(sockets)
         if self.should_exit:
             return
-
-        if prompt_owner:
-            with self.pipe.makefile("rb") as stream:
-                reply = await asyncio.to_thread(stream.readline)
-            if not reply:
-                self.pipe.close()
-                self.should_exit = True
-                return
-            username = json.loads(reply)
-            if not isinstance(username, str):
-                raise ValueError("Expected a local username")
-            self.username = username
 
         if self.username is not None:
             await self.auth.local_owner(create_as=self.username)
@@ -373,8 +431,9 @@ class DesktopServer(Server):
                     ).timestamp(),
                 }
             )
+        handoff = {"url": url, "cookies": cookies}
         with self.pipe:
-            self.pipe.sendall(json.dumps({"url": url, "cookies": cookies}).encode())
+            self.pipe.sendall(json.dumps(handoff).encode())
 
 
 if __name__ == "__main__":
@@ -383,17 +442,25 @@ if __name__ == "__main__":
     try:
         with single_replica():
             static_dir = Path(__file__).resolve().parents[1] / "app" / "dist"
+            pipe.sendall(b'{"stage":"database"}\n')
             prepare_installation(static_dir)
             # Importing the factory reads the configuration created during setup.
             from octomate.app import config, create_app
 
             upgrade_installation(config)
-            probes = asyncio.run(apply_desktop_defaults(config, static_dir))
-            install_dependencies(config, pipe)
-            app = create_app()
-            app.providers.startup_probes = probes
             username = sys.argv[1] if len(sys.argv) > 1 else None
-            DesktopServer(app, pipe, username).run()
+            with asyncio.Runner() as runner:
+                username, probes = runner.run(
+                    prepare_launch(config, static_dir, pipe, username)
+                )
+                install_dependencies(config, pipe)
+                pipe.sendall(b'{"stage":"service"}\n')
+                app = create_app()
+                app.providers.startup_probes = probes
+                if app.agents:
+                    stage = {"stage": "models", "ids": list(app.agents)}
+                    pipe.sendall(json.dumps(stage).encode() + b"\n")
+                runner.run(DesktopServer(app, pipe, username).serve())
     except (
         ReplicaAlreadyRunning,
         DesktopUpgradeError,

@@ -1,8 +1,7 @@
 :root {
   color-scheme: light dark;
-  --accent: light-dark(#b94c06, #f59a58);
-  color: light-dark(#1a1814, #f6efe3);
-  background: light-dark(#fdfaf5, #302e29);
+  color: var(--fg-1);
+  background: var(--page-bg);
   font: 15px/1.4 -apple-system, system-ui, sans-serif;
 }
 
@@ -20,13 +19,68 @@ h1 { margin: 10px 0 6px; font-size: 36px; letter-spacing: -.035em; }
 p { margin: 0; font-size: 18px; letter-spacing: -.015em; }
 
 .lt-scanbar {
-  --color-accent: light-dark(#d4621a, #e07434);
   width: 180px;
   margin: 28px auto 0;
-  background: light-dark(#1a1814, #ece4d4);
 }
 
-label {
+.lt-scanbar[hidden] { display: none; }
+main:has(:is(#agents, #installation):not([hidden])) > img { width: 82px; height: 82px; }
+#agents, #installation { width: 540px; }
+#agents h1, section:has(#installation:not([hidden])) h1 { font-size: 30px; }
+#agents p, section:has(#installation:not([hidden])) p { font-size: 16px; }
+ul {
+  padding: 0;
+  margin: 22px auto 14px;
+  text-align: left;
+  max-height: 172px;
+  overflow: auto;
+  border-radius: 13px;
+  background: var(--color-surface);
+}
+#agents label, #installation li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+  min-height: 54px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+li + li { border-top: 1px solid var(--line-divider); }
+#agents label:has(:enabled) { cursor: pointer; }
+#agents label:has(:enabled):hover { background: var(--hover); }
+#agents input { width: 17px; height: 17px; margin: 0; accent-color: var(--primary); }
+i[data-agent] { width: 24px; height: 24px; mask-repeat: no-repeat; mask-position: center; mask-size: contain; }
+[data-agent=codex] {
+  mask-image: url(../app/dist/agent-icons/openai.svg);
+  background: var(--color-teal);
+}
+[data-agent=claude] {
+  mask-image: url(../app/dist/agent-icons/claude.svg);
+  background: var(--color-accent);
+}
+[data-agent=deepseek] {
+  mask-image: url(../app/dist/agent-icons/deepseek.svg);
+  background: var(--info);
+}
+li span, #agents #guidance, details {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--fg-2);
+}
+li span {
+  margin-left: auto;
+  text-align: right;
+  color: color-mix(in srgb, var(--fg-2) 90%, var(--color-ink));
+}
+#agents label:has(:enabled) span { font-weight: 600; }
+#agents label:has(:checked) span, .done span { color: color-mix(in srgb, var(--color-sage) 65%, var(--color-ink)); }
+#installation li { min-height: 44px; }
+#installation ul { max-height: 134px; }
+.failed span { color: var(--color-red); }
+summary { cursor: pointer; width: fit-content; margin: 0 auto 6px; }
+
+form label {
   display: block;
   max-width: 322px;
   margin: 28px auto 8px;
@@ -35,20 +89,20 @@ label {
   font-weight: 600;
 }
 
-input {
+form input {
   display: block;
   width: 100%;
   box-sizing: border-box;
   margin-top: 5px;
   padding: 7px 11px;
-  border: 1px solid light-dark(#bcb8af, #68635b);
+  border: 1px solid var(--color-border);
   border-radius: 7px;
   color: inherit;
-  background: light-dark(white, #3c3933);
+  background: var(--surface-sunken);
   font: 15px/1.4 -apple-system, system-ui, sans-serif;
 }
 
-small { display: block; color: light-dark(#ae291e, #ffafa3); }
+small { display: block; color: var(--color-red); }
 
 button {
   margin-top: 26px;
@@ -56,13 +110,16 @@ button {
   min-width: 156px;
   border: 0;
   border-radius: 9px;
-  background: var(--accent);
-  color: light-dark(white, #251b13);
+  background: light-dark(
+    color-mix(in srgb, var(--primary) 75%, var(--color-ink)),
+    color-mix(in srgb, var(--primary) 60%, var(--surface-sunken))
+  );
+  color: light-dark(var(--color-raised), var(--color-ink));
   font: inherit;
   font-weight: 600;
 }
 
-button:enabled:hover { filter: brightness(1.07); }
-button:enabled:active { filter: brightness(.92); }
+button:enabled:hover { filter: brightness(.96); }
+button:enabled:active { filter: brightness(.9); }
 button:disabled { opacity: .5; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }

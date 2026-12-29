@@ -15,7 +15,7 @@ let ThreadsSidebar: typeof import('../src/features/threads/ThreadsSidebar.tsx').
 
 const channels: ChannelMeta[] = [
   { id: 'discord', label: 'Discord', sub: 'gateway', brand: '#5865f2' },
-  { id: 'trunkline', label: 'Web', sub: 'web', brand: '#d4621a' },
+  { id: 'trunkline', label: 'Trunkline', sub: 'web', brand: '#d4621a' },
 ]
 const threads: ApiThread[] = [
   { id: 'discord-thread', channel_tentacle_id: 'discord', title: 'Discord conversation', channel_thread_id: 'discord-key' },
@@ -101,6 +101,8 @@ test('a native runtime belongs to Agents without becoming a driven channel', () 
   assert.ok(html.includes('aria-label="Uploads threads"'))
   assert.ok(html.includes('data-native="true"'))
   assert.ok(html.includes('data-channel="discord"'))
+  assert.match(html, /data-filter="trunkline"[^>]*>.*?<span>Trunkline<\/span>/)
+  assert.ok(html.includes('data-channel="trunkline">trunkline</span>'))
   assert.ok(!html.includes('data-channel="codex"'))
   assert.equal(html.match(/>Codex</g)?.length, 1)
 })
