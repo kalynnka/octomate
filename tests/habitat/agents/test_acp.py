@@ -53,6 +53,7 @@ def habitat(
             "home": PurePosixPath(tmp_path),
             "environments": None,
             "attachments": None,
+            "tmp": None,
             "working": {},
         },
     )

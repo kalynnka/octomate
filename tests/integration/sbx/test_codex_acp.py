@@ -46,7 +46,7 @@ async def test_codex_acp_tools_and_fresh_process_resume(
         host.habitats.pool("native"), config=SbxHabitatConfig(image=image)
     )
     owner = await a_user("codex-acp-owner")
-    project_root = host.workspaces.root(owner.id) / "projects" / "project"
+    project_root = host.volumes.owner_root(owner.id) / "projects" / "project"
     project_root.mkdir(parents=True)
     project = a_project(project_root, name="codex-acp-habitat", owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)

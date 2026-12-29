@@ -32,11 +32,12 @@ async def test_workspace_ssh(
     workspace_client: WorkspaceClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = workspace_client
-    agent = c.app.agents["inkling"]
-    agent.config = AgentConfig(type="retired", protected_paths=(".retired/token",))
+    retired = FakeAgent(id="retired", octomate=c.app)
+    retired.config = AgentConfig(type="retired", protected_paths=(".retired/token",))
+    c.app.connect(retired)
     await c.app.volumes.slot(c.user.id, "srt")
-    agent.config = CodexConfig()
-    for config in (ClaudeCodeConfig(), DeepseekConfig()):
+    c.app.volumes.protected_paths.pop(retired.id, None)
+    for config in (CodexConfig(), ClaudeCodeConfig(), DeepseekConfig()):
         connected = FakeAgent(id=config.type, octomate=c.app)
         connected.config = config
         c.app.connect(connected)
@@ -51,8 +52,8 @@ async def test_workspace_ssh(
     sibling.mkdir()
     (sibling / "data").write_text("other project\n")
     operator = tmp_path / "operator" / ".codex/auth.json"
-    native = c.app.workspaces.root(c.user.id) / "profiles/native/.codex/auth.json"
-    sbx = c.app.workspaces.root(c.user.id) / "profiles/sbx/.codex/auth.json"
+    native = c.app.volumes.owner_root(c.user.id) / "profiles/native/.codex/auth.json"
+    sbx = c.app.volumes.owner_root(c.user.id) / "profiles/sbx/.codex/auth.json"
     for path in (operator, native, sbx):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("synthetic")

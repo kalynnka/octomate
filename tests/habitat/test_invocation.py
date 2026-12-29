@@ -54,6 +54,7 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
             "home": PurePosixPath("/guest/home"),
             "environments": PurePosixPath("/guest/environments"),
             "attachments": PurePosixPath("/guest/attachments"),
+            "tmp": None,
             "working": {
                 volume.id: PurePosixPath("/guest") / volume.path.name
                 for volume in volumes
@@ -110,7 +111,7 @@ async def test_named_habitats_share_profiles_only_within_a_provider(
         srt_home = await app.volumes.slot(owner.id, "srt")
         sbx_home = await app.volumes.slot(owner.id, "sbx")
         assert srt_home.id != sbx_home.id
-        root = app.workspaces.root(owner.id)
+        root = app.volumes.owner_root(owner.id)
         assert srt_home.path == root / "profiles/srt"
         assert sbx_home.path == root / "profiles/sbx"
         srt = SrtHabitat(
@@ -231,7 +232,7 @@ async def test_providers_share_home_environments_and_project_mount_contract(
         for volume in (home, environments, tmp, *projects, chat):
             await resources.enter_async_context(volume())
         await habitat.prepare(home, environments, tmp, *projects, chat)
-        assert habitat.mounts.get("tmp") == root / "tmp"
+        assert habitat.mounts["tmp"] == root / "tmp"
         thread_id = uuid7()
         workspace = Workspace(
             WorkspaceVolumes(thread_id=thread_id, volume=chat, tmp=tmp), habitat
@@ -273,7 +274,9 @@ async def test_native_invocation_borrows_the_owners_chat_workspace(
         )
         assert invocation.owner_id == owner_id
         assert invocation.thread_id == thread_id
-        assert invocation.volume.storage is workspaces.host_storage.get(workspace.path)
+        assert invocation.volume.storage is workspaces.volumes.host_storage.get(
+            workspace.path
+        )
         assert invocation.workspace.storage.path.is_dir()
         assert invocation.habitat is habitat
         assert invocation.cwd == workspace.path
@@ -306,7 +309,7 @@ async def test_a_registered_owners_environments_outlive_their_chat_workspace(
         home = workspace.home
         assert home is not None
         assert home.usage == "native"
-        assert home.path == workspaces.root(owner.id) / "profiles/native"
+        assert home.path == workspaces.volumes.owner_root(owner.id) / "profiles/native"
         assert environments.is_dir()
         assert invocation.habitat.environment == {
             "HOME": str(invocation.home),
@@ -374,11 +377,12 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
         mode="hosted",
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=owner.id,
-        host_path=workspaces.root(owner.id),
+        host_path=workspaces.volumes.owner_root(owner.id),
         mounts={
             "home": PurePosixPath("/volumes/profiles/sbx"),
             "environments": PurePosixPath("/volumes/environments"),
             "attachments": None,
+            "tmp": None,
             "working": {},
         },
     )
@@ -465,11 +469,12 @@ async def test_workspace_rejects_an_unregistered_or_different_habitat_owner(
         mode="hosted",
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=uuid7(),
-        host_path=workspaces.root(uuid7()),
+        host_path=workspaces.volumes.owner_root(uuid7()),
         mounts={
-            "home": PurePosixPath(workspaces.root(uuid7()) / "home"),
+            "home": PurePosixPath(workspaces.volumes.owner_root(uuid7()) / "home"),
             "environments": None,
             "attachments": None,
+            "tmp": None,
             "working": {},
         },
     )
@@ -553,7 +558,7 @@ async def test_temporary_files_share_owner_storage_and_stay_with_their_thread(
         assert right.storage.tmp is not None
         assert left.storage.tmp.id == right.storage.tmp.id
         assert left.storage.tmp.thread_id is None
-        assert left.storage.tmp.path == app.workspaces.root(owner.id) / "tmp"
+        assert left.storage.tmp.path == app.volumes.owner_root(owner.id) / "tmp"
         first_file = Path(left.mounts[left.storage.tmp.id].root) / "result.txt"
         second_file = Path(right.mounts[right.storage.tmp.id].root) / "result.txt"
         first_file.write_text("one")
@@ -690,7 +695,7 @@ async def test_failed_volume_preparation_does_not_start_native_habitat(
 
     stop.assert_not_awaited()
     assert not app.habitats.pool("native").residences
-    assert not app.workspaces.root(owner.id).exists()
+    assert not app.volumes.owner_root(owner.id).exists()
 
 
 async def test_core_and_workspace_contexts_share_the_same_storage(
@@ -716,7 +721,7 @@ async def test_core_and_workspace_contexts_share_the_same_storage(
         (invocation.workspace.storage.path / "work").write_text("retained")
         async with app.workspaces.open(thread.id, None, owner.id) as workspace:
             assert (
-                app.workspaces.host_storage.get(workspace.path)
+                app.volumes.host_storage.get(workspace.path)
                 is invocation.volume.storage
             )
             assert invocation.volume.storage.uses == 2
@@ -1012,8 +1017,7 @@ async def test_sandbox_dispatch_refuses_before_preparing_anything(
             pytest.fail("Sandbox execution must not fall back to the host")
     prepare.assert_not_awaited()
     assert not app.habitats.pool("native").residences
-    assert not app.workspaces.volumes_dir.exists()
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
 
 
 @pytest.mark.parametrize("kind", ["fake", "acp", "inkling"])
@@ -1081,7 +1085,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             )
             assert isinstance(habitat, SbxHabitat)
             assert habitat.user_id == owner.id
-            assert habitat.host_path == app.workspaces.root(owner.id)
+            assert habitat.host_path == app.volumes.owner_root(owner.id)
             assert invocation.workspace.storage.path.is_dir()
             assert invocation.cwd == (
                 PurePosixPath("/volumes/tree") / invocation.workspace.storage.path.name

@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import shutil
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from anyio import CancelScope
+from anyio import Path as AsyncPath
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
@@ -9,8 +17,7 @@ from octomate.database import async_session
 from octomate.managers.base import Locks, Manager
 from octomate.managers.storages import HostStorageManager
 from octomate.schemas.volumes import Volume
-from octomate.tentacles.base import Tentacle
-from octomate.types.volumes import VolumeUsage
+from octomate.types.volumes import ProtectedPath, VolumeUsage
 
 
 class VolumeManager(Manager, Locks[UUID7]):
@@ -20,10 +27,17 @@ class VolumeManager(Manager, Locks[UUID7]):
         self,
         *,
         host_storage: HostStorageManager,
-        tentacles: dict[str, Tentacle] | None = None,
     ) -> None:
         self.host_storage: HostStorageManager = host_storage
-        self.tentacles: dict[str, Tentacle] = tentacles if tentacles is not None else {}
+        self.protected_paths: dict[str, tuple[ProtectedPath, ...]] = {}
+
+    def owner_root(self, owner_id: UUID7) -> Path:
+        """Where one registered owner's volumes live in host storage."""
+        return self.host_storage.owner_root(owner_id)
+
+    def temporary(self, thread_id: UUID7) -> Volume:
+        """An unregistered chat's ephemeral working volume without persistence."""
+        return Volume(storage=self.host_storage.temporary(thread_id), ephemeral=True)
 
     async def resolve[VolumeT: Volume](self, volume: VolumeT) -> VolumeT:
         """Reuse this location's runtime coordination across separately loaded rows."""
@@ -53,6 +67,40 @@ class VolumeManager(Manager, Locks[UUID7]):
         async with async_session() as session:
             volume = await session.one_or_none(Volume, expressions=expressions)
         return await self.resolve(volume) if volume is not None else None
+
+    @asynccontextmanager
+    async def create_project(
+        self, owner_id: UUID7, project_id: UUID7
+    ) -> AsyncGenerator[Volume]:
+        """Allocate an empty persistent directory for a new project volume.
+
+        Callers commit the yielded volume in their transaction; failure removes
+        only this attempt's directory.
+        """
+        path = (
+            self.host_storage.volumes_dir / str(owner_id) / "projects" / str(project_id)
+        )
+        volume = Volume(owner_id=owner_id, storage=self.host_storage.get(path))
+        await AsyncPath(path).mkdir(parents=True)
+        try:
+            yield volume
+        except BaseException:
+            with CancelScope(shield=True):
+                await asyncio.to_thread(shutil.rmtree, path)
+                self.host_storage.directories.pop(volume.storage.path, None)
+            raise
+
+    async def release(self, volume: Volume) -> None:
+        """Remove managed backing files for an inactive volume while its lock is held.
+
+        Directories outside the managed volumes root are left untouched on disk.
+        """
+        storage = volume.storage
+        managed_root = await AsyncPath(self.host_storage.volumes_dir).resolve()
+        resolved_path = await AsyncPath(storage.path).resolve()
+        if resolved_path.is_relative_to(managed_root) and resolved_path != managed_root:
+            await storage.release()
+        self.host_storage.directories.pop(storage.path, None)
 
     async def tree(self, owner_id: UUID7, thread_id: UUID7) -> Volume:
         """A registered chat's temporary working directory, independent of Git."""
@@ -107,14 +155,10 @@ class VolumeManager(Manager, Locks[UUID7]):
             else:
                 volume.touch()
             if volume.is_profile:
-                # AgentTentacle imports the habitat and workspace managers.
-                from octomate.tentacles.agent import AgentTentacle
-
                 paths = {
                     path
-                    for agent in self.tentacles.values()
-                    if isinstance(agent, AgentTentacle)
-                    for path in agent.config.protected_paths
+                    for registered in self.protected_paths.values()
+                    for path in registered
                 }
                 volume.protected_paths = sorted(paths.union(volume.protected_paths))
             session.add(volume)

@@ -52,6 +52,7 @@ def habitat(tmp_path: Path, executable: str = "sbx") -> SbxHabitat:
             "home": PurePosixPath(tmp_path),
             "environments": None,
             "attachments": None,
+            "tmp": None,
             "working": {},
         },
     )

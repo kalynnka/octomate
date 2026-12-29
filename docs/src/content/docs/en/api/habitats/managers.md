@@ -318,7 +318,23 @@ Resolve volume records and shared storage handles without creating contents.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `host_storage` | `HostStorageManager` | `host_storage` | — |
-| `tentacles` | `dict[str, Tentacle]` | `tentacles if tentacles is not None else {}` | — |
+| `protected_paths` | `dict[str, tuple[ProtectedPath, ...]]` | `{}` | — |
+
+#### `owner_root`
+
+```python
+def owner_root(self, owner_id: UUID7) -> Path
+```
+
+Where one registered owner's volumes live in host storage.
+
+#### `temporary`
+
+```python
+def temporary(self, thread_id: UUID7) -> Volume
+```
+
+An unregistered chat's ephemeral working volume without persistence.
 
 #### `resolve`
 
@@ -341,6 +357,31 @@ async def get(
 ```
 
 Look up an existing volume matching the supplied filters without registering or touching it.
+
+#### `create_project`
+
+```python
+async def create_project(
+    self,
+    owner_id: UUID7,
+    project_id: UUID7,
+) -> AsyncGenerator[Volume]
+```
+
+Allocate an empty persistent directory for a new project volume.
+
+Callers commit the yielded volume in their transaction; failure removes
+only this attempt's directory.
+
+#### `release`
+
+```python
+async def release(self, volume: Volume) -> None
+```
+
+Remove managed backing files for an inactive volume while its lock is held.
+
+Directories outside the managed volumes root are left untouched on disk.
 
 #### `tree`
 
@@ -438,14 +479,6 @@ Compose direct project volumes or retained worktrees; projectless chats are temp
 | `volumes` | `VolumeManager` | `volumes` | — |
 | `threads` | `ThreadManager \| None` | `threads` | — |
 | `habitats` | `HabitatManager \| None` | `habitats` | — |
-| `host_storage` | `HostStorageManager` | — | — |
-| `volumes_dir` | `Path` | — | — |
-
-#### `root`
-
-```python
-def root(self, owner_id: UUID7) -> Path
-```
 
 #### `target`
 

@@ -95,7 +95,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
     ending: str,
 ) -> None:
     owner = await a_user("commission-owner", profiles={"im": "alice"})
-    source = host.workspaces.root(owner.id) / "projects" / "source"
+    source = host.volumes.owner_root(owner.id) / "projects" / "source"
     source.mkdir(parents=True)
     project = a_project(source, owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)

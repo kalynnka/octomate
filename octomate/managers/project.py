@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-import shutil
 from pathlib import Path
 
 from anyio import Path as AsyncPath
@@ -141,31 +140,20 @@ class ProjectManager(Manager, Locks[UUID7]):
                 ):
                     raise ValueError("A project with this name already exists")
             project_id = uuid7()
-            path = (
-                self.volumes.host_storage.volumes_dir
-                / str(owner_id)
-                / "projects"
-                / str(project_id)
-            )
-            volume = Volume(
-                owner_id=owner_id, storage=self.volumes.host_storage.get(path)
-            )
-            project = Project(
-                id=project_id,
-                owner_id=owner_id,
-                volume_id=volume.id,
-                volume=Relation(volume),
-                name=name,
-                description=description,
-            )
-            await AsyncPath(path).mkdir(parents=True)
-            try:
-                async with async_session() as session:
-                    session.add(project)
-                    await session.commit()
-            except BaseException:
-                shutil.rmtree(path)
-                raise
+            async with (
+                self.volumes.create_project(owner_id, project_id) as volume,
+                async_session() as session,
+            ):
+                project = Project(
+                    id=project_id,
+                    owner_id=owner_id,
+                    volume_id=volume.id,
+                    volume=Relation(volume),
+                    name=name,
+                    description=description,
+                )
+                session.add(project)
+                await session.commit()
             return project
 
     async def promote(
@@ -298,16 +286,7 @@ class ProjectManager(Manager, Locks[UUID7]):
                 await session.flush()
                 await session.delete(volume)
                 await session.commit()
-                managed_root = await AsyncPath(
-                    self.volumes.host_storage.volumes_dir
-                ).resolve()
-                resolved_path = await AsyncPath(storage.path).resolve()
-                if (
-                    resolved_path.is_relative_to(managed_root)
-                    and resolved_path != managed_root
-                ):
-                    await storage.release()
-                self.volumes.host_storage.directories.pop(storage.path, None)
+                await self.volumes.release(volume)
 
     async def get(
         self,

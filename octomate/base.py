@@ -225,10 +225,7 @@ class Octomate(FastAPI):
             cipher=self.oauth.cipher,
             oauth=self.oauth,
         )
-        self.volumes = VolumeManager(
-            host_storage=HostStorageManager(),
-            tentacles=self.tentacles,
-        )
+        self.volumes = VolumeManager(host_storage=HostStorageManager())
         self.projects = ProjectManager(volumes=self.volumes)
         self.files = FileManager(config=self.config.files)
         self.conversations = ConversationManager(files=self.files)
@@ -363,6 +360,7 @@ class Octomate(FastAPI):
                     self.providers.register_models(tentacle.id, tentacle.catalog)
                 tentacle.deps = self.managers
             self.invocations.register(tentacle)
+            self.volumes.protected_paths[tentacle.id] = tentacle.config.protected_paths
         if isinstance(tentacle, ChannelTentacle) and tentacle.octomate is not self:
             tentacle.managers = self.managers
         tentacle.octomate = self
@@ -403,6 +401,7 @@ class Octomate(FastAPI):
                     self.mcp.tentacles.pop(tentacle.id, None)
                 if isinstance(tentacle, AgentTentacle):
                     self.users.defaults["agents"].pop(tentacle.id, None)
+                    self.volumes.protected_paths.pop(tentacle.id, None)
                 raise ValueError(
                     f"Tentacle {tentacle.id!r} route {method} {path} "
                     f"conflicts with existing {method} {conflict}"

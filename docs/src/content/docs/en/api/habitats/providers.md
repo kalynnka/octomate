@@ -87,7 +87,7 @@ Habitat-visible storage, with shared roles and arbitrary working-volume IDs.
 | `home` | `PurePosixPath \| None` | — | — |
 | `environments` | `PurePosixPath \| None` | — | — |
 | `attachments` | `PurePosixPath \| None` | — | — |
-| `tmp` | `NotRequired[PurePosixPath]` | — | — |
+| `tmp` | `PurePosixPath \| None` | — | — |
 | `working` | `dict[UUID7, PurePosixPath]` | — | — |
 
 ### `RehPaths`
@@ -153,7 +153,7 @@ The execution environment core prepares for an agent invocation.
 | `mode` | `HabitatMode` | — | — |
 | `host_path` | `Path` | — | — |
 | `reh` | `RehState` | `field(default_factory=RehState, init=False, repr=False)` | — |
-| `mounts` | `Mounts` | `field(default_factory=(lambda: Mounts(home=None, environments=None, attachments=None, working...` | — |
+| `mounts` | `Mounts` | `field(default_factory=(lambda: Mounts(home=None, environments=None, attachments=None, tmp=Non...` | — |
 | `resources` | `AsyncExitStack` | `field(default_factory=AsyncExitStack, init=False, repr=False, compare=False)` | — |
 | `environment` | `dict[str, str]` | — | Process settings derived from this habitat's prepared shared storage. |
 | `writable_dirs` | `list[PurePosixPath]` | — | Shared dependency storage authorized for every run in this habitat. |

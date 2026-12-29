@@ -112,7 +112,7 @@ async def client(
         )
     app.connect(AcpChannelTentacle(id="bridge", octomate=app))
     user = await a_user("alice")
-    root = app.workspaces.root(user.id) / "projects" / "primary"
+    root = app.volumes.owner_root(user.id) / "projects" / "primary"
     root.mkdir(parents=True)
     project = a_project(root, name="primary", owner_id=user.id)
     await a_registry(project)
@@ -204,7 +204,7 @@ async def extra_workspaces(client: TestClient) -> list[Volume]:
         owner = await session.one(User, expressions=[User["username"] == "alice"])
     volumes: list[Volume] = []
     for name in ("extra", "replacement"):
-        root = app.workspaces.root(owner.id) / "projects" / name
+        root = app.volumes.owner_root(owner.id) / "projects" / name
         root.mkdir(parents=True)
         project = a_project(root, name=name, owner_id=owner.id)
         await a_registry(project)
@@ -768,7 +768,7 @@ async def test_empty_session_reopens_and_attachment_is_exclusive(
         async with async_session() as session:
             volume = await session.get(Volume, project.volume_id)
             assert volume is not None
-            volume.storage = app.workspaces.host_storage.get(Path(cwd))
+            volume.storage = app.volumes.host_storage.get(Path(cwd))
             await session.commit()
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
@@ -1395,7 +1395,7 @@ async def test_listing_sessions_does_not_create_or_touch_volumes(
         assert {
             volume.id: volume.last_used_at for volume in await session.list(Volume)
         } == before
-    assert not list(app.workspaces.volumes_dir.glob("*/tree/*"))
+    assert not list(app.volumes.host_storage.volumes_dir.glob("*/tree/*"))
 
 
 class ApprovingClaudeClient(FakeClaudeClient):
@@ -1726,7 +1726,7 @@ async def test_reopen_preserves_cwd_when_project_storage_moves(
     async with async_session() as session:
         volume = await session.get(Volume, original.id)
         assert volume is not None
-        volume.storage = app.workspaces.host_storage.get(relocated)
+        volume.storage = app.volumes.host_storage.get(relocated)
         await session.commit()
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
@@ -1743,7 +1743,7 @@ async def test_reopen_preserves_cwd_when_project_storage_moves(
         async with async_session() as session:
             volume = await session.get(Volume, original.id)
             assert volume is not None
-            volume.storage = app.workspaces.host_storage.get(Path(cwd))
+            volume.storage = app.volumes.host_storage.get(Path(cwd))
             await session.commit()
         response = rpc(
             socket,
@@ -1822,7 +1822,7 @@ async def test_session_resolves_current_additional_projects_before_each_run(
                     project.enabled = False
                 case "move":
                     volume = await project.volume
-                    volume.storage = app.workspaces.host_storage.get(
+                    volume.storage = app.volumes.host_storage.get(
                         volume.path.with_name("moved")
                     )
             await session.commit()

@@ -19,7 +19,6 @@ from typing import (
     TYPE_CHECKING,
     ClassVar,
     Literal,
-    NotRequired,
     Protocol,
     Self,
     TypedDict,
@@ -95,7 +94,7 @@ class Mounts(TypedDict):
     home: PurePosixPath | None
     environments: PurePosixPath | None
     attachments: PurePosixPath | None
-    tmp: NotRequired[PurePosixPath]
+    tmp: PurePosixPath | None
     working: dict[UUID7, PurePosixPath]
 
 
@@ -144,6 +143,7 @@ class Habitat(ABC):
             home=None,
             environments=None,
             attachments=None,
+            tmp=None,
             working={},
         ),
         repr=False,
@@ -253,7 +253,7 @@ class Habitat(ABC):
     def path(self, volume: Volume) -> Path | PurePosixPath:
         """The volume location visible to the harness in this environment."""
         key = self.mount_key(volume)
-        if key is not None and key in self.mounts:
+        if key is not None:
             return self.mounts[key] or volume.path
         return self.mounts["working"].get(volume.id, volume.path)
 

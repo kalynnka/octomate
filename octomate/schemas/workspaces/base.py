@@ -139,7 +139,7 @@ class Workspace:
             return mounts
         for volume, root in (
             (self.storage.attachments, self.habitat.mounts["attachments"]),
-            (self.storage.tmp, self.habitat.mounts.get("tmp")),
+            (self.storage.tmp, self.habitat.mounts["tmp"]),
         ):
             if volume is not None and root is not None:
                 mounts[volume.id] = volume.mount(root, self.storage.thread_id)

@@ -17,7 +17,6 @@ from octomate.habitat.base import Habitat, HabitatError
 from octomate.managers.base import Manager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.project import ProjectManager
-from octomate.managers.storages import HostStorageManager
 from octomate.managers.volumes import VolumeManager
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
@@ -45,17 +44,6 @@ class WorkspaceManager(Manager):
         self.volumes: VolumeManager = volumes
         self.threads: ThreadManager | None = threads
         self.habitats: HabitatManager | None = habitats
-
-    @property
-    def host_storage(self) -> HostStorageManager:
-        return self.volumes.host_storage
-
-    @property
-    def volumes_dir(self) -> Path:
-        return self.host_storage.volumes_dir
-
-    def root(self, owner_id: UUID7) -> Path:
-        return self.host_storage.owner_root(owner_id)
 
     async def target(
         self,
@@ -319,10 +307,7 @@ class WorkspaceManager(Manager):
                 raise ValueError("Temporary workspaces require a thread")
             return WorkspaceVolumes(
                 thread_id=thread_id,
-                volume=Volume(
-                    storage=self.host_storage.temporary(thread_id),
-                    ephemeral=True,
-                ),
+                volume=self.volumes.temporary(thread_id),
             )
         if project is None and thread_id is None:
             raise ValueError("A workspace requires a thread or project")

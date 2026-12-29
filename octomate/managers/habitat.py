@@ -190,7 +190,7 @@ class HabitatPool:
                     raise HabitatError(
                         "Running in a sandbox requires a registered user"
                     )
-                root = self.volumes.host_storage.owner_root(volume.owner_id).resolve()
+                root = self.volumes.owner_root(volume.owner_id).resolve()
                 if not volume.path.resolve().is_relative_to(root):
                     raise HabitatError(
                         "Only the owner's volumes are visible in their habitat"
@@ -201,7 +201,7 @@ class HabitatPool:
                     raise HabitatError(
                         "Running in a sandbox requires a registered user"
                     )
-                root = self.volumes.host_storage.owner_root(volume.owner_id).resolve()
+                root = self.volumes.owner_root(volume.owner_id).resolve()
                 source = volume.path.resolve()
                 if not source.is_relative_to(root):
                     raise HabitatError(
@@ -214,7 +214,7 @@ class HabitatPool:
         if scope.user_id not in self.residences:
             habitat = self.create(
                 owner_id=scope.user_id,
-                owner_root=self.volumes.host_storage.owner_root(scope.user_id),
+                owner_root=self.volumes.owner_root(scope.user_id),
             )
             self.residences[scope.user_id] = Residence(
                 user_id=scope.user_id,
@@ -629,7 +629,7 @@ class HabitatManager:
                     volume.id in residence.habitat.mounts["working"]
                     or (
                         volume.usage in ("attachments", "tmp")
-                        and residence.habitat.mounts.get(volume.usage) is not None
+                        and residence.habitat.mounts[volume.usage] is not None
                     )
                 )
             ),

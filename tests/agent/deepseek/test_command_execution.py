@@ -234,7 +234,7 @@ async def test_catalog_after_restart_follows_the_owners_saved_habitat(
         process = agent.ink.processes[f"core:{context.conversation.id}"]
         assert (
             process.dsh_home
-            == app.workspaces.host_storage.slot(owner.id, "native") / ".dsh"
+            == app.volumes.host_storage.slot(owner.id, "native") / ".dsh"
         )
         for name in ("tools", "removed"):
             saved = {

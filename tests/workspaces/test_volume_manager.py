@@ -96,13 +96,15 @@ async def test_home_retains_removed_agent_paths_across_restarts(
         assert home.protected_paths == [".first/token"]
         assert not (await app.volumes.slot(owner.id, "environments")).protected_paths
 
-        del app.tentacles[first.id]
-        second = FakeAgent(id="second", octomate=app)
+    restarted = Octomate()
+    restarted.volumes.host_storage.root = tmp_path
+    async with restarted.http_client:
+        second = FakeAgent(id="second", octomate=restarted)
         second.config = AgentConfig(type="second", protected_paths=(".second/token",))
-        app.connect(second)
-        updated = await app.volumes.slot(owner.id, usage)
+        restarted.connect(second)
+        updated = await restarted.volumes.slot(owner.id, usage)
         assert updated.protected_paths == [".first/token", ".second/token"]
-        other_home = await app.volumes.slot(other.id, usage)
+        other_home = await restarted.volumes.slot(other.id, usage)
         assert other_home.protected_paths == [".second/token"]
 
     fresh = VolumeManager(host_storage=HostStorageManager(tmp_path))

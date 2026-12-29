@@ -88,6 +88,7 @@ from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelOutput, ChannelSurfaces
 from octomate.tentacles.deferred import DeferredSuspender
+from octomate.tentacles.feelers.output import DefaultTimelineFeeler
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.model import ModelCatalog, ModelMeta
 from tests.support.agents import FakeAgent, RecordedRun
@@ -96,6 +97,7 @@ from tests.support.channels import (
     FakeOctomate,
     RecordingInk,
     RecordingStatusFeeler,
+    RecordingTimelineFeeler,
 )
 from tests.support.invocations import volume_for
 from tests.support.managers import (
@@ -141,6 +143,7 @@ async def _run(
     # One host, as in production: a channel marks the rows and presents the
     # batches the graph recorded through the managers it recorded them on.
     host = FakeOctomate()
+    host.files = deps.files
     host.gateway = deps.gateway
     host.threads = deps.thread_manager
     host.workspaces = deps.workspaces
@@ -154,6 +157,14 @@ async def _run(
     state.preferences = await deps.invocations.prepare(None, deps.agents, {})
     for channel in deps.channels.values():
         channel.octomate = host
+        channel.managers = host.managers
+        timeline = channel.feelers.timeline
+        if isinstance(timeline, RecordingTimelineFeeler):
+            timeline = timeline.inner
+        if isinstance(timeline, DefaultTimelineFeeler):
+            timeline.deferred_actions = host.deferred_actions
+            timeline.files = host.files
+            timeline.workspaces = host.workspaces
     origin = state.source_target.address if state.source_target else None
     async with (
         drawing(*deps.channels.values()),
@@ -3106,7 +3117,7 @@ async def test_react_refuses_another_owners_project_before_dispatch(
     assert invocation.owner_id == alice.id
     assert invocation.workspace.storage.path.is_dir()
     assert bool(agent.turns[0].session) is gateway
-    assert not workspaces.root(bob.id).exists()
+    assert not workspaces.volumes.owner_root(bob.id).exists()
 
 
 async def test_react_refuses_an_anonymous_project_before_dispatch(

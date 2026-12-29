@@ -179,6 +179,7 @@ def sandbox(tmp_path: Path) -> SbxHabitat:
             "home": PurePosixPath(tmp_path / "root" / "home"),
             "environments": None,
             "attachments": None,
+            "tmp": None,
             "working": {},
         },
     )
@@ -501,6 +502,7 @@ async def test_missing_sbx_has_an_actionable_error(
             "home": PurePosixPath(tmp_path / "root" / "home"),
             "environments": None,
             "attachments": None,
+            "tmp": None,
             "working": {},
         },
     )
@@ -529,6 +531,7 @@ async def test_published_service_uses_assigned_loopback_port_and_unpublishes(
             "home": PurePosixPath(tmp_path),
             "environments": None,
             "attachments": None,
+            "tmp": None,
             "working": {},
         },
     )

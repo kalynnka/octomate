@@ -119,7 +119,7 @@ async def workspace_client(
     root = (
         guest / "volumes/project"
         if remote
-        else app.workspaces.root(user.id) / "projects/project"
+        else app.volumes.owner_root(user.id) / "projects/project"
     )
     root.mkdir(parents=True)
     host = tmp_path / "host/project" if remote else root
@@ -328,7 +328,7 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
         if c.remote:
             assert not (await c.project.volume).path.exists()
         mounts = c.pool.residences[c.user.id].habitat.mounts
-        assert not mounts.get("tmp")
+        assert mounts["tmp"] is None
         assert not mounts["attachments"]
         assert not mounts["environments"]
         assert (await client.get(f"{url}/0/content")).status_code == 404

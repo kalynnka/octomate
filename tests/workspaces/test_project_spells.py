@@ -240,7 +240,7 @@ async def test_a_teleport_into_a_project_validates_it_and_records_the_move(
     unbound = await harness.threads.get(harness.thread.id)
     assert unbound is not None
     assert unbound.project_id is None
-    assert not harness.workspaces.volumes_dir.exists()
+    assert not harness.workspaces.volumes.host_storage.volumes_dir.exists()
     assert (await inky(harness)).is_dir()
 
 

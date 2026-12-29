@@ -115,6 +115,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
                     "home": PurePosixPath(home),
                     "environments": None,
                     "attachments": None,
+                    "tmp": None,
                     "working": {},
                 },
                 name=f"habitat-{index}",

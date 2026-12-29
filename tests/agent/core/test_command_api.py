@@ -233,7 +233,7 @@ async def test_composer_discovery_and_completion_create_no_rows_or_workspace(
     assert len(full.descriptors) == 2
     assert len(agent.calls) == 1
     assert not agent.turns
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
     async with async_session() as session:
         assert await session.list(Thread, limit=None) == []
         assert await session.list(Conversation, limit=None) == []
@@ -356,7 +356,7 @@ async def test_http_direct_command_before_conversation_creates_no_runtime_record
     assert not agent.turns
     assert not app.gateway.sessions
     assert not app.commands.catalogs
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
     if behavior != "raise":
         assert agent.stream_closed
     async with async_session() as session:
@@ -687,7 +687,7 @@ async def test_workspace_and_session_are_resolved_again_before_cache_lookup(
     assert second.context.conversation is not None
     assert second.context.conversation.external_id == "new-runtime-session"
     assert len(agent.calls) == 2
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -722,7 +722,7 @@ async def test_inspection_reads_only_the_requesting_owners_volume(
         assert {
             volume.id: volume.last_used_at for volume in await session.list(Volume)
         } == before
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
 
 
 async def test_trunkline_composer_needs_no_existing_profile(
@@ -1387,7 +1387,7 @@ async def test_foreign_agent_conversation_is_rejected_before_discovery_or_execut
     assert not agent.calls
     assert not other.intents
     assert not agent.intents
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
     async with async_session() as session:
         assert await session.count(Volume) == 0
         assert await session.count(ThreadCommand) == 0

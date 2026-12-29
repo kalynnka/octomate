@@ -57,7 +57,7 @@ async def test_handoff_prepares_only_the_owned_project_volume(tmp_path: Path) ->
     assert not project.root.exists()
     assert await manager.prepare(project) == project.root
     assert project.root.is_dir()
-    assert not manager.root(project.owner_id).exists()
+    assert not manager.volumes.owner_root(project.owner_id).exists()
 
 
 @pytest.mark.parametrize("fail", [False, True])

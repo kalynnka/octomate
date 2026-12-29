@@ -119,7 +119,7 @@ async def native_call(
         octomate.habitats.pool("native"), config=dsh_habitat.config
     )
     octomate.volumes.host_storage.root = storage_root
-    projects = octomate.workspaces.root(owner.id) / "projects"
+    projects = octomate.volumes.owner_root(owner.id) / "projects"
     projects.mkdir(parents=True)
     sandbox_tree.workspace = sandbox_tree.workspace.rename(projects / "sandbox-audit")
     project = a_project(sandbox_tree.workspace, owner_id=owner.id)
