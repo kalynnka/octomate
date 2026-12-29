@@ -1,7 +1,9 @@
 import asyncio
 import json
 import socket
+import sqlite3
 import subprocess
+from contextlib import closing
 from contextvars import Context
 from importlib.machinery import ModuleSpec
 from pathlib import Path
@@ -9,12 +11,22 @@ from unittest.mock import patch
 
 import httpx2
 import pytest
+from alembic import command as alembic_command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from octomate_protocol.config import config_home
 from pydantic import HttpUrl, SecretStr
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from desktop.host import DesktopServer, discover_agents, prepare_installation
+from desktop.host import (
+    ALEMBIC_INI,
+    DesktopServer,
+    DesktopUpgradeError,
+    apply_desktop_defaults,
+    prepare_installation,
+    upgrade_installation,
+)
 from octomate import Octomate
 from octomate.app import build_tentacle
 from octomate.config import (
@@ -107,9 +119,10 @@ def test_prepare_fresh_installation_once(
         for name in ("codex", "claude", "deepseek")
     }
     prepare_installation(static_dir)
+    static_dir = static_dir.rename(tmp_path / "moved web")
     config = OctomateConfig()
     with patch("desktop.host.probe_host_agents", return_value=results) as probe:
-        asyncio.run(discover_agents(config, static_dir))
+        asyncio.run(apply_desktop_defaults(config, static_dir))
         probe.assert_awaited_once()
         assert set(probe.call_args.args[0]) == set(results)
     assert config.auth is not None
@@ -147,7 +160,7 @@ def test_prepare_fresh_installation_once(
     tentacles.write_text(manual)
     with patch("desktop.host.probe_host_agents") as probe:
         prepare_installation(static_dir)
-        asyncio.run(discover_agents(OctomateConfig(), static_dir))
+        asyncio.run(apply_desktop_defaults(OctomateConfig(), static_dir))
         probe.assert_not_called()
     assert tentacles.read_text() == manual
     assert (root / ".env").read_bytes() == original
@@ -181,7 +194,7 @@ async def test_desktop_probes_each_host_agent_once_until_rescan(
         ) as deepseek,
         patch.object(CodexConfig, "probe_host_provider") as codex,
     ):
-        probes = await discover_agents(config, tmp_path)
+        probes = await apply_desktop_defaults(config, tmp_path)
         app = Octomate(config=config)
         for name, agent in config.tentacles.items():
             if isinstance(agent, AgentConfig) and agent.enabled:
@@ -231,7 +244,7 @@ async def test_desktop_rediscovers_missing_agents_without_overriding_settings(
         with patch(
             "desktop.host.probe_host_agents", return_value={"claude": result}
         ) as probe:
-            await discover_agents(config, tmp_path)
+            await apply_desktop_defaults(config, tmp_path)
             assert set(probe.call_args.args[0]) == {"claude"}
         assert ("claude" in config.tentacles) is ready
         assert not config.tentacles["codex"].enabled
@@ -239,6 +252,21 @@ async def test_desktop_rediscovers_missing_agents_without_overriding_settings(
         assert isinstance(deepseek, DeepseekConfig)
         assert deepseek.native.port == (port or 0)
         assert tentacles.read_text() == original
+
+
+async def test_desktop_leaves_custom_web_root_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    ui = TrunklineConfig(static_dir=tmp_path / "custom")
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(auth=auth, tentacles={"ui": ui})
+    with patch("desktop.host.probe_host_agents") as probe:
+        await apply_desktop_defaults(config, tmp_path / "bundle")
+        probe.assert_not_called()
+    assert ui.static_dir == tmp_path / "custom"
 
 
 def test_setup_does_not_adopt_an_existing_database(
@@ -252,6 +280,105 @@ def test_setup_does_not_adopt_an_existing_database(
     assert database.read_bytes() == b"existing installation"
     assert not config_home().exists()
     assert not (tmp_path / ".env").exists()
+
+
+@pytest.fixture
+def installed_desktop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> OctomateConfig:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME", raising=False)
+    config_home().mkdir()
+    (tmp_path / ".env").touch()
+    database = tmp_path / "octomate.db"
+    url = f"sqlite+aiosqlite:///{database}"
+    monkeypatch.setenv("OCTOMATE_DB_URL", url)
+    monkeypatch.setattr(database_settings, "db_url", url)
+    assert make_url(database_settings.db_url).database == str(database)
+    auth = auth_config()
+    auth.local.enabled = True
+    return OctomateConfig(auth=auth)
+
+
+def test_desktop_upgrades_once_and_preserves_wal(
+    installed_desktop: OctomateConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alembic = Config(str(ALEMBIC_INI))
+    head = ScriptDirectory.from_config(alembic).get_current_head()
+    assert head
+    alembic_command.upgrade(alembic, "b12e450477a9")
+    with closing(sqlite3.connect(tmp_path / "octomate.db")) as source:
+        source.execute("PRAGMA journal_mode=WAL")
+        source.execute("CREATE TABLE pending (value TEXT)")
+        source.execute("INSERT INTO pending VALUES ('saved')")
+        source.commit()
+        upgrade_installation(installed_desktop)
+        assert source.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            (head,)
+        ]
+        source.execute("SELECT preferences FROM users")
+        source.execute("SELECT model FROM conversations")
+        assert source.execute("SELECT value FROM pending").fetchall() == [("saved",)]
+
+    with patch("desktop.host.command.upgrade") as upgrade:
+        upgrade_installation(installed_desktop)
+        marker = tmp_path / "schema-head"
+        marker.write_text(head + "\n")
+        monkeypatch.setattr("desktop.host.PACKAGED_HEAD", marker)
+        with patch("desktop.host.ScriptDirectory.from_config") as scripts:
+            upgrade_installation(installed_desktop)
+            scripts.assert_not_called()
+        upgrade.assert_not_called()
+    assert not (tmp_path / "backups").exists()
+
+
+def test_desktop_refuses_unknown_revision_and_skips_external_database(
+    installed_desktop: OctomateConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with closing(sqlite3.connect(tmp_path / "octomate.db")) as source:
+        source.execute("CREATE TABLE alembic_version (version_num TEXT)")
+        source.execute("INSERT INTO alembic_version VALUES ('future')")
+        source.commit()
+    with pytest.raises(DesktopUpgradeError, match="not supported"):
+        upgrade_installation(installed_desktop)
+    monkeypatch.setattr(
+        database_settings, "db_url", f"sqlite+aiosqlite:///{tmp_path}/other.db"
+    )
+    with patch("desktop.host.sqlite3.connect") as connect:
+        upgrade_installation(installed_desktop)
+        connect.assert_not_called()
+    assert not (tmp_path / "backups").exists()
+
+
+def test_desktop_rolls_back_the_entire_failed_upgrade(
+    installed_desktop: OctomateConfig, tmp_path: Path
+) -> None:
+    alembic_command.upgrade(Config(str(ALEMBIC_INI)), "b12e450477a9")
+    database = tmp_path / "octomate.db"
+    with closing(sqlite3.connect(database)) as source:
+        source.execute("PRAGMA journal_mode=WAL")
+        # Fail after the preferences and model columns have both been added.
+        source.execute("""
+            CREATE TRIGGER fail_upgrade BEFORE UPDATE ON alembic_version
+            WHEN NEW.version_num = 'df21aea705b6'
+            BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END
+        """)
+        source.commit()
+    with pytest.raises(DesktopUpgradeError, match="upgrade failed") as error:
+        upgrade_installation(installed_desktop)
+    assert "injected migration failure" in str(error.value.__cause__)
+    assert "injected migration failure" not in str(error.value)
+    with closing(sqlite3.connect(database)) as source:
+        assert source.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            ("b12e450477a9",)
+        ]
+        assert "preferences" not in {
+            row[1] for row in source.execute("PRAGMA table_info(users)")
+        }
+        assert "model" not in {
+            row[1] for row in source.execute("PRAGMA table_info(conversations)")
+        }
+    assert not (tmp_path / "backups").exists()
 
 
 def test_host_profiles_default_to_cli_directories(

@@ -13,6 +13,10 @@ function isWebPage(url) {
 }
 
 app.enableSandbox()
+if (process.platform === 'darwin' && !app.isPackaged) {
+  app.once('ready', () => app.dock.setIcon(join(__dirname, 'Octomate.png')))
+}
+
 app.on('web-contents-created', (_, contents) => {
   // Trunkline opens a blank tab during the click, then supplies the authorization URL.
   contents.setWindowOpenHandler(({ url }) => {

@@ -4,7 +4,9 @@ import asyncio
 import json
 import secrets
 import socket
+import sqlite3
 import sys
+from contextlib import closing
 from email.utils import parsedate_to_datetime
 from http.cookies import SimpleCookie
 from importlib.resources import files
@@ -14,6 +16,7 @@ import uvicorn
 import yaml
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi import Response
 from octomate_protocol.config import config_home, data_root
 from sqlalchemy.engine import make_url
@@ -37,6 +40,24 @@ from octomate.schemas.habitat import HabitatScope
 from octomate.server import ReplicaAlreadyRunning, Server, single_replica
 from octomate.types.providers import AgentProbeResult
 
+DESKTOP_UI = Path("@desktop")
+ALEMBIC_INI = files("octomate").joinpath("migrations", "alembic.ini")
+PACKAGED_HEAD = Path(__file__).with_name("schema-head")
+
+
+class DesktopUpgradeError(RuntimeError):
+    """A database error safe to display in the startup dialog."""
+
+
+def uses_desktop_database(database: Path) -> bool:
+    url = make_url(database_settings.db_url)
+    return (
+        url.drivername == "sqlite+aiosqlite"
+        and url.database == str(database)
+        and not url.query
+        and not database.is_symlink()
+    )
+
 
 def prepare_installation(static_dir: Path) -> None:
     """Initialize only a fresh, app-managed deployment."""
@@ -46,12 +67,7 @@ def prepare_installation(static_dir: Path) -> None:
     dotenv = root / ".env"
     if home != root / "config" or home.exists() or database.exists() or dotenv.exists():
         return
-    url = make_url(database_settings.db_url)
-    if (
-        url.drivername != "sqlite+aiosqlite"
-        or url.database != str(database)
-        or url.query
-    ):
+    if not uses_desktop_database(database):
         raise ValueError(
             "Desktop setup requires the installation's own SQLite database"
         )
@@ -74,24 +90,79 @@ def prepare_installation(static_dir: Path) -> None:
             {
                 "tentacles": {
                     "trunkline": {"type": "fastapi", "agents": []},
-                    "ui": {"type": "web", "static_dir": str(static_dir)},
+                    "ui": {"type": "web", "static_dir": str(DESKTOP_UI)},
                 }
             },
             sort_keys=False,
         )
     )
     database.touch(mode=0o600, exist_ok=False)
-    ini = files("octomate").joinpath("migrations", "alembic.ini")
-    command.upgrade(Config(str(ini)), "head")
+    command.upgrade(Config(str(ALEMBIC_INI)), "head")
 
 
-async def discover_agents(
+def upgrade_installation(config: OctomateConfig) -> None:
+    """Upgrade only the local Desktop database while holding the replica lock."""
+    root = data_root()
+    database = root / "octomate.db"
+    if (
+        config_home() != root / "config"
+        or not (root / "config").is_dir()
+        or not (root / ".env").is_file()
+        or config.auth is None
+        or not config.auth.local.enabled
+        or not uses_desktop_database(database)
+        or not database.is_file()
+    ):
+        return
+
+    failure = "Could not check the Desktop database version."
+    try:
+        with closing(
+            sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+        ) as source:
+            current = {
+                row[0]
+                for row in source.execute("SELECT version_num FROM alembic_version")
+            }
+        if PACKAGED_HEAD.is_file() and current == {PACKAGED_HEAD.read_text().strip()}:
+            return
+        alembic = Config(str(ALEMBIC_INI))
+        scripts = ScriptDirectory.from_config(alembic)
+        head = scripts.get_current_head()
+        if not head:
+            raise DesktopUpgradeError("This build has no database migration target.")
+        if current == {head}:
+            return
+        if not current or not current.issubset(
+            r.revision for r in scripts.walk_revisions()
+        ):
+            raise DesktopUpgradeError(
+                "This database version is not supported by this build of Octomate. "
+                "Open it with a compatible version. The database was not changed."
+            )
+
+        failure = "Desktop database upgrade failed."
+        command.upgrade(alembic, head)
+    except DesktopUpgradeError:
+        raise
+    except Exception as error:
+        raise DesktopUpgradeError(
+            f"{failure}\nSee {root / 'logs/server.log'} for details."
+        ) from error
+
+
+async def apply_desktop_defaults(
     config: OctomateConfig, static_dir: Path
 ) -> dict[str, AgentProbeResult]:
     """Fill missing Desktop defaults for this launch without rewriting user settings."""
+    if config_home() != data_root() / "config":
+        return {}
+    # The user can move the app between launches. Keep custom web roots intact.
+    ui = config.tentacles.get("ui")
+    if isinstance(ui, TrunklineConfig) and ui.static_dir == DESKTOP_UI:
+        ui.static_dir = static_dir
     if (
-        config_home() != data_root() / "config"
-        or config.tentacles.get("ui") != TrunklineConfig(static_dir=static_dir)
+        ui != TrunklineConfig(static_dir=static_dir)
         or config.auth is None
         or not config.auth.local.enabled
         or not isinstance(config.habitats.get("native"), NativeHabitatConfig)
@@ -210,12 +281,13 @@ if __name__ == "__main__":
             # Importing the factory reads the configuration created during setup.
             from octomate.app import config, create_app
 
-            probes = asyncio.run(discover_agents(config, static_dir))
+            upgrade_installation(config)
+            probes = asyncio.run(apply_desktop_defaults(config, static_dir))
             app = create_app()
             app.providers.startup_probes = probes
             username = sys.argv[1] if len(sys.argv) > 1 else None
             DesktopServer(app, pipe, username).run()
-    except ReplicaAlreadyRunning as error:
+    except (ReplicaAlreadyRunning, DesktopUpgradeError) as error:
         with pipe:
             pipe.sendall(json.dumps({"error": str(error)}).encode())
         raise

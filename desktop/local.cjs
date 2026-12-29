@@ -16,14 +16,23 @@ async function launchLocal(username) {
 
   mkdirSync(join(root, 'logs'), { recursive: true, mode: 0o700 })
   const log = openSync(join(root, 'logs', 'server.log'), 'a', 0o600)
-  const python = join(__dirname, '..', '.venv', 'bin', 'python')
+  const python = app.isPackaged
+    ? join(process.resourcesPath, 'python', 'bin', 'python3.14')
+    : join(__dirname, '..', '.venv', 'bin', 'python')
   const args = [join(__dirname, 'host.py')]
+  const env = { ...process.env, OCTOMATE_DATA_ROOT: root }
+  if (app.isPackaged) {
+    args.unshift('-I', '-B')
+    // Finder doesn't inherit the interactive shell's tool paths.
+    env.PATH = [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local', 'bin')]
+      .filter(Boolean).join(':')
+  }
   if (username) args.push(username)
   let child
   try {
     child = spawn(python, args, {
       cwd: root,
-      env: { ...process.env, OCTOMATE_DATA_ROOT: root },
+      env,
       stdio: ['ignore', log, log, 'pipe'],
     })
   } finally {
