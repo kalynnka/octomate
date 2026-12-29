@@ -165,15 +165,17 @@ def slack_uploads(monkeypatch: pytest.MonkeyPatch) -> list[httpx2.Request]:
 async def slack(
     monkeypatch: pytest.MonkeyPatch, slack_uploads: list[httpx2.Request]
 ) -> AsyncGenerator[SlackTentacle]:
+    host = FakeOctomate()
     channel = SlackTentacle(
         "im",
-        FakeOctomate(),
+        host,
         config=SlackChannelConfig(
             app_id="A-test",
             bot_token=SecretStr("xoxb-test"),
             app_token=SecretStr("xapp-test"),
             agents=["inkling"],
         ),
+        managers=host.managers,
     )
     channel.self_profile = UserProfile(channel_user_id="bot", name="Bot")
 
@@ -240,7 +242,7 @@ async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
     session = replace(
         _gate(),
         channels={"im": slack},
-        nerves=slack.nerves,
+        nerves=slack.managers.nerves,
         conversation_address=ChannelAddress(
             "im", "thread", "C1", "alice", "101", shared=True
         ),
@@ -436,8 +438,12 @@ async def test_unsupported_upload_refuses_instead_of_publishing_a_file_placehold
 async def test_trunkline_receives_file_references_without_platform_upload(
     files: FileManager, stored: FileVariant
 ) -> None:
+    host = FakeOctomate()
     channel = FastapiTentacle(
-        "im", FakeOctomate(), config=FastapiChannelConfig(agents=["inkling"])
+        "im",
+        host,
+        config=FastapiChannelConfig(agents=["inkling"]),
+        managers=host.managers,
     )
     channel.self_profile = await channel.ink.inspect()
     threads = FakeThreadManager(files=files)

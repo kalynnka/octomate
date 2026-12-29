@@ -154,6 +154,7 @@ commits the run. Subagent transcripts do not publish on this surface.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `run_id` | `str` | — | — |
+| `files` | `FileManager` | — | — |
 | `threads` | `ThreadManager` | — | — |
 | `locks` | `SessionLocks` | — | — |
 | `address` | `ChannelAddress` | — | — |
@@ -180,7 +181,9 @@ async def open(
     run_id: str,
     state: TranscriptState,
     conversations: ConversationManager,
+    files: FileManager,
     threads: ThreadManager,
+    users: UserManager,
     locks: SessionLocks,
     messages: list[ModelMessage],
 ) -> NativeRun | None

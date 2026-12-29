@@ -1691,7 +1691,6 @@ Draws what the nerve carries to one channel, thread by thread.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `channel` | — | `channel` | — |
-| `files` | `FileManager` | `files` | — |
 | `lanes` | `dict[ThreadKey, MemoryObjectSendStream[Impulse]]` | `{}` | — |
 | `subscription` | `AbstractAsyncContextManager[ObjectReceiveStream[Impulse]] \| None` | `None` | — |
 | `reading` | `asyncio.Task[None] \| None` | `None` | — |

@@ -903,8 +903,7 @@ class Provider(OAuthMcpTentacle):
 def provider(manager: OAuthManager, connector_id: str) -> Provider:
     """The tentacle whose tokens live under `connector_id` on `manager`."""
     # This unit fixture binds the configured manager without bootstrapping it again.
-    host = object.__new__(Octomate)
-    host.tentacles = {}
+    host = Octomate()
     host.users = manager.users
     host.oauth = manager
     host.mcp = McpManager(users=manager.users, cipher=manager.cipher, oauth=manager)

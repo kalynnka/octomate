@@ -218,10 +218,12 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
         self.conversation_locks = SessionLocks()
         self.session_locks = SessionLocks()
         self.session_tailer = DeepseekEventTailer(
-            self.deps.conversations,
-            self.deps.threads,
-            self.session_locks,
             agent_tentacle_id=self.id,
+            conversations=self.deps.conversations,
+            files=self.deps.files,
+            threads=self.deps.threads,
+            users=self.deps.users,
+            locks=self.session_locks,
         )
         self.session_ingest = DeepseekHookIngest(
             self.session_tailer,

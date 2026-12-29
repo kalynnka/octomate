@@ -944,6 +944,7 @@ Subclasses implement only the platform presentation in ``send``.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `artifacts` | `ArtifactManager` | `artifacts` | — |
+| `threads` | `ThreadManager` | `threads` | — |
 | `users` | `UserManager` | `users` | — |
 | `enabled` | `bool` | — | Whether this deployment can link to its artifact viewer. |
 

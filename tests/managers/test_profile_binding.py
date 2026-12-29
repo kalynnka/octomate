@@ -151,7 +151,10 @@ async def test_browser_disconnect_checks_session_ownership_and_direct_identity(
     if channel_id != "slack":
         host.connect(
             FastapiTentacle(
-                channel_id, host, config=FastapiChannelConfig(agents=["inkling"])
+                channel_id,
+                host,
+                config=FastapiChannelConfig(agents=["inkling"]),
+                managers=host.managers,
             )
         )
     user = User(username="alice", password_hash=await app.auth.hash_password(PASSWORD))

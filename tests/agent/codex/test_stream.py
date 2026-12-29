@@ -166,10 +166,11 @@ async def feed(
 def remote_tailer() -> tuple[Octomate, CodexTranscriptTailer]:
     octomate = Octomate(config=OctomateConfig(auth=auth_config()))
     return octomate, CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
 

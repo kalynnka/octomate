@@ -28,6 +28,7 @@ async def test_inbound_group_messages_save_the_platform_name(
             ws_url="ws://napcat.test",
             mention_only=True,
         ),
+        managers=octomate.managers,
     )
     key = ThreadKey(channel_tentacle_id="napcat", chat_type="group", chat_id="2002")
     if previous_title is not None:

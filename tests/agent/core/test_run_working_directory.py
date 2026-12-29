@@ -153,7 +153,11 @@ def write_transcript(path: Path, records: Sequence[JsonObject]) -> None:
 
 async def claude_hook(octomate: Octomate, cwd: str) -> None:
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     ingest = ClaudeHookIngest(
         tailer,
@@ -232,7 +236,11 @@ async def test_each_claude_turn_records_its_own_prompt_directory(
     )
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     await stream_transcript(tailer, octomate.nerves.events, transcript)
@@ -259,7 +267,11 @@ async def test_a_claude_turn_keeps_the_directory_it_was_asked_in(
     )
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
 
     await stream_transcript(tailer, octomate.nerves.events, transcript)
@@ -278,10 +290,12 @@ async def test_the_rebuilt_claude_turn_supersedes_the_sketch_directory(
     octomate = Octomate()
     locks = SessionLocks()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        locks,
         agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
+        locks=locks,
     )
     ingest = ClaudeHookIngest(
         tailer,
@@ -363,10 +377,11 @@ async def test_a_codex_hook_waits_for_the_rollout_to_record_the_directory(
 ) -> None:
     octomate = Octomate()
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     ingest = CodexHookIngest(
         tailer,
@@ -400,10 +415,11 @@ async def codex_rollout_run(octomate: Octomate, rollout: Path) -> AgentRun:
     """Stream one rollout the way production reaches it: a tail attaches and feeds
     the file's framed lines, and the turn commits off its own `task_complete`."""
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     await stream_rollout(tailer, CODEX_SESSION, rollout)
     [run] = await runs_of(octomate, "codex", CODEX_SESSION)

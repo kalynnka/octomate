@@ -70,6 +70,7 @@ from tentacles.lark.schema import (
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
+    from octomate.tentacles.agent import AgentDeps
 
 logger = logging.getLogger(__name__)
 LarkApprovalActionValueAdapter = TypeAdapter(LarkApprovalActionValue)
@@ -126,13 +127,12 @@ class LarkTentacle(
         octomate: Octomate,
         *,
         config: LarkChannelConfig,
+        managers: AgentDeps,
     ) -> None:
         super().__init__(
             id=id,
             octomate=octomate,
-            nerves=octomate.nerves,
-            files=octomate.files,
-            users=octomate.users,
+            managers=managers,
             ink=LarkInk(config.app_id, config.app_secret),
             chromo=LarkChromo(),
             config=config,
@@ -159,8 +159,9 @@ class LarkTentacle(
             status=LarkStatusFeeler(self.ink),
             markdown=markdown_feeler,
             artifacts=LarkArtifactFeeler(
-                artifacts=self.octomate.artifacts,
-                users=self.users,
+                artifacts=self.managers.artifacts,
+                threads=self.managers.threads,
+                users=self.managers.users,
                 ink=self.ink,
             ),
             timeline=LarkTimelineFeeler(
@@ -170,7 +171,7 @@ class LarkTentacle(
                 ask_questions=ask_questions,
                 approvals=approvals,
                 oauth=oauth,
-                deferred_actions=self.octomate.deferred_actions,
+                deferred_actions=self.managers.deferred_actions,
             ),
             segments=DefaultSegmentsFeeler(ink=self.ink, chromo=self.chromo),
             approvals=approvals,
@@ -178,11 +179,11 @@ class LarkTentacle(
             oauth=oauth,
         )
         if config.oauth is not None:
-            octomate.oauth.register(
+            self.managers.oauth.register(
                 LarkOAuthConnector(
                     id=id,
                     mcp_url=AnyHttpUrl(self.upstream),
-                    httpx_client_factory=octomate.oauth.httpx_client_factory,
+                    httpx_client_factory=self.managers.oauth.httpx_client_factory,
                     flows=[
                         AuthorizationCodeFlow(
                             tokens=OAuthTokenExchange(
@@ -199,9 +200,9 @@ class LarkTentacle(
                                     token_endpoint_auth_method="client_secret_post",
                                 ),
                                 scopes=config.oauth.scopes,
-                                httpx_client_factory=octomate.oauth.httpx_client_factory,
+                                httpx_client_factory=self.managers.oauth.httpx_client_factory,
                             ),
-                            authorization_lifetime=octomate.oauth.authorization_lifetime,
+                            authorization_lifetime=self.managers.oauth.authorization_lifetime,
                         )
                     ],
                     callback_transport=DirectHttpOAuthCallbackTransport(
@@ -346,12 +347,14 @@ class LarkTentacle(
             )
 
         async def publish_response(response: DeferredActionBatchResponse) -> None:
-            batch = await self.octomate.deferred_actions.get_batch(
+            batch = await self.managers.deferred_actions.get_batch(
                 response.batch_id,
                 channel_tentacle_id=self.id,
                 user_id=response.responder_id,
             )
-            self.nerves.signals.dispatch(AgentTopic(batch.agent_tentacle_id), response)
+            self.managers.nerves.signals.dispatch(
+                AgentTopic(batch.agent_tentacle_id), response
+            )
 
         if action in {
             LarkCardAction.APPROVAL_APPROVE,

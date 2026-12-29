@@ -51,6 +51,7 @@ def discord_host(transport: httpx2.AsyncBaseTransport) -> Octomate:
             config=DiscordChannelConfig(
                 agents=["codex"], bot_token=SecretStr("bot-token"), oauth=CLIENT
             ),
+            managers=host.managers,
         )
     )
     return host
@@ -241,6 +242,7 @@ def test_discord_oauth_requires_the_shared_callback_origin() -> None:
                 bot_token=SecretStr("bot"),
                 oauth=CLIENT,
             ),
+            managers=host.managers,
         )
 
 

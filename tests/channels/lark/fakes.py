@@ -193,10 +193,11 @@ def lark_channel(
     channel = object.__new__(LarkTentacle)
     channel.id = "lark"
     host = FakeOctomate()
+    if deferred_actions is not None:
+        host.deferred_actions = deferred_actions
     channel.octomate = host
-    channel.files = host.files
-    channel.users = host.users
-    channel.siphon = Siphon(channel, files=host.files)
+    channel.managers = host.managers
+    channel.siphon = Siphon(channel)
     channel.ink = ink
     channel.chromo = LarkChromo()
     channel.config = LarkChannelConfig(
@@ -223,13 +224,14 @@ def compose_lark_feelers(
     approvals = LarkApprovalFeeler(ink)
     ask_questions = LarkAskQuestionFeeler(ink)
     oauth = LarkOAuthFeeler(ink)
-    actions = deferred_actions or DeferredActionManager()
+    actions = deferred_actions or channel.managers.deferred_actions
     channel.feelers = Feelers(
         status=LarkStatusFeeler(ink),
         markdown=markdown_feeler,
         artifacts=LarkArtifactFeeler(
-            artifacts=channel.octomate.artifacts,
-            users=channel.octomate.users,
+            artifacts=channel.managers.artifacts,
+            threads=channel.managers.threads,
+            users=channel.managers.users,
             ink=ink,
         ),
         timeline=LarkTimelineFeeler(

@@ -13,6 +13,7 @@ from octomate.tentacles.feelers.output import IMMessageID, SegmentsFeeler
 
 if TYPE_CHECKING:
     from octomate.managers.artifacts import ArtifactManager
+    from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
 
 
@@ -25,8 +26,15 @@ class ArtifactFeeler(ABC):
     Subclasses implement only the platform presentation in ``send``.
     """
 
-    def __init__(self, *, artifacts: ArtifactManager, users: UserManager) -> None:
+    def __init__(
+        self,
+        *,
+        artifacts: ArtifactManager,
+        threads: ThreadManager,
+        users: UserManager,
+    ) -> None:
         self.artifacts: ArtifactManager = artifacts
+        self.threads: ThreadManager = threads
         self.users: UserManager = users
 
     @property
@@ -50,7 +58,7 @@ class ArtifactFeeler(ABC):
             raise ArtifactUnavailable("Artifact owner unavailable")
         overview = await self.artifacts.overview(event.artifact_id, user)
         message_id = await self.send(address, overview)
-        await self.artifacts.threads.mark_presented(event.message_id, message_id)
+        await self.threads.mark_presented(event.message_id, message_id)
         return message_id
 
     @abstractmethod
@@ -67,10 +75,11 @@ class PlainTextArtifactFeeler(ArtifactFeeler):
         self,
         *,
         artifacts: ArtifactManager,
+        threads: ThreadManager,
         users: UserManager,
         segments: SegmentsFeeler,
     ) -> None:
-        super().__init__(artifacts=artifacts, users=users)
+        super().__init__(artifacts=artifacts, threads=threads, users=users)
         self.segments: SegmentsFeeler = segments
 
     async def send(

@@ -210,7 +210,12 @@ async def test_catalog_after_restart_follows_the_owners_saved_habitat(
     assert owner is not None
     app.dependency_overrides[current_user] = lambda: owner
     app.connect(
-        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=[agent.id]))
+        FastapiTentacle(
+            "web",
+            app,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=app.managers,
+        )
     )
     body = {
         "agent_id": agent.id,

@@ -191,7 +191,7 @@ def discord_channel(
         ask_questions=channel.feelers.ask_questions,
         approvals=channel.feelers.approvals,
         oauth=channel.feelers.oauth,
-        deferred_actions=channel.octomate.deferred_actions,
+        deferred_actions=channel.managers.deferred_actions,
         clock=clock,
     )
     return channel

@@ -72,7 +72,8 @@ async def napcat_run(
             "napcat channel/trigger target not configured in tentacles.yaml/trigger.yaml"
         )
     target = trigger_targets.napcat
-    channel = NapcatTentacle("napcat", Octomate(config=live_config), config=config)
+    host = Octomate(config=live_config)
+    channel = NapcatTentacle("napcat", host, config=config, managers=host.managers)
     assert isinstance(channel.ink, NapcatInk)
     address = ChannelAddress(
         channel_tentacle_id="napcat",

@@ -634,7 +634,10 @@ async def test_send_here_reaches_the_console_watching_a_trunkline_thread() -> No
     stream watching the thread, and the ledger row is what a reload reads."""
     octomate = Octomate()
     console = FastapiTentacle(
-        "trunkline", octomate, config=FastapiChannelConfig(agents=["inkling"])
+        "trunkline",
+        octomate,
+        config=FastapiChannelConfig(agents=["inkling"]),
+        managers=octomate.managers,
     )
     console.self_profile = await console.ink.inspect()
     threads = FakeThreadManager()

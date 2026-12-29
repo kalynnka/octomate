@@ -601,7 +601,12 @@ async def test_project_workspace_uses_web_entry_and_saved_habitat(
     agent = FakeAgent(id="entry", octomate=c.app)
     c.app.connect(agent)
     c.app.connect(
-        FastapiTentacle("web", c.app, config=FastapiChannelConfig(agents=[agent.id]))
+        FastapiTentacle(
+            "web",
+            c.app,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=c.app.managers,
+        )
     )
     stale = HabitatPreferences(name="removed", mode="workspace")
     await c.app.users.update_preferences(

@@ -28,7 +28,9 @@ from octomate.events import (
     SubagentStartedEvent,
 )
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import FileManager
 from octomate.managers.thread import ThreadManager
+from octomate.managers.user import UserManager
 from octomate.nerve import Impulse
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.messages import ModelRequest, ModelResponse
@@ -216,15 +218,19 @@ class ClaudeTranscriptTailer:
 
     def __init__(
         self,
-        conversation_manager: ConversationManager,
-        thread_manager: ThreadManager,
-        locks: SessionLocks | None = None,
         *,
         agent_tentacle_id: str,
+        conversations: ConversationManager,
+        files: FileManager,
+        threads: ThreadManager,
+        users: UserManager,
+        locks: SessionLocks | None = None,
     ) -> None:
         self.agent_tentacle_id = agent_tentacle_id
-        self.conversation_manager = conversation_manager
-        self.thread_manager = thread_manager
+        self.conversation_manager = conversations
+        self.files = files
+        self.thread_manager = threads
+        self.users = users
         # Per-session locks, shared with the hook ingest when wired together, so a turn's
         # run commit here can't race a hook reserving the same run. Its own registry when the tailer runs standalone.
         self.locks = locks if locks is not None else SessionLocks()
@@ -829,7 +835,9 @@ class ClaudeTranscriptTailer:
             run_id=line.prompt_id,
             state=state,
             conversations=self.conversation_manager,
+            files=self.files,
             threads=self.thread_manager,
+            users=self.users,
             locks=self.locks,
             messages=accumulator.messages,
         )

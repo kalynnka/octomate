@@ -1171,12 +1171,10 @@ messages are encoded by Chromo and sent by the configured ink implementation.
 | `surfaces` | `ChannelSurfaces` | `ChannelSurfaces()` | — |
 | `self_profile` | `UserProfile` | — | — |
 | `feelers` | `Feelers` | `Feelers(status=(PlainTextStatusFeeler(segments_feeler)), markdown=markdown_feeler, timeline=(...` | — |
-| `siphon` | `Siphon` | `Siphon(self, files=files)` | — |
+| `siphon` | `Siphon` | `Siphon(self)` | — |
 | `ink` | `ChannelInk[MessageT]` | `ink` | — |
 | `chromo` | `Chromo[RawT, MessageT]` | `chromo` | — |
-| `nerves` | `Nerves` | `nerves` | — |
-| `files` | `FileManager` | `files` | — |
-| `users` | `UserManager` | `users` | — |
+| `managers` | `AgentDeps` | `managers` | — |
 | `config` | `ChannelConfig` | `config` | — |
 | `user_profiles` | `dict[str, UserProfile]` | `{}` | — |
 | `agent_ids` | `list[str]` | — | Agent tentacles this channel exposes, in entry order. |

@@ -65,7 +65,11 @@ async def claude_session(octomate: Octomate, session_id: str, cwd: Path | str) -
     """Ingest one native Claude turn, and answer with its thread's project."""
     await authorize(octomate, "claude", session_id, cwd)
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     ingest = ClaudeHookIngest(
         tailer,
@@ -94,10 +98,11 @@ async def codex_session(octomate: Octomate, session_id: str, cwd: Path | str) ->
     """Ingest one native Codex turn, and answer with its thread's project."""
     await authorize(octomate, "codex", session_id, cwd)
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     ingest = CodexHookIngest(
         tailer,
@@ -315,7 +320,11 @@ async def end_session(octomate: Octomate, session_id: str, cwd: Path | str) -> N
     a backfill tail attaching later would otherwise create it unfiled."""
     await authorize(octomate, "claude", session_id, cwd)
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     ingest = ClaudeHookIngest(
         tailer,
@@ -404,10 +413,11 @@ async def tail_rollout(octomate: Octomate, rollout: Path) -> None:
     """Stream one rollout the way production reaches it: a tail attaches and feeds
     the file's framed lines."""
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     await stream_rollout(tailer, "codex-ws", rollout)
 

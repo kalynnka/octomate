@@ -180,6 +180,7 @@ async def test_lark_catalog_context_tracks_configured_mcp_tools(
                 oauth=LarkOAuthClientConfig(),
                 mcp_tools=["get-user"],
             ),
+            managers=host.managers,
         )
     )
     try:

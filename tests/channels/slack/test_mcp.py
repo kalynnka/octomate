@@ -147,7 +147,9 @@ def a_workspace(
             transport=transport, headers=headers, timeout=timeout, auth=auth
         )
     )
-    channel = ServedSlackTentacle(id=id, octomate=octomate, config=config)
+    channel = ServedSlackTentacle(
+        id=id, octomate=octomate, config=config, managers=octomate.managers
+    )
     channel.ink = cast(SlackInk, ink)
     compose_slack_feelers(channel)
     octomate.connect(channel)

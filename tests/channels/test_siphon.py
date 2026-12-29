@@ -23,7 +23,7 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import MarkdownSegment, MessageSegment
 from octomate.schemas.thread import ThreadMessage
 from octomate.tentacles.feelers.output import IMMessageID, MarkdownFeeler
-from tests.support.channels import FakeChannelTentacle
+from tests.support.channels import FakeChannelTentacle, FakeOctomate
 from tests.support.managers import FakeThreadManager
 from tests.support.nerve import drawing
 
@@ -33,13 +33,15 @@ BOB = ChannelAddress("im", "dm", "bob", "bob")
 
 def a_channel(*, stream: bool) -> tuple[FakeChannelTentacle, FakeThreadManager]:
     """A channel whose host keeps its ledger in memory, for the siphon to mark."""
+    host = FakeOctomate()
+    threads = FakeThreadManager()
+    host.threads = threads
     channel = FakeChannelTentacle(
+        octomate=host,
         config=ChannelConfig(
             type="fake", stream=ChannelStreamConfig(enabled=stream), agents=["inkling"]
-        )
+        ),
     )
-    threads = FakeThreadManager()
-    channel.octomate.threads = threads
     return channel, threads
 
 

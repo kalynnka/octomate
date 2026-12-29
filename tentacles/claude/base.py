@@ -242,10 +242,12 @@ class ClaudeTentacle(
         # Assembles native sessions' turns from streamed transcript lines — the
         # stream is the only assembler; the server never opens a transcript.
         self.session_tailer = ClaudeTranscriptTailer(
-            self.deps.conversations,
-            self.deps.threads,
-            self.session_locks,
             agent_tentacle_id=self.id,
+            conversations=self.deps.conversations,
+            files=self.deps.files,
+            threads=self.deps.threads,
+            users=self.deps.users,
+            locks=self.session_locks,
         )
         # Live hook ingest: writes the human ledger and relays the stream's drains.
         self.session_ingest = ClaudeHookIngest(

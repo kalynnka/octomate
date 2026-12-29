@@ -19,12 +19,14 @@ from tentacles.lark import LarkTentacle
 async def websocket_channel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[tuple[LarkTentacle, asyncio.Event, list[asyncio.Task[None]]]]:
+    host = Octomate()
     channel = LarkTentacle(
         "lark",
-        Octomate(),
+        host,
         config=LarkChannelConfig(
             app_id="test-app", app_secret=SecretStr("secret"), agents=["inkling"]
         ),
+        managers=host.managers,
     )
     receiving = asyncio.Event()
     closed = asyncio.Event()

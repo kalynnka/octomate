@@ -36,7 +36,7 @@ from octomate.config.channels import ChannelConfig
 from octomate.habitat import HabitatError
 from octomate.managers.files import thumbnail_media_type
 from octomate.managers.gateway import GatewayRefusal
-from octomate.nerve import AgentTopic, Nerves
+from octomate.nerve import AgentTopic
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import (
@@ -69,9 +69,8 @@ from octomate.tentacles.siphon import Siphon
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
-    from octomate.managers.files import FileManager
-    from octomate.managers.user import UserManager
     from octomate.schemas.files import OutboundAttachment
+    from octomate.tentacles.agent import AgentDeps
 
 logger = logging.getLogger(__name__)
 
@@ -349,9 +348,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
     siphon: Siphon
     ink: ChannelInk[MessageT]
     chromo: Chromo[RawT, MessageT]
-    nerves: Nerves
-    files: FileManager
-    users: UserManager
+    managers: AgentDeps
     config: ChannelConfig
 
     def __init__(
@@ -359,17 +356,13 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         id: str,
         octomate: Octomate,
         *,
-        nerves: Nerves,
-        files: FileManager,
-        users: UserManager,
+        managers: AgentDeps,
         ink: ChannelInk[MessageT],
         chromo: Chromo[RawT, MessageT],
         config: ChannelConfig,
     ) -> None:
         super().__init__(id=id, octomate=octomate)
-        self.nerves = nerves
-        self.files = files
-        self.users = users
+        self.managers = managers
         self.config = config
         self.ink = ink
         self.chromo = chromo
@@ -392,19 +385,20 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                 ask_questions=questions_feeler,
                 approvals=approvals_feeler,
                 oauth=oauth_feeler,
-                deferred_actions=self.octomate.deferred_actions,
+                deferred_actions=self.managers.deferred_actions,
             ),
             segments=segments_feeler,
             approvals=approvals_feeler,
             ask_questions=questions_feeler,
             oauth=oauth_feeler,
             artifacts=PlainTextArtifactFeeler(
-                artifacts=self.octomate.artifacts,
-                users=self.users,
+                artifacts=self.managers.artifacts,
+                threads=self.managers.threads,
+                users=self.managers.users,
                 segments=segments_feeler,
             ),
         )
-        self.siphon = Siphon(self, files=files)
+        self.siphon = Siphon(self)
 
     @property
     def agent_ids(self) -> list[str]:
@@ -492,14 +486,14 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                 title = event.chat_name or await self.ink.get_group_name(event.chat_id)
             elif event.chat_type == "dm":
                 title = self.self_profile.name or None
-                profile = await self.users.profile(self.id, event.user_id)
+                profile = await self.managers.users.profile(self.id, event.user_id)
                 owner_id = profile.user_id if profile is not None else None
-            thread = await self.octomate.threads.ensure(
+            thread = await self.managers.threads.ensure(
                 address,
                 title=title,
                 owner_id=owner_id,
             )
-            if event.message_id and await self.octomate.threads.find_message(
+            if event.message_id and await self.managers.threads.find_message(
                 thread.id, event.message_id, "inbound"
             ):
                 # The platform sent this one before, so it is already answered or
@@ -519,7 +513,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                 # work that is already this agent's. A group main requires a
                 # mention or a quote of an agent reply or task entry.
                 quoted = (
-                    await self.octomate.threads.find_message(
+                    await self.managers.threads.find_message(
                         thread.id, event.reply_id, None
                     )
                     if event.chat_type == "group" and event.reply_id
@@ -536,7 +530,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                         quoted is not None
                         and (
                             quoted.actor_kind == "agent"
-                            or await self.octomate.threads.is_task_entry(quoted.id)
+                            or await self.managers.threads.is_task_entry(quoted.id)
                         )
                     )
                 )
@@ -544,7 +538,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
             event = await self.submerge(
                 event, addressed=addressed, required_owner=required_owner
             )
-            [thread_message] = await self.octomate.threads.record_inbounds([event])
+            [thread_message] = await self.managers.threads.record_inbounds([event])
             if required_owner is not None and event.sender.user_id != required_owner:
                 return
             if not addressed:
@@ -559,7 +553,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                 )
                 return
             signal = await self.awake_signal(event, thread_message)
-            self.nerves.signals.dispatch(
+            self.managers.nerves.signals.dispatch(
                 AgentTopic(
                     (
                         thread.active_agent_tentacle_id
@@ -774,7 +768,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         self, event: MessageEvent, *, addressed: bool, required_owner: UUID7 | None
     ) -> MessageEvent:
         """Resolve attachments in place and return the event for recording."""
-        over_limit = self.files.too_many_attachments(event.segments)
+        over_limit = self.managers.files.too_many_attachments(event.segments)
         policy = self.config.attachment_policy
         allowed = policy == "all" or (policy == "addressed" and addressed)
         if over_limit or not allowed:
@@ -795,7 +789,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
             replace_attachments_with_limit_notice(event.segments, limit="reference")
         if not pending:
             return event
-        sender = await self.users.profile(self.id, event.user_id)
+        sender = await self.managers.users.profile(self.id, event.user_id)
         if (
             sender is None
             or sender.user_id is None
@@ -807,14 +801,14 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         attachments = AttachmentReader(
             ink=self.ink,
             message_id=str(event.message_id),
-            max_file_size=self.files.config.max_file_size,
+            max_file_size=self.managers.files.config.max_file_size,
         )
 
         async def store_segment(segment: FileSegment, resource: FileData) -> None:
             async with attachments.open(resource) as upload:
                 if upload is None:
                     return
-                stored = await self.files.store_attachment(
+                stored = await self.managers.files.store_attachment(
                     upload,
                     owner_id=sender.user_id,
                     preview=await attachments.preview(resource, upload),

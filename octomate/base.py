@@ -364,9 +364,9 @@ class Octomate(FastAPI):
                     self.providers.register_models(tentacle.id, tentacle.catalog)
                 tentacle.deps = self.managers
             self.invocations.register(tentacle)
+        if isinstance(tentacle, ChannelTentacle) and tentacle.octomate is not self:
+            tentacle.managers = self.managers
         tentacle.octomate = self
-        if isinstance(tentacle, ChannelTentacle):
-            tentacle.nerves = self.nerves
         tentacle.log_color = tentacle.brand_color or next(self.log_styles)
         self.tentacles[tentacle.id] = tentacle
         if isinstance(tentacle, McpTentacle):

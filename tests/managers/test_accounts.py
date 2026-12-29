@@ -65,6 +65,7 @@ async def app(
             "trunkline",
             application,
             config=FastapiChannelConfig(agents=["inkling"]),
+            managers=application.managers,
         )
     )
     await channel.probe()

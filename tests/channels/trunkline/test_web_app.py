@@ -183,6 +183,7 @@ async def _register(
             config=FastapiChannelConfig(
                 agents=["inkling"],
             ),
+            managers=octomate.managers,
         )
     )
     assert isinstance(channel, FastapiTentacle)
@@ -270,6 +271,7 @@ def test_trunkline_router_requires_registered_channel() -> None:
         "trunkline",
         octomate,
         config=FastapiChannelConfig(agents=["inkling"]),
+        managers=octomate.managers,
     )
     assert isinstance(channel, ChannelTentacle)
     # connect mounts the channel's router (FastapiTentacle.routers) — no
@@ -398,7 +400,10 @@ async def test_user_socket_requires_sign_in(
     octomate = Octomate(config=OctomateConfig(auth=auth_config()))
     octomate.connect(
         FastapiTentacle(
-            "trunkline", octomate, config=FastapiChannelConfig(agents=["inkling"])
+            "trunkline",
+            octomate,
+            config=FastapiChannelConfig(agents=["inkling"]),
+            managers=octomate.managers,
         )
     )
     socket = ConsoleSocket(octomate, path=path)
@@ -897,7 +902,10 @@ async def test_stale_preferences_block_every_turn_until_the_owner_clears_them(
     app.connect(agent)
     channel = app.connect(
         FastapiTentacle(
-            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+            "trunkline",
+            app,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=app.managers,
         )
     )
     await channel.probe()
@@ -960,7 +968,12 @@ async def test_provider_routes_are_scoped_to_the_owner_and_reject_only_stale_age
     app.connect(agent)
     app.connect(FakeAgent(id="other", injected_models={"second": "second"}))
     channel = app.connect(
-        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=["codex"]))
+        FastapiTentacle(
+            "web",
+            app,
+            config=FastapiChannelConfig(agents=["codex"]),
+            managers=app.managers,
+        )
     )
     await channel.probe()
     other = await a_user("other")
@@ -1027,7 +1040,12 @@ async def test_closing_agent_stops_offering_prepared_routes() -> None:
     app = Octomate()
     agent = app.connect(FakeAgent(id="assistant"))
     channel = app.connect(
-        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=[agent.id]))
+        FastapiTentacle(
+            "web",
+            app,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=app.managers,
+        )
     )
     preferences = await app.invocations.prepare(None, app.agents, {})
     assert channel.routable_agents(preferences)
@@ -1064,7 +1082,10 @@ async def test_directive_selects_a_model_outside_sdk_discovery() -> None:
     assert "work:pro:v2" not in agent.catalog.models
     channel = app.connect(
         FastapiTentacle(
-            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+            "trunkline",
+            app,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=app.managers,
         )
     )
     await channel.probe()
@@ -1106,7 +1127,10 @@ async def test_a_followup_steers_the_running_trunkline_turn(
     agent = octomate.connect(WaitingAgent())
     channel = octomate.connect(
         FastapiTentacle(
-            "trunkline", octomate, config=FastapiChannelConfig(agents=[agent.id])
+            "trunkline",
+            octomate,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=octomate.managers,
         )
     )
     await channel.probe()
@@ -1588,7 +1612,10 @@ async def _register_routes(
         receptions.append(agent_id)
     channel = octomate.connect(
         FastapiTentacle(
-            "trunkline", octomate, config=FastapiChannelConfig(agents=receptions)
+            "trunkline",
+            octomate,
+            config=FastapiChannelConfig(agents=receptions),
+            managers=octomate.managers,
         )
     )
     assert isinstance(channel, FastapiTentacle)
@@ -1684,7 +1711,7 @@ async def test_routes_offer_and_run_all_registered_agents(
     )
     channel.config.agents = ["claude"]
 
-    preferences = await channel.invocations.prepare(None, channel.agents, {})
+    preferences = await channel.managers.invocations.prepare(None, channel.agents, {})
     offered = [
         (agent_config.agent, agent_config.model)
         for agent_config in channel.routable_agents(preferences)
@@ -1719,7 +1746,10 @@ async def test_model_choices_keep_only_the_configured_entry_default(
 ) -> None:
     octomate = Octomate()
     channel = FastapiTentacle(
-        "trunkline", octomate, config=FastapiChannelConfig(agents=["claude"])
+        "trunkline",
+        octomate,
+        config=FastapiChannelConfig(agents=["claude"]),
+        managers=octomate.managers,
     )
     octomate.connect(channel)
     for agent_id in [*other_agents, "claude"]:
@@ -1733,7 +1763,7 @@ async def test_model_choices_keep_only_the_configured_entry_default(
         octomate.connect(agent)
     await channel.probe()
 
-    preferences = await channel.invocations.prepare(None, channel.agents, {})
+    preferences = await channel.managers.invocations.prepare(None, channel.agents, {})
     assert [
         (route.agent, route.model) for route in channel.routable_agents(preferences)
     ] == [
@@ -2418,7 +2448,10 @@ async def test_codex_options_match_sbx_credentials_at_dispatch() -> None:
     app.connect(build_tentacle("codex", config.tentacles["codex"], app))
     app.dependency_overrides[current_user] = console_user
     channel = FastapiTentacle(
-        "trunkline", app, config=FastapiChannelConfig(agents=["codex"])
+        "trunkline",
+        app,
+        config=FastapiChannelConfig(agents=["codex"]),
+        managers=app.managers,
     )
     app.connect(channel)
     await channel.probe()
@@ -3770,6 +3803,7 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
             "trunkline",
             octomate,
             config=FastapiChannelConfig(agents=["inkling"]),
+            managers=octomate.managers,
         )
     )
     project = a_project(Path("/srv/inky"), owner_id=CONSOLE_USER_ID)

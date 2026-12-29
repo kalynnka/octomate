@@ -172,7 +172,10 @@ async def app(
     if address.channel_tentacle_id == "trunkline":
         trunkline = app.connect(
             FastapiTentacle(
-                "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+                "trunkline",
+                app,
+                config=FastapiChannelConfig(agents=[agent.id]),
+                managers=app.managers,
             )
         )
         trunkline.self_profile = await trunkline.ink.inspect()
@@ -726,7 +729,12 @@ async def test_trunkline_composer_needs_no_existing_profile(
     app: Octomate, user: User
 ) -> None:
     app.connect(
-        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=["inkling"]))
+        FastapiTentacle(
+            "web",
+            app,
+            config=FastapiChannelConfig(agents=["inkling"]),
+            managers=app.managers,
+        )
     )
     address = ChannelAddress("web", "thread", str(user.id), str(user.id), "draft")
     result = await discover(

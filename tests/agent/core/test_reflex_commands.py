@@ -600,7 +600,10 @@ async def test_a_commands_events_reach_its_trunkline_thread(
     app, agent, _channel, signal = scenario
     channel = app.connect(
         FastapiTentacle(
-            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+            "trunkline",
+            app,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=app.managers,
         )
     )
     channel.self_profile = await channel.ink.inspect()

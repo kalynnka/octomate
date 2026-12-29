@@ -471,7 +471,12 @@ async def test_native_summon_attributes_a_console_thread_to_its_owner(
     _session, channel, _caller, receiver = summon_session
     host = channel.octomate
     console = host.connect(
-        FastapiTentacle("web", host, config=FastapiChannelConfig(agents=["claude"]))
+        FastapiTentacle(
+            "web",
+            host,
+            config=FastapiChannelConfig(agents=["claude"]),
+            managers=host.managers,
+        )
     )
     console.self_profile = await console.ink.inspect()
     session = await native_session(

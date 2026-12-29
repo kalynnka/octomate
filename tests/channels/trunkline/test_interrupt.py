@@ -50,7 +50,10 @@ async def case(
     agent = app.connect(WaitingAgent(id="second"))
     channel = app.connect(
         FastapiTentacle(
-            "trunkline", app, config=FastapiChannelConfig(agents=["first", "second"])
+            "trunkline",
+            app,
+            config=FastapiChannelConfig(agents=["first", "second"]),
+            managers=app.managers,
         )
     )
     await channel.probe()

@@ -612,7 +612,12 @@ async def test_desktop_hands_session_only_to_parent(
         port = listener.getsockname()[1]
         app = Octomate(config=OctomateConfig(auth=auth, port=port))
         app.connect(
-            FastapiTentacle("trunkline", app, config=FastapiChannelConfig(agents=[]))
+            FastapiTentacle(
+                "trunkline",
+                app,
+                config=FastapiChannelConfig(agents=[]),
+                managers=app.managers,
+            )
         )
         server = DesktopServer(app, child, "alice" if setup == "explicit" else None)
         if setup == "reopen":

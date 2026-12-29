@@ -208,7 +208,10 @@ async def test_tool_refuses_trunkline_without_creating_or_delivering_a_ticket(
     assert scope.conversation_address is not None
     assert scope.user_profile is not None
     trunkline = FastapiTentacle(
-        channel_id, channel.octomate, config=FastapiChannelConfig(agents=["inkling"])
+        channel_id,
+        channel.octomate,
+        config=FastapiChannelConfig(agents=["inkling"]),
+        managers=channel.octomate.managers,
     )
     scope.channels = {channel_id: trunkline}
     scope.conversation_address = replace(

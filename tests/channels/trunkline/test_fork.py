@@ -50,7 +50,10 @@ async def client(case: ForkCase) -> AsyncGenerator[httpx2.AsyncClient]:
     app.dependency_overrides[current_user] = lambda: owner
     channel = app.connect(
         FastapiTentacle(
-            "trunkline", app, config=FastapiChannelConfig(agents=[case.tentacle.id])
+            "trunkline",
+            app,
+            config=FastapiChannelConfig(agents=[case.tentacle.id]),
+            managers=app.managers,
         )
     )
     await channel.probe()

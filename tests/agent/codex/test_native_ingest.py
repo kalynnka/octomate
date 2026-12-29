@@ -236,11 +236,12 @@ def write_rollout(path: Path) -> None:
 def wired(octomate: Octomate) -> tuple[CodexHookIngest, CodexTranscriptTailer]:
     locks = SessionLocks()
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
-        locks,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
+        locks=locks,
     )
     return CodexHookIngest(
         tailer,

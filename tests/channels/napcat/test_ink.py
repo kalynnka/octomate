@@ -398,9 +398,9 @@ async def test_napcat_context_manager_runs_serve_until_exit(monkeypatch) -> None
     channel.serve_task = None
     host = FakeOctomate()
     channel.octomate = host
-    channel.files = host.files
+    channel.managers = host.managers
     channel.feelers = FakeChannelTentacle().feelers
-    channel.siphon = Siphon(channel, files=host.files)
+    channel.siphon = Siphon(channel)
 
     started = asyncio.Event()
     blocked = asyncio.Event()
@@ -441,12 +441,13 @@ async def test_napcat_consume_renders_plain_answer_via_default_timeline() -> Non
     oauth = PlainTextOAuthFeeler(ink, markdown_feeler)
     host = FakeOctomate()
     channel.octomate = host
-    channel.files = host.files
+    channel.managers = host.managers
     channel.feelers = Feelers(
         status=PlainTextStatusFeeler(DefaultSegmentsFeeler(ink=ink, chromo=chromo)),
         markdown=markdown_feeler,
         artifacts=PlainTextArtifactFeeler(
             artifacts=host.artifacts,
+            threads=host.threads,
             users=host.users,
             segments=DefaultSegmentsFeeler(ink=ink, chromo=chromo),
         ),

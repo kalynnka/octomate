@@ -80,12 +80,14 @@ HOST_AUTHORIZATION = LinkProfileAuthorizationEvent(
 async def test_napcat_authorizations_keep_literal_urls_in_private_messages(
     event: AuthorizationEvent, shared: bool
 ) -> None:
+    host = Octomate()
     channel = NapcatTentacle(
         "napcat",
-        Octomate(),
+        host,
         config=NapcatChannelConfig(
             agents=["agent"], ws_url="ws://napcat.test", http_url="http://napcat.test"
         ),
+        managers=host.managers,
     )
     requests: list[httpx2.Request] = []
 

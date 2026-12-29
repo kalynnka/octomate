@@ -29,7 +29,9 @@ from octomate.events import (
     to_wire,
 )
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import FileManager
 from octomate.managers.thread import ThreadManager
+from octomate.managers.user import UserManager
 from octomate.nerve import Impulse
 from octomate.schemas.annotations import MessageAnnotations
 from octomate.schemas.conversation import ChannelAddress, Conversation
@@ -111,6 +113,7 @@ class NativeRun:
     """
 
     run_id: str
+    files: FileManager
     threads: ThreadManager
     locks: SessionLocks
     address: ChannelAddress
@@ -139,7 +142,9 @@ class NativeRun:
         run_id: str,
         state: TranscriptState,
         conversations: ConversationManager,
+        files: FileManager,
         threads: ThreadManager,
+        users: UserManager,
         locks: SessionLocks,
         messages: list[ModelMessage],
     ) -> NativeRun | None:
@@ -154,11 +159,18 @@ class NativeRun:
             state.recorded.add(run_id)
             return None
         if state.sender.user_id is not None and (user := state.sender.user.peek()):
-            await threads.users.link_verified_profile(
+            await users.link_verified_profile(
                 address.channel_tentacle_id, user.username, user
             )
         return cls(
-            run_id, threads, locks, address, state.sender, messages, state.recorded
+            run_id=run_id,
+            files=files,
+            threads=threads,
+            locks=locks,
+            address=address,
+            sender=state.sender,
+            messages=messages,
+            recorded=state.recorded,
         )
 
     async def prompt[Data: str | bytes](
@@ -184,7 +196,7 @@ class NativeRun:
             if isinstance(text, TextContent)
             else None
         )
-        limits = self.threads.files.config
+        limits = self.files.config
         # Each group of up to three bytes uses four Base64 characters.
         max_encoded_size = min(
             limits.max_message_size, 4 * ((limits.max_file_size + 2) // 3)

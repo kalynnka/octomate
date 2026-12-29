@@ -66,6 +66,7 @@ async def app_turn(in_memory_engine: AsyncEngine) -> AppTurn:
         "console",
         host,
         config=FastapiChannelConfig(agents=["inkling"]),
+        managers=host.managers,
     )
     host.connect(channel)
     await channel.probe()

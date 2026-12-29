@@ -52,7 +52,6 @@ from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.feelers.output import IMMessageID, split_reply
 
 if TYPE_CHECKING:
-    from octomate.managers.files import FileManager
     from octomate.tentacles.channel import ChannelTentacle
 
 logger = logging.getLogger(__name__)
@@ -61,11 +60,8 @@ logger = logging.getLogger(__name__)
 class Siphon:
     """Draws what the nerve carries to one channel, thread by thread."""
 
-    def __init__(
-        self, channel: ChannelTentacle[Any, Any], *, files: FileManager
-    ) -> None:
+    def __init__(self, channel: ChannelTentacle[Any, Any]) -> None:
         self.channel = channel
-        self.files: FileManager = files
         # Each thread's lane: the impulses it has yet to draw.
         self.lanes: dict[ThreadKey, MemoryObjectSendStream[Impulse]] = {}
         self.subscription: (
@@ -76,7 +72,9 @@ class Siphon:
     async def __aenter__(self) -> Self:
         """Subscribe to the channel's addresses now, so nothing published from
         here on is missed, and read in the background until the context exits."""
-        self.subscription = self.channel.nerve.subscribe(ChannelTopic(self.channel.id))
+        self.subscription = self.channel.managers.nerves.events.subscribe(
+            ChannelTopic(self.channel.id)
+        )
         impulses = await self.subscription.__aenter__()
         self.reading = asyncio.create_task(self.read(impulses))
         return self
@@ -166,12 +164,12 @@ class Siphon:
                 await feelers.approvals.settle(
                     address,
                     event,
-                    action_manager=self.channel.octomate.deferred_actions,
+                    action_manager=self.channel.managers.deferred_actions,
                 )
                 await feelers.ask_questions.settle(
                     address,
                     event,
-                    action_manager=self.channel.octomate.deferred_actions,
+                    action_manager=self.channel.managers.deferred_actions,
                 )
             case _:
                 pass
@@ -199,7 +197,7 @@ class Siphon:
         try:
             if self.channel.config.stream.enabled:
                 async with self.channel.feelers.timeline.open(address) as timeline:
-                    timeline.files = self.files
+                    timeline.files = self.channel.managers.files
                     timeline.owner_id = owner_id
                     timeline.artifacts = self.channel.feelers.artifacts
                     await timeline.drive(stream)
@@ -234,18 +232,18 @@ class Siphon:
                     await feelers.present_actions(
                         address,
                         event,
-                        action_manager=self.channel.octomate.deferred_actions,
+                        action_manager=self.channel.managers.deferred_actions,
                     )
                 case ActionBatchAnsweredEvent() | ActionBatchUpdatedEvent():
                     await feelers.approvals.settle(
                         address,
                         event,
-                        action_manager=self.channel.octomate.deferred_actions,
+                        action_manager=self.channel.managers.deferred_actions,
                     )
                     await feelers.ask_questions.settle(
                         address,
                         event,
-                        action_manager=self.channel.octomate.deferred_actions,
+                        action_manager=self.channel.managers.deferred_actions,
                     )
                 case OAuthAuthorizationEvent():
                     await feelers.oauth.present(address, event)
@@ -265,7 +263,9 @@ class Siphon:
             if isinstance(group, FileSegment):
                 sent = await self.channel.ink.send_reply_file(
                     address,
-                    self.files.open_attachment(group.data, owner_id=owner_id),
+                    self.channel.managers.files.open_attachment(
+                        group.data, owner_id=owner_id
+                    ),
                     reply_to=reply_to,
                 )
                 if sent:
@@ -287,6 +287,6 @@ class Siphon:
     ) -> None:
         """Name the platform message a recorded row was rendered as."""
         if thread_message_id is not None:
-            await self.channel.octomate.threads.mark_presented(
+            await self.channel.managers.threads.mark_presented(
                 thread_message_id, platform_message_id
             )

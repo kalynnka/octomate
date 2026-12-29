@@ -70,7 +70,10 @@ async def case(in_memory_engine: AsyncEngine, tmp_path: Path) -> Case:
     receiver = app.connect(FakeAgent(id="second"))
     channel = app.connect(
         FastapiTentacle(
-            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+            "trunkline",
+            app,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=app.managers,
         )
     )
     far = app.connect(
@@ -967,6 +970,7 @@ async def test_discord_dm_threads_are_not_offered(case: Case) -> None:
             config=DiscordChannelConfig(
                 bot_token=SecretStr("test-only"), agents=["first", "second"]
             ),
+            managers=case.app.managers,
         )
     )
     discord.self_profile = UserProfile(channel_user_id="bot", name="Discord")

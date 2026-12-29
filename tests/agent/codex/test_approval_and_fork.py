@@ -306,7 +306,10 @@ async def test_fork_copies_history_settings_and_preserves_source(
         app = agent.octomate
         app.connect(
             FastapiTentacle(
-                "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+                "trunkline",
+                app,
+                config=FastapiChannelConfig(agents=[agent.id]),
+                managers=app.managers,
             )
         )
         address = ChannelAddress(
