@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -12,10 +12,11 @@ from typing import TYPE_CHECKING, Any
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
-from octomate.habitat import Habitat, ManagedHabitat, NativeHabitat
+from octomate.habitat import Habitat, ManagedHabitat
 from octomate.managers.base import Manager
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatManager, HabitatPool
 from octomate.managers.user import UserManager
+from octomate.managers.workspaces import WorkspaceManager
 from octomate.providers import EMPTY_CATALOG, ProviderRegistry
 from octomate.schemas.agent import (
     AgentCatalog,
@@ -77,6 +78,16 @@ class Interruption:
         finally:
             self.handler = None
 
+    async def stream(self, chunks: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:
+        """Check for a run stop before waiting for a chunk and after the read settles."""
+        while True:
+            self.check()
+            chunk = await anext(chunks, None)
+            self.check()
+            if chunk is None:
+                return
+            yield chunk
+
 
 @dataclass(frozen=True, kw_only=True)
 class Invocation:
@@ -99,7 +110,7 @@ class Invocation:
     parent_tool_call_id: str | None = None  # The commission or whisper call it answers.
 
     def __post_init__(self) -> None:
-        if self.thread_id != self.workspace.thread_id:
+        if self.thread_id != self.workspace.storage.thread_id:
             raise PermissionError(
                 "An invocation requires its owning thread's workspace"
             )
@@ -116,7 +127,7 @@ class Invocation:
 
     @property
     def owner_id(self) -> UUID7 | None:
-        return self.workspace.owner_id
+        return self.workspace.storage.owner_id
 
     @property
     def workspace_home(self) -> Path | None:
@@ -142,36 +153,34 @@ class Invocation:
         return self.habitat.environment
 
     @property
+    def tool_environment(self) -> dict[str, str]:
+        """Thread-local settings for tools, separate from the shared runtime."""
+        return self.workspace.tool_environment
+
+    @property
     def attachments(self) -> PurePosixPath | None:
         """Writable attachment copies belonging to this thread inside the habitat."""
-        root = self.habitat.mounts["attachments"]
-        return root / str(self.thread_id) if root is not None else None
+        return self.workspace.attachments_dir
+
+    @property
+    def tmp_dir(self) -> PurePosixPath | None:
+        """Thread-scoped temporary directory inside the habitat."""
+        return self.workspace.tmp_dir
 
     @property
     def writable_dirs(self) -> list[Path | PurePosixPath]:
         """Extra projects, shared dependencies and this thread's files."""
-        return [
-            *self.additional_dirs,
-            *self.habitat.writable_dirs,
-            *(
-                path
-                for path in (self.attachments, self.habitat.tmp_dir)
-                if path is not None
-            ),
-        ]
+        return self.workspace.writable_dirs
 
     @property
     def cwd(self) -> Path | PurePosixPath:
-        """The harness's working directory; `workspace.path` remains host-side."""
-        return self.habitat.path(self.volume) / self.workspace.directory
+        """The harness's working directory; `workspace.storage.path` remains host-side."""
+        return self.workspace.cwd
 
     @property
     def additional_dirs(self) -> list[Path | PurePosixPath]:
         """Additional project volumes, resolved inside this invocation's habitat."""
-        return [
-            self.habitat.path(volume) / self.workspace.directory
-            for volume in self.workspace.additional_volumes
-        ]
+        return self.workspace.additional_dirs
 
     @property
     def project_context(self) -> str:
@@ -184,7 +193,7 @@ class Invocation:
                 [
                     {"name": project.name, "path": str(path)}
                     for project, path in zip(
-                        self.workspace.projects,
+                        self.workspace.storage.projects,
                         [self.cwd, *self.additional_dirs],
                         strict=True,
                     )
@@ -198,11 +207,11 @@ class Invocation:
 
     @property
     def project(self) -> Project | None:
-        return self.workspace.project
+        return self.workspace.storage.project
 
     @property
     def volume(self) -> Volume:
-        return self.workspace.volume
+        return self.workspace.storage.volume
 
 
 @dataclass
@@ -218,7 +227,8 @@ class InvocationManager(Manager):
 
     users: UserManager
     conversations: ConversationManager
-    habitats: dict[str, HabitatManager]
+    habitats: HabitatManager
+    workspaces: WorkspaceManager
     providers: ProviderRegistry
     interruptions: dict[tuple[str, UUID7], Interruption] = field(
         default_factory=dict, init=False, repr=False
@@ -226,11 +236,9 @@ class InvocationManager(Manager):
 
     def register(self, agent: AgentTentacle[Any, Any]) -> None:
         """Derive in-memory defaults when the agent connects."""
-        manager, mode = HabitatManager.resolve(
-            self.habitats, agent, agent.config.habitat
-        )
+        pool, mode = self.habitats.resolve(agent, agent.config.habitat)
         defaults = AgentPreferences(
-            habitat=HabitatPreferences(name=manager.name, mode=mode),
+            habitat=HabitatPreferences(name=pool.name, mode=mode),
             **agent.catalog.defaults,
         )
         if permission := agent.default_permission_mode:
@@ -244,9 +252,9 @@ class InvocationManager(Manager):
         catalogs: dict[str | None, AgentCatalog] = {}
         unavailable: set[UnavailableChoice] = set()
         habitats = {
-            HabitatPreferences(name=name, mode=mode)
-            for name, manager in self.habitats.items()
-            for mode in manager.config.modes
+            HabitatPreferences(name=pool.name, mode=mode)
+            for pool in self.habitats.pools.values()
+            for mode in pool.config.modes
         }
         for habitat in habitats:
             for provider in providers:
@@ -350,11 +358,11 @@ class InvocationManager(Manager):
                 resolved.catalogs[agent.id] = catalog
         return resolved
 
-    def habitat(self, prepared: ResolvedPreferences, agent_id: str) -> HabitatManager:
+    def habitat(self, prepared: ResolvedPreferences, agent_id: str) -> HabitatPool:
         preferences = prepared.agents[agent_id]
         if isinstance(preferences, str):
             raise ValueError(preferences)
-        return self.habitats[preferences["habitat"].name]
+        return self.habitats.pool(preferences["habitat"].name)
 
     async def resolve_effort(
         self,
@@ -425,24 +433,17 @@ class InvocationManager(Manager):
         )
         runtime_model = agent.runtime_model(model) if model is not None else None
         selection = preferences["habitat"]
-        manager = self.habitats[selection.name]
         provider = self.providers.get(preferences.get("provider"))
         invocation_id = uuid7()
-        async with manager.acquire(
+        async with self.workspaces.acquire(
+            selection.name,
             invocation_id=invocation_id,
             thread=thread,
             conversation_id=conversation.id,
             owner_id=owner_id,
             mode=selection.mode,
+            agent_id=agent.id if provider is None else None,
         ) as workspace:
-            habitat = workspace.habitat
-            if isinstance(habitat, NativeHabitat) and habitat.host_profiles:
-                profile = habitat.host_profiles.get(agent.id)
-                habitat.host_profiles = (
-                    {agent.id: profile}
-                    if provider is None and profile is not None
-                    else {}
-                )
             invocation = Invocation(
                 id=invocation_id,
                 conversation=conversation,
@@ -472,11 +473,9 @@ class InvocationManager(Manager):
         preferences: AgentPreferences,
         *,
         saved: bool = True,
-    ) -> tuple[HabitatManager, ModelCatalog]:
+    ) -> tuple[HabitatPool, ModelCatalog]:
         try:
-            manager, mode = HabitatManager.resolve(
-                self.habitats, agent, preferences["habitat"]
-            )
+            habitat, mode = self.habitats.resolve(agent, preferences["habitat"])
             catalog = agent.deps.providers.models(
                 agent.id, provider=preferences.get("provider")
             )
@@ -495,4 +494,4 @@ class InvocationManager(Manager):
             raise ValueError(
                 f"{error} Update or clear your saved preferences for {agent.id!r}."
             ) from error
-        return manager, catalog
+        return habitat, catalog

@@ -240,14 +240,16 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
             inputs=Awake(signal),
             state=state,
             deps=ReflexDeps(
-                workspaces=app.workspaces,
                 tentacles=app.tentacles,
-                conversation_manager=app.conversations,
-                thread_manager=app.threads,
                 action_manager=app.deferred_actions,
-                users=app.users,
-                invocations=app.invocations,
+                conversation_manager=app.conversations,
+                files=app.files,
                 gateway=app.gateway,
+                invocations=app.invocations,
+                projects=app.projects,
+                thread_manager=app.threads,
+                users=app.users,
+                workspaces=app.workspaces,
                 impulses=impulses,
             ),
         )
@@ -598,7 +600,10 @@ async def test_a_commands_events_reach_its_trunkline_thread(
     app, agent, _channel, signal = scenario
     channel = app.connect(
         FastapiTentacle(
-            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+            "trunkline",
+            app,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=app.managers,
         )
     )
     channel.self_profile = await channel.ink.inspect()

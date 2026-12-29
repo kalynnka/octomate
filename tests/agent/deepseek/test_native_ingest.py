@@ -46,9 +46,11 @@ async def db(in_memory_engine: AsyncEngine) -> None:
 
 def wired(octomate: Octomate) -> tuple[DeepseekHookIngest, DeepseekEventTailer]:
     tailer = DeepseekEventTailer(
-        octomate.conversations,
-        octomate.threads,
         agent_tentacle_id="deepseek",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     ingest = DeepseekHookIngest(
         tailer, conversations=octomate.conversations, threads=octomate.threads

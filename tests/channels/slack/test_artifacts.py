@@ -135,7 +135,9 @@ async def test_card_metadata_is_literal_and_fits_slack_limits(
     ink = SlackInk(SecretStr("test"))
     call = AsyncMock(return_value={"ts": "artifact-ts"})
     monkeypatch.setattr(ink.client, "api_call", call)
-    feeler = SlackArtifactFeeler(artifacts=host.artifacts, users=host.users, ink=ink)
+    feeler = SlackArtifactFeeler(
+        artifacts=host.artifacts, threads=host.threads, users=host.users, ink=ink
+    )
     message_id = await feeler.send(
         slack_key(),
         ArtifactOverview(
@@ -178,6 +180,7 @@ async def test_open_artifact_button_is_acknowledged_without_starting_a_turn(
             app_token=SecretStr("xapp-test"),
             agents=["inkling"],
         ),
+        managers=host.managers,
     )
     assert isinstance(channel.feelers.artifacts, SlackArtifactFeeler)
     monkeypatch.setattr(

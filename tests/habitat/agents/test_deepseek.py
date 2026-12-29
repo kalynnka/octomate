@@ -52,6 +52,7 @@ def habitat(tmp_path: Path, executable: str = "sbx") -> SbxHabitat:
             "home": PurePosixPath(tmp_path),
             "environments": None,
             "attachments": None,
+            "tmp": None,
             "working": {},
         },
     )
@@ -260,7 +261,7 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
             assert process.executable == ("/native/bin/dsh" if srt else "dsh")
             assert process.port == 0
             assert process.dsh_home == tmp_path / ".dsh"
-        del host.habitats["local"]
+        del host.habitats.pools["local"]
         assert await ink.acquire(session_id="session-1") is connections[0]
         assert await ink.acquire(session_id="other") is other
         assert connections[0].client.base_url == HttpUrl("http://127.0.0.1:4002")
@@ -268,14 +269,19 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
             await ink.acquire(second, home=tmp_path, env=env, session_id="session-1")
         alternate_habitat = copy(first)
         alternate_habitat.mode = "hosted" if srt else "workspace"
-        alternate_habitat.tmp_dir = PurePosixPath("/volumes/tmp") / str(uuid7())
-        alternate = await ink.acquire(alternate_habitat, home=tmp_path, env=env)
-        tmp = str(alternate_habitat.tmp_dir)
+        tmp_dir = PurePosixPath("/volumes/tmp") / str(uuid7())
+        alternate = await ink.acquire(
+            alternate_habitat, home=tmp_path, env=env, tmp_dir=tmp_dir
+        )
+        tmp = str(tmp_dir)
         assert processes[-1].additional_dirs == (tmp,)
         if alternate_habitat.mode == "workspace":
             assert "TMPDIR" not in processes[-1].env
             command = alternate_habitat.workspace_command(
-                ("node",), cwd="/project", additional_dirs=processes[-1].additional_dirs
+                ("node",),
+                cwd="/project",
+                additional_dirs=processes[-1].additional_dirs,
+                tmp_dir=tmp_dir,
             )
             assert command[command.index("TMPDIR") + 1] == tmp
             assert command.count(tmp) == 3

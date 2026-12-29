@@ -9,7 +9,6 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import InvocationScope
 from tests.integration.sbx import remove_sandbox
 from tests.support.workspace_rpc import (
@@ -31,17 +30,14 @@ async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> Non
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     c = workspace_client
-    manager = HabitatManager(
+    pool = await c.select_habitat(
+        "sbx-rpc",
         SbxHabitatConfig(image=image, idle_timeout=0.2),
-        c.app.nerves.events,
-        c.app.workspaces,
-        volumes=c.app.volumes,
     )
-    await c.select_habitat(manager)
     scope = InvocationScope(
         user_id=c.user.id, thread_id=c.thread.id, conversation_id=uuid7()
     )
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     habitat = residence.habitat
     assert isinstance(habitat, SbxHabitat)
     initial_client = habitat.reh.client
@@ -52,7 +48,7 @@ async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> Non
         portal = c.http.portal
         assert portal is not None
         cleanup.callback(portal.call, remove_sandbox, habitat)
-        cleanup.callback(portal.call, manager.close)
+        cleanup.callback(portal.call, c.manager.close)
         with c.http.websocket_connect(c.url) as first:
             assert receive(first) == ([200], None)
             check_workspace_rpc_protocol(first, c.resource())
@@ -107,7 +103,7 @@ async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> Non
                 assert receive(second) == ([201, 5], payload)
             assert len(residence.connections) == 1
             assert not (c.root / "denied.bin").exists()
-            invocation = manager.enter(scope, uuid7())
+            invocation = pool.enter(scope, uuid7())
             portal.call(invocation.__aenter__)
             try:
                 assert len(residence.invocations) == 1

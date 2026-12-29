@@ -2,6 +2,7 @@
 
 import os
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -33,16 +34,18 @@ async def test_host_agents_share_only_guest_workspace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     host = Octomate(config=OctomateConfig(auth=auth_config()))
-    manager = host.habitats["native"]
-    manager.config = SbxHabitatConfig(
-        image=os.environ["SBX_TEST_IMAGE"], modes=("workspace", "hosted")
+    host.habitats.pools["native"] = replace(
+        host.habitats.pool("native"),
+        config=SbxHabitatConfig(
+            image=os.environ["SBX_TEST_IMAGE"], modes=("workspace", "hosted")
+        ),
     )
     owner = await a_user("workspace-owner")
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
-    sandbox = manager.residence(scope).habitat
+    sandbox = host.habitats.pool("native").residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(manager.close)
+    sbx_cleanup.push_async_callback(host.habitats.close)
     project = await host.projects.create(owner.id, name="shared")
     extra = await host.projects.create(owner.id, name="additional")
     thread = await host.threads.ensure(

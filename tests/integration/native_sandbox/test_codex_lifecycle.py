@@ -76,7 +76,12 @@ async def test_codex_uses_the_provider_saved_through_settings(
         )
         assert isinstance(agent, CodexTentacle)
         app.connect(
-            FastapiTentacle("web", app, config=FastapiChannelConfig(agents=[agent.id]))
+            FastapiTentacle(
+                "web",
+                app,
+                config=FastapiChannelConfig(agents=[agent.id]),
+                managers=app.managers,
+            )
         )
         thread = await app.threads.ensure(
             ThreadKey.model_validate(ADDRESS), owner_id=owner.id

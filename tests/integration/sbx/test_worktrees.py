@@ -2,6 +2,7 @@
 
 import os
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -11,7 +12,7 @@ from octomate import Octomate
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.project import Project
@@ -34,7 +35,8 @@ async def test_worktree_continues_across_habitats(
     app, thread, projects = project_session
     owner = projects[0].owner_id
     conversation = Conversation(thread_id=thread.id, agent_tentacle_id="test")
-    native = app.habitats["native"]
+    native = app.habitats.pool("native")
+    managed: HabitatPool
     if provider == "srt":
         executable = os.environ.get("SRT_TEST_EXECUTABLE")
         directory = os.environ.get("SRT_TEST_REH")
@@ -57,28 +59,22 @@ async def test_worktree_continues_across_habitats(
                 return result
 
             monkeypatch.setattr(SrtHabitat, "environment", property(test_environment))
-        manager = HabitatManager(
-            config, app.nerves.events, app.workspaces, volumes=app.volumes
-        )
+        managed = replace(native, name="default", config=config)
+        app.habitats.pools[managed.name] = managed
     else:
         image = os.environ.get("SBX_TEST_IMAGE")
         if not image:
             pytest.fail("Set SBX_TEST_IMAGE for habitat switching")
-        manager = HabitatManager(
-            SbxHabitatConfig(image=image),
-            app.nerves.events,
-            app.workspaces,
-            volumes=app.volumes,
-        )
-        sandbox = manager.residence(
-            InvocationScope(user_id=owner, conversation_id=conversation.id)
+        managed = replace(native, name="default", config=SbxHabitatConfig(image=image))
+        app.habitats.pools[managed.name] = managed
+        sandbox = managed.residence(
+            InvocationScope(user_id=owner, conversation_id=conversation.id),
         ).habitat
         assert isinstance(sandbox, SbxHabitat)
         sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    app.habitats[manager.name] = manager
-    sbx_cleanup.push_async_callback(manager.close)
+    sbx_cleanup.push_async_callback(app.habitats.close)
     identities = []
-    for turn, current in enumerate((native, manager, native)):
+    for turn, current in enumerate((native, managed, native)):
         async with app.invocations.invoke(
             FakeAgent(id=conversation.agent_tentacle_id, octomate=app),
             preferences={
@@ -90,7 +86,10 @@ async def test_worktree_continues_across_habitats(
             thread=thread,
             conversation=conversation,
         ) as invocation:
-            volumes = [invocation.volume, *invocation.workspace.additional_volumes]
+            volumes = [
+                invocation.volume,
+                *invocation.workspace.storage.additional_volumes,
+            ]
             identities.append([volume.id for volume in volumes])
             for directory in (invocation.cwd, *invocation.additional_dirs):
                 habitat = invocation.habitat

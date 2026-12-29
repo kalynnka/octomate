@@ -343,10 +343,7 @@ class NativeTrait:
             # FastAPI binds these router-local dependencies when registering the routes.
             key: ApiKey = Depends(verify_hook_key),  # noqa: B008
         ) -> Conversation:
-            if not any(
-                manager.residenced(key.user_id, conversation_id)
-                for manager in self.deps.habitats.values()
-            ):
+            if not self.deps.habitats.residenced(key.user_id, conversation_id):
                 raise HTTPException(
                     404, "No active habitat invocation on that conversation"
                 )

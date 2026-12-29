@@ -147,7 +147,9 @@ def a_workspace(
             transport=transport, headers=headers, timeout=timeout, auth=auth
         )
     )
-    channel = ServedSlackTentacle(id=id, octomate=octomate, config=config)
+    channel = ServedSlackTentacle(
+        id=id, octomate=octomate, config=config, managers=octomate.managers
+    )
     channel.ink = cast(SlackInk, ink)
     compose_slack_feelers(channel)
     octomate.connect(channel)
@@ -168,10 +170,11 @@ async def a_slack_turn(
         conversation_id=uuid7(),
         conversation_address=address,
         nerves=octomate.nerves,
+        files=octomate.files,
+        projects=octomate.projects,
+        threads=octomate.threads,
         users=octomate.users,
         user_profile=profile,
-        threads=octomate.threads,
-        workspaces=octomate.workspaces,
     )
     assert session.user_profile is not None
     await install_tentacle(channel, session.user_profile)
@@ -285,10 +288,14 @@ async def in_memory(
         fixed_session(session),
         FakeThreadManager(),
         nerves=session.nerves,
-        manager=channel.octomate.mcp,
-        conversations=channel.octomate.conversations,
-        skills=channel.octomate.skills,
         artifacts=channel.octomate.artifacts,
+        conversations=channel.octomate.conversations,
+        files=channel.octomate.files,
+        manager=channel.octomate.mcp,
+        projects=channel.octomate.projects,
+        skills=channel.octomate.skills,
+        users=channel.octomate.users,
+        volumes=channel.octomate.volumes,
     )
     async with Client(server) as client:
         yield client

@@ -38,7 +38,7 @@ from octomate.config.auth import AuthConfig
 from octomate.config.channels import FastapiChannelConfig
 from octomate.database import async_session
 from octomate.dependencies import nerves as nervous_system
-from octomate.dependencies import workspace_manager
+from octomate.dependencies import volume_manager
 from octomate.events import (
     ActionBatchEvent,
     MessageSentEvent,
@@ -119,14 +119,14 @@ async def discover(
     context = await command_context(
         agents=app.agents,
         channels=app.channels,
-        users=app.users,
+        conversations=app.conversations,
         invocations=app.invocations,
+        threads=app.threads,
+        users=app.users,
+        volumes=app.volumes,
         user=user,
         agent_id=agent_id,
         address=address,
-        conversations=app.conversations,
-        threads=app.threads,
-        workspaces=app.workspaces,
         conversation_id=conversation_id,
         model=model,
         permission_mode=permission_mode,
@@ -172,7 +172,10 @@ async def app(
     if address.channel_tentacle_id == "trunkline":
         trunkline = app.connect(
             FastapiTentacle(
-                "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+                "trunkline",
+                app,
+                config=FastapiChannelConfig(agents=[agent.id]),
+                managers=app.managers,
             )
         )
         trunkline.self_profile = await trunkline.ink.inspect()
@@ -230,7 +233,7 @@ async def test_composer_discovery_and_completion_create_no_rows_or_workspace(
     assert len(full.descriptors) == 2
     assert len(agent.calls) == 1
     assert not agent.turns
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
     async with async_session() as session:
         assert await session.list(Thread, limit=None) == []
         assert await session.list(Conversation, limit=None) == []
@@ -261,7 +264,7 @@ async def test_participant_cannot_control_another_owners_conversation(
     assert await app.threads.get(conversation.thread_id, user_id=bob.id) is not None
     app.dependency_overrides[current_user] = lambda: bob
     find_volume = AsyncMock()
-    monkeypatch.setattr(app.workspaces.volumes, "find_workspace", find_volume)
+    monkeypatch.setattr(app.volumes, "get", find_volume)
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -353,7 +356,7 @@ async def test_http_direct_command_before_conversation_creates_no_runtime_record
     assert not agent.turns
     assert not app.gateway.sessions
     assert not app.commands.catalogs
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
     if behavior != "raise":
         assert agent.stream_closed
     async with async_session() as session:
@@ -472,7 +475,7 @@ async def test_http_uses_injected_managers(
 ) -> None:
     workspaces = a_workspace_manager(root=tmp_path / "injected")
     workspace = await workspaces.resolve(conversation.thread_id, None, user.id)
-    app.dependency_overrides[workspace_manager] = lambda: workspaces
+    app.dependency_overrides[volume_manager] = lambda: workspaces.volumes
     body = {
         "agent_id": "inkling",
         "address": asdict(address),
@@ -684,7 +687,7 @@ async def test_workspace_and_session_are_resolved_again_before_cache_lookup(
     assert second.context.conversation is not None
     assert second.context.conversation.external_id == "new-runtime-session"
     assert len(agent.calls) == 2
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -719,14 +722,19 @@ async def test_inspection_reads_only_the_requesting_owners_volume(
         assert {
             volume.id: volume.last_used_at for volume in await session.list(Volume)
         } == before
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
 
 
 async def test_trunkline_composer_needs_no_existing_profile(
     app: Octomate, user: User
 ) -> None:
     app.connect(
-        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=["inkling"]))
+        FastapiTentacle(
+            "web",
+            app,
+            config=FastapiChannelConfig(agents=["inkling"]),
+            managers=app.managers,
+        )
     )
     address = ChannelAddress("web", "thread", str(user.id), str(user.id), "draft")
     result = await discover(
@@ -1379,7 +1387,7 @@ async def test_foreign_agent_conversation_is_rejected_before_discovery_or_execut
     assert not agent.calls
     assert not other.intents
     assert not agent.intents
-    assert not app.workspaces.volumes_dir.exists()
+    assert not app.volumes.host_storage.volumes_dir.exists()
     async with async_session() as session:
         assert await session.count(Volume) == 0
         assert await session.count(ThreadCommand) == 0

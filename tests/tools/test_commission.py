@@ -136,10 +136,11 @@ async def _gate(
         agents=agents,
         thread_id=THREAD,
         conversation_address=ADDRESS,
-        threads=threads,
-        workspaces=workspaces,
-        users=users,
+        files=threads.files,
         invocations=invocations,
+        projects=workspaces.projects,
+        threads=threads,
+        users=users,
     )
     parent = await conversations.ensure(THREAD, agent_tentacle_id="inkling")
     return (
@@ -645,13 +646,14 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
     [turn] = child.turns
     assert turn.session is None
     assert turn.invocation.owner_id == owner.id
-    assert turn.invocation.habitat.config is app.habitats[selected.name].config
+    assert turn.invocation.habitat.config is app.habitats.pool(selected.name).config
     assert turn.invocation.habitat.mode == selected.mode
     assert turn.invocation.thread_id == thread.id
-    assert turn.invocation.workspace.path.is_dir()
+    assert turn.invocation.workspace.storage.path.is_dir()
     assert all(
-        volume.owner_id == owner.id for volume in turn.invocation.workspace.volumes
+        volume.owner_id == owner.id
+        for volume in turn.invocation.workspace.storage.volumes
     )
-    assert [volume.id for volume in turn.invocation.workspace.volumes] == [
+    assert [volume.id for volume in turn.invocation.workspace.storage.volumes] == [
         volume.id for volume in parent_workspace.volumes
     ]

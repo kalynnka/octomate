@@ -135,10 +135,14 @@ async def test_inkling_and_claude_mount_personal_discovery_without_tentacles(
         claude = await octomate_mcp_server(
             scope,
             host.threads,
-            manager=host.mcp,
-            conversations=host.conversations,
-            skills=host.skills,
             artifacts=host.artifacts,
+            conversations=host.conversations,
+            files=host.files,
+            manager=host.mcp,
+            projects=host.projects,
+            skills=host.skills,
+            users=host.users,
+            volumes=host.volumes,
         )
         assert claude["name"] == "octomate"
         assert "mcp_list_servers" in [tool.name for tool in await server.list_tools()]

@@ -13,7 +13,7 @@ from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from tentacles.inkling.memory import HabitatMemoryStore
 from tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.habitat.agents.test_inkling import (
@@ -62,9 +62,11 @@ async def test_scoped_backend_restricts_files_and_commands(
     invocation = Invocation(
         id=uuid7(),
         workspace=Workspace(
-            habitat=habitat,
-            thread_id=thread,
-            volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(work)),
+            WorkspaceVolumes(
+                thread_id=thread,
+                volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(work)),
+            ),
+            habitat,
         ),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
     )
@@ -105,10 +107,12 @@ async def test_memory_uses_owner_habitat_without_widening_project(
     invocation = Invocation(
         id=uuid7(),
         workspace=Workspace(
-            habitat=habitat,
-            thread_id=thread,
-            volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(work)),
-            home=volume,
+            WorkspaceVolumes(
+                thread_id=thread,
+                volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(work)),
+                home=volume,
+            ),
+            habitat,
         ),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
     )
@@ -125,7 +129,9 @@ async def test_memory_uses_owner_habitat_without_widening_project(
         project = HabitatWorkspaceBackend(
             replace(
                 invocation,
-                workspace=replace(invocation.workspace, habitat=scoped, home=None),
+                workspace=Workspace(
+                    replace(invocation.workspace.storage, home=None), scoped
+                ),
             )
         )
         with pytest.raises(PermissionError):

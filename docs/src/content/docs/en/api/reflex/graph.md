@@ -255,13 +255,15 @@ Host dependencies and shared operations for a reflex run.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `tentacles` | `dict[str, Tentacle]` | — | — |
-| `thread_manager` | `ThreadManager` | — | — |
-| `workspaces` | `WorkspaceManager` | — | — |
-| `conversation_manager` | `ConversationManager` | — | — |
 | `action_manager` | `DeferredActionManager` | — | — |
-| `users` | `UserManager` | — | — |
-| `invocations` | `InvocationManager` | — | — |
+| `conversation_manager` | `ConversationManager` | — | — |
+| `files` | `FileManager` | — | — |
 | `gateway` | `GatewayManager` | — | — |
+| `invocations` | `InvocationManager` | — | — |
+| `projects` | `ProjectManager` | — | — |
+| `thread_manager` | `ThreadManager` | — | — |
+| `users` | `UserManager` | — | — |
+| `workspaces` | `WorkspaceManager` | — | — |
 | `impulses` | `ObjectSendStream[Impulse]` | — | — |
 | `executor` | `str \| None` | `None` | — |
 | `origin` | `ChannelAddress \| None` | `None` | — |

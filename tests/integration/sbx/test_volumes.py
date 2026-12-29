@@ -17,7 +17,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatManager, HabitatPool
 from octomate.managers.invocation import Invocation
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
@@ -43,22 +43,17 @@ async def test_memory_is_shared_by_sbx_names_and_survives_restart(
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     alice, bob = await a_user("alice"), await a_user("bob")
     workspaces = a_workspace_manager()
-    managers = {
-        name: HabitatManager(
-            SbxHabitatConfig(image=image),
-            Nerve(),
-            workspaces,
-            volumes=workspaces.volumes,
-            name=name,
-        )
-        for name in ("first", "second")
-    }
+    manager = HabitatManager(
+        config={name: SbxHabitatConfig(image=image) for name in ("first", "second")},
+        nerve=Nerve(),
+        volumes=workspaces.volumes,
+    )
     scope = InvocationScope(user_id=alice.id, conversation_id=uuid7())
-    for manager in managers.values():
-        sandbox = manager.residence(scope).habitat
+    for name in ("first", "second"):
+        sandbox = manager.pool(name).residence(scope).habitat
         assert isinstance(sandbox, SbxHabitat)
         sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-        sbx_cleanup.push_async_callback(manager.close)
+    sbx_cleanup.push_async_callback(manager.close)
     memories = (".claude/memory", ".codex/memories", ".future-agent/state")
     boots: list[str] = []
     async with workspaces.open(
@@ -69,15 +64,15 @@ async def test_memory_is_shared_by_sbx_names_and_survives_restart(
         canary = other_home.path / "private-note"
         canary.write_text("Bob's private notes")
         for turn, name in enumerate(("first", "second", "first")):
-            manager = managers[name]
+            pool = manager.pool(name)
             async with (
                 workspaces.open(
                     await a_thread(str(turn)),
                     None,
                     alice.id,
-                    habitat=manager.config.type,
+                    habitat=pool.type,
                 ) as workspace,
-                manager.enter(scope, uuid7(), *workspace.volumes) as residence,
+                pool.enter(scope, uuid7(), *workspace.volumes) as residence,
             ):
                 habitat = residence.habitat
                 volume = workspace.home
@@ -107,7 +102,7 @@ async def test_memory_is_shared_by_sbx_names_and_survives_restart(
                 assert result.exit_code == 0, result.stderr
                 boots.append(result.stdout.strip())
             assert not workspace.path.exists()
-            await manager.stop(residence)
+            await pool.stop(residence)
     assert len(set(boots)) == 3
 
 
@@ -119,19 +114,19 @@ async def test_host_credentials_stay_private_during_install_use_and_restart(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=image, internet_access=False),
-        Nerve(),
-        workspaces,
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=image, internet_access=False),
+        nerve=Nerve(),
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     sandbox = residence.habitat
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(manager.close)
-    home = a_home_volume(manager, scope)
+    sbx_cleanup.push_async_callback(pool.close)
+    home = a_home_volume(pool, scope)
     home.protected_paths = [
         ".codex/auth.json",
         ".codex/auth.lock",
@@ -150,8 +145,8 @@ async def test_host_credentials_stay_private_during_install_use_and_restart(
         (srt_home / name).write_text("host-srt")
     for turn in ("install", "running", "restart"):
         if turn == "restart":
-            await manager.stop(residence)
-        async with manager.enter(scope, uuid7(), home):
+            await pool.stop(residence)
+        async with pool.enter(scope, uuid7(), home):
             for name in paths:
                 path = legacy_home / name
                 assert path.read_text() == "host-before-install"
@@ -189,19 +184,25 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     owner, other = await a_user("owner"), await a_user("other")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=image),
+        nerve=Nerve(),
+        volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
-    sandbox = manager.residence(scope).habitat
+    sandbox = pool.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     try:
         async with (
             workspaces.open(await a_thread("theirs"), None, other.id) as theirs,
             workspaces.open(
-                await a_thread(), None, owner.id, habitat=manager.config.type
+                await a_thread(),
+                None,
+                owner.id,
+                habitat=pool.type,
             ) as workspace,
-            manager.enter(scope, uuid7(), *workspace.volumes),
+            pool.enter(scope, uuid7(), *workspace.volumes),
         ):
             environments = workspace.environments
             home = workspace.home
@@ -250,7 +251,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
                 conversation=Conversation(
                     thread_id=workspace.thread_id, agent_tentacle_id="codex"
                 ),
-                workspace=Workspace.from_volumes(workspace, sandbox),
+                workspace=Workspace(workspace, sandbox),
             )
             config = CodexConfig(
                 codex_bin="/usr/local/bin/codex",
@@ -326,8 +327,8 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
             )
             assert hidden == b"hidden"
     finally:
-        for state in manager.residences.values():
+        for state in pool.residences.values():
             backend = state.habitat
             if isinstance(backend, SbxHabitat) and backend.managed:
                 sbx_cleanup.push_async_callback(remove_sandbox, backend)
-        sbx_cleanup.push_async_callback(manager.close)
+        sbx_cleanup.push_async_callback(pool.close)

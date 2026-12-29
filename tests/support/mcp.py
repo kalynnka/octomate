@@ -15,11 +15,14 @@ from octomate import Octomate
 from octomate.config.mcp import OAuthMcpConfig
 from octomate.config.mcp.base import DeviceFlowConfig
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import OAuthConnector
+from octomate.managers.project import ProjectManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
+from octomate.managers.volumes import VolumeManager
 from octomate.mcp.proxy import InstalledMcpProvider, ToolSearch
 from octomate.mcp.server import LIST_MCP_TOOLS, McpToolCatalog, octomate_mcp, proxy_mcp
 from octomate.schemas.mcp import (
@@ -97,9 +100,10 @@ def tentacles_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
     *,
     manager: McpManager,
+    users: UserManager | None = None,
 ) -> FastMCP:
     """Serve discovery, calls, and authorization for the current user's MCPs."""
-    mcp = proxy_mcp(resolve_session, manager=manager)
+    mcp = proxy_mcp(resolve_session, manager=manager, users=users or UserManager())
     mcp.add_provider(InstalledMcpProvider(manager, resolve_session))
     mcp.add_transform(ToolSearch())
     return mcp
@@ -188,16 +192,24 @@ async def gateway_schemas(session: OctomateSession) -> dict[str, JsonObject]:
 def core_tool_server(
     session: OctomateSession,
     *,
-    threads: ThreadManager | None = None,
     conversations: ConversationManager | None = None,
+    files: FileManager | None = None,
+    projects: ProjectManager | None = None,
+    threads: ThreadManager | None = None,
+    users: UserManager | None = None,
+    volumes: VolumeManager | None = None,
 ) -> FastMCP:
     services = Octomate()
     return octomate_mcp(
         fixed_session(session),
         threads or FakeThreadManager(),
         nerves=session.nerves,
-        manager=McpManager(users=UserManager(), cipher=None),
-        conversations=conversations or FakeConversationManager(),
-        skills=services.skills,
         artifacts=services.artifacts,
+        conversations=conversations or FakeConversationManager(),
+        files=files or services.files,
+        manager=McpManager(users=UserManager(), cipher=None),
+        projects=projects or services.projects,
+        skills=services.skills,
+        users=users or services.users,
+        volumes=volumes or services.volumes,
     )

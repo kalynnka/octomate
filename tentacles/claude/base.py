@@ -242,10 +242,12 @@ class ClaudeTentacle(
         # Assembles native sessions' turns from streamed transcript lines — the
         # stream is the only assembler; the server never opens a transcript.
         self.session_tailer = ClaudeTranscriptTailer(
-            self.deps.conversations,
-            self.deps.threads,
-            self.session_locks,
             agent_tentacle_id=self.id,
+            conversations=self.deps.conversations,
+            files=self.deps.files,
+            threads=self.deps.threads,
+            users=self.deps.users,
+            locks=self.session_locks,
         )
         # Live hook ingest: writes the human ledger and relays the stream's drains.
         self.session_ingest = ClaudeHookIngest(
@@ -1159,7 +1161,7 @@ class ClaudeTentacle(
             return {}
 
         managed = invocation.habitat.mode == "hosted"
-        home_volume = invocation.workspace.home
+        home_volume = invocation.workspace.storage.home
         memory_dir = (
             invocation.habitat.path(home_volume) / ".claude/memory"
             if home_volume is not None
@@ -1176,10 +1178,14 @@ class ClaudeTentacle(
             mcp_servers[OCTOMATE_SERVER_NAME] = await octomate_mcp_server(
                 octomate_session,
                 self.deps.threads,
-                manager=self.deps.mcp,
-                conversations=self.deps.conversations,
-                skills=self.deps.skills,
                 artifacts=self.deps.artifacts,
+                conversations=self.deps.conversations,
+                files=self.deps.files,
+                manager=self.deps.mcp,
+                projects=self.deps.projects,
+                skills=self.deps.skills,
+                users=self.deps.users,
+                volumes=self.deps.volumes,
             )
         appended = "\n\n".join(
             part
@@ -1236,6 +1242,7 @@ class ClaudeTentacle(
                         habitat=invocation.habitat,
                         provider=invocation.provider,
                         memory_dir=memory_dir,
+                        tmp_dir=invocation.tmp_dir,
                         conversation_id=conversation.id,
                         should_interrupt=lambda: (
                             octomate_session is not None

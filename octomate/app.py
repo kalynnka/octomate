@@ -111,25 +111,35 @@ def build_tentacle(
             with require_extra_deps("slack", f"Tentacle {id!r}"):
                 from tentacles.slack import SlackTentacle
 
-            return SlackTentacle(id, octomate, config=tentacle_config)
+            return SlackTentacle(
+                id, octomate, config=tentacle_config, managers=octomate.managers
+            )
         case LarkChannelConfig():
             with require_extra_deps("lark", f"Tentacle {id!r}"):
                 from tentacles.lark import LarkTentacle
 
-            return LarkTentacle(id, octomate, config=tentacle_config)
+            return LarkTentacle(
+                id, octomate, config=tentacle_config, managers=octomate.managers
+            )
         case DiscordChannelConfig():
             with require_extra_deps("discord", f"Tentacle {id!r}"):
                 from tentacles.discord import DiscordTentacle
 
-            return DiscordTentacle(id, octomate, config=tentacle_config)
+            return DiscordTentacle(
+                id, octomate, config=tentacle_config, managers=octomate.managers
+            )
         case NapcatChannelConfig():
             from tentacles.napcat import NapcatTentacle
 
-            return NapcatTentacle(id, octomate, config=tentacle_config)
+            return NapcatTentacle(
+                id, octomate, config=tentacle_config, managers=octomate.managers
+            )
         case FastapiChannelConfig():
             from octomate.tentacles.fastapi import FastapiTentacle
 
-            return FastapiTentacle(id, octomate, config=tentacle_config)
+            return FastapiTentacle(
+                id, octomate, config=tentacle_config, managers=octomate.managers
+            )
         case TrunklineConfig():
             from octomate.tentacles.trunkline import TrunklineTentacle
 

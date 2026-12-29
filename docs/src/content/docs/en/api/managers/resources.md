@@ -494,7 +494,6 @@ Tracked files with pluggable content storage.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `CHUNK_SIZE` | — | `512 * 1024` | — |
 | `FRAME_WINDOW_LOG` | — | `23` | — |
 | `FRAME_SIZE` | — | `1 << FRAME_WINDOW_LOG` | — |
 | `frame_options` | `dict[int, int]` | `{zstd.CompressionParameter.compression_level: 3, zstd.CompressionParameter.window_log: FRAME_...` | — |
@@ -507,6 +506,14 @@ class FileLimitExceeded(ValueError)
 ```
 
 An upload exceeds a configured attachment limit.
+
+### `FileUnavailableError`
+
+```python
+class FileUnavailableError(OSError)
+```
+
+An attachment's workspace or habitat could not be opened for delivery.
 
 ### `FileOffsetConflict`
 
@@ -554,7 +561,6 @@ can leave extra bytes in storage; reads and appends reject a size mismatch.
 | `provider` | `FileProviderName` | `'filesystem'` | — |
 | `storage` | `opendal.AsyncOperator` | `field(default_factory=(lambda: opendal.AsyncOperator('fs', root=(str((data_root() / 'files')....` | — |
 | `config` | `FileConfig` | `field(default_factory=FileConfig)` | — |
-| `workspaces` | `WorkspaceManager \| None` | `field(default=None, kw_only=True, repr=False)` | — |
 
 #### `too_many_attachments`
 
@@ -809,19 +815,6 @@ async def content(
 
 Stream a verified object up to an exclusive logical byte offset.
 
-#### `dematerialize`
-
-```python
-async def dematerialize(
-    self,
-    source: StoredFileData | HabitatFileData,
-    owner_id: uuid.UUID,
-    invocation: Invocation | None = None,
-) -> AsyncGenerator[OutboundAttachment]
-```
-
-Open an authorized outbound reference without copying it to core.
-
 #### `materialize`
 
 ```python
@@ -832,31 +825,24 @@ async def materialize(
 ) -> MaterializedFile
 ```
 
-Copy an owner-authorized file on demand and retain it for the thread.
+Copy an owner-authorized stored file into the thread's attachments volume.
 
-A fresh directory beneath `<thread-id>` in the attachments volume holds each
-copy. Successful copies survive invocation completion;
-only failed transfers are cleaned up. Thread archival is not implemented,
-so there is currently no automatic reclamation of successful copies.
-The project checkout and stored source are untouched. Managed habitats receive
-bytes through RPC, without staging on core. Native habitats use their own
-local filesystem. Callers needing provider uploads can read stored bytes
-without calling this operation.
+Successful copies survive invocation completion; only failed transfers are
+cleaned up. Callers must first authorize conversation visibility.
 
-This is an owner-scoped internal operation. Callers must first authorize
-conversation visibility; a file ID is not a conversation access grant.
-
-#### `resolve_reply_files`
+#### `open_attachment`
 
 ```python
-async def resolve_reply_files(
+async def open_attachment(
     self,
-    event: ReactStreamEvent[OutputT],
-    invocation: Invocation | None,
-) -> None
+    source: FileData | StoredFileData | HabitatFileData,
+    owner_id: uuid.UUID | None,
+    workspaces: WorkspaceManager | None = None,
+    invocation: Invocation | None = None,
+) -> AsyncGenerator[OutboundAttachment]
 ```
 
-Bind streamed segments and the final reply independently while the source is open.
+Stream an authorized attachment from OpenDAL or its source workspace.
 
 #### `reply_file`
 
@@ -870,37 +856,17 @@ async def reply_file(
 
 Only core may supply a reply file's thread and volume.
 
-#### `reference`
+#### `resolve_reply_files`
 
 ```python
-async def reference(self, path: str, invocation: Invocation) -> HabitatFileData
-```
-
-Bind an agent path to its source volume and check access without reading.
-
-#### `open_attachment`
-
-```python
-async def open_attachment(
+async def resolve_reply_files(
     self,
-    source: FileData | StoredFileData | HabitatFileData,
-    owner_id: uuid.UUID | None,
-) -> AsyncGenerator[OutboundAttachment]
+    event: ReactStreamEvent[OutputT],
+    invocation: Invocation | None,
+) -> None
 ```
 
-Stream an authorized reply file, holding its volume through delivery.
-
-#### `live`
-
-```python
-async def live(
-    self,
-    source: HabitatFileData,
-    access: Workspace | uuid.UUID,
-) -> AsyncGenerator[OutboundAttachment]
-```
-
-Reuse the invocation workspace or mount the source volume for its owner.
+Bind streamed segments and the final reply independently while the source is open.
 
 #### `schedule_expiry`
 
@@ -980,28 +946,6 @@ async def decompress_frames(
 ```
 
 Decode concatenated frames across arbitrary storage read boundaries.
-
-### `prefetch`
-
-```python
-async def prefetch(
-    stream: AsyncFileStream,
-    expected_size: int,
-) -> AsyncGenerator[bytes]
-```
-
-Read one chunk ahead while the consumer sends the current chunk.
-
-### `interruptible`
-
-```python
-async def interruptible(
-    chunks: AsyncIterator[bytes],
-    interruption: Interruption,
-) -> AsyncGenerator[bytes]
-```
-
-Check for a run stop before waiting for a chunk and after the read settles.
 
 ### `is_segment_result`
 

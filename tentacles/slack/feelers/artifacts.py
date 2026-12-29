@@ -16,6 +16,7 @@ from tentacles.slack.schema import SlackOutboundMessage
 
 if TYPE_CHECKING:
     from octomate.managers.artifacts import ArtifactManager
+    from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
 
 
@@ -30,10 +31,11 @@ class SlackArtifactFeeler(ArtifactFeeler):
         self,
         *,
         artifacts: ArtifactManager,
+        threads: ThreadManager,
         users: UserManager,
         ink: ChannelInk[SlackOutboundMessage],
     ) -> None:
-        super().__init__(artifacts=artifacts, users=users)
+        super().__init__(artifacts=artifacts, threads=threads, users=users)
         self.ink: ChannelInk[SlackOutboundMessage] = ink
 
     @slack_logfire.instrument("slack.artifact.send", extract_args=False)

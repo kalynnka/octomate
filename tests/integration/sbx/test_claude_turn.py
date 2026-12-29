@@ -21,7 +21,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from octomate.types.json import JsonObject
@@ -42,23 +42,26 @@ pytestmark = [
 @pytest.fixture
 async def guest(
     sbx_cleanup: AsyncExitStack,
-) -> AsyncGenerator[tuple[HabitatManager, InvocationScope, SbxHabitat]]:
+) -> AsyncGenerator[tuple[HabitatPool, InvocationScope, SbxHabitat]]:
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=image),
+        nerve=Nerve(),
+        volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    sandbox = manager.residence(scope).habitat
+    sandbox = pool.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     assert (
         sandbox.id
         not in (await sandbox.control("ls", quiet=True)).decode().splitlines()
     )
     try:
-        async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
+        async with pool.enter(scope, uuid7(), a_home_volume(pool, scope)):
             home = sandbox.mounts["home"]
             assert home is not None
             credential = json.loads(
@@ -76,13 +79,13 @@ async def guest(
                 or credential["refreshToken"] != "sk-ant-ort01-proxy-managed"
             ):
                 pytest.fail("Sandbox OAuth tokens must be proxy-managed placeholders")
-        yield manager, scope, sandbox
+        yield pool, scope, sandbox
     finally:
-        for state in manager.residences.values():
+        for state in pool.residences.values():
             backend = state.habitat
             if isinstance(backend, SbxHabitat) and backend.managed:
                 sbx_cleanup.push_async_callback(remove_sandbox, backend)
-        sbx_cleanup.push_async_callback(manager.close)
+        sbx_cleanup.push_async_callback(pool.close)
 
 
 async def turn(client: ClaudeSDKClient, prompt: str) -> ClaudeRunAccumulator:
@@ -103,9 +106,9 @@ async def turn(client: ClaudeSDKClient, prompt: str) -> ClaudeRunAccumulator:
 
 
 async def test_model_tools_resume_interrupt_and_cancel(
-    guest: tuple[HabitatManager, InvocationScope, SbxHabitat],
+    guest: tuple[HabitatPool, InvocationScope, SbxHabitat],
 ) -> None:
-    manager, scope, sandbox = guest
+    pool, scope, sandbox = guest
     token = uuid7().hex
     command = f"printf '%s' '{token}' > transport-proof.txt"
     asked, answer = asyncio.Event(), asyncio.Event()
@@ -144,7 +147,7 @@ async def test_model_tools_resume_interrupt_and_cancel(
     )
     prompt = f"Use Bash to run exactly: {command}\nThen reply with the token you wrote."
     async with (
-        manager.enter(scope, uuid7(), a_home_volume(manager, scope)),
+        pool.enter(scope, uuid7(), a_home_volume(pool, scope)),
         HabitatTransport.client(sandbox, options) as client,
     ):
         async with asyncio.TaskGroup() as tasks:
@@ -173,12 +176,12 @@ async def test_model_tools_resume_interrupt_and_cancel(
             )
             == token.encode()
         )
-    assert not manager.residence(scope).invocations
+    assert not pool.residence(scope).invocations
     assert await cli_pids(sandbox) == []
 
     resumed = replace(options, session_id=None, resume=options.session_id, tools=[])
     async with (
-        manager.enter(scope, uuid7(), a_home_volume(manager, scope)),
+        pool.enter(scope, uuid7(), a_home_volume(pool, scope)),
         HabitatTransport.client(sandbox, resumed) as client,
     ):
         result = await turn(
@@ -192,7 +195,7 @@ async def test_model_tools_resume_interrupt_and_cancel(
 
     async def pending(fresh: ClaudeAgentOptions) -> None:
         async with (
-            manager.enter(scope, uuid7(), a_home_volume(manager, scope)),
+            pool.enter(scope, uuid7(), a_home_volume(pool, scope)),
             HabitatTransport.client(sandbox, fresh) as client,
         ):
             await client.query(prompt)
@@ -221,5 +224,5 @@ async def test_model_tools_resume_interrupt_and_cancel(
             else:
                 interrupt.set()
         assert pending_turn.cancelled() is cancel
-        assert not manager.residence(scope).invocations
+        assert not pool.residence(scope).invocations
         assert await cli_pids(sandbox) == []

@@ -71,13 +71,14 @@ discard its pending result. Discovery errors are explicit, never empty lists.
 | `catalogs` | `LRUCache[CommandCatalogKey, CommandCatalog]` | `LRUCache(maxsize=(self.capacity))` | — |
 | `probes` | `dict[CommandCatalogKey, asyncio.Task[CommandCatalog]]` | `{}` | — |
 | `tentacles` | `dict[str, Tentacle]` | `tentacles` | — |
-| `users` | `UserManager` | `users` | — |
-| `invocations` | `InvocationManager` | `invocations` | — |
 | `conversations` | `ConversationManager` | `conversations` | — |
 | `files` | `FileManager` | `files` | — |
-| `threads` | `ThreadManager` | `threads` | — |
-| `workspaces` | `WorkspaceManager` | `workspaces` | — |
 | `gateway` | `GatewayManager` | `gateway` | — |
+| `invocations` | `InvocationManager` | `invocations` | — |
+| `threads` | `ThreadManager` | `threads` | — |
+| `users` | `UserManager` | `users` | — |
+| `volumes` | `VolumeManager` | `volumes` | — |
+| `workspaces` | `WorkspaceManager` | `workspaces` | — |
 
 #### `discover`
 
@@ -229,11 +230,11 @@ async def command_context(
     user: Annotated[User, Depends(current_user)],
     agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
     channels: Annotated[dict[str, ChannelTentacle[Any, Any]], Depends(channel_tentacles)],
-    users: Annotated[UserManager, Depends(user_manager)],
-    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
     conversations: Annotated[ConversationManager, Depends(conversation_manager)],
+    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
-    workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
+    users: Annotated[UserManager, Depends(user_manager)],
+    volumes: Annotated[VolumeManager, Depends(volume_manager)],
     conversation_id: Annotated[uuid.UUID | None, Body(description='An existing conversation; omit for a new composer.')] = None,
     model: Annotated[str | None, Body(description='A model selection for a new composer; existing conversations use their stored model.')] = None,
     permission_mode: Annotated[str | None, Body(description='An approval posture for a new composer; existing conversations use their stored permissions.')] = None,

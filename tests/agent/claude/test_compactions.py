@@ -40,7 +40,11 @@ async def test_compaction_summary_never_becomes_a_prompt_or_run(
 ) -> None:
     app = Octomate()
     tailer = ClaudeTranscriptTailer(
-        app.conversations, app.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=app.conversations,
+        files=app.files,
+        threads=app.threads,
+        users=app.users,
     )
     boundary_id = str(uuid7())
     boundary = prompt_record("compact", "", 5)
@@ -138,7 +142,11 @@ async def test_boundary_without_summary_still_persists_without_a_run(
 ) -> None:
     app = Octomate()
     tailer = ClaudeTranscriptTailer(
-        app.conversations, app.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=app.conversations,
+        files=app.files,
+        threads=app.threads,
+        users=app.users,
     )
     boundary = prompt_record("compact", "", 1)
     boundary.update(
@@ -164,7 +172,11 @@ async def test_retained_transcript_uuids_preserve_existing_messages(
 ) -> None:
     app = Octomate()
     tailer = ClaudeTranscriptTailer(
-        app.conversations, app.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=app.conversations,
+        files=app.files,
+        threads=app.threads,
+        users=app.users,
     )
     boundary_id, summary_id = str(uuid7()), str(uuid7())
     boundary = prompt_record("compact", "", 5)

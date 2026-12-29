@@ -56,7 +56,8 @@ def slack_run_thread(
             "slack channel/trigger target not configured in tentacles.yaml/trigger.yaml"
         )
     target = trigger_targets.slack
-    channel = SlackTentacle("slack", Octomate(config=live_config), config=config)
+    host = Octomate(config=live_config)
+    channel = SlackTentacle("slack", host, config=config, managers=host.managers)
     main_key = ChannelAddress(
         channel_tentacle_id="slack",
         chat_type=target.chat_type,

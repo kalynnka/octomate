@@ -514,10 +514,11 @@ async def test_tool_start_reaches_subscribers_before_a_result_or_turn_end(
 ) -> None:
     octomate = Octomate()
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     async with octomate.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(SESSION_ADDRESS))
@@ -559,10 +560,11 @@ async def test_tool_start_reaches_subscribers_before_a_result_or_turn_end(
 async def test_completed_command_activity_is_published_and_saved() -> None:
     octomate = Octomate()
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     async with octomate.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(SESSION_ADDRESS))
@@ -622,10 +624,11 @@ async def test_completed_command_activity_is_published_and_saved() -> None:
 async def test_encrypted_reasoning_placeholder_is_published_and_saved() -> None:
     octomate = Octomate()
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     async with octomate.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(SESSION_ADDRESS))
@@ -695,10 +698,11 @@ async def test_live_turn_restarts_then_settles_and_committed_replay_is_silent(
     records = path.read_text().splitlines()
     octomate = Octomate()
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     key = ThreadKey.model_validate(SESSION_ADDRESS)
     async with octomate.nerves.events.subscribe(ThreadTopic(key)) as live:
@@ -753,10 +757,11 @@ async def test_failed_commit_never_publishes_run_ended(
 ) -> None:
     octomate = Octomate()
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     owner = octomate.threads if fail_at == "ledger" else octomate.conversations
     method = {
@@ -933,10 +938,11 @@ async def test_empty_reserved_turn_commits_its_checkpoint_and_settles(
 ) -> None:
     octomate = Octomate()
     tailer = CodexTranscriptTailer(
-        octomate.conversations,
-        octomate.threads,
-        octomate.files,
         agent_tentacle_id="codex",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     async with octomate.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(SESSION_ADDRESS))

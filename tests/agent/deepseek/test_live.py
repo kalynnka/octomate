@@ -246,7 +246,11 @@ async def test_real_harness_drives_resumes_and_reads_native_history(
         assert kinds.count("turn/end") == 2
         assert "tool/result" in kinds
         tailer = DeepseekEventTailer(
-            conversations, octomate.threads, agent_tentacle_id="deepseek"
+            agent_tentacle_id="deepseek",
+            conversations=conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         )
         state, _ = await tailer.attach_remote(
             first_session,

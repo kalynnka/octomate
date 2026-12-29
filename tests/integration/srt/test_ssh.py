@@ -19,7 +19,6 @@ from octomate.config.agents import (
 )
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import HabitatScope
 from tests.channels.trunkline.test_web_app import ConsoleSocket
 from tests.support.agents import FakeAgent
@@ -33,11 +32,12 @@ async def test_workspace_ssh(
     workspace_client: WorkspaceClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = workspace_client
-    agent = c.app.agents["inkling"]
-    agent.config = AgentConfig(type="retired", protected_paths=(".retired/token",))
+    retired = FakeAgent(id="retired", octomate=c.app)
+    retired.config = AgentConfig(type="retired", protected_paths=(".retired/token",))
+    c.app.connect(retired)
     await c.app.volumes.slot(c.user.id, "srt")
-    agent.config = CodexConfig()
-    for config in (ClaudeCodeConfig(), DeepseekConfig()):
+    c.app.volumes.protected_paths.pop(retired.id, None)
+    for config in (CodexConfig(), ClaudeCodeConfig(), DeepseekConfig()):
         connected = FakeAgent(id=config.type, octomate=c.app)
         connected.config = config
         c.app.connect(connected)
@@ -52,31 +52,26 @@ async def test_workspace_ssh(
     sibling.mkdir()
     (sibling / "data").write_text("other project\n")
     operator = tmp_path / "operator" / ".codex/auth.json"
-    native = c.app.workspaces.root(c.user.id) / "profiles/native/.codex/auth.json"
-    sbx = c.app.workspaces.root(c.user.id) / "profiles/sbx/.codex/auth.json"
+    native = c.app.volumes.owner_root(c.user.id) / "profiles/native/.codex/auth.json"
+    sbx = c.app.volumes.owner_root(c.user.id) / "profiles/sbx/.codex/auth.json"
     for path in (operator, native, sbx):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("synthetic")
-    manager = HabitatManager(
+    pool = await c.select_habitat(
+        "srt-ssh",
         SrtHabitatConfig(
             executable=os.environ["SRT_TEST_EXECUTABLE"],
             reh_dir=Path(os.environ["SRT_TEST_REH"]),
         ),
-        c.app.nerves.events,
-        c.app.workspaces,
-        volumes=c.app.volumes,
     )
-    residence = manager.residence(
-        HabitatScope(user_id=c.user.id, thread_id=c.thread.id)
-    )
-    await c.select_habitat(manager)
+    residence = pool.residence(HabitatScope(user_id=c.user.id, thread_id=c.thread.id))
     c.principal.scopes = ["habitat:ssh"]
     key = asyncssh.generate_private_key("ssh-ed25519")
     client, relay = socket.socketpair()
     relay.setblocking(False)
     loop = asyncio.get_running_loop()
     async with AsyncExitStack() as resources:
-        resources.push_async_callback(manager.close)
+        resources.push_async_callback(c.manager.close)
         resources.enter_context(client)
         resources.enter_context(relay)
         habitat = residence.habitat

@@ -167,7 +167,7 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     owner = await a_user()
     tentacle = _tentacle(FakeConversationManager())
     habitat = (
-        tentacle.deps.habitats["native"]
+        tentacle.deps.habitats.pool("native")
         .residence(HabitatScope(user_id=owner.id))
         .habitat
     )
@@ -192,11 +192,11 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     assert isinstance(options, ClaudeAgentOptions)
     assert invocation.habitat.environment
     assert invocation.habitat.environment.items() <= options.env.items()
-    assert invocation.habitat.tmp_dir is not None
-    assert options.env["TMPDIR"] == str(invocation.habitat.tmp_dir)
+    assert invocation.tmp_dir is not None
+    assert options.env["TMPDIR"] == str(invocation.tmp_dir)
     assert options.env["TMPDIR"] in options.add_dirs
     assert options.env["CLAUDE_CODE_TMPDIR"] != options.env["TMPDIR"]
-    home = invocation.workspace.home
+    home = invocation.workspace.storage.home
     assert home is not None
     memory = home.path / ".claude/memory"
     assert memory.is_dir()
@@ -211,7 +211,7 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     assert "safe-mode" not in options.extra_args
     assert str(memory) in options.add_dirs
     assert invocation.habitat.mounts["environments"] is not None
-    volume = invocation.workspace.environments
+    volume = invocation.workspace.storage.environments
     assert volume is not None
     assert str(invocation.habitat.path(volume)) in options.add_dirs
     assert isinstance(options.system_prompt, dict)
@@ -1244,9 +1244,10 @@ async def test_a_registered_gateway_mounts_the_in_process_server(
         channel_routes={},
         current_agent_id="claude",
         conversation_id=conversation.id,
-        users=tentacle.deps.users,
+        files=tentacle.deps.files,
+        projects=tentacle.deps.projects,
         threads=tentacle.deps.threads,
-        workspaces=tentacle.deps.workspaces,
+        users=tentacle.deps.users,
     )
 
     async with (
@@ -1378,9 +1379,10 @@ async def test_a_teleport_mid_run_interrupts_the_turn_and_ends_it_as_a_deferral(
         channel_routes={},
         current_agent_id="claude",
         conversation_id=conversation.id,
-        users=tentacle.deps.users,
+        files=tentacle.deps.files,
+        projects=tentacle.deps.projects,
         threads=tentacle.deps.threads,
-        workspaces=tentacle.deps.workspaces,
+        users=tentacle.deps.users,
     )
     BindingClaudeClient.session = session
     suspender = RecordingSuspender(agent_tentacle_id="claude")

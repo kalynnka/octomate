@@ -1,6 +1,7 @@
 """Attachment reads across approval and re-entry through real SRT RPC."""
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,9 +20,10 @@ async def attachment_app(
 ) -> AsyncIterator[Octomate]:
     app = Octomate()
     app.volumes.host_storage.root = storage_root
-    manager = app.habitats["native"]
-    manager.config = habitat.config
+    app.habitats.pools["native"] = replace(
+        app.habitats.pool("native"), config=habitat.config
+    )
     try:
         yield app
     finally:
-        await manager.close()
+        await app.habitats.close()

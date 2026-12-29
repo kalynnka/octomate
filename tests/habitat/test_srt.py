@@ -569,13 +569,13 @@ async def test_srt_reloads_retained_paths_only_when_idle(
     monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
     app = Octomate(config=OctomateConfig(habitats={"native": habitat.config}))
     app.volumes.host_storage.root = habitat.host_path
-    manager = app.habitats["native"]
     scope = (
         HabitatScope(user_id=habitat.user_id)
         if connection
         else InvocationScope(user_id=habitat.user_id, conversation_id=uuid7())
     )
-    owner = manager.residence(scope).habitat
+    pool = app.habitats.pool("native")
+    owner = pool.residence(scope).habitat
     assert isinstance(owner, SrtHabitat)
     home = Volume(
         owner_id=scope.user_id,
@@ -593,16 +593,16 @@ async def test_srt_reloads_retained_paths_only_when_idle(
         ),
     )
     try:
-        async with manager.enter(scope, uuid7(), home):
+        async with pool.enter(scope, uuid7(), home):
             settings = owner.settings
             assert settings is not None
             assert owner.protected_paths == {PurePosixPath(".old/token")}
             home.protected_paths = [".old/token", ".new/token"]
             with pytest.raises(HabitatError, match="protections changed"):
-                async with manager.enter(scope, uuid7(), home):
+                async with pool.enter(scope, uuid7(), home):
                     pytest.fail("Admitted with stale protections")
             assert owner.settings is settings
-        async with manager.enter(scope, uuid7(), home):
+        async with pool.enter(scope, uuid7(), home):
             assert owner.settings is not settings
             settings = owner.settings
             assert settings is not None
@@ -613,10 +613,10 @@ async def test_srt_reloads_retained_paths_only_when_idle(
                     for entry in policy["filesystem"][rule]
                     if isinstance(entry, dict)
                 } == {str(owner.path(home) / path) for path in home.protected_paths}
-        async with manager.enter(scope, uuid7(), home):
+        async with pool.enter(scope, uuid7(), home):
             assert owner.settings is settings
     finally:
-        await manager.close()
+        await app.habitats.close()
         await app.http_client.aclose()
 
 
@@ -668,9 +668,9 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
         app = application.create_app()
     monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
     app.volumes.host_storage.root = habitat.host_path
-    manager = app.habitats["native"]
     scope = HabitatScope(user_id=(await a_user()).id)
-    owner = manager.residence(scope).habitat
+    pool = app.habitats.pool("native")
+    owner = pool.residence(scope).habitat
     assert isinstance(owner, SrtHabitat)
     volume = await app.volumes.slot(scope.user_id, "srt")
     home = Path(owner.path(volume))
@@ -702,8 +702,8 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
             } == expected
 
     async with app.http_client, AsyncExitStack() as stack:
-        stack.push_async_callback(manager.close)
-        await stack.enter_async_context(manager.enter(scope, uuid7(), volume))
+        stack.push_async_callback(app.habitats.close)
+        await stack.enter_async_context(pool.enter(scope, uuid7(), volume))
         check_policy(owner, paths | {claude})
         (work / "alias").symlink_to(owner.host_path / "home")
         with pytest.raises(HabitatError, match="habitat owner"):

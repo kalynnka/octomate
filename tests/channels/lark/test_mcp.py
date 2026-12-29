@@ -94,6 +94,7 @@ async def channel() -> AsyncIterator[LarkTentacle]:
                 mcp=True,
                 oauth=LarkOAuthClientConfig(),
             ),
+            managers=host.managers,
         )
     )
     try:

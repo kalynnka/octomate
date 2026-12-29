@@ -20,7 +20,7 @@ from octomate.schemas.deferred import DeferredApproval, DeferredQuestion
 from octomate.signals import DeferredActionBatchResponse, QuestionAnswer
 
 if TYPE_CHECKING:
-    from octomate.base import Octomate
+    from octomate.managers.deferred import DeferredActionManager
 
 
 class DiscordActionUnavailable(ValueError):
@@ -50,9 +50,13 @@ class DiscordComponentRouter:
     )
 
     def __init__(
-        self, octomate: Octomate, *, nerves: Nerves, channel_tentacle_id: str
+        self,
+        *,
+        deferred_actions: DeferredActionManager,
+        nerves: Nerves,
+        channel_tentacle_id: str,
     ) -> None:
-        self.octomate = octomate
+        self.deferred_actions = deferred_actions
         self.nerves = nerves
         self.channel_tentacle_id = channel_tentacle_id
         self.callback_locks: WeakValueDictionary[UUID7, asyncio.Lock] = (
@@ -82,7 +86,7 @@ class DiscordComponentRouter:
         callback_lock = self.callback_locks.setdefault(batch_id, asyncio.Lock())
         async with callback_lock:
             try:
-                batch = await self.octomate.deferred_actions.get_batch(
+                batch = await self.deferred_actions.get_batch(
                     batch_id,
                     channel_tentacle_id=self.channel_tentacle_id,
                     user_id=responder_id,
@@ -126,7 +130,7 @@ class DiscordComponentRouter:
         responder_id: str,
     ) -> tuple[list[DeferredQuestion], dict[UUID7, QuestionAnswer]]:
         try:
-            batch = await self.octomate.deferred_actions.get_batch(
+            batch = await self.deferred_actions.get_batch(
                 batch_id,
                 channel_tentacle_id=self.channel_tentacle_id,
                 user_id=responder_id,
@@ -207,7 +211,7 @@ class DiscordComponentRouter:
             )
             self.question_answers.pop(batch_id, None)
         if dispatch is not None:
-            batch = await self.octomate.deferred_actions.get_batch(batch_id)
+            batch = await self.deferred_actions.get_batch(batch_id)
             self.nerves.signals.dispatch(AgentTopic(batch.agent_tentacle_id), dispatch)
         return actions
 
@@ -215,10 +219,10 @@ class DiscordComponentRouter:
         self,
         response: DeferredActionBatchResponse,
     ) -> DeferredActionBatchResponse | None:
-        batch = await self.octomate.deferred_actions.get_batch(response.batch_id)
+        batch = await self.deferred_actions.get_batch(response.batch_id)
         if batch.response_mode == "live" and response.answers:
             return response
-        batch = await self.octomate.deferred_actions.resolve_batch(response)
+        batch = await self.deferred_actions.resolve_batch(response)
         if not batch.completed:
             return None
         return DeferredActionBatchResponse(

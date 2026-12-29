@@ -12,20 +12,22 @@ from octomate.dependencies import (
     channel_tentacles,
     conversation_manager,
     deferred_action_manager,
+    file_manager,
     gateway_manager,
     invocation_manager,
+    project_manager,
     thread_manager,
     user_manager,
-    workspace_manager,
 )
 from octomate.dependencies import nerves as nervous_system
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.invocation import InvocationManager
+from octomate.managers.project import ProjectManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
-from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
 from octomate.schemas.pagination import DEFAULT_MESSAGE_PAGE_SIZE, PagedCriteria
 from octomate.schemas.thread import Thread
@@ -78,12 +80,13 @@ async def thread_gateway(
     channels: Annotated[
         dict[str, ChannelTentacle[Any, Any]], Depends(channel_tentacles)
     ],
-    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
-    gateway: Annotated[GatewayManager, Depends(gateway_manager)],
     actions: Annotated[DeferredActionManager, Depends(deferred_action_manager)],
-    users: Annotated[UserManager, Depends(user_manager)],
+    files: Annotated[FileManager, Depends(file_manager)],
+    gateway: Annotated[GatewayManager, Depends(gateway_manager)],
+    invocations: Annotated[InvocationManager, Depends(invocation_manager)],
+    projects: Annotated[ProjectManager, Depends(project_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
-    workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
+    users: Annotated[UserManager, Depends(user_manager)],
     nerves: Annotated[Nerves, Depends(nervous_system)],
 ) -> OctomateSession:
     agent_id = thread.active_agent_tentacle_id
@@ -125,7 +128,10 @@ async def thread_gateway(
         current_agent_id=agent_id,
         channels=channels,
         agents=agents,
+        files=files,
         invocations=invocations,
+        projects=projects,
+        threads=threads,
         users=users,
         user_profile=profile,
         thread_id=thread.id,
@@ -135,6 +141,4 @@ async def thread_gateway(
         conversation_address=replace(
             address, shared=channel is not None and channel.is_shared(address)
         ),
-        threads=threads,
-        workspaces=workspaces,
     )

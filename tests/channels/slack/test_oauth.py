@@ -114,6 +114,7 @@ def slack_flow(
                 scopes=["search:read.public", "users:read"],
             ),
         ),
+        managers=host.managers,
     )
     host.connect(tentacle)
     flow = host.oauth.connector("slack").select_flow()

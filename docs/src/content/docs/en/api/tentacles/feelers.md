@@ -422,8 +422,9 @@ streamed in between. Overrides must keep doing both.
 | `approvals` | `ApprovalFeeler` | — | — |
 | `oauth` | `OAuthFeeler[Any]` | — | — |
 | `deferred_actions` | `DeferredActionManager` | — | — |
-| `artifacts` | `ArtifactFeeler` | — | — |
 | `files` | `FileManager` | — | — |
+| `workspaces` | `WorkspaceManager` | — | — |
+| `artifacts` | `ArtifactFeeler` | — | — |
 | `owner_id` | `UUID7 \| None` | — | — |
 | `subagent_timelines` | `dict[str, OpenSubagentTimeline] \| None` | `None` | — |
 
@@ -742,6 +743,8 @@ todos, and sends them as one message when the run ends.
 | `approvals` | `ApprovalFeeler` | — | — |
 | `oauth` | `OAuthFeeler[MessageT]` | — | — |
 | `deferred_actions` | `DeferredActionManager` | — | — |
+| `files` | `FileManager` | — | — |
+| `workspaces` | `WorkspaceManager` | — | — |
 | `parts` | `list[MessageSegment]` | `field(default_factory=list)` | — |
 | `text_part` | `MarkdownSegment \| None` | `None` | — |
 | `todos` | `dict[ChecklistKey, tuple[TodoEntry, ...]]` | `field(default_factory=dict)` | — |
@@ -800,6 +803,8 @@ message), with a warning that streaming was unavailable.
 | `approvals` | — | `approvals` | — |
 | `oauth` | — | `oauth` | — |
 | `deferred_actions` | — | `deferred_actions` | — |
+| `files` | — | `files` | — |
+| `workspaces` | — | `workspaces` | — |
 
 #### `open`
 
@@ -944,6 +949,7 @@ Subclasses implement only the platform presentation in ``send``.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `artifacts` | `ArtifactManager` | `artifacts` | — |
+| `threads` | `ThreadManager` | `threads` | — |
 | `users` | `UserManager` | `users` | — |
 | `enabled` | `bool` | — | Whether this deployment can link to its artifact viewer. |
 

@@ -48,14 +48,16 @@ from tests.support.users import a_user
 async def napcat_output() -> AsyncIterator[
     tuple[NapcatTentacle, ChannelAddress, list[JsonObject]]
 ]:
+    host = Octomate()
     channel = NapcatTentacle(
         "napcat",
-        Octomate(),
+        host,
         config=NapcatChannelConfig(
             agents=["inkling"],
             ws_url="ws://napcat.test",
             http_url="http://napcat.test",
         ),
+        managers=host.managers,
     )
     assert isinstance(channel.ink, NapcatInk)
     await channel.ink.httpx.aclose()

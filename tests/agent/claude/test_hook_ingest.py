@@ -51,7 +51,11 @@ async def test_a_hooks_transcript_path_is_never_followed() -> None:
     of opening whatever path a hook claims."""
     octomate = Octomate()
     tailer = ClaudeTranscriptTailer(
-        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+        agent_tentacle_id="claude",
+        conversations=octomate.conversations,
+        files=octomate.files,
+        threads=octomate.threads,
+        users=octomate.users,
     )
     ingest = ClaudeHookIngest(
         tailer,
@@ -88,7 +92,11 @@ async def test_hooks_reserve_a_run_without_writing_messages() -> None:
     octomate = Octomate()
     ingest = ClaudeHookIngest(
         ClaudeTranscriptTailer(
-            octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+            agent_tentacle_id="claude",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         ),
         conversations=octomate.conversations,
         threads=octomate.threads,
@@ -105,7 +113,11 @@ async def test_multiple_turns_reserve_independent_runs() -> None:
     octomate = Octomate()
     ingest = ClaudeHookIngest(
         ClaudeTranscriptTailer(
-            octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+            agent_tentacle_id="claude",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         ),
         conversations=octomate.conversations,
         threads=octomate.threads,
@@ -124,7 +136,11 @@ async def test_refiring_events_is_idempotent() -> None:
     octomate = Octomate()
     ingest = ClaudeHookIngest(
         ClaudeTranscriptTailer(
-            octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+            agent_tentacle_id="claude",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         ),
         conversations=octomate.conversations,
         threads=octomate.threads,
@@ -143,7 +159,11 @@ async def test_missing_stop_leaves_an_empty_run() -> None:
     octomate = Octomate()
     ingest = ClaudeHookIngest(
         ClaudeTranscriptTailer(
-            octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+            agent_tentacle_id="claude",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         ),
         conversations=octomate.conversations,
         threads=octomate.threads,
@@ -160,7 +180,11 @@ async def test_repeated_hooks_leave_the_same_empty_run() -> None:
     octomate = Octomate()
     ingest = ClaudeHookIngest(
         ClaudeTranscriptTailer(
-            octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+            agent_tentacle_id="claude",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         ),
         conversations=octomate.conversations,
         threads=octomate.threads,
@@ -182,7 +206,11 @@ async def test_hooks_for_an_sdk_session_are_recorded_as_external() -> None:
     octomate = Octomate()
     ingest = ClaudeHookIngest(
         ClaudeTranscriptTailer(
-            octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+            agent_tentacle_id="claude",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         ),
         conversations=octomate.conversations,
         threads=octomate.threads,
@@ -229,7 +257,11 @@ async def test_empty_prompt_and_empty_answer_are_skipped() -> None:
     octomate = Octomate()
     ingest = ClaudeHookIngest(
         ClaudeTranscriptTailer(
-            octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+            agent_tentacle_id="claude",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         ),
         conversations=octomate.conversations,
         threads=octomate.threads,
@@ -245,7 +277,11 @@ async def test_session_locks_self_clean_and_session_end_finalizes() -> None:
     octomate = Octomate()
     ingest = ClaudeHookIngest(
         ClaudeTranscriptTailer(
-            octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+            agent_tentacle_id="claude",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         ),
         conversations=octomate.conversations,
         threads=octomate.threads,
@@ -268,7 +304,11 @@ async def test_unhandled_events_are_ignored() -> None:
     octomate = Octomate()
     ingest = ClaudeHookIngest(
         ClaudeTranscriptTailer(
-            octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+            agent_tentacle_id="claude",
+            conversations=octomate.conversations,
+            files=octomate.files,
+            threads=octomate.threads,
+            users=octomate.users,
         ),
         conversations=octomate.conversations,
         threads=octomate.threads,

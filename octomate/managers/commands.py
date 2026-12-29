@@ -23,6 +23,7 @@ from octomate.managers.invocation import (
 )
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
+from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.schemas.commands import (
     CommandCatalog,
@@ -78,34 +79,37 @@ class CommandManager(Manager):
     catalogs: LRUCache[CommandCatalogKey, CommandCatalog]
     probes: dict[CommandCatalogKey, asyncio.Task[CommandCatalog]]
     tentacles: dict[str, Tentacle]
-    users: UserManager
-    invocations: InvocationManager
     conversations: ConversationManager
     files: FileManager
-    threads: ThreadManager
-    workspaces: WorkspaceManager
     gateway: GatewayManager
+    invocations: InvocationManager
+    threads: ThreadManager
+    users: UserManager
+    volumes: VolumeManager
+    workspaces: WorkspaceManager
 
     def __init__(
         self,
         *,
         tentacles: dict[str, Tentacle],
-        users: UserManager,
-        invocations: InvocationManager,
         conversations: ConversationManager,
         files: FileManager,
-        threads: ThreadManager,
-        workspaces: WorkspaceManager,
         gateway: GatewayManager,
+        invocations: InvocationManager,
+        threads: ThreadManager,
+        users: UserManager,
+        volumes: VolumeManager,
+        workspaces: WorkspaceManager,
     ) -> None:
         self.tentacles = tentacles
-        self.users = users
-        self.invocations = invocations
         self.conversations = conversations
         self.files = files
-        self.threads = threads
-        self.workspaces = workspaces
         self.gateway = gateway
+        self.invocations = invocations
+        self.threads = threads
+        self.users = users
+        self.volumes = volumes
+        self.workspaces = workspaces
         self.catalogs = LRUCache(maxsize=self.capacity)
         self.probes = {}
 
@@ -326,11 +330,12 @@ class CommandManager(Manager):
                     and surface.active_agent_tentacle_id == agent.id
                 )
                 project = await thread.project
-                volume = await self.workspaces.volumes.find_workspace(
-                    context.user_id,
-                    thread.id,
-                    project.id if project is not None else None,
-                )
+                if project is not None:
+                    volume = await self.volumes.get(context.user_id, project.volume_id)
+                else:
+                    volume = await self.volumes.get(
+                        context.user_id, thread_id=thread.id, usage="tree"
+                    )
                 current = replace(
                     context,
                     conversation=conversation,

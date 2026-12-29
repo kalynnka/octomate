@@ -100,7 +100,7 @@ async def test_watch_registered_after_listener_closed_is_released(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    habitat = c.manager.residences[c.user.id].habitat
+    habitat = c.pool.residences[c.user.id].habitat
     backend = RemoteFileSystem(await habitat.rpc())
     filesystem = WorkspaceFileSystem(
         habitat, backend, {c.project.volume_id: str(c.root)}
@@ -213,7 +213,7 @@ async def test_symlink_metadata_and_disconnect_closes_handles(
         send(socket, 3, "open", [c.resource("file"), {"create": False}])
         assert receive(socket)[0] == [201, 3]
     assert len(opened) == 1
-    habitat = c.manager.residences[c.user.id].habitat
+    habitat = c.pool.residences[c.user.id].habitat
     rpc = await habitat.rpc()
     assert isinstance(rpc.call, AsyncMock)
     rpc.call.assert_any_await("remoteFilesystem", "close", [opened[0]])

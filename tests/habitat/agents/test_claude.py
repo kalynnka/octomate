@@ -6,6 +6,7 @@ import os
 import sys
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
@@ -40,7 +41,7 @@ from octomate.habitat import HabitatError, ManagedHabitat
 from octomate.habitat.base import ProxidCredential
 from octomate.habitat.reh.client import RehClient
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import Nerve
 from octomate.reflex.nodes.teleport import Teleport
 from octomate.reflex.state import ReflexDeps, ReflexState, ResponseTarget
@@ -226,7 +227,7 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
             ),
         )
     finally:
-        await core.habitats["native"].close()
+        await core.habitats.close()
 
     [target] = await core.conversations.for_thread(landed.id)
     assert target.external_id is not None
@@ -323,18 +324,20 @@ async def test_driven_teleport_forks_the_guest_session(
         async with core.nerves.events.publish(address) as impulses:
             deps = ReflexDeps(
                 tentacles=core.tentacles,
-                thread_manager=core.threads,
-                conversation_manager=core.conversations,
                 action_manager=core.deferred_actions,
-                users=core.users,
-                invocations=core.invocations,
+                conversation_manager=core.conversations,
+                files=core.files,
                 gateway=core.gateway,
+                invocations=core.invocations,
+                projects=core.projects,
+                thread_manager=core.threads,
+                users=core.users,
                 workspaces=core.workspaces,
                 impulses=impulses,
             )
             await node.run(GraphRunContext(state=state, deps=deps))
     finally:
-        await core.habitats["native"].close()
+        await core.habitats.close()
     assert state.thread is not None
     landed = await core.conversations.ensure(
         state.thread.id, agent_tentacle_id=agent.id
@@ -369,32 +372,32 @@ async def test_driven_teleport_forks_the_guest_session(
 
 
 @pytest.fixture
-def manager(executable: Path) -> HabitatManager:
+def pool(executable: Path) -> HabitatPool:
     workspaces = a_workspace_manager()
-    return HabitatManager(
-        SbxHabitatConfig(executable=str(executable), image=IMAGE),
-        Nerve(),
-        workspaces,
+    return HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(executable=str(executable), image=IMAGE),
+        nerve=Nerve(),
         volumes=workspaces.volumes,
     )
 
 
 @pytest.fixture
-def scope(manager: HabitatManager, monkeypatch: pytest.MonkeyPatch) -> InvocationScope:
+def scope(pool: HabitatPool, monkeypatch: pytest.MonkeyPatch) -> InvocationScope:
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    habitat = manager.residence(scope).habitat
+    habitat = pool.residence(scope).habitat
     monkeypatch.setattr(habitat, "prepare", AsyncMock())
     monkeypatch.setattr(habitat, "stop", AsyncMock())
     return scope
 
 
 async def test_native_events_approval_and_controls_share_the_connection(
-    manager: HabitatManager,
+    pool: HabitatPool,
     scope: InvocationScope,
     options: ClaudeAgentOptions,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    habitat = manager.residence(scope).habitat
+    habitat = pool.residence(scope).habitat
     assert isinstance(habitat, ManagedHabitat)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "must-stay-on-host")
     asked, answer = asyncio.Event(), asyncio.Event()
@@ -415,7 +418,7 @@ async def test_native_events_approval_and_controls_share_the_connection(
     deltas: list[str] = []
     try:
         async with (
-            manager.enter(scope, uuid7()) as residence,
+            pool.enter(scope, uuid7()) as residence,
             HabitatTransport.client(habitat, options) as client,
         ):
             assert len(residence.invocations) == 1
@@ -432,8 +435,8 @@ async def test_native_events_approval_and_controls_share_the_connection(
             assert accumulator.result_text == "Approved"
             assert deltas
     finally:
-        await manager.close()
-    assert not manager.residence(scope).invocations
+        await pool.close()
+    assert not pool.residence(scope).invocations
     log = await anyio.Path(options.env["CLAUDE_TEST_LOG"]).read_text()
     info = ProcessInfo.model_validate_json(log.splitlines()[0])
     assert "--permission-prompt-tool=stdio" in info.argv
@@ -446,13 +449,13 @@ async def test_native_events_approval_and_controls_share_the_connection(
 @pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize("client_app", [None, "octomate/test", ""])
 async def test_transport_preserves_sdk_environment_and_stderr(
-    manager: HabitatManager,
+    pool: HabitatPool,
     scope: InvocationScope,
     options: ClaudeAgentOptions,
     explicit: bool,
     client_app: str | None,
 ) -> None:
-    habitat = manager.residence(scope).habitat
+    habitat = pool.residence(scope).habitat
     assert isinstance(habitat, ManagedHabitat)
     options.client_app = client_app
     options.enable_file_checkpointing = True
@@ -482,12 +485,12 @@ async def test_transport_preserves_sdk_environment_and_stderr(
     try:
         with trace.use_span(span):
             async with (
-                manager.enter(scope, uuid7()),
+                pool.enter(scope, uuid7()),
                 HabitatTransport.client(habitat, options),
             ):
                 pass
     finally:
-        await manager.close()
+        await pool.close()
     info = ProcessInfo.model_validate_json(
         (await anyio.Path(options.env["CLAUDE_TEST_LOG"]).read_text()).splitlines()[0]
     )
@@ -514,13 +517,13 @@ async def test_transport_preserves_sdk_environment_and_stderr(
 
 @pytest.mark.parametrize("delay", ["0", "0.2"])
 async def test_nonzero_exit_after_protocol_eof_is_reported(
-    manager: HabitatManager,
+    pool: HabitatPool,
     scope: InvocationScope,
     options: ClaudeAgentOptions,
     caplog: pytest.LogCaptureFixture,
     delay: str,
 ) -> None:
-    habitat = manager.residence(scope).habitat
+    habitat = pool.residence(scope).habitat
     assert isinstance(habitat, ManagedHabitat)
     options.env.update(
         CLAUDE_TEST_EXIT_CODE="7",
@@ -530,12 +533,12 @@ async def test_nonzero_exit_after_protocol_eof_is_reported(
     try:
         with pytest.raises(HabitatError, match="exit 7"):
             async with (
-                manager.enter(scope, uuid7()),
+                pool.enter(scope, uuid7()),
                 HabitatTransport.client(habitat, options),
             ):
                 pass
     finally:
-        await manager.close()
+        await pool.close()
     assert "upload failed" in caplog.text
 
 
@@ -562,22 +565,22 @@ async def test_invalid_frames_fail_without_echoing_payloads(
 
 
 async def test_initialization_failure_releases_process_and_lease(
-    manager: HabitatManager, scope: InvocationScope, options: ClaudeAgentOptions
+    pool: HabitatPool, scope: InvocationScope, options: ClaudeAgentOptions
 ) -> None:
-    habitat = manager.residence(scope).habitat
+    habitat = pool.residence(scope).habitat
     assert isinstance(habitat, ManagedHabitat)
     options.env["CLAUDE_TEST_FAIL_INIT"] = "1"
     try:
         async with asyncio.timeout(5):
             with pytest.raises(FiberError, match="stream closed"):
                 async with (
-                    manager.enter(scope, uuid7()),
+                    pool.enter(scope, uuid7()),
                     HabitatTransport.client(habitat, options),
                 ):
                     pytest.fail("The CLI exited before initialization")
     finally:
-        await manager.close()
-    assert not manager.residence(scope).invocations
+        await pool.close()
+    assert not pool.residence(scope).invocations
     info = ProcessInfo.model_validate_json(
         (await anyio.Path(options.env["CLAUDE_TEST_LOG"]).read_text()).splitlines()[0]
     )
@@ -600,13 +603,13 @@ async def test_end_input_allows_the_peer_to_finish_its_output() -> None:
 
 @pytest.mark.parametrize("cancel_task", [False, True])
 async def test_client_exit_waits_for_reader_completion_and_remains_cancellable(
-    manager: HabitatManager,
+    pool: HabitatPool,
     scope: InvocationScope,
     options: ClaudeAgentOptions,
     monkeypatch: pytest.MonkeyPatch,
     cancel_task: bool,
 ) -> None:
-    habitat = manager.residence(scope).habitat
+    habitat = pool.residence(scope).habitat
     assert isinstance(habitat, ManagedHabitat)
     at_eof, finish, reader_stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
     cancel_scope = anyio.CancelScope()
@@ -628,7 +631,7 @@ async def test_client_exit_waits_for_reader_completion_and_remains_cancellable(
     async def run() -> None:
         with cancel_scope:
             async with (
-                manager.enter(scope, uuid7()),
+                pool.enter(scope, uuid7()),
                 HabitatTransport.client(habitat, options) as client,
             ):
                 assert await client.get_server_info() == {"commands": [], "models": []}
@@ -639,16 +642,16 @@ async def test_client_exit_waits_for_reader_completion_and_remains_cancellable(
             await at_eof.wait()
             assert not task.done()
             assert not reader_stopped.is_set()
-            assert len(manager.residence(scope).invocations) == 1
+            assert len(pool.residence(scope).invocations) == 1
             if cancel_task:
                 cancel_scope.cancel()
             else:
                 finish.set()
             await task
     finally:
-        await manager.close()
+        await pool.close()
     assert reader_stopped.is_set()
-    assert not manager.residence(scope).invocations
+    assert not pool.residence(scope).invocations
     info = ProcessInfo.model_validate_json(
         (await anyio.Path(options.env["CLAUDE_TEST_LOG"]).read_text()).splitlines()[0]
     )
@@ -658,12 +661,12 @@ async def test_client_exit_waits_for_reader_completion_and_remains_cancellable(
 
 @pytest.mark.parametrize("cancel_task", [False, True])
 async def test_interrupt_and_cancellation_release_process_and_lease(
-    manager: HabitatManager,
+    pool: HabitatPool,
     scope: InvocationScope,
     options: ClaudeAgentOptions,
     cancel_task: bool,
 ) -> None:
-    habitat = manager.residence(scope).habitat
+    habitat = pool.residence(scope).habitat
     assert isinstance(habitat, ManagedHabitat)
     asked = asyncio.Event()
 
@@ -678,7 +681,7 @@ async def test_interrupt_and_cancellation_release_process_and_lease(
 
     async def run() -> None:
         async with (
-            manager.enter(scope, uuid7()),
+            pool.enter(scope, uuid7()),
             HabitatTransport.client(habitat, options) as client,
         ):
             await client.query("Wait for approval")
@@ -701,8 +704,8 @@ async def test_interrupt_and_cancellation_release_process_and_lease(
             else:
                 await task
     finally:
-        await manager.close()
-    assert not manager.residence(scope).invocations
+        await pool.close()
+    assert not pool.residence(scope).invocations
     info = ProcessInfo.model_validate_json(
         (await anyio.Path(options.env["CLAUDE_TEST_LOG"]).read_text()).splitlines()[0]
     )
@@ -787,8 +790,9 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         ),
         conversations=FakeConversationManager(),
     )
-    host.habitats["native"].config = SbxHabitatConfig(
-        executable=str(executable), image=IMAGE
+    host.habitats.pools["native"] = replace(
+        host.habitats.pool("native"),
+        config=SbxHabitatConfig(executable=str(executable), image=IMAGE),
     )
     tentacle = ClaudeTentacle(
         host, config=ClaudeCodeConfig(instrument=True), deps=host.managers
@@ -823,7 +827,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
                 if isinstance(event, AgentRunResultEvent)
             ]
             assert isinstance(invocation.habitat, SbxHabitat)
-            assert host.habitats["native"].residences[owner.id].invocations == {
+            assert host.habitats.pool("native").residences[owner.id].invocations == {
                 invocation.id
             }
         info = ProcessInfo.model_validate_json(
@@ -855,13 +859,13 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
             )
     finally:
         await tentacle.revoke_runtime_keys()
-        await host.habitats["native"].close()
+        await host.habitats.close()
     assert [event.result.output for event in results] == ["Approved"]
     stored = await tentacle.deps.conversations.get(invocation.conversation.id)
     assert stored.external_id == "scripted-session"
     assert len(executions) == 3
     assert executions[0][0] == "claude"
-    assert not host.habitats["native"].residences[owner.id].invocations
+    assert not host.habitats.pool("native").residences[owner.id].invocations
     assert info.cwd == str(invocation.cwd)
     assert invocation.home is not None
     assert info.config == str(invocation.home / ".claude")
@@ -872,7 +876,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         "autoMemoryEnabled": True,
         "sandbox": {"enabled": False},
     }
-    environments = invocation.workspace.environments
+    environments = invocation.workspace.storage.environments
     assert environments is not None
     assert f"--add-dir={invocation.habitat.path(environments)}" in info.argv
     assert "--strict-mcp-config" not in info.argv

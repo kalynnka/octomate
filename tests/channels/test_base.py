@@ -356,7 +356,7 @@ async def test_attachment_archiving_preserves_group_history_and_routing(
     await a_user("alice", profiles={channel.id: "alice"})
     assert channel.config.attachment_policy == "addressed"
     channel.config.attachment_policy = mode
-    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    channel.managers.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     download = AsyncMock(wraps=channel.ink.download_file)
     monkeypatch.setattr(channel.ink, "download_file", download)
     for name in ("ambient", "mentioned"):
@@ -418,7 +418,7 @@ async def test_owned_task_records_observers_without_dispatching_their_input(
     channel.recording_ink.user_profiles["unlinked"] = UserProfile(
         channel_user_id="alice", user_id=owner.id
     )
-    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    channel.managers.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     channel.recording_ink.downloads["alice"] = download_response(b"owner")
     if chat_type == "group":
         channel.recording_ink.downloads["bob"] = download_response(b"member")
@@ -676,7 +676,7 @@ async def test_ingest_stores_images_and_dispatches_durable_references(
     in_memory_engine: AsyncEngine,
 ) -> None:
     user = await a_user("alice", profiles={channel.id: "alice"})
-    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    channel.managers.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     source = BytesIO()
     Image.new("RGB", (720, 360), "red").save(source, "PNG")
     original = source.getvalue()
@@ -1149,7 +1149,7 @@ async def test_submerge_returns_text_without_looking_up_an_attachment_owner(
     channel: FakeChannelTentacle, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     profile = AsyncMock()
-    monkeypatch.setattr(channel.users, "profile", profile)
+    monkeypatch.setattr(channel.managers.users, "profile", profile)
     event = MessageEvent(segments=[TextSegment(data={"text": "hello"})])
 
     result = await channel.submerge(event, addressed=True, required_owner=None)
@@ -1166,7 +1166,7 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
     in_memory_engine: AsyncEngine,
 ) -> None:
     user = await a_user("alice", profiles={channel.id: "alice"})
-    files = channel.files
+    files = channel.managers.files
     files.config.max_files_per_message = 2
     files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     downloads = channel.recording_ink.downloads
@@ -1224,7 +1224,7 @@ async def test_im_resources_cannot_supply_stored_or_workspace_references(
     tmp_path: Path,
 ) -> None:
     await a_user("alice", profiles={channel.id: "alice"})
-    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    channel.managers.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     channel.recording_ink.downloads["remote"] = download_response(b"ok")
     await channel.ingest(
         {
@@ -1274,7 +1274,7 @@ async def test_channel_checks_attachment_count_before_downloading(
 ) -> None:
     await a_user("alice", profiles={channel.id: "alice"})
     channel.config.attachment_policy = policy
-    channel.files.config.max_files_per_message = 1
+    channel.managers.files.config.max_files_per_message = 1
     second = StoredFileData(file_id=uuid7()) if mixed else FileData(file="second.txt")
     event = MessageEvent(
         user_id="alice",
@@ -1305,8 +1305,8 @@ async def test_channel_skips_only_oversized_files_and_dispatches_the_message(
     with_text: bool,
 ) -> None:
     user = await a_user("alice", profiles={channel.id: "alice"})
-    channel.files.config.max_file_size = ByteSize(3)
-    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    channel.managers.files.config.max_file_size = ByteSize(3)
+    channel.managers.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     oversized = download_response(b"123", b"4")
     oversized.headers.update({"content-length": "1", "content-type": "video/mp4"})
     channel.recording_ink.downloads["remote"] = oversized
@@ -1352,7 +1352,10 @@ async def test_channel_skips_only_oversized_files_and_dispatches_the_message(
         [file] = kept
         assert isinstance(file, FileSegment)
         assert isinstance(file.data, StoredFileData)
-        assert await channel.files.read(file.data.file_id, owner_id=user.id) == b"abc"
+        assert (
+            await channel.managers.files.read(file.data.file_id, owner_id=user.id)
+            == b"abc"
+        )
     preview.assert_not_called()
     assert oversized.is_closed
 
@@ -1364,16 +1367,16 @@ async def test_oversized_channel_preview_keeps_the_original(
     in_memory_engine: AsyncEngine,
 ) -> None:
     user = await a_user("alice", profiles={channel.id: "alice"})
-    channel.files.config.max_file_size = ByteSize(3)
-    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    channel.managers.files.config.max_file_size = ByteSize(3)
+    channel.managers.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     original = download_response(b"123")
     channel.recording_ink.downloads["remote"] = original
     thumbnail = download_response(b"123", b"4")
     channel.recording_ink.downloads["thumbnail"] = thumbnail
     preview = Mock(return_value=FileData(file="thumbnail", size=1))
-    store = AsyncMock(wraps=channel.files.store_attachment)
+    store = AsyncMock(wraps=channel.managers.files.store_attachment)
     monkeypatch.setattr(channel.ink, "thumbnail_resource", preview)
-    monkeypatch.setattr(channel.files, "store_attachment", store)
+    monkeypatch.setattr(channel.managers.files, "store_attachment", store)
     event = MessageEvent(
         user_id="alice",
         segments=[FileSegment(data=FileData(file="remote", name="clip.mp4"))],
@@ -1387,7 +1390,9 @@ async def test_oversized_channel_preview_keeps_the_original(
     [file] = event.segments
     assert isinstance(file, FileSegment)
     assert isinstance(file.data, StoredFileData)
-    assert await channel.files.read(file.data.file_id, owner_id=user.id) == b"123"
+    assert (
+        await channel.managers.files.read(file.data.file_id, owner_id=user.id) == b"123"
+    )
     assert original.is_closed
 
 
@@ -1427,7 +1432,7 @@ async def test_attachment_failure_closes_pending_downloads_and_writes(
             cancelled.set()
         raise AssertionError("The pending write should have been cancelled")
 
-    monkeypatch.setattr(channel.files, "write", store)
+    monkeypatch.setattr(channel.managers.files, "write", store)
     event = MessageEvent(
         user_id="alice",
         segments=[FileSegment(data=FileData(file=name)) for name in downloads],

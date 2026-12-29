@@ -68,8 +68,7 @@ async def host(
     try:
         yield host
     finally:
-        for manager in host.habitats.values():
-            await manager.close()
+        await host.habitats.close()
 
 
 async def wait_for_child(task: asyncio.Task[str], path: Path) -> None:
@@ -96,7 +95,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
     ending: str,
 ) -> None:
     owner = await a_user("commission-owner", profiles={"im": "alice"})
-    source = host.workspaces.root(owner.id) / "projects" / "source"
+    source = host.volumes.owner_root(owner.id) / "projects" / "source"
     source.mkdir(parents=True)
     project = a_project(source, owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
@@ -132,7 +131,6 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
 
     model = FunctionModel(stream_function=respond)
     child_name = "child" if separate else "parent"
-    child_manager = host.habitats[child_name]
     parent = InklingTentacle(
         "parent",
         host,
@@ -163,7 +161,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         invocation_for(
             parent, conversation_address=origin, thread_id=thread.id, owner_id=owner.id
         ) as invocation,
-        child_manager.enter(scope, peer_id)
+        host.habitats.pool(child_name).enter(scope, peer_id)
         if commission_config.type != "native"
         else nullcontext(),
     ):
@@ -186,13 +184,14 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             conversation_address=origin,
             user_profile=profile,
             nerves=host.nerves,
-            threads=host.threads,
-            workspaces=host.workspaces,
-            users=host.users,
+            files=host.files,
             invocations=host.invocations,
+            projects=host.projects,
+            threads=host.threads,
+            users=host.users,
         )
         peer = (
-            child_manager.residence(scope).habitat
+            host.habitats.pool(child_name).residence(scope).habitat
             if commission_config.type != "native"
             else invocation.habitat
         )
@@ -210,18 +209,18 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
                 brief="work",
             )
         )
-        pid_file = invocation.workspace.path / "child.pid"
+        pid_file = invocation.workspace.storage.path / "child.pid"
         try:
             await wait_for_child(task, pid_file)
             pid = int(pid_file.read_text())
             if isinstance(peer, ManagedHabitat):
                 assert peer.user_id == owner.id
                 assert (peer.reh is invocation.habitat.reh) is not separate
-                assert len(child_manager.residence(scope).invocations) == (
-                    2 if separate else 3
-                )
+                assert len(
+                    host.habitats.pool(child_name).residence(scope).invocations
+                ) == (2 if separate else 3)
             if ending in {"complete", "failure"}:
-                (invocation.workspace.path / "release").touch()
+                (invocation.workspace.storage.path / "release").touch()
             elif ending == "cancel":
                 task.cancel()
             with (
@@ -242,7 +241,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             )
             assert result.exit_code == 0
             if isinstance(peer, ManagedHabitat):
-                assert child_manager.residence(scope).invocations == (
+                assert host.habitats.pool(child_name).residence(scope).invocations == (
                     {peer_id} if separate else {peer_id, invocation.id}
                 )
             [saved] = await host.conversations.subagents(invocation.conversation.id)
@@ -290,7 +289,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             assert parent_run.parent_run_id is None
             assert parent_run.parent_tool_call_id is None
         finally:
-            (invocation.workspace.path / "release").touch()
+            (invocation.workspace.storage.path / "release").touch()
             await asyncio.gather(task, return_exceptions=True)
     async with host.workspaces.open(thread.id, project, owner.id) as reopened:
         assert (reopened.path / "child.pid").read_text() == f"{pid}\n"

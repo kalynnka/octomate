@@ -86,26 +86,23 @@ history_adapter = TypeAdapter(list[ModelRequest | ModelResponse])
 def an_invocation_manager(
     users: UserManager, workspaces: WorkspaceManager
 ) -> InvocationManager:
+    habitats = workspaces.habitats or a_habitat_manager(workspaces.volumes)
+    workspaces.habitats = habitats
     return InvocationManager(
         users=users,
         conversations=FakeConversationManager(),
-        habitats={
-            "native": HabitatManager(
-                NativeHabitatConfig(),
-                Nerve(),
-                workspaces,
-                volumes=workspaces.volumes,
-                name="native",
-            )
-        },
+        habitats=habitats,
+        workspaces=workspaces,
         providers=ProviderRegistry(ProvidersConfig()),
     )
 
 
-def a_habitat_manager(workspaces: WorkspaceManager) -> HabitatManager:
-    """A native habitat manager preparing runs in `workspaces`."""
+def a_habitat_manager(volumes: VolumeManager) -> HabitatManager:
+    """A native habitat manager preparing runs against `volumes`."""
     return HabitatManager(
-        NativeHabitatConfig(), Nerve(), workspaces, volumes=workspaces.volumes
+        config={"native": NativeHabitatConfig()},
+        nerve=Nerve(),
+        volumes=volumes,
     )
 
 

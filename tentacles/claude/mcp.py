@@ -23,10 +23,14 @@ from pydantic import JsonValue, ValidationError
 
 from octomate.managers.artifacts import ArtifactManager
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
+from octomate.managers.project import ProjectManager
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
+from octomate.managers.user import UserManager
+from octomate.managers.volumes import VolumeManager
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
 
 
@@ -70,10 +74,14 @@ async def octomate_mcp_server(
     session: OctomateSession,
     thread_manager: ThreadManager,
     *,
-    manager: McpManager,
-    conversations: ConversationManager,
-    skills: SkillManager,
     artifacts: ArtifactManager,
+    conversations: ConversationManager,
+    files: FileManager,
+    manager: McpManager,
+    projects: ProjectManager,
+    skills: SkillManager,
+    users: UserManager,
+    volumes: VolumeManager,
 ) -> McpSdkServerConfig:
     """Mount the gateway, history, and the user's MCP tools in process for this turn."""
 
@@ -84,10 +92,14 @@ async def octomate_mcp_server(
         fixed,
         thread_manager,
         session.nerves,
-        manager=manager,
-        conversations=conversations,
-        skills=skills,
         artifacts=artifacts,
+        conversations=conversations,
+        files=files,
+        manager=manager,
+        projects=projects,
+        skills=skills,
+        users=users,
+        volumes=volumes,
     )
     return create_sdk_mcp_server(
         OCTOMATE_SERVER_NAME,

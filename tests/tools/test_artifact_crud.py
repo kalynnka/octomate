@@ -564,10 +564,14 @@ async def test_claude_adapter_upload_and_missing_artifact_error(
         fixed_session(scope),
         host.threads,
         scope.nerves,
-        manager=host.mcp,
-        conversations=host.conversations,
-        skills=host.skills,
         artifacts=host.artifacts,
+        conversations=host.conversations,
+        files=host.files,
+        manager=host.mcp,
+        projects=host.projects,
+        skills=host.skills,
+        users=host.users,
+        volumes=host.volumes,
     )
     create = await server.get_tool("artifact_create")
     get = await server.get_tool("artifact_get")

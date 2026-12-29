@@ -11,7 +11,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from tentacles.claude.ink import ClaudeInk
@@ -27,11 +27,14 @@ async def test_retained_and_guest_session_forks_land_in_the_destination(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=image),
+        nerve=Nerve(),
+        volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    sandbox = manager.residence(scope).habitat
+    sandbox = pool.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     session = str(uuid7())
     row = {
@@ -42,7 +45,7 @@ async def test_retained_and_guest_session_forks_land_in_the_destination(
         "message": {"role": "user", "content": "retained history"},
     }
     transcript = (json.dumps(row) + "\n").encode()
-    home = a_home_volume(manager, scope)
+    home = a_home_volume(pool, scope)
     config = sandbox.host_home / ".claude"
     guest_config = sandbox.path(home) / ".claude"
     projects = sandbox.mount_path / "projects"
@@ -52,7 +55,7 @@ async def test_retained_and_guest_session_forks_land_in_the_destination(
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(core_config))
     ink = ClaudeInk()
     try:
-        async with manager.enter(scope, uuid7(), home):
+        async with pool.enter(scope, uuid7(), home):
             imported = await ink.fork_session(
                 session,
                 cwd=projects / "source",
@@ -85,4 +88,4 @@ async def test_retained_and_guest_session_forks_land_in_the_destination(
     finally:
         if sandbox.managed:
             sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-        sbx_cleanup.push_async_callback(manager.close)
+        sbx_cleanup.push_async_callback(pool.close)

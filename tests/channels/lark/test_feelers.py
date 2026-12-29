@@ -241,11 +241,10 @@ def test_lark_multi_select_question_collects_every_pick() -> None:
 
 async def test_lark_card_callbacks_emit_deferred_responses() -> None:
     octomate = FakeOctomate()
+    octomate.deferred_actions = CallbackActions()
     channel = object.__new__(LarkTentacle)
     channel.id = "lark"
-    channel.octomate = octomate
-    channel.nerves = octomate.nerves
-    octomate.deferred_actions = CallbackActions()
+    channel.managers = octomate.managers
     approval = _approval()
     question = _question(batch_id=_batch_id(approval), question="Proceed?")
 
@@ -331,11 +330,10 @@ def test_lark_submitted_card_includes_answers() -> None:
 
 async def test_lark_submit_sends_every_question_in_one_response() -> None:
     octomate = FakeOctomate()
+    octomate.deferred_actions = CallbackActions()
     channel = object.__new__(LarkTentacle)
     channel.id = "lark"
-    channel.octomate = octomate
-    channel.nerves = octomate.nerves
-    octomate.deferred_actions = CallbackActions()
+    channel.managers = octomate.managers
     first = _question(question="Q1", choices=["a", "b"])
     second = _question(batch_id=_batch_id(first), question="Q2", position=1)
 

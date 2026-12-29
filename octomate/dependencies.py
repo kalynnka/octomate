@@ -19,6 +19,7 @@ from octomate.managers.project import ProjectManager
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
+from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
 from octomate.tentacles.agent import AgentDeps, AgentTentacle
@@ -92,6 +93,10 @@ def artifact_manager(app: Annotated[Octomate, Depends(application)]) -> Artifact
     return app.artifacts
 
 
+def volume_manager(app: Annotated[Octomate, Depends(application)]) -> VolumeManager:
+    return app.volumes
+
+
 def workspace_manager(
     app: Annotated[Octomate, Depends(application)],
 ) -> WorkspaceManager:
@@ -104,20 +109,10 @@ def invocation_manager(
     return app.invocations
 
 
-def habitat_managers(
+def habitat_manager(
     app: Annotated[Octomate, Depends(application)],
-) -> dict[str, HabitatManager]:
+) -> HabitatManager:
     return app.habitats
-
-
-def agent_habitat_managers(
-    app: Annotated[Octomate, Depends(application)],
-) -> dict[str, HabitatManager]:
-    """Habitat managers keyed by the registered agent that uses them."""
-    return {
-        agent_id: app.habitats[app.users.defaults["agents"][agent_id]["habitat"].name]
-        for agent_id in app.agents
-    }
 
 
 def project_manager(app: Annotated[Octomate, Depends(application)]) -> ProjectManager:

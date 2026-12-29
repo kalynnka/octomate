@@ -30,7 +30,7 @@ from octomate.providers import ProviderRegistry
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from octomate.types.json import JsonObject
 from tentacles.codex.ink import CodexInk
 from tests.integration.native_sandbox.conftest import sandbox_tree as sandbox_tree
@@ -83,14 +83,18 @@ async def scenario(
     invocation = Invocation(
         id=uuid7(),
         workspace=Workspace(
-            habitat=habitat,
-            thread_id=thread_id,
-            volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(workspace)),
-            home=Volume(
-                owner_id=habitat.user_id,
-                usage="srt",
-                storage=HostDirectory(habitat.host_home),
+            WorkspaceVolumes(
+                thread_id=thread_id,
+                volume=Volume(
+                    owner_id=habitat.user_id, storage=HostDirectory(workspace)
+                ),
+                home=Volume(
+                    owner_id=habitat.user_id,
+                    usage="srt",
+                    storage=HostDirectory(habitat.host_home),
+                ),
             ),
+            habitat,
         ),
         conversation=Conversation(thread_id=thread_id, agent_tentacle_id="codex"),
     )
@@ -146,8 +150,8 @@ async def scenario(
         )
         await ink.start()
         try:
-            async with invocation.workspace():
-                await habitat.prepare(*invocation.workspace.volumes)
+            async with invocation.workspace.storage():
+                await habitat.prepare(*invocation.workspace.storage.volumes)
                 yield ink, invocation, state
         finally:
             await ink.close()
@@ -201,17 +205,19 @@ async def test_native_and_srt_resume_separate_sessions_in_the_same_project(
     native_home.mkdir()
     native = replace(
         invocation,
-        workspace=replace(
-            invocation.workspace,
-            habitat=NativeHabitat(mode="native"),
-            home=Volume(
-                owner_id=invocation.owner_id,
-                usage="native",
-                storage=HostDirectory(native_home),
+        workspace=Workspace(
+            replace(
+                invocation.workspace.storage,
+                home=Volume(
+                    owner_id=invocation.owner_id,
+                    usage="native",
+                    storage=HostDirectory(native_home),
+                ),
             ),
+            NativeHabitat(mode="native"),
         ),
     )
-    await native.habitat.prepare(*native.workspace.volumes)
+    await native.habitat.prepare(*native.workspace.storage.volumes)
     assert native.home is not None
     assert native.home != invocation.home
     sessions: dict[str, str] = {}
@@ -503,13 +509,15 @@ async def test_two_workspaces_share_host_without_sharing_execution(
         id=uuid7(),
         conversation=Conversation(thread_id=peer_thread, agent_tentacle_id="codex"),
         workspace=Workspace(
-            habitat=invocation.habitat,
-            thread_id=peer_thread,
-            volume=Volume(
-                owner_id=invocation.owner_id, storage=HostDirectory(other_path)
+            WorkspaceVolumes(
+                thread_id=peer_thread,
+                volume=Volume(
+                    owner_id=invocation.owner_id, storage=HostDirectory(other_path)
+                ),
+                environments=invocation.workspace.storage.environments,
+                home=invocation.workspace.storage.home,
             ),
-            environments=invocation.workspace.environments,
-            home=invocation.workspace.home,
+            invocation.habitat,
         ),
     )
     async with (

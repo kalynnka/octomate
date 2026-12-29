@@ -16,11 +16,16 @@ from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from pydantic import UUID7, Field, WithJsonSchema
 
 from octomate.managers.artifacts import ArtifactManager
+from octomate.managers.auth import AuthManager
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpCatalogChanged, McpManager, McpUnavailable
+from octomate.managers.project import ProjectManager
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
+from octomate.managers.user import UserManager
+from octomate.managers.volumes import VolumeManager
 from octomate.mcp.artifacts import artifacts_mcp
 from octomate.mcp.base import OCTOMATE_MCP_PATH as OCTOMATE_MCP_PATH
 from octomate.mcp.base import OCTOMATE_SERVER_NAME, REFRESH_MCP_CATALOG, KnownBearers
@@ -123,6 +128,7 @@ def proxy_mcp(
     resolve_session: SessionResolver,
     *,
     manager: McpManager,
+    users: UserManager,
 ) -> FastMCP:
     """Serve Octomate's installation management and authorization tools."""
     mcp = FastMCP(
@@ -137,7 +143,13 @@ def proxy_mcp(
         return await scope.owner()
 
     oauth = FastMCP(OAUTH_NAMESPACE)
-    mount_oauth(oauth, resolve_session, manager=manager, resolve_owner=resolve_owner)
+    mount_oauth(
+        oauth,
+        resolve_session,
+        manager=manager,
+        users=users,
+        resolve_owner=resolve_owner,
+    )
     mcp.mount(oauth, namespace=OAUTH_NAMESPACE)
 
     @mcp.tool(
@@ -332,18 +344,23 @@ def octomate_mcp(
     thread_manager: ThreadManager,
     nerves: Nerves,
     *,
-    bearers: KnownBearers | None = None,
-    manager: McpManager,
-    conversations: ConversationManager,
-    skills: SkillManager,
     artifacts: ArtifactManager,
+    conversations: ConversationManager,
+    files: FileManager,
+    manager: McpManager,
+    projects: ProjectManager,
+    skills: SkillManager,
+    users: UserManager,
+    volumes: VolumeManager,
+    auth: AuthManager | None = None,
+    bearers: KnownBearers | None = None,
 ) -> FastMCP:
     """Expose internal Octomate tools and owned MCP installations through one gateway."""
-    auth: AuthProvider | None = bearers
-    if bearers is not None and bearers.auth is not None:
-        issuer = bearers.auth.config.oauth_issuer_url
+    provider: AuthProvider | None = bearers
+    if bearers is not None and auth is not None:
+        issuer = auth.config.oauth_issuer_url
         if issuer is not None:
-            auth = RemoteAuthProvider(
+            provider = RemoteAuthProvider(
                 token_verifier=bearers,
                 authorization_servers=[issuer],
                 base_url=issuer,
@@ -352,7 +369,7 @@ def octomate_mcp(
     mcp = FastMCP(
         name=OCTOMATE_SERVER_NAME,
         instructions=octomate_instructions(),
-        auth=auth,
+        auth=provider,
     )
     mcp.provider_error_strategy = "raise"
     mcp.mount(
@@ -360,11 +377,11 @@ def octomate_mcp(
             resolve_session, thread_manager, nerves, conversations=conversations
         ),
     )
-    mcp.mount(projects_mcp(resolve_session))
+    mcp.mount(projects_mcp(resolve_session, projects=projects, volumes=volumes))
     mcp.mount(history_mcp(resolve_session, thread_manager))
-    mcp.mount(proxy_mcp(resolve_session, manager=manager))
+    mcp.mount(proxy_mcp(resolve_session, manager=manager, users=users))
     mcp.mount(skills_mcp(resolve_session, manager=skills))
-    mcp.mount(artifacts_mcp(resolve_session, manager=artifacts))
+    mcp.mount(artifacts_mcp(resolve_session, manager=artifacts, files=files))
     mcp.add_provider(InstalledMcpProvider(manager, resolve_session))
     mcp.add_transform(ToolSearch())
     return mcp

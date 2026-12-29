@@ -80,9 +80,10 @@ async def test_send_tool_accepts_reply_and_mention() -> None:
         channels={"im": FakeChannelTentacle()},
         conversation_address=_key(),
         nerves=Nerves(),
-        users=threads.users,
+        files=threads.files,
+        projects=a_workspace_manager().projects,
         threads=threads,
-        workspaces=a_workspace_manager(),
+        users=threads.users,
     )
     segments = [
         ReplySegment(data={"id": "msg-3"}),

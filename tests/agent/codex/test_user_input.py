@@ -46,6 +46,7 @@ async def test_mcp_consent_rides_the_turn_and_returns_the_selected_answer(
             "trunkline",
             octomate,
             config=FastapiChannelConfig(agents=["codex"]),
+            managers=octomate.managers,
         )
     )
     address = ChannelAddress(

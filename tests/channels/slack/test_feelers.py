@@ -12,7 +12,6 @@ from pydantic import UUID7, JsonValue, TypeAdapter
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.managers.deferred import DeferredActionManager
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import (
@@ -131,14 +130,14 @@ def _loaded_json_object(value: str) -> JsonObject:
     return JsonObjectAdapter.validate_json(value)
 
 
-@dataclass
-class FakeOctomate:
+@dataclass(eq=False)
+class FakeOctomate(Octomate):
     kicks: list[Signal] = field(default_factory=list)
     events: list[str] = field(default_factory=list)
-    deferred_actions: DeferredActionManager = field(default_factory=CallbackActions)
-    nerves: Nerves = field(init=False)
 
     def __post_init__(self) -> None:
+        super().__post_init__()
+        self.deferred_actions = CallbackActions()
         self.nerves = Nerves(signals=RecordingSignals(self.kicks, self.events))
 
 
@@ -317,8 +316,7 @@ async def test_slack_callbacks_leave_card_updates_to_persisted_events() -> None:
     channel = object.__new__(SlackTentacle)
     channel.id = "slack"
     channel.ink = cast(SlackInk, ink)
-    channel.octomate = cast(Octomate, octomate)
-    channel.nerves = octomate.nerves
+    channel.managers = octomate.managers
     approval = _approval()
     questions = [_question(batch_id=_batch_id(approval), question="Ship it?")]
     approval_buttons = _json_objects(approval_blocks([approval])[-1]["elements"])
@@ -386,8 +384,7 @@ async def test_rejected_slack_response_leaves_card_unchanged(
     channel = object.__new__(SlackTentacle)
     channel.id = "slack"
     channel.ink = cast(SlackInk, ink)
-    channel.octomate = cast(Octomate, octomate)
-    channel.nerves = octomate.nerves
+    channel.managers = octomate.managers
     ack = AsyncMock()
 
     if approval:
@@ -423,8 +420,7 @@ async def test_slack_approval_blocks_advance_through_multiple_approvals() -> Non
     channel = object.__new__(SlackTentacle)
     channel.id = "slack"
     channel.ink = cast(SlackInk, ink)
-    channel.octomate = cast(Octomate, octomate)
-    channel.nerves = octomate.nerves
+    channel.managers = octomate.managers
     first = _approval()
     second = _approval(batch_id=_batch_id(first))
 
@@ -469,8 +465,7 @@ async def test_slack_radio_choice_submits_selected_answer() -> None:
     channel = object.__new__(SlackTentacle)
     channel.id = "slack"
     channel.ink = cast(SlackInk, ink)
-    channel.octomate = cast(Octomate, octomate)
-    channel.nerves = octomate.nerves
+    channel.managers = octomate.managers
     question = _question(
         question="Ocean zone?",
         choices=["Coral Reef", "Kelp Forest"],
@@ -516,8 +511,7 @@ async def test_slack_multi_select_question_submits_its_checked_boxes() -> None:
     channel = object.__new__(SlackTentacle)
     channel.id = "slack"
     channel.ink = cast(SlackInk, ink)
-    channel.octomate = cast(Octomate, octomate)
-    channel.nerves = octomate.nerves
+    channel.managers = octomate.managers
     question = _question(
         question="Which zones?",
         choices=["Coral Reef", "Kelp Forest", "Open Ocean"],
@@ -569,8 +563,7 @@ async def test_slack_submitted_question_summary_strips_stale_progress_suffix() -
     channel = object.__new__(SlackTentacle)
     channel.id = "slack"
     channel.ink = cast(SlackInk, ink)
-    channel.octomate = cast(Octomate, octomate)
-    channel.nerves = octomate.nerves
+    channel.managers = octomate.managers
     question = _question(
         question=(
             "If you could have any animal as a sidekick, which one would it be? "
@@ -615,8 +608,7 @@ async def test_slack_submit_reads_every_question_at_once() -> None:
     channel = object.__new__(SlackTentacle)
     channel.id = "slack"
     channel.ink = cast(SlackInk, ink)
-    channel.octomate = cast(Octomate, octomate)
-    channel.nerves = octomate.nerves
+    channel.managers = octomate.managers
     first = _question(
         question="Ocean zone?",
         choices=["Coral Reef", "Kelp Forest"],
@@ -676,8 +668,7 @@ async def test_slack_question_submit_ignores_invalid_batch_id() -> None:
     channel = object.__new__(SlackTentacle)
     channel.id = "slack"
     channel.ink = cast(SlackInk, ink)
-    channel.octomate = cast(Octomate, octomate)
-    channel.nerves = octomate.nerves
+    channel.managers = octomate.managers
     question = _question(question="Ship it?")
     submit_buttons = _json_objects(ask_question_blocks([question])[-1]["elements"])
     submit_state = _loaded_json_object(_json_string(submit_buttons[0]["value"]))

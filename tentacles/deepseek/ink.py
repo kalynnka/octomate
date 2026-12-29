@@ -465,6 +465,7 @@ class DeepseekInk(AgentInk):
         env: dict[str, str] | None = None,
         cwd: str | None = None,
         additional_dirs: tuple[str, ...] = (),
+        tmp_dir: PurePosixPath | None = None,
         session_id: str | None = None,
         conversation_id: UUID7 | None = None,
         provider: Provider[AsyncOpenAI] | None = None,
@@ -482,10 +483,10 @@ class DeepseekInk(AgentInk):
             return connection
         if mcp is not None and (home is None or conversation_id != mcp.conversation_id):
             raise ValueError("DSH MCP requires its conversation's owned home")
-        if habitat is not None and habitat.tmp_dir is not None:
-            additional_dirs = (*additional_dirs, str(habitat.tmp_dir))
-            if habitat.mode != "workspace":
-                env = {**(env or {}), "TMPDIR": str(habitat.tmp_dir)}
+        if tmp_dir is not None:
+            additional_dirs = (*additional_dirs, str(tmp_dir))
+            if habitat is not None and habitat.mode != "workspace":
+                env = {**(env or {}), "TMPDIR": str(tmp_dir)}
         if home is not None:
             env = {**(env or {}), "DSH_HOME": str(home / ".dsh")}
         name = (
@@ -519,7 +520,10 @@ class DeepseekInk(AgentInk):
                 connection.provider is not provider
                 or (
                     cwd is not None
-                    and self.processes[name].additional_dirs != additional_dirs
+                    and (
+                        self.processes[name].additional_dirs != additional_dirs
+                        or self.processes[name].tmp_dir != tmp_dir
+                    )
                 )
                 or (
                     cwd is not None
@@ -542,6 +546,7 @@ class DeepseekInk(AgentInk):
                     env,
                     cwd=cwd,
                     additional_dirs=additional_dirs,
+                    tmp_dir=tmp_dir,
                     provider=provider,
                     mcp=mcp,
                 )
@@ -566,6 +571,7 @@ class DeepseekInk(AgentInk):
         *,
         cwd: str | None = None,
         additional_dirs: tuple[str, ...] = (),
+        tmp_dir: PurePosixPath | None = None,
         provider: Provider[AsyncOpenAI] | None = None,
         mcp: DeepseekMcpConnection | None = None,
     ) -> DeepseekConnection:
@@ -604,6 +610,7 @@ class DeepseekInk(AgentInk):
             habitat=habitat if isinstance(habitat, ManagedHabitat) else None,
             cwd=cwd,
             additional_dirs=additional_dirs,
+            tmp_dir=tmp_dir,
             env=env or {},
             provider=provider,
             mcp=mcp,

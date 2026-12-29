@@ -109,7 +109,7 @@ class AgentDeps:
     commands: CommandManager
     providers: ProviderRegistry
     invocations: InvocationManager
-    habitats: dict[str, HabitatManager]
+    habitats: HabitatManager
     projects: ProjectManager
     threads: ThreadManager
     files: FileManager

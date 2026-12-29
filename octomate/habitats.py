@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import suppress
-from typing import Annotated, Self
+from typing import Annotated
 
 from fastapi import (
     APIRouter,
@@ -13,10 +13,10 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from octomate_protocol.config import HabitatType
-from pydantic import UUID7, BaseModel, Field
+from pydantic import BaseModel, Field
 
 from octomate.auth import current_user
-from octomate.dependencies import habitat_managers
+from octomate.dependencies import habitat_manager
 from octomate.dependencies import nerves as nervous_system
 from octomate.events import HabitatEvent, HabitatFailedEvent, HabitatProgressEvent
 from octomate.managers.habitat import HabitatError, HabitatManager
@@ -34,42 +34,43 @@ class HabitatStatus(BaseModel):
         description="Latest observation for this user; null before the first invocation or workspace connection."
     )
 
-    @classmethod
-    def of(cls, manager: HabitatManager, user_id: UUID7) -> Self:
-        """Read without creating a residence, touching storage or starting a runtime."""
-        residence = manager.residences.get(user_id)
-        return cls(
-            name=manager.name,
-            type=manager.config.type,
-            event=residence.status if residence is not None else None,
-        )
-
 
 @habitat_router.get("", response_model=list[HabitatStatus])
 async def list_habitats(
     user: Annotated[User, Depends(current_user)],
-    managers: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
+    habitats: Annotated[HabitatManager, Depends(habitat_manager)],
     response: Response,
 ) -> list[HabitatStatus]:
     response.headers["Cache-Control"] = "no-store"
-    return [HabitatStatus.of(manager, user.id) for manager in managers.values()]
+    return [
+        HabitatStatus(
+            name=pool.name,
+            type=pool.type,
+            event=(
+                residence.status
+                if (residence := pool.residences.get(user.id)) is not None
+                else None
+            ),
+        )
+        for pool in habitats.pools.values()
+    ]
 
 
 @habitat_router.delete("/{name}/runtime")
 async def release_habitat(
     name: str,
     user: Annotated[User, Depends(current_user)],
-    managers: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
+    habitats: Annotated[HabitatManager, Depends(habitat_manager)],
 ) -> HabitatEvent:
     """Release this user's idle workspace or delete their hosted sandbox."""
-    manager = managers.get(name)
-    if manager is None:
+    pool = habitats.pools.get(name)
+    if pool is None:
         raise HTTPException(404, "Habitat not found")
-    if manager.config.type == "native":
+    if not pool.managed:
         raise HTTPException(409, "Native execution has no sandbox to release.")
-    residence = manager.residence(HabitatScope(user_id=user.id))
+    residence = pool.residence(HabitatScope(user_id=user.id))
     try:
-        await manager.stop(residence, reason="release")
+        await pool.stop(residence, reason="release")
     except HabitatError as error:
         raise HTTPException(409, str(error)) from error
     return residence.status

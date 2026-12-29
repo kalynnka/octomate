@@ -290,9 +290,10 @@ async def history_server(thread_manager: ThreadManager, user_id: str) -> FastMCP
         user_profile=await _profile(thread_manager, user_id),
         channel_routes={},
         current_agent_id="inkling",
-        users=thread_manager.users,
+        files=thread_manager.files,
+        projects=a_workspace_manager().projects,
         threads=thread_manager,
-        workspaces=a_workspace_manager(),
+        users=thread_manager.users,
         nerves=Nerves(),
     )
     server = FastMCP("history")

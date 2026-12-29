@@ -210,7 +210,12 @@ async def test_catalog_after_restart_follows_the_owners_saved_habitat(
     assert owner is not None
     app.dependency_overrides[current_user] = lambda: owner
     app.connect(
-        FastapiTentacle("web", app, config=FastapiChannelConfig(agents=[agent.id]))
+        FastapiTentacle(
+            "web",
+            app,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=app.managers,
+        )
     )
     body = {
         "agent_id": agent.id,
@@ -229,7 +234,7 @@ async def test_catalog_after_restart_follows_the_owners_saved_habitat(
         process = agent.ink.processes[f"core:{context.conversation.id}"]
         assert (
             process.dsh_home
-            == app.workspaces.host_storage.slot(owner.id, "native") / ".dsh"
+            == app.volumes.host_storage.slot(owner.id, "native") / ".dsh"
         )
         for name in ("tools", "removed"):
             saved = {
@@ -239,7 +244,7 @@ async def test_catalog_after_restart_follows_the_owners_saved_habitat(
             catalog = await client.post("/api/commands/catalog", json=body)
             assert catalog.json()["status"] == "unavailable"
             assert (await client.get(path)).json() == saved
-        assert not app.habitats["tools"].residences
+        assert not app.habitats.pool("tools").residences
         assert (await client.put(path, json={})).status_code == 204
         catalog = await client.post("/api/commands/catalog", json=body)
         assert catalog.json()["status"] == "ready"

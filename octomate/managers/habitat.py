@@ -1,21 +1,20 @@
-"""Workspace acquisition and each registered user's persistent habitat."""
+"""Named habitat pools and each registered user's persistent runtime."""
 
 from __future__ import annotations
 
 import asyncio
+import builtins
 from collections import Counter
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import copy
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import anyio
-from anyio.abc import ByteStream
 from octomate_protocol.config import HabitatType
 from pydantic import UUID7
-from pydantic_ai.workspaces import WorkspaceUnavailableError
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents.common import AgentHabitatConfig
@@ -23,15 +22,17 @@ from octomate.config.habitat import (
     HabitatConfig,
     HabitatMode,
     NativeHabitatConfig,
+    SbxHabitatConfig,
+    SrtHabitatConfig,
 )
 from octomate.events import HabitatEvent, HabitatFailedEvent, HabitatProgressEvent
-from octomate.habitat import HabitatError as HabitatError
 from octomate.habitat import (
+    Habitat,
     ManagedHabitat,
     NativeHabitat,
     PublishedHabitat,
 )
-from octomate.habitat.base import Habitat
+from octomate.habitat import HabitatError as HabitatError
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.volumes import VolumeManager
@@ -42,18 +43,12 @@ from octomate.nerve import (
     UserTopic,
 )
 from octomate.schemas.habitat import HabitatScope, InvocationScope
-from octomate.schemas.project import Project
-from octomate.schemas.thread import Thread
 from octomate.schemas.user import HabitatPreferences
-from octomate.schemas.volumes import UnregisteredProjectError, Volume
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.volumes import Volume
 from octomate.telemetry import habitat_logfire
 
 if TYPE_CHECKING:
-    from octomate.managers.user import UserManager
-    from octomate.managers.workspaces import WorkspaceManager
     from octomate.tentacles.agent import AgentTentacle
-    from octomate.tentacles.base import Tentacle
 
 
 @dataclass
@@ -74,315 +69,220 @@ class Residence:
 
 
 @dataclass
-class HabitatManager:
-    managed_types: ClassVar[dict[HabitatType, type[ManagedHabitat]]] = {
-        SrtHabitat.type: SrtHabitat,
-        SbxHabitat.type: SbxHabitat,
-    }
+class HabitatPool:
+    """One named habitat pool yielding dedicated Habitat runtimes."""
 
+    name: str
     config: HabitatConfig
     nerve: Nerve
-    workspaces: WorkspaceManager
     volumes: VolumeManager
-    name: str = "default"  # Separates named habitats for the same user.
+    habitat_type: builtins.type[Habitat] = field(init=False, repr=False)
     residences: dict[UUID7, Residence] = field(default_factory=dict, init=False)
     closed: bool = field(default=False, init=False)
 
-    @classmethod
-    def resolve(
-        cls,
-        managers: dict[str, HabitatManager],
-        agent: AgentTentacle[Any, Any],
-        selection: AgentHabitatConfig | HabitatPreferences,
-    ) -> tuple[HabitatManager, HabitatMode]:
-        manager = managers.get(selection.name)
-        if manager is None:
-            raise ValueError(
-                f"Agent {agent.id!r} selects unknown habitat {selection.name!r}"
-            )
-        requested = selection.mode
-        modes = manager.config.modes
-        requirement = None
+    def __post_init__(self) -> None:
+        match self.config:
+            case NativeHabitatConfig():
+                self.habitat_type = NativeHabitat
+            case SrtHabitatConfig():
+                self.habitat_type = SrtHabitat
+            case SbxHabitatConfig():
+                self.habitat_type = SbxHabitat
+
+    @property
+    def type(self) -> HabitatType:
+        return self.habitat_type.type
+
+    @property
+    def managed(self) -> bool:
+        return issubclass(self.habitat_type, ManagedHabitat)
+
+    @property
+    def os_sandbox(self) -> bool:
+        return self.habitat_type.os_sandbox
+
+    def create(
+        self,
+        *,
+        owner_id: UUID7 | None,
+        owner_root: Path | None,
+        mode: HabitatMode | None = None,
+    ) -> Habitat:
+        """Instantiate one concrete Habitat runtime for this pool's backend."""
+        selected = mode or self.config.modes[0]
+        match self.config:
+            case NativeHabitatConfig() as config:
+                return NativeHabitat(
+                    config=config,
+                    mode=selected,
+                    host_path=owner_root if owner_root is not None else Path.cwd(),
+                )
+            case SrtHabitatConfig() as config:
+                if owner_id is None or owner_root is None:
+                    raise HabitatError(
+                        "Running in a sandbox requires a registered user"
+                    )
+                return SrtHabitat(
+                    config=config,
+                    mode=selected,
+                    user_id=owner_id,
+                    host_path=owner_root,
+                    name=self.name,
+                )
+            case SbxHabitatConfig() as config:
+                if owner_id is None or owner_root is None:
+                    raise HabitatError(
+                        "Running in a sandbox requires a registered user"
+                    )
+                return SbxHabitat(
+                    config=config,
+                    mode=selected,
+                    user_id=owner_id,
+                    host_path=owner_root,
+                    name=self.name,
+                )
+
+    def select_mode(
+        self,
+        agent_id: str,
+        *,
+        habitable: tuple[HabitatMode, ...],
+        requires_os_sandbox: bool = False,
+        requires_publishing: bool = False,
+        requested: HabitatMode | None = None,
+    ) -> HabitatMode:
+        """Select a permitted execution mode matching the agent's runtime requirements."""
+        modes = self.config.modes
+        requirement: str | None = None
         for mode in modes:
-            if mode not in agent.habitable or (
-                requested is not None and requested != mode
-            ):
+            if mode not in habitable or (requested is not None and requested != mode):
                 continue
             if mode != "hosted":
-                return manager, mode
-            implementation = cls.managed_types[manager.config.type]
-            if agent.requires_os_sandbox and not implementation.os_sandbox:
+                return mode
+            if requires_os_sandbox and not self.os_sandbox:
                 requirement = "nested OS sandbox support"
-            elif agent.requires_publishing and not issubclass(
-                implementation, PublishedHabitat
+            elif requires_publishing and not issubclass(
+                self.habitat_type, PublishedHabitat
             ):
                 requirement = "TCP port publishing"
             else:
-                return manager, mode
+                return mode
         if requirement:
             raise ValueError(
-                f"Hosted {agent.id} requires {requirement} in {manager.name!r}"
+                f"Hosted {agent_id} requires {requirement} in {self.name!r}"
             )
         if requested in modes:
-            raise ValueError(f"Agent {agent.id!r} does not support {requested} mode.")
+            raise ValueError(f"Agent {agent_id!r} does not support {requested} mode.")
         raise ValueError(
-            f"Agent {agent.id!r} supports {agent.habitable}, "
-            f"habitat {manager.name!r} enables {modes}, requested {requested!r}"
+            f"Agent {agent_id!r} supports {habitable}, "
+            f"habitat {self.name!r} enables {modes}, requested {requested!r}"
         )
 
-    @classmethod
-    def for_volume(
-        cls, managers: dict[str, HabitatManager], volume: Volume
-    ) -> HabitatManager:
-        """Prefer a ready mount, then the first configured provider that can map the volume."""
-        if volume.owner_id is None or volume.usage not in (
-            None,
-            "tree",
-            "attachments",
-            "tmp",
-        ):
-            raise PermissionError("File delivery requires an owned workspace volume")
-        available = [manager for manager in managers.values() if not manager.closed]
-        for manager in available:
-            residence = manager.residences.get(volume.owner_id)
-            if residence is None or residence.status.phase != "ready":
-                continue
-            mounts = residence.habitat.mounts
-            if volume.id in mounts["working"] or (
-                volume.usage in ("attachments", "tmp")
-                and mounts.get(volume.usage) is not None
-            ):
-                return manager
+    def path(self, volume: Volume) -> Path | PurePosixPath:
+        """Compute `volume`'s location in this pool without creating a residence."""
+        if volume.is_profile and volume.usage != self.type:
+            raise HabitatError("Profile belongs to another habitat provider")
+        match self.config:
+            case NativeHabitatConfig():
+                return volume.path
+            case SrtHabitatConfig():
+                if volume.owner_id is None:
+                    raise HabitatError(
+                        "Running in a sandbox requires a registered user"
+                    )
+                root = self.volumes.owner_root(volume.owner_id).resolve()
+                if not volume.path.resolve().is_relative_to(root):
+                    raise HabitatError(
+                        "Only the owner's volumes are visible in their habitat"
+                    )
+                return PurePosixPath(volume.path)
+            case SbxHabitatConfig():
+                if volume.owner_id is None:
+                    raise HabitatError(
+                        "Running in a sandbox requires a registered user"
+                    )
+                root = self.volumes.owner_root(volume.owner_id).resolve()
+                source = volume.path.resolve()
+                if not source.is_relative_to(root):
+                    raise HabitatError(
+                        "Only the owner's own volumes are visible in their sandbox"
+                    )
+                return SbxHabitat.mount_path / source.relative_to(root)
 
-        for manager in available:
-            residence = manager.residences.get(volume.owner_id)
-            try:
-                if residence is None:
-                    manager.path(volume)
-                else:
-                    residence.habitat.path(volume)
-            except HabitatError:
-                continue
-            return manager
-        raise HabitatError("No habitat can mount the source volume")
-
-    @classmethod
-    async def for_workspace(
-        cls,
-        managers: dict[str, HabitatManager],
-        target: Thread | Project,
-        users: UserManager,
-        agents: Mapping[str, Tentacle],
-        *,
-        entry_agent: str | None = None,
-    ) -> HabitatManager:
-        """Use the active thread agent or the project owner's preferred entry agent."""
-        # AgentTentacle imports the habitat and workspace managers.
-        from octomate.tentacles.agent import AgentTentacle
-
-        preferences = users.preference(await users.saved_preferences(target.owner_id))
-        if isinstance(target, Thread):
-            if target.kind == "native_thread":
-                raise WorkspaceUnavailableError(
-                    "Files from external sessions are not available in Trunkline."
-                )
-            agent_id = target.active_agent_tentacle_id
-            if agent_id is None:
-                raise WorkspaceUnavailableError("This thread has no workspace agent.")
-            agent = agents.get(agent_id)
-            if not isinstance(agent, AgentTentacle):
-                raise HabitatError(
-                    "The workspace agent for this thread is unavailable."
-                )
-        else:
-            agent_id = (
-                preferences.get("agent")
-                or entry_agent
-                or next(iter(users.defaults["agents"]), None)
+    def residence(self, scope: HabitatScope) -> Residence:
+        """Internal lookup; callers must supply a core-authorized owner."""
+        if scope.user_id not in self.residences:
+            habitat = self.create(
+                owner_id=scope.user_id,
+                owner_root=self.volumes.owner_root(scope.user_id),
             )
-            agent = agents.get(agent_id) if agent_id else None
-            if not isinstance(agent, AgentTentacle):
-                raise HabitatError(
-                    "The default agent is unavailable. Check your agent settings."
-                )
-        try:
-            manager, _ = cls.resolve(
-                managers, agent, preferences["agents"][agent.id]["habitat"]
+            self.residences[scope.user_id] = Residence(
+                user_id=scope.user_id,
+                habitat=habitat,
+                status=HabitatProgressEvent(
+                    user_id=scope.user_id,
+                    habitat=habitat.id,
+                    name=self.name,
+                    sequence=0,
+                    phase="unknown",
+                ),
             )
-        except ValueError as error:
-            raise HabitatError(
-                "The selected habitat is unavailable. Check your agent settings."
-            ) from error
-        return manager
+        return self.residences[scope.user_id]
+
+    def status(self, scope: HabitatScope) -> HabitatEvent:
+        return self.residence(scope).status
+
+    def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool:
+        """Whether an invocation of the conversation is inside this pool now."""
+        residence = self.residences.get(user_id)
+        return residence is not None and conversation_id in residence.conversations
+
+    def grant_host_profiles(self, user_id: UUID7, profiles: Mapping[str, Path]) -> None:
+        """Grant host CLI directories to one owner's native habitat residence."""
+        if self.habitat_type is not NativeHabitat:
+            return
+        habitat = self.residence(HabitatScope(user_id=user_id)).habitat
+        if isinstance(habitat, NativeHabitat):
+            habitat.host_profiles = dict(profiles)
 
     @asynccontextmanager
     async def acquire(
         self,
-        *,
-        invocation_id: UUID7,
-        thread: Thread,
-        conversation_id: UUID7,
+        *volumes: Volume,
         owner_id: UUID7 | None,
-        mode: HabitatMode,
-    ) -> AsyncGenerator[Workspace]:
-        """Hold the workspace and selected habitat for one invocation."""
-        if mode not in self.config.modes:
+        mode: HabitatMode | None = None,
+        invocation_id: UUID7 | None = None,
+        conversation_id: UUID7 | None = None,
+        thread_id: UUID7 | None = None,
+        agent_id: str | None = None,
+    ) -> AsyncGenerator[Habitat]:
+        """Acquire a dedicated Habitat instance from this pool."""
+        if mode is not None and mode not in self.config.modes:
             raise HabitatError(f"Habitat {self.name!r} does not enable mode {mode!r}")
-        async with AsyncExitStack() as resources:
-            resources.enter_context(
-                habitat_logfire.span(
-                    "habitat.invoke",
-                    invocation_id=invocation_id,
-                    thread_id=thread.id,
-                    conversation_id=conversation_id,
-                    user_id=owner_id,
-                    provider=self.config.type,
-                    mode=mode,
-                )
-            )
-            selected = (
-                await self.workspaces.projects_for(thread, owner_id)
-                if owner_id is not None
-                else []
-            )
-            project = selected[0] if selected else None
-            if thread.project_id is not None and owner_id is None:
-                raise UnregisteredProjectError(
-                    "A project workspace requires a registered user"
-                )
-            habitat: Habitat
-            if isinstance(self.config, NativeHabitatConfig) and owner_id is None:
-                habitat = NativeHabitat(config=self.config, mode=mode)
+        if owner_id is None:
+            if self.managed:
+                raise HabitatError("Running in a sandbox requires a registered user")
+            habitat = self.create(owner_id=None, owner_root=None, mode=mode)
+            async with AsyncExitStack() as resources:
                 resources.push_async_callback(habitat.stop)
                 await resources.enter_async_context(habitat.resources)
-                scope = None
-            elif owner_id is None:
-                raise HabitatError("Running in a sandbox requires a registered user")
-            else:
-                scope = InvocationScope(
-                    user_id=owner_id,
-                    conversation_id=conversation_id,
-                    thread_id=thread.id,
-                )
-                habitat = self.residence(scope).habitat
-            storage = await resources.enter_async_context(
-                self.workspaces.open(
-                    thread.id,
-                    project,
-                    owner_id,
-                    habitat=self.config.type,
-                    additional_projects=selected[1:],
-                    worktree=thread.worktree,
-                )
-            )
-            if scope is None:
-                await habitat.prepare(*storage.volumes)
-            else:
-                await resources.enter_async_context(
-                    self.enter(scope, invocation_id, *storage.volumes)
-                )
-                # Copy after preparation so both modes borrow the same live runtime.
-                habitat = copy(habitat)
-                habitat.mode = mode
-            async with asyncio.TaskGroup() as tasks:
-                for volume in (
-                    [storage.volume, *storage.additional_volumes]
-                    if storage.worktree
-                    else []
-                ):
-                    tasks.create_task(
-                        self.workspaces.worktree(habitat, volume, thread.id)
-                    )
-            workspace = Workspace.from_volumes(storage, habitat)
-            if storage.tmp is not None and storage.tmp.id in workspace.mounts:
-                habitat.tmp_dir = workspace.mounts[storage.tmp.id].root
-            yield workspace
-
-    def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool:
-        """Whether an invocation of the conversation is inside the user's sandbox now."""
-        residence = self.residences.get(user_id)
-        return residence is not None and conversation_id in residence.conversations
-
-    @asynccontextmanager
-    async def connect(
-        self, target: Thread | Project, owner_id: UUID7
-    ) -> AsyncGenerator[Workspace]:
-        """Hold the owner's workspace and habitat for the lifetime of a connection."""
-        if target.owner_id != owner_id:
-            raise PermissionError("Only the owner may connect to this workspace")
-        if isinstance(target, Project):
-            thread_id = None
-            selected = [target]
-            worktree = False
-        else:
-            if target.kind == "native_thread":
-                raise HabitatError(
-                    "External native session files are not available on core"
-                )
-            thread_id = target.id
-            selected = await self.workspaces.projects_for(target, owner_id)
-            if target.project_id is not None and not selected:
-                raise FileNotFoundError("Project not found")
-            worktree = target.worktree
-        async with (
-            self.workspaces.open(
-                thread_id,
-                selected[0] if selected else None,
-                owner_id,
-                habitat=self.config.type,
-                additional_projects=selected[1:],
-                worktree=worktree,
-            ) as storage,
-            self.enter(
-                HabitatScope(user_id=owner_id, thread_id=thread_id),
-                uuid7(),
-                *storage.volumes,
-            ) as residence,
-        ):
-            habitat = residence.habitat
-            async with asyncio.TaskGroup() as tasks:
-                for volume in (
-                    [storage.volume, *storage.additional_volumes]
-                    if storage.worktree
-                    else []
-                ):
-                    tasks.create_task(
-                        self.workspaces.worktree(habitat, volume, target.id)
-                    )
-            yield Workspace.from_volumes(storage, habitat)
-
-    @asynccontextmanager
-    async def connect_volume(self, volume: Volume) -> AsyncGenerator[Habitat]:
-        """Hold existing file storage and the profile required by a managed runtime."""
-        if volume.owner_id is None:
-            raise PermissionError("File delivery requires an owned volume")
-        scope = HabitatScope(user_id=volume.owner_id)
-        async with (
-            volume.storage.acquire(ephemeral=volume.ephemeral, existing_only=True),
-            AsyncExitStack() as stack,
-        ):
-            volumes = [volume]
-            if not isinstance(self.config, NativeHabitatConfig):
-                home = await self.volumes.slot(volume.owner_id, self.config.type)
-                await stack.enter_async_context(home())
-                volumes.append(home)
-            async with self.enter(scope, uuid7(), *volumes) as residence:
-                yield residence.habitat
-
-    @asynccontextmanager
-    async def connect_profile(
-        self,
-        scope: HabitatScope,
-        mode: HabitatMode,
-        *,
-        agent_id: str | None = None,
-    ) -> AsyncGenerator[Habitat | None]:
-        """Open an existing owner profile for discovery without preparing a worktree."""
-        profile = await self.volumes.find_profile(scope.user_id, self.config.type)
-        if profile is None:
-            yield None
+                await habitat.prepare(*volumes)
+                yield habitat
             return
-        async with profile(), self.enter(scope, uuid7(), profile) as residence:
+        scope = (
+            InvocationScope(
+                user_id=owner_id,
+                conversation_id=conversation_id,
+                thread_id=thread_id,
+            )
+            if conversation_id is not None
+            else HabitatScope(user_id=owner_id, thread_id=thread_id)
+        )
+        async with self.enter(scope, invocation_id or uuid7(), *volumes) as residence:
+            if mode is None:
+                yield residence.habitat
+                return
+            # Copy after preparation so concurrent modes borrow the same live runtime.
             habitat = copy(residence.habitat)
             habitat.mode = mode
             if isinstance(habitat, NativeHabitat) and habitat.host_profiles:
@@ -397,78 +297,6 @@ class HabitatManager:
                     else {}
                 )
             yield habitat
-
-    @asynccontextmanager
-    async def connect_stdio(
-        self, thread: Thread, owner_id: UUID7, executable: str, *args: str
-    ) -> AsyncGenerator[ByteStream]:
-        """Run a core-selected transport helper in the owner's primary workspace."""
-        if isinstance(self.config, NativeHabitatConfig):
-            raise HabitatError("Workspace stdio requires a managed habitat")
-        async with self.connect(thread, owner_id) as workspace:
-            habitat = workspace.habitat
-            # TODO: Support detached habitats via REH RPC when core cannot open provider stdio.
-            async with habitat.bootstrap(
-                executable,
-                *args,
-                workdir=str(habitat.path(workspace.volume) / workspace.directory),
-                env=habitat.environment,
-            ) as stream:
-                yield stream
-
-    @asynccontextmanager
-    async def connect_ssh(
-        self, thread: Thread, owner_id: UUID7, public_key: str
-    ) -> AsyncGenerator[ByteStream]:
-        """Authorize one public key for the lifetime of this SSH connection."""
-        helper = anyio.Path(__file__).parents[1] / "habitat" / "ssh.py"
-        async with self.connect_stdio(
-            thread, owner_id, "python", "-I", "-c", await helper.read_text(), public_key
-        ) as stream:
-            yield stream
-
-    def residence(self, scope: HabitatScope) -> Residence:
-        """Internal lookup; callers must supply a core-authorized owner."""
-        if scope.user_id not in self.residences:
-            habitat = self.create_habitat(scope.user_id)
-            self.residences[scope.user_id] = Residence(
-                user_id=scope.user_id,
-                habitat=habitat,
-                status=HabitatProgressEvent(
-                    user_id=scope.user_id,
-                    habitat=habitat.id,
-                    name=self.name,
-                    sequence=0,
-                    phase="unknown",
-                ),
-            )
-        return self.residences[scope.user_id]
-
-    def create_habitat(self, owner_id: UUID7 | None) -> Habitat:
-        mode = self.config.modes[0]
-        if isinstance(self.config, NativeHabitatConfig):
-            return NativeHabitat(
-                config=self.config,
-                mode=mode,
-                host_path=self.workspaces.root(owner_id)
-                if owner_id is not None
-                else Path.cwd(),
-            )
-        if owner_id is None:
-            raise HabitatError("Running in a sandbox requires a registered user")
-        return self.managed_types[self.config.type](
-            config=self.config,
-            mode=mode,
-            user_id=owner_id,
-            host_path=self.workspaces.root(owner_id),
-            name=self.name,
-        )
-
-    def path(self, volume: Volume) -> Path | PurePosixPath:
-        return self.create_habitat(volume.owner_id).path(volume)
-
-    def status(self, scope: InvocationScope) -> HabitatEvent:
-        return self.residence(scope).status
 
     def report(
         self,
@@ -577,9 +405,6 @@ class HabitatManager:
         try:
             if ready and volumes:
                 await residence.habitat.prepare(*volumes)
-            tmp = residence.habitat.mounts.get("tmp")
-            if scope.thread_id is not None and tmp is not None:
-                await residence.habitat.mkdir(tmp / str(scope.thread_id), exist_ok=True)
             yield residence
         finally:
             with anyio.CancelScope(shield=True):
@@ -711,6 +536,136 @@ class HabitatManager:
                 self.stop(residence, reason="shutdown")
                 for residence in self.residences.values()
             ),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+
+
+@dataclass
+class HabitatManager:
+    """Own all configured habitat pools and cross-pool selection and lifecycle."""
+
+    config: Mapping[str, HabitatConfig]
+    nerve: Nerve
+    volumes: VolumeManager
+    pools: dict[str, HabitatPool] = field(default_factory=dict, init=False)
+    closed: bool = field(default=False, init=False)
+
+    def __post_init__(self) -> None:
+        self.pools = {
+            name: HabitatPool(
+                name=name,
+                config=config,
+                nerve=self.nerve,
+                volumes=self.volumes,
+            )
+            for name, config in self.config.items()
+        }
+
+    def pool(self, name: str) -> HabitatPool:
+        """Return one configured habitat pool by name."""
+        pool = self.pools.get(name)
+        if pool is None:
+            raise HabitatError(f"Unknown habitat {name!r}")
+        return pool
+
+    def resolve(
+        self,
+        agent: AgentTentacle[Any, Any],
+        selection: AgentHabitatConfig | HabitatPreferences,
+    ) -> tuple[HabitatPool, HabitatMode]:
+        pool = self.pools.get(selection.name)
+        if pool is None:
+            raise ValueError(
+                f"Agent {agent.id!r} selects unknown habitat {selection.name!r}"
+            )
+        return pool, pool.select_mode(
+            agent.id,
+            habitable=agent.habitable,
+            requires_os_sandbox=agent.requires_os_sandbox,
+            requires_publishing=agent.requires_publishing,
+            requested=selection.mode,
+        )
+
+    def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool:
+        """Whether an invocation of the conversation is inside any user sandbox now."""
+        return any(
+            pool.residenced(user_id, conversation_id) for pool in self.pools.values()
+        )
+
+    def grant_host_profiles(
+        self,
+        user_id: UUID7,
+        profiles: Mapping[str, Path],
+        *,
+        name: str = "native",
+    ) -> None:
+        """Grant host CLI directories to one owner's native habitat pool."""
+        if (pool := self.pools.get(name)) is not None:
+            pool.grant_host_profiles(user_id, profiles)
+
+    @asynccontextmanager
+    async def acquire(self, volume: Volume) -> AsyncGenerator[Habitat]:
+        """Hold existing file storage and acquire a habitat that can mount it."""
+        if volume.owner_id is None or volume.usage not in (
+            None,
+            "tree",
+            "attachments",
+            "tmp",
+        ):
+            raise PermissionError("File delivery requires an owned workspace volume")
+        if self.closed:
+            raise HabitatError("No habitat can mount the source volume")
+        open_pools = [pool for pool in self.pools.values() if not pool.closed]
+        selected = next(
+            (
+                pool
+                for pool in open_pools
+                if (residence := pool.residences.get(volume.owner_id)) is not None
+                and residence.status.phase == "ready"
+                and (
+                    volume.id in residence.habitat.mounts["working"]
+                    or (
+                        volume.usage in ("attachments", "tmp")
+                        and residence.habitat.mounts[volume.usage] is not None
+                    )
+                )
+            ),
+            None,
+        )
+        if selected is None:
+            for pool in open_pools:
+                residence = pool.residences.get(volume.owner_id)
+                try:
+                    (
+                        residence.habitat.path(volume)
+                        if residence is not None
+                        else pool.path(volume)
+                    )
+                except HabitatError:
+                    continue
+                selected = pool
+                break
+        if selected is None:
+            raise HabitatError("No habitat can mount the source volume")
+        async with (
+            volume.storage.acquire(ephemeral=volume.ephemeral, existing_only=True),
+            AsyncExitStack() as stack,
+        ):
+            volumes = [volume]
+            if selected.managed:
+                home = await self.volumes.slot(volume.owner_id, selected.type)
+                await stack.enter_async_context(home())
+                volumes.append(home)
+            async with selected.acquire(*volumes, owner_id=volume.owner_id) as habitat:
+                yield habitat
+
+    async def close(self) -> None:
+        self.closed = True
+        results = await asyncio.gather(
+            *(pool.close() for pool in self.pools.values()),
             return_exceptions=True,
         )
         for result in results:

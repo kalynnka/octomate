@@ -35,6 +35,8 @@ from tentacles.discord.schema import DiscordOutboundMessage
 
 if TYPE_CHECKING:
     from octomate.managers.deferred import DeferredActionManager
+    from octomate.managers.files import FileManager
+    from octomate.managers.workspaces import WorkspaceManager
     from octomate.tentacles.feelers.deferred import (
         ApprovalFeeler,
         QuestionFeeler,
@@ -64,6 +66,8 @@ class DiscordTimelineState(TimelineState):
     approvals: ApprovalFeeler
     oauth: OAuthFeeler[DiscordOutboundMessage]
     deferred_actions: DeferredActionManager
+    files: FileManager
+    workspaces: WorkspaceManager
 
     message_id: IMMessageID | None = None
     reply_to: str | None = None
@@ -168,7 +172,11 @@ class DiscordTimelineState(TimelineState):
                     raise self.render_error
                 message_id = await self.ink.send_reply_file(
                     self.address,
-                    self.files.open_attachment(segment.data, owner_id=self.owner_id),
+                    self.files.open_attachment(
+                        segment.data,
+                        owner_id=self.owner_id,
+                        workspaces=self.workspaces,
+                    ),
                     reply_to=self.reply_to if not self.sent_any_message else None,
                 )
                 if message_id is None:
@@ -255,6 +263,8 @@ class DiscordTimelineFeeler(TimelineFeeler):
         approvals: ApprovalFeeler,
         oauth: OAuthFeeler[DiscordOutboundMessage],
         deferred_actions: DeferredActionManager,
+        files: FileManager,
+        workspaces: WorkspaceManager,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.ink = ink
@@ -264,6 +274,8 @@ class DiscordTimelineFeeler(TimelineFeeler):
         self.approvals = approvals
         self.oauth = oauth
         self.deferred_actions = deferred_actions
+        self.files = files
+        self.workspaces = workspaces
         self.clock = clock
         self.default = DefaultTimelineFeeler(
             ink=ink,
@@ -272,6 +284,8 @@ class DiscordTimelineFeeler(TimelineFeeler):
             approvals=approvals,
             oauth=oauth,
             deferred_actions=deferred_actions,
+            files=files,
+            workspaces=workspaces,
         )
 
     @asynccontextmanager
@@ -301,6 +315,8 @@ class DiscordTimelineFeeler(TimelineFeeler):
             approvals=self.approvals,
             oauth=self.oauth,
             deferred_actions=self.deferred_actions,
+            files=self.files,
+            workspaces=self.workspaces,
         )
         try:
             yield state

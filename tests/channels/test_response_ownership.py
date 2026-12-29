@@ -87,7 +87,8 @@ async def test_slack_admits_only_owner_callbacks(
 ) -> None:
     app, batch = owned_request
     channel = object.__new__(SlackTentacle)
-    channel.id, channel.octomate, channel.nerves = "slack", app, app.nerves
+    channel.id = "slack"
+    channel.managers = app.managers
     ack = AsyncMock()
     if approval:
         body = _slack_approval_body(
@@ -136,7 +137,8 @@ async def test_lark_admits_only_owner_callbacks(
 ) -> None:
     app, batch = owned_request
     channel = object.__new__(LarkTentacle)
-    channel.id, channel.octomate, channel.nerves = "lark", app, app.nerves
+    channel.id = "lark"
+    channel.managers = app.managers
     finished = asyncio.Event()
     errors: list[BaseException | None] = []
 
@@ -185,7 +187,9 @@ async def test_discord_admits_only_owner_interactions(
 ) -> None:
     app, batch = owned_request
     router = DiscordComponentRouter(
-        app, nerves=app.nerves, channel_tentacle_id="discord"
+        deferred_actions=app.deferred_actions,
+        nerves=app.nerves,
+        channel_tentacle_id="discord",
     )
     question = batch.questions[0]
     router.question_answers[batch.id] = {question.id: "owner draft"}

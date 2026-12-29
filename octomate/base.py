@@ -157,7 +157,7 @@ class Octomate(FastAPI):
     projects: ProjectManager = field(init=False)
     workspaces: WorkspaceManager = field(init=False)
     nerves: Nerves = field(default_factory=Nerves)
-    habitats: dict[str, HabitatManager] = field(init=False)
+    habitats: HabitatManager = field(init=False)
 
     # Every connected tentacle by id, in connection order — the one registry. A
     # tentacle composes its roles (a channel that is also an MCP tentacle), so
@@ -225,10 +225,7 @@ class Octomate(FastAPI):
             cipher=self.oauth.cipher,
             oauth=self.oauth,
         )
-        self.volumes = VolumeManager(
-            host_storage=HostStorageManager(),
-            tentacles=self.tentacles,
-        )
+        self.volumes = VolumeManager(host_storage=HostStorageManager())
         self.projects = ProjectManager(volumes=self.volumes)
         self.files = FileManager(config=self.config.files)
         self.conversations = ConversationManager(files=self.files)
@@ -242,37 +239,34 @@ class Octomate(FastAPI):
             nerve=self.nerves.events,
         )
         self.skills = SkillManager(files=self.files, http_client=self.http_client)
-        self.habitats = {}
+        self.habitats = HabitatManager(
+            config=self.config.habitats,
+            nerve=self.nerves.events,
+            volumes=self.volumes,
+        )
         self.workspaces = WorkspaceManager(
             projects=self.projects,
             volumes=self.volumes,
             threads=self.threads,
             habitats=self.habitats,
         )
-        self.files.workspaces = self.workspaces
-        for name, config in self.config.habitats.items():
-            self.habitats[name] = HabitatManager(
-                config,
-                self.nerves.events,
-                self.workspaces,
-                volumes=self.volumes,
-                name=name,
-            )
         self.invocations = InvocationManager(
             users=self.users,
             conversations=self.conversations,
             habitats=self.habitats,
+            workspaces=self.workspaces,
             providers=self.providers,
         )
         self.commands = CommandManager(
-            invocations=self.invocations,
             tentacles=self.tentacles,
-            users=self.users,
             conversations=self.conversations,
             files=self.files,
-            threads=self.threads,
-            workspaces=self.workspaces,
             gateway=self.gateway,
+            invocations=self.invocations,
+            threads=self.threads,
+            users=self.users,
+            volumes=self.volumes,
+            workspaces=self.workspaces,
         )
         self.auth = (
             AuthManager(self.config.auth) if self.config.auth is not None else None
@@ -366,9 +360,10 @@ class Octomate(FastAPI):
                     self.providers.register_models(tentacle.id, tentacle.catalog)
                 tentacle.deps = self.managers
             self.invocations.register(tentacle)
+            self.volumes.protected_paths[tentacle.id] = tentacle.config.protected_paths
+        if isinstance(tentacle, ChannelTentacle) and tentacle.octomate is not self:
+            tentacle.managers = self.managers
         tentacle.octomate = self
-        if isinstance(tentacle, ChannelTentacle):
-            tentacle.nerves = self.nerves
         tentacle.log_color = tentacle.brand_color or next(self.log_styles)
         self.tentacles[tentacle.id] = tentacle
         if isinstance(tentacle, McpTentacle):
@@ -406,6 +401,7 @@ class Octomate(FastAPI):
                     self.mcp.tentacles.pop(tentacle.id, None)
                 if isinstance(tentacle, AgentTentacle):
                     self.users.defaults["agents"].pop(tentacle.id, None)
+                    self.volumes.protected_paths.pop(tentacle.id, None)
                 raise ValueError(
                     f"Tentacle {tentacle.id!r} route {method} {path} "
                     f"conflicts with existing {method} {conflict}"
@@ -448,13 +444,7 @@ class Octomate(FastAPI):
                 try:
                     yield {"octomate": self}
                 finally:
-                    results = await asyncio.gather(
-                        *(manager.close() for manager in self.habitats.values()),
-                        return_exceptions=True,
-                    )
-                    for result in results:
-                        if isinstance(result, BaseException):
-                            raise result
+                    await self.habitats.close()
 
     @asynccontextmanager
     async def run_tentacles(self) -> AsyncGenerator[None]:
@@ -507,20 +497,26 @@ class Octomate(FastAPI):
         octoate_mcp = octomate_mcp(
             partial(
                 resolve_session,
-                self.gateway,
-                self.invocations,
-                self.users,
-                self.tentacles,
-                self.threads,
-                self.workspaces,
+                tentacles=self.tentacles,
+                files=self.files,
+                gateway=self.gateway,
+                invocations=self.invocations,
+                projects=self.projects,
+                threads=self.threads,
+                users=self.users,
             ),
             self.threads,
             nerves=self.nerves,
-            bearers=self.bearers,
-            manager=self.mcp,
-            conversations=self.conversations,
-            skills=self.skills,
             artifacts=self.artifacts,
+            conversations=self.conversations,
+            files=self.files,
+            manager=self.mcp,
+            projects=self.projects,
+            skills=self.skills,
+            users=self.users,
+            volumes=self.volumes,
+            auth=self.auth,
+            bearers=self.bearers,
         )
         octoate_mcp.add_middleware(ArtifactMcpMiddleware(self.artifacts))
         return octoate_mcp.http_app(path=OCTOMATE_MCP_PATH, stateless_http=True)

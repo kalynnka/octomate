@@ -33,10 +33,10 @@ async def test_core_collects_claude_transcripts_before_releasing_the_invocation(
         tentacle = octomate.tentacles["claude"]
         assert isinstance(tentacle, ClaudeTentacle)
         scope = InvocationScope(user_id=user.id, conversation_id=conversation.id)
-        sandbox = octomate.habitats["native"].residence(scope).habitat
+        sandbox = octomate.habitats.pool("native").residence(scope).habitat
         assert isinstance(sandbox, SbxHabitat)
         sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-        sbx_cleanup.push_async_callback(octomate.habitats["native"].close)
+        sbx_cleanup.push_async_callback(octomate.habitats.close)
         address = ChannelAddress(
             channel_tentacle_id="im", chat_type="dm", chat_id="lu", user_id="lu"
         )

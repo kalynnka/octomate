@@ -9,7 +9,7 @@ Beyond running a single turn, a production `AgentTentacle` must interrupt cleanl
 
 `AgentSiphon.sense` receives `AsleepSignal` (addressed by `ThreadKey` or `invocation_id`) even while a `Reflex` is actively running, because `AgentSiphon.sensing` runs independently of the reflex task:
 
-- **Acquire an invocation through `InvocationManager` (`self.deps.invocations`):** registers the invocation's `Interruption` control and binds it to the `HabitatManager` invocation lifecycle.
+- **Acquire an invocation through `InvocationManager` (`self.deps.invocations`):** acquires the run's `Workspace` through `WorkspaceManager.acquire` (composing its volumes and `Habitat`) and registers the invocation's `Interruption` control.
 - **Honor `Interruption` cooperatively:** attach your runtime's native stop hook (e.g., SDK cancel/interrupt call or cooperative cancellation token) to the `Interruption` control so `await control.request()` stops the runtime cleanly.
 - **Persist terminal state before exiting:** when interrupted by a user, keep collecting and persisting the terminal run state (`record_agent_run`) before reporting `RunInterrupted`, so the exact same conversation remains resumable on the next turn.
 - **Keep shutdown distinct from user interruption:** `AgentTentacle.__aexit__` exits `AgentSiphon` first (setting `self.closing = True`, cancelling and draining active reflex tasks), awaits any detached `DrivingTrait.run_tasks`, calls `teardown()`, exits `self.ink`, cancels any remaining `DrivingTrait.pendings`, and invalidates cached commands — so `self.ink` stays open until active reflexes finish flushing.

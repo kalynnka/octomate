@@ -257,10 +257,11 @@ def slack_channel(
     # config — the base class types `config` as `ChannelConfig`, which has no token.
     channel.app_token = config.app_token
     host = FakeOctomate()
+    if deferred_actions is not None:
+        host.deferred_actions = deferred_actions
     channel.octomate = host
-    channel.files = host.files
-    channel.users = host.users
-    channel.siphon = Siphon(channel, files=host.files)
+    channel.managers = host.managers
+    channel.siphon = Siphon(channel)
     compose_slack_feelers(channel, deferred_actions)
     return channel
 
@@ -274,13 +275,14 @@ def compose_slack_feelers(
     approvals = SlackApprovalFeeler(ink)
     ask_questions = SlackAskQuestionFeeler(ink)
     oauth = SlackOAuthFeeler(ink)
-    actions = deferred_actions or DeferredActionManager()
+    actions = deferred_actions or channel.managers.deferred_actions
     channel.feelers = Feelers(
         markdown=markdown_feeler,
         status=SlackStatusFeeler(ink),
         artifacts=SlackArtifactFeeler(
-            artifacts=channel.octomate.artifacts,
-            users=channel.octomate.users,
+            artifacts=channel.managers.artifacts,
+            threads=channel.managers.threads,
+            users=channel.managers.users,
             ink=ink,
         ),
         timeline=SlackTimelineFeeler(
@@ -290,6 +292,8 @@ def compose_slack_feelers(
             approvals=approvals,
             oauth=oauth,
             deferred_actions=actions,
+            files=channel.managers.files,
+            workspaces=channel.managers.workspaces,
             stream_config=channel.config.stream,
         ),
         segments=DefaultSegmentsFeeler(ink=ink, chromo=chromo),

@@ -70,7 +70,10 @@ async def case(in_memory_engine: AsyncEngine, tmp_path: Path) -> Case:
     receiver = app.connect(FakeAgent(id="second"))
     channel = app.connect(
         FastapiTentacle(
-            "trunkline", app, config=FastapiChannelConfig(agents=[agent.id])
+            "trunkline",
+            app,
+            config=FastapiChannelConfig(agents=[agent.id]),
+            managers=app.managers,
         )
     )
     far = app.connect(
@@ -634,9 +637,10 @@ async def test_busy_thread_is_refused(case: Case, client: httpx2.AsyncClient) ->
         channel_routes={},
         current_agent_id="first",
         conversation_id=conversation.id,
-        users=case.app.users,
+        files=case.app.files,
+        projects=case.app.projects,
         threads=case.app.threads,
-        workspaces=case.app.workspaces,
+        users=case.app.users,
     )
     async with case.app.gateway.driving(session):
         response = await client.post(
@@ -835,13 +839,14 @@ async def test_trunkline_offers_a_new_thread_without_a_dm(case: Case) -> None:
         current_agent_id="first",
         channels=case.app.channels,
         agents=case.app.agents,
+        files=case.app.files,
+        projects=case.app.projects,
+        threads=case.app.threads,
         users=case.app.users,
         user_profile=profile,
         conversation_address=ChannelAddress(
             channel_tentacle_id="far", chat_type="dm", chat_id="alice", user_id="alice"
         ),
-        threads=case.app.threads,
-        workspaces=case.app.workspaces,
     )
     destinations = await gateway.destinations()
     destination = ChannelAddress(
@@ -925,9 +930,10 @@ async def test_an_empty_offer_is_closed_only_by_what_rules_it_out(
         conversation_address=ChannelAddress(
             "far", "thread", "room", "alice", "topic", shared=shared
         ),
-        users=case.app.users,
+        files=case.app.files,
+        projects=case.app.projects,
         threads=case.app.threads,
-        workspaces=case.app.workspaces,
+        users=case.app.users,
     )
     gateway.destination_cache = []
 
@@ -964,6 +970,7 @@ async def test_discord_dm_threads_are_not_offered(case: Case) -> None:
             config=DiscordChannelConfig(
                 bot_token=SecretStr("test-only"), agents=["first", "second"]
             ),
+            managers=case.app.managers,
         )
     )
     discord.self_profile = UserProfile(channel_user_id="bot", name="Discord")
@@ -978,6 +985,9 @@ async def test_discord_dm_threads_are_not_offered(case: Case) -> None:
         current_agent_id="first",
         channels=case.app.channels,
         agents=case.app.agents,
+        files=case.app.files,
+        projects=case.app.projects,
+        threads=case.app.threads,
         users=case.app.users,
         user_profile=an_owned_profile("trunkline", str(case.owner.id), user=case.owner),
         conversation_address=ChannelAddress(
@@ -987,8 +997,6 @@ async def test_discord_dm_threads_are_not_offered(case: Case) -> None:
             channel_thread_id=uuid7().hex,
             user_id=str(case.owner.id),
         ),
-        threads=case.app.threads,
-        workspaces=case.app.workspaces,
     )
     options = await session.operations
     assert all(

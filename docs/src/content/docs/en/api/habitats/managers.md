@@ -7,7 +7,7 @@ description: "Persistence and lifecycle managers for Habitats, Volumes, Storages
 
 ## `octomate.managers.habitat`
 
-Workspace acquisition and each registered user's persistent habitat.
+Named habitat pools and each registered user's persistent runtime.
 
 ### `Residence`
 
@@ -33,151 +33,67 @@ class Residence
 | `idle` | `asyncio.TimerHandle \| None` | `None` | — |
 | `stopping` | `asyncio.Task[None] \| None` | `None` | — |
 
-### `HabitatManager`
+### `HabitatPool`
 
 `dataclass`
 
 ```python
 @dataclass
-class HabitatManager
+class HabitatPool
 ```
+
+One named habitat pool yielding dedicated Habitat runtimes.
 
 **Attributes**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `managed_types` | `dict[HabitatType, type[ManagedHabitat]]` | `{SrtHabitat.type: SrtHabitat, SbxHabitat.type: SbxHabitat}` | — |
+| `name` | `str` | — | — |
 | `config` | `HabitatConfig` | — | — |
 | `nerve` | `Nerve` | — | — |
-| `workspaces` | `WorkspaceManager` | — | — |
 | `volumes` | `VolumeManager` | — | — |
-| `name` | `str` | `'default'` | — |
+| `habitat_type` | `builtins.type[Habitat]` | `field(init=False, repr=False)` | — |
 | `residences` | `dict[UUID7, Residence]` | `field(default_factory=dict, init=False)` | — |
 | `closed` | `bool` | `field(default=False, init=False)` | — |
+| `type` | `HabitatType` | — | — |
+| `managed` | `bool` | — | — |
+| `os_sandbox` | `bool` | — | — |
 
-#### `resolve`
-
-```python
-@classmethod
-def resolve(
-    cls,
-    managers: dict[str, HabitatManager],
-    agent: AgentTentacle[Any, Any],
-    selection: AgentHabitatConfig | HabitatPreferences,
-) -> tuple[HabitatManager, HabitatMode]
-```
-
-#### `for_volume`
+#### `create`
 
 ```python
-@classmethod
-def for_volume(
-    cls,
-    managers: dict[str, HabitatManager],
-    volume: Volume,
-) -> HabitatManager
-```
-
-Prefer a ready mount, then the first configured provider that can map the volume.
-
-#### `for_workspace`
-
-```python
-@classmethod
-async def for_workspace(
-    cls,
-    managers: dict[str, HabitatManager],
-    target: Thread | Project,
-    users: UserManager,
-    agents: Mapping[str, Tentacle],
-    entry_agent: str | None = None,
-) -> HabitatManager
-```
-
-Use the active thread agent or the project owner's preferred entry agent.
-
-#### `acquire`
-
-```python
-async def acquire(
+def create(
     self,
-    invocation_id: UUID7,
-    thread: Thread,
-    conversation_id: UUID7,
     owner_id: UUID7 | None,
-    mode: HabitatMode,
-) -> AsyncGenerator[Workspace]
+    owner_root: Path | None,
+    mode: HabitatMode | None = None,
+) -> Habitat
 ```
 
-Hold the workspace and selected habitat for one invocation.
+Instantiate one concrete Habitat runtime for this pool's backend.
 
-#### `residenced`
-
-```python
-def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool
-```
-
-Whether an invocation of the conversation is inside the user's sandbox now.
-
-#### `connect`
+#### `select_mode`
 
 ```python
-async def connect(
+def select_mode(
     self,
-    target: Thread | Project,
-    owner_id: UUID7,
-) -> AsyncGenerator[Workspace]
+    agent_id: str,
+    habitable: tuple[HabitatMode, ...],
+    requires_os_sandbox: bool = False,
+    requires_publishing: bool = False,
+    requested: HabitatMode | None = None,
+) -> HabitatMode
 ```
 
-Hold the owner's workspace and habitat for the lifetime of a connection.
+Select a permitted execution mode matching the agent's runtime requirements.
 
-#### `connect_volume`
+#### `path`
 
 ```python
-async def connect_volume(self, volume: Volume) -> AsyncGenerator[Habitat]
+def path(self, volume: Volume) -> Path | PurePosixPath
 ```
 
-Hold existing file storage and the profile required by a managed runtime.
-
-#### `connect_profile`
-
-```python
-async def connect_profile(
-    self,
-    scope: HabitatScope,
-    mode: HabitatMode,
-    agent_id: str | None = None,
-) -> AsyncGenerator[Habitat | None]
-```
-
-Open an existing owner profile for discovery without preparing a worktree.
-
-#### `connect_stdio`
-
-```python
-async def connect_stdio(
-    self,
-    thread: Thread,
-    owner_id: UUID7,
-    executable: str,
-    *args: str = (),
-) -> AsyncGenerator[ByteStream]
-```
-
-Run a core-selected transport helper in the owner's primary workspace.
-
-#### `connect_ssh`
-
-```python
-async def connect_ssh(
-    self,
-    thread: Thread,
-    owner_id: UUID7,
-    public_key: str,
-) -> AsyncGenerator[ByteStream]
-```
-
-Authorize one public key for the lifetime of this SSH connection.
+Compute `volume`'s location in this pool without creating a residence.
 
 #### `residence`
 
@@ -187,23 +103,44 @@ def residence(self, scope: HabitatScope) -> Residence
 
 Internal lookup; callers must supply a core-authorized owner.
 
-#### `create_habitat`
-
-```python
-def create_habitat(self, owner_id: UUID7 | None) -> Habitat
-```
-
-#### `path`
-
-```python
-def path(self, volume: Volume) -> Path | PurePosixPath
-```
-
 #### `status`
 
 ```python
-def status(self, scope: InvocationScope) -> HabitatEvent
+def status(self, scope: HabitatScope) -> HabitatEvent
 ```
+
+#### `residenced`
+
+```python
+def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool
+```
+
+Whether an invocation of the conversation is inside this pool now.
+
+#### `grant_host_profiles`
+
+```python
+def grant_host_profiles(self, user_id: UUID7, profiles: Mapping[str, Path]) -> None
+```
+
+Grant host CLI directories to one owner's native habitat residence.
+
+#### `acquire`
+
+```python
+async def acquire(
+    self,
+    *volumes: Volume = (),
+    owner_id: UUID7 | None,
+    mode: HabitatMode | None = None,
+    invocation_id: UUID7 | None = None,
+    conversation_id: UUID7 | None = None,
+    thread_id: UUID7 | None = None,
+    agent_id: str | None = None,
+) -> AsyncGenerator[Habitat]
+```
+
+Acquire a dedicated Habitat instance from this pool.
 
 #### `report`
 
@@ -290,6 +227,80 @@ async def stop_runtime(self, residence: Residence, release: bool = False) -> Non
 async def close(self) -> None
 ```
 
+### `HabitatManager`
+
+`dataclass`
+
+```python
+@dataclass
+class HabitatManager
+```
+
+Own all configured habitat pools and cross-pool selection and lifecycle.
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `config` | `Mapping[str, HabitatConfig]` | — | — |
+| `nerve` | `Nerve` | — | — |
+| `volumes` | `VolumeManager` | — | — |
+| `pools` | `dict[str, HabitatPool]` | `field(default_factory=dict, init=False)` | — |
+| `closed` | `bool` | `field(default=False, init=False)` | — |
+
+#### `pool`
+
+```python
+def pool(self, name: str) -> HabitatPool
+```
+
+Return one configured habitat pool by name.
+
+#### `resolve`
+
+```python
+def resolve(
+    self,
+    agent: AgentTentacle[Any, Any],
+    selection: AgentHabitatConfig | HabitatPreferences,
+) -> tuple[HabitatPool, HabitatMode]
+```
+
+#### `residenced`
+
+```python
+def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool
+```
+
+Whether an invocation of the conversation is inside any user sandbox now.
+
+#### `grant_host_profiles`
+
+```python
+def grant_host_profiles(
+    self,
+    user_id: UUID7,
+    profiles: Mapping[str, Path],
+    name: str = 'native',
+) -> None
+```
+
+Grant host CLI directories to one owner's native habitat pool.
+
+#### `acquire`
+
+```python
+async def acquire(self, volume: Volume) -> AsyncGenerator[Habitat]
+```
+
+Hold existing file storage and acquire a habitat that can mount it.
+
+#### `close`
+
+```python
+async def close(self) -> None
+```
+
 ## `octomate.managers.volumes`
 
 The logical volume registry and shared storage resolution.
@@ -307,7 +318,23 @@ Resolve volume records and shared storage handles without creating contents.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `host_storage` | `HostStorageManager` | `host_storage` | — |
-| `tentacles` | `dict[str, Tentacle]` | `tentacles if tentacles is not None else {}` | — |
+| `protected_paths` | `dict[str, tuple[ProtectedPath, ...]]` | `{}` | — |
+
+#### `owner_root`
+
+```python
+def owner_root(self, owner_id: UUID7) -> Path
+```
+
+Where one registered owner's volumes live in host storage.
+
+#### `temporary`
+
+```python
+def temporary(self, thread_id: UUID7) -> Volume
+```
+
+An unregistered chat's ephemeral working volume without persistence.
 
 #### `resolve`
 
@@ -320,31 +347,41 @@ Reuse this location's runtime coordination across separately loaded rows.
 #### `get`
 
 ```python
-async def get(self, owner_id: UUID7, volume_id: UUID7) -> Volume
-```
-
-Look up an existing volume without preparing or acquiring its contents.
-
-#### `find_workspace`
-
-```python
-async def find_workspace(
+async def get(
     self,
     owner_id: UUID7,
-    thread_id: UUID7,
-    project_id: UUID7 | None = None,
+    volume_id: UUID7 | None = None,
+    thread_id: UUID7 | None = None,
+    usage: VolumeUsage | None = None,
 ) -> Volume | None
 ```
 
-Read the selected project volume or an existing temporary chat volume.
+Look up an existing volume matching the supplied filters without registering or touching it.
 
-#### `find_profile`
+#### `create_project`
 
 ```python
-async def find_profile(self, owner_id: UUID7, usage: HabitatUsage) -> Volume | None
+async def create_project(
+    self,
+    owner_id: UUID7,
+    project_id: UUID7,
+) -> AsyncGenerator[Volume]
 ```
 
-Read an existing habitat profile without registering or touching it.
+Allocate an empty persistent directory for a new project volume.
+
+Callers commit the yielded volume in their transaction; failure removes
+only this attempt's directory.
+
+#### `release`
+
+```python
+async def release(self, volume: Volume) -> None
+```
+
+Remove managed backing files for an inactive volume while its lock is held.
+
+Directories outside the managed volumes root are left untouched on disk.
 
 #### `tree`
 
@@ -384,6 +421,14 @@ Host storage layout and shared handles, resolved without creating contents.
 | `root` | `Path` | `field(default_factory=data_root)` | — |
 | `directories` | `dict[Path, HostDirectory]` | `field(default_factory=dict, init=False)` | — |
 | `volumes_dir` | `Path` | — | Where registered owners' volumes are allocated. |
+
+#### `owner_root`
+
+```python
+def owner_root(self, owner_id: UUID7) -> Path
+```
+
+Where one registered owner's volumes live on the host.
 
 #### `slot`
 
@@ -433,15 +478,7 @@ Compose direct project volumes or retained worktrees; projectless chats are temp
 | `projects` | `ProjectManager` | `projects` | — |
 | `volumes` | `VolumeManager` | `volumes` | — |
 | `threads` | `ThreadManager \| None` | `threads` | — |
-| `habitats` | `dict[str, HabitatManager]` | `habitats if habitats is not None else {}` | — |
-| `host_storage` | `HostStorageManager` | — | — |
-| `volumes_dir` | `Path` | — | — |
-
-#### `root`
-
-```python
-def root(self, owner_id: UUID7) -> Path
-```
+| `habitats` | `HabitatManager \| None` | `habitats` | — |
 
 #### `target`
 
@@ -449,7 +486,6 @@ def root(self, owner_id: UUID7) -> Path
 async def target(
     self,
     owner_id: UUID7,
-    threads: ThreadManager,
     thread_id: UUID7 | None = None,
     project_id: UUID7 | None = None,
 ) -> Thread | Project
@@ -460,13 +496,67 @@ Authorize the root of a connection or an attached session independently.
 #### `owned_thread`
 
 ```python
-async def owned_thread(
-    self,
-    owner_id: UUID7,
-    threads: ThreadManager,
-    thread_id: UUID7,
-) -> Thread
+async def owned_thread(self, owner_id: UUID7, thread_id: UUID7) -> Thread
 ```
+
+#### `acquire`
+
+```python
+async def acquire(
+    self,
+    name: str,
+    invocation_id: UUID7,
+    thread: Thread,
+    conversation_id: UUID7,
+    owner_id: UUID7 | None,
+    mode: HabitatMode,
+    agent_id: str | None = None,
+) -> AsyncGenerator[Workspace]
+```
+
+Hold the workspace and dedicated habitat instance for one invocation.
+
+#### `connect`
+
+```python
+async def connect(
+    self,
+    name: str,
+    target: Thread | Project,
+    owner_id: UUID7,
+) -> AsyncGenerator[Workspace]
+```
+
+Hold the owner's workspace and habitat for the lifetime of a connection.
+
+#### `connect_stdio`
+
+```python
+async def connect_stdio(
+    self,
+    name: str,
+    thread: Thread,
+    owner_id: UUID7,
+    executable: str,
+    *args: str = (),
+) -> AsyncGenerator[ByteStream]
+```
+
+Run a core-selected transport helper in the owner's primary workspace.
+
+#### `connect_ssh`
+
+```python
+async def connect_ssh(
+    self,
+    name: str,
+    thread: Thread,
+    owner_id: UUID7,
+    public_key: str,
+) -> AsyncGenerator[ByteStream]
+```
+
+Authorize one public key for the lifetime of this SSH connection.
 
 #### `mount`
 
@@ -476,10 +566,10 @@ async def mount(
     thread_id: UUID7,
     owner_id: UUID7,
     volume_id: UUID7,
-) -> AsyncGenerator[tuple[Habitat, VolumeMount]]
+) -> AsyncGenerator[Workspace]
 ```
 
-Authorize one source volume without preparing the rest of the workspace.
+Authorize one source volume as a single-volume workspace.
 
 #### `resolve`
 

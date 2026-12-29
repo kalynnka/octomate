@@ -541,8 +541,8 @@ def test_hosted_codex_accepts_guest_login_or_a_named_provider(
     preferences = host.users.defaults["agents"]["codex"].copy()
     if provider is not None:
         preferences["provider"] = provider
-    manager, _ = host.invocations.validate(agent, preferences)
-    assert manager is host.habitats["managed"]
+    habitat, _ = host.invocations.validate(agent, preferences)
+    assert habitat is host.habitats.pool("managed")
 
 
 def test_codex_config_parses_sdk_runtime_config() -> None:

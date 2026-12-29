@@ -6,19 +6,19 @@ from uuid_utils.compat import uuid7
 
 from octomate.events import HabitatProgressEvent
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import HabitatTopic
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.volumes import Volume
 
 
-def a_home_volume(manager: HabitatManager, scope: InvocationScope) -> Volume:
+def a_home_volume(pool: HabitatPool, scope: InvocationScope) -> Volume:
     """Prepare owner storage for tests that lease a habitat without a workspace."""
-    storage = manager.workspaces.host_storage
+    storage = pool.volumes.host_storage
     home = Volume(
         owner_id=scope.user_id,
-        usage=manager.config.type,
-        storage=storage.get(storage.slot(scope.user_id, manager.config.type)),
+        usage=pool.type,
+        storage=storage.get(storage.slot(scope.user_id, pool.type)),
     )
     home.path.mkdir(parents=True, exist_ok=True)
     return home
@@ -54,9 +54,9 @@ async def cli_pids(
     return [int(path.split("/")[2]) for path in paths.decode().splitlines()]
 
 
-async def expire_idle(manager: HabitatManager, scope: InvocationScope) -> bytes:
+async def expire_idle(pool: HabitatPool, scope: InvocationScope) -> bytes:
     """Wait for automatic idle shutdown and return the old VM's boot identity."""
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     sandbox = residence.habitat
     assert isinstance(sandbox, SbxHabitat)
     assert not residence.invocations
@@ -64,8 +64,8 @@ async def expire_idle(manager: HabitatManager, scope: InvocationScope) -> bytes:
     config = sandbox.config
     sandbox.config = config.model_copy(update={"idle_timeout": 0.1})
     try:
-        async with manager.nerve.subscribe(HabitatTopic(scope.user_id)) as events:
-            async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
+        async with pool.nerve.subscribe(HabitatTopic(scope.user_id)) as events:
+            async with pool.enter(scope, uuid7(), a_home_volume(pool, scope)):
                 boot = await sandbox.control(
                     "exec",
                     sandbox.id,

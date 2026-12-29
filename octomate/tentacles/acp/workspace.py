@@ -24,6 +24,7 @@ class Terminal:
     habitat: ManagedHabitat
     cwd: str
     request: schema.CreateTerminalRequest
+    tmp_dir: PurePosixPath | None = None
     output: str = ""
     truncated: bool = False
     status: schema.TerminalExitStatus | None = None
@@ -49,9 +50,10 @@ class Terminal:
 
         try:
             client = await self.habitat.rpc()
-            env = self.habitat.tool_environment | {
-                entry.name: entry.value for entry in self.request.env or []
-            }
+            env = self.habitat.environment
+            if self.tmp_dir is not None:
+                env["TMPDIR"] = str(self.tmp_dir)
+            env |= {entry.name: entry.value for entry in self.request.env or []}
             async with client.connect(
                 str(self.habitat.reh_directory / "node"),
                 (self.request.command, *(self.request.args or [])),
@@ -97,6 +99,7 @@ class AcpWorkspace:
     habitat: ManagedHabitat
     cwd: str
     additional_dirs: tuple[str, ...] = field(default=(), kw_only=True)
+    tmp_dir: PurePosixPath | None = field(default=None, kw_only=True)
     filesystem: RehWorkspaceBackend = field(init=False)
 
     session_id: str | None = None
@@ -178,6 +181,7 @@ class AcpWorkspace:
                     self.habitat,
                     await self.path(request.cwd or self.cwd),
                     request,
+                    tmp_dir=self.tmp_dir,
                 )
                 terminal_id = str(uuid7())
                 self.terminals[terminal_id] = terminal
@@ -228,7 +232,11 @@ class AcpWorkspace:
 
 @asynccontextmanager
 async def workspace(
-    habitat: Habitat | None, cwd: str, *, additional_dirs: tuple[str, ...] = ()
+    habitat: Habitat | None,
+    cwd: str,
+    *,
+    additional_dirs: tuple[str, ...] = (),
+    tmp_dir: PurePosixPath | None = None,
 ) -> AsyncGenerator[AcpWorkspace | None]:
     if not isinstance(habitat, ManagedHabitat):
         yield None
@@ -237,7 +245,10 @@ async def workspace(
         Path(cwd), additional_dirs=tuple(Path(path) for path in additional_dirs)
     ) as scoped:
         client = AcpWorkspace(
-            scoped, str(scoped.host_path), additional_dirs=additional_dirs
+            scoped,
+            str(scoped.host_path),
+            additional_dirs=additional_dirs,
+            tmp_dir=tmp_dir,
         )
         try:
             yield client

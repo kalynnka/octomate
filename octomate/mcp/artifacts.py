@@ -55,7 +55,7 @@ from starlette.datastructures import Headers
 
 from octomate.config import FileConfig
 from octomate.managers.artifacts import ArtifactManager, ArtifactUnavailable
-from octomate.managers.files import CHUNK_SIZE, FileLimitExceeded
+from octomate.managers.files import CHUNK_SIZE, FileLimitExceeded, FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.schemas.artifacts import (
     ArtifactVariant,
@@ -154,6 +154,7 @@ def artifacts_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
     *,
     manager: ArtifactManager,
+    files: FileManager,
 ) -> FastMCP:
     """Expose owner-scoped uploads without creating message or ledger entries."""
     server = FastMCP("artifacts")
@@ -169,9 +170,7 @@ def artifacts_mcp(
     async def result(artifact: ArtifactVariant, origin: AnyHttpUrl) -> ArtifactResult:
         match artifact:
             case FileArtifact() | HtmlArtifact():
-                stored = await manager.files.get(
-                    artifact.file_id, owner_id=artifact.owner_id
-                )
+                stored = await files.get(artifact.file_id, owner_id=artifact.owner_id)
                 metadata = UploadedArtifactMetadata(
                     id=artifact.id,
                     owner_id=artifact.owner_id,
@@ -213,7 +212,7 @@ def artifacts_mcp(
         HTML uploads become HTML artifacts. Share the returned URL in a normal message;
         this tool does not send a message or grant other users access.
         """
-        with artifact_upload(file, manager.files.config) as uploaded:
+        with artifact_upload(file, files.config) as uploaded:
             artifact = await manager.create(
                 await scope.owner(), title=title, file=uploaded
             )
@@ -308,7 +307,7 @@ def artifacts_mcp(
         Artifact identity stays stable; a replaced file receives a new download URL.
         """
         with (
-            artifact_upload(file, manager.files.config)
+            artifact_upload(file, files.config)
             if file is not None
             else nullcontext() as uploaded
         ):

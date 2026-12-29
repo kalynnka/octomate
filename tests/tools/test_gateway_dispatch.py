@@ -88,15 +88,16 @@ async def summon_session(
         channel_routes=host.gateway.available_routes(host.channels, host.agents),
         current_agent_id="inkling",
         channels=host.channels,
-        users=host.users,
-        invocations=host.invocations,
-        user_profile=profile,
         agents=host.agents,
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
+        user_profile=profile,
         thread_id=thread.id,
         conversation_id=conversation.id,
         conversation_address=address,
-        threads=host.threads,
-        workspaces=host.workspaces,
         nerves=host.nerves,
     )
     async with listening(host):
@@ -293,9 +294,9 @@ async def test_summon_validates_project_access_before_binding(
         assert thread is not None
         assert thread.project_id is not None
         assert profile.user_id is not None
-        volume = await host.volumes.find_workspace(
-            profile.user_id, thread.id, thread.project_id
-        )
+        project = await thread.project
+        assert project is not None
+        volume = await host.volumes.get(profile.user_id, project.volume_id)
         assert volume is not None
         workspace = volume.path
         assert (workspace / "task.txt").read_text() == "project work"
@@ -321,10 +322,14 @@ async def test_summon_is_exposed_with_the_same_schema_and_result(
         resolve_session,
         host.threads,
         nerves=host.nerves,
-        manager=host.mcp,
-        conversations=host.conversations,
-        skills=host.skills,
         artifacts=host.artifacts,
+        conversations=host.conversations,
+        files=host.files,
+        manager=host.mcp,
+        projects=host.projects,
+        skills=host.skills,
+        users=host.users,
+        volumes=host.volumes,
     )
     tool = next(
         tool for tool in await server.list_tools() if tool.name == "gateway_summon"
@@ -374,21 +379,26 @@ async def test_native_summon_starts_work_without_a_source_thread(
     host = channel.octomate
     session = await native_session(
         host.tentacles,
-        host.invocations,
-        host.users,
-        host.threads,
-        host.workspaces,
         "coding",
         "someone",
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
     )
     server = octomate_mcp(
         fixed_session(session),
         host.threads,
         nerves=session.nerves,
-        manager=host.mcp,
-        conversations=host.conversations,
-        skills=host.skills,
         artifacts=host.artifacts,
+        conversations=host.conversations,
+        files=host.files,
+        manager=host.mcp,
+        projects=host.projects,
+        skills=host.skills,
+        users=host.users,
+        volumes=host.volumes,
     )
     async with drawing(channel), Client(server) as client:
         assert "gateway_summon" in {tool.name for tool in await client.list_tools()}
@@ -440,12 +450,13 @@ async def test_native_summon_validates_linked_identity_before_opening(
     username = "unlinked" if user_id == "alice" else "someone"
     session = await native_session(
         host.tentacles,
-        host.invocations,
-        host.users,
-        host.threads,
-        host.workspaces,
         "coding",
         username,
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
     )
     with pytest.raises(GatewayRefusal, match=r"Link your profile|does not belong"):
         await session.summon(
@@ -460,17 +471,23 @@ async def test_native_summon_attributes_a_console_thread_to_its_owner(
     _session, channel, _caller, receiver = summon_session
     host = channel.octomate
     console = host.connect(
-        FastapiTentacle("web", host, config=FastapiChannelConfig(agents=["claude"]))
+        FastapiTentacle(
+            "web",
+            host,
+            config=FastapiChannelConfig(agents=["claude"]),
+            managers=host.managers,
+        )
     )
     console.self_profile = await console.ink.inspect()
     session = await native_session(
         host.tentacles,
-        host.invocations,
-        host.users,
-        host.threads,
-        host.workspaces,
         "coding",
         "someone",
+        files=host.files,
+        invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
     )
     assert session.user_profile is not None
     user_id = session.user_profile.user_id

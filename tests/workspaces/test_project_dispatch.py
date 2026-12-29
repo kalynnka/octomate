@@ -142,7 +142,7 @@ def test_a_host_shares_its_registry_and_volumes_with_its_workspaces() -> None:
 
     assert octomate.conversations.files is octomate.files
     assert octomate.workspaces.projects is octomate.projects
-    assert octomate.workspaces.host_storage is octomate.volumes.host_storage
+    assert octomate.workspaces.volumes is octomate.volumes
 
 
 async def test_with_nothing_declared_claude_runs_in_a_workspace_of_its_own() -> None:

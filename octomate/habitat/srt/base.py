@@ -145,7 +145,7 @@ class SrtHabitat(ManagedHabitat):
                 with anyio.CancelScope(shield=True):
                     await habitat.stop()
 
-    def command_prefix(self) -> list[str]:
+    def command_prefix(self, *, tmp_dir: PurePosixPath | None = None) -> list[str]:
         if self.settings is None or self.executable is None or self.node is None:
             raise HabitatError(
                 "Prepare the workspace habitat before launching commands"
@@ -160,7 +160,7 @@ class SrtHabitat(ManagedHabitat):
                     "root": str(self.host_path),
                     "additional_dirs": [str(path) for path in self.additional_dirs],
                     "read_only": self.read_only,
-                    "tmp_dir": str(self.tmp_dir) if self.tmp_dir else None,
+                    "tmp_dir": str(tmp_dir) if tmp_dir is not None else None,
                 }
             ),
         ]

@@ -103,6 +103,9 @@ async def a_harness(
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
+        files=threads.files,
+        projects=workspaces.projects,
+        threads=threads,
         users=users,
         user_profile=(
             profile
@@ -117,8 +120,6 @@ async def a_harness(
             key.channel_thread_id,
         ),
         thread_id=thread.id,
-        threads=threads,
-        workspaces=workspaces,
     )
     return Harness(
         owner_id=profile.user_id,
@@ -239,7 +240,7 @@ async def test_a_teleport_into_a_project_validates_it_and_records_the_move(
     unbound = await harness.threads.get(harness.thread.id)
     assert unbound is not None
     assert unbound.project_id is None
-    assert not harness.workspaces.volumes_dir.exists()
+    assert not harness.workspaces.volumes.host_storage.volumes_dir.exists()
     assert (await inky(harness)).is_dir()
 
 
@@ -314,11 +315,12 @@ async def test_a_gateway_without_a_thread_can_list_projects_but_not_move_or_dism
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
+        files=threads.files,
+        projects=a_workspace_manager().projects,
+        threads=threads,
         users=users,
         user_profile=profile,
         conversation_address=ChannelAddress("im", "thread", "room", "U1", "thread"),
-        threads=threads,
-        workspaces=a_workspace_manager(),
     )
 
     assert not await project_names(session)
@@ -381,10 +383,14 @@ async def test_an_mcp_runtime_reads_the_list_and_hears_a_refusal_as_a_tool_error
         fixed_session(harness.session),
         FakeThreadManager(),
         nerves=harness.session.nerves,
-        manager=McpManager(users=harness.threads.users, cipher=None),
-        conversations=FakeConversationManager(),
-        skills=services.skills,
         artifacts=services.artifacts,
+        conversations=FakeConversationManager(),
+        files=services.files,
+        manager=McpManager(users=harness.threads.users, cipher=None),
+        projects=harness.workspaces.projects,
+        skills=services.skills,
+        users=harness.threads.users,
+        volumes=harness.workspaces.volumes,
     )
 
     async with Client(server) as client:

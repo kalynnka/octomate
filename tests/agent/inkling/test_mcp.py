@@ -68,10 +68,11 @@ async def a_turn(*, authenticated: bool = True) -> tuple[Octomate, OctomateSessi
         conversation_address=address,
         user_profile=profile,
         nerves=host.nerves,
-        threads=host.threads,
-        workspaces=host.workspaces,
-        users=host.users,
+        files=host.files,
         invocations=host.invocations,
+        projects=host.projects,
+        threads=host.threads,
+        users=host.users,
     )
     return host, scope
 
@@ -184,9 +185,10 @@ async def test_anonymous_inkling_run_does_not_mount_core_mcp_tools() -> None:
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
-        users=host.users,
+        files=host.files,
+        projects=host.projects,
         threads=host.threads,
-        workspaces=host.workspaces,
+        users=host.users,
     )
     async with invocation_for(
         inkling,

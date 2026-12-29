@@ -38,11 +38,9 @@ from octomate.config import (
 from octomate.config.database import database_settings
 from octomate.config.habitat import NativeHabitatConfig
 from octomate.config.trunkline import TrunklineConfig
-from octomate.habitat import NativeHabitat
 from octomate.managers.auth import AuthManager
 from octomate.providers import probe_host_agents
 from octomate.schemas.base import sqlalchemy_materia
-from octomate.schemas.habitat import HabitatScope
 from octomate.server import ReplicaAlreadyRunning, Server, single_replica
 from octomate.types.providers import AgentProbeResult
 
@@ -400,17 +398,16 @@ class DesktopServer(Server):
         if self.username is not None:
             await self.auth.local_owner(create_as=self.username)
         tokens = await self.auth.login(local=True)
-        native = self.octomate.habitats.get("native")
-        if native is not None and isinstance(native.config, NativeHabitatConfig):
-            habitat = native.residence(HabitatScope(user_id=tokens.user_id)).habitat
-            if isinstance(habitat, NativeHabitat):
-                habitat.host_profiles = {
-                    agent.id: path
-                    for agent in self.octomate.agents.values()
-                    if agent.config.host_provider
-                    and self.octomate.providers.host_provider(agent.id) is not None
-                    and (path := agent.config.profile_path) is not None
-                }
+        self.octomate.habitats.grant_host_profiles(
+            tokens.user_id,
+            {
+                agent.id: path
+                for agent in self.octomate.agents.values()
+                if agent.config.host_provider
+                and self.octomate.providers.host_provider(agent.id) is not None
+                and (path := agent.config.profile_path) is not None
+            },
+        )
 
         response = Response()
         session_cookies(response, tokens, self.auth)

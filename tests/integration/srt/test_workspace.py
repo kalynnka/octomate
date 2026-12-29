@@ -15,7 +15,7 @@ from octomate.managers.invocation import Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.schemas.workspaces import Workspace
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from tests.habitat.agents.test_inkling_workspace import TestWorkspace as TestWorkspace
 from tests.habitat.test_commands import (
     test_cancellation_reaps_the_command as test_cancellation_reaps_the_command,
@@ -53,9 +53,11 @@ def invocation(habitat: SrtHabitat, tmp_path: Path) -> Invocation:
     return Invocation(
         id=uuid7(),
         workspace=Workspace(
-            habitat=habitat,
-            thread_id=thread,
-            volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(root)),
+            WorkspaceVolumes(
+                thread_id=thread,
+                volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(root)),
+            ),
+            habitat,
         ),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
     )

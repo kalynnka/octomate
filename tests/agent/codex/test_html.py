@@ -2,10 +2,13 @@
 
 import json
 import os
-from pathlib import Path
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path, PurePosixPath
 from typing import Literal
 from unittest.mock import AsyncMock
 
+import anyio
 import httpx2
 import pytest
 from openai_codex.generated.v2_all import AgentMessageDeltaNotification
@@ -13,22 +16,30 @@ from pydantic import AnyHttpUrl
 from pydantic_ai import AgentRunResultEvent
 from pydantic_ai.messages import PartDeltaEvent, TextPartDelta
 from sqlalchemy.ext.asyncio import AsyncEngine
+from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.auth import current_user
 from octomate.config import OctomateConfig
 from octomate.config.agents import CodexConfig
+from octomate.config.habitat import NativeHabitatConfig
 from octomate.database import async_session
 from octomate.events import ArtifactAvailableEvent
+from octomate.habitat import NativeHabitat
+from octomate.habitat.local import LocalWorkspaceBackend
 from octomate.managers.gateway import OctomateSession
 from octomate.nerve import Nerves
 from octomate.schemas.artifacts import Artifact, HtmlArtifact, HtmlView
 from octomate.schemas.files import Html
 from octomate.schemas.messages import ModelResponse
 from octomate.schemas.thread import MessageBinding, ThreadArtifact
+from octomate.schemas.volumes import Volume
+from octomate.schemas.volumes.storage import HostDirectory
+from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from tentacles.codex import CodexTentacle
 from tentacles.codex import pool as codex_pool
 from tentacles.codex.adapter import CodexRunAccumulator
+from tentacles.codex.artifacts import CodexArtifacts
 from tentacles.codex.html import HtmlReference, visualization_text
 from tests.agent.codex.test_tentacle import (
     KEY,
@@ -123,6 +134,106 @@ def test_capture_refuses_invalid_files(tmp_path: Path, invalid: str) -> None:
         HtmlReference(path=source).read(workspace)
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "outside",
+        "traversal",
+        "relative",
+        "file_link",
+        "inside_link",
+        "directory_link",
+        "fifo",
+        "large",
+        "encoding",
+        "blank",
+        "suffix",
+        "missing",
+    ],
+)
+async def test_workspace_html_read_refuses_invalid_files(
+    tmp_path: Path, invalid: str
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    outside = tmp_path / "outside.html"
+    outside.write_text("<p>private</p>")
+    secret = root / "secret.txt"
+    secret.write_text("private")
+    source = root / "chart.html"
+    if invalid == "outside":
+        source = outside
+    elif invalid == "traversal":
+        source = root / ".." / outside.name
+    elif invalid == "relative":
+        source = Path("chart.html")
+        (root / "chart.html").write_text("<p>ok</p>")
+    elif invalid == "file_link":
+        source.symlink_to(outside)
+    elif invalid == "inside_link":
+        source.symlink_to(secret)
+    elif invalid == "directory_link":
+        (root / "linked").symlink_to(tmp_path, target_is_directory=True)
+        source = root / "linked" / outside.name
+    elif invalid == "fifo":
+        os.mkfifo(source)
+    elif invalid == "large":
+        source.write_bytes(b"x" * 1_000_001)
+    elif invalid == "encoding":
+        source.write_bytes(b"\xff")
+    elif invalid == "blank":
+        source.write_text(" \n\t")
+    elif invalid == "suffix":
+        source = secret
+    volume = Volume(owner_id=uuid7(), storage=HostDirectory(root))
+    habitat = NativeHabitat(config=NativeHabitatConfig(), mode="native", host_path=root)
+    habitat.mounts["working"][volume.id] = PurePosixPath(root)
+    workspace = Workspace(WorkspaceVolumes(thread_id=uuid7(), volume=volume), habitat)
+    with pytest.raises((ValueError, OSError)):
+        await CodexArtifacts.read_html(workspace, HtmlReference(path=source))
+
+
+async def test_workspace_html_read_uses_habitat_filesystem(tmp_path: Path) -> None:
+    host_only = tmp_path / "host-missing"
+    guest_backing = tmp_path / "guest-backing"
+    guest_backing.mkdir()
+    (guest_backing / "chart.html").write_text("<p>guest</p>")
+    guest_root = PurePosixPath("/guest/work")
+
+    class GuestBackend(LocalWorkspaceBackend):
+        def translate(self, path: str) -> str:
+            target = PurePosixPath(path)
+            if target.is_relative_to(guest_root):
+                return str(guest_backing / target.relative_to(guest_root))
+            return path
+
+        async def realpath(self, path: str) -> str:
+            real = Path(await super().realpath(self.translate(path)))
+            if real.is_relative_to(guest_backing.resolve()):
+                return str(guest_root / real.relative_to(guest_backing.resolve()))
+            return str(real)
+
+        @asynccontextmanager
+        async def open(
+            self, path: str, mode: Literal["rb", "xb"]
+        ) -> AsyncGenerator[tuple[anyio.AsyncFile[bytes], int]]:
+            async with super().open(self.translate(path), mode) as opened:
+                yield opened
+
+    volume = Volume(owner_id=uuid7(), storage=HostDirectory(host_only))
+    habitat = NativeHabitat(
+        config=NativeHabitatConfig(), mode="native", host_path=host_only
+    )
+    habitat.mounts["working"][volume.id] = guest_root
+    habitat.filesystem = GuestBackend(str(guest_backing))
+    workspace = Workspace(WorkspaceVolumes(thread_id=uuid7(), volume=volume), habitat)
+
+    raw = await CodexArtifacts.read_html(
+        workspace, HtmlReference(path=Path("/guest/work/chart.html"))
+    )
+    assert raw == b"<p>guest</p>"
+
+
 @pytest.mark.parametrize("chunk_size", [1, 17, 1000])
 @pytest.mark.parametrize("caption", ["Here is the chart.\n", ""])
 @pytest.mark.parametrize("mode", [None, "wide"])
@@ -151,9 +262,10 @@ async def test_driven_html_reaches_the_owned_viewer_and_channel_card(
             current_agent_id="codex",
             conversation_id=conversation.id,
             user_profile=profile,
-            users=host.users,
+            files=host.files,
+            projects=host.projects,
             threads=host.threads,
-            workspaces=host.workspaces,
+            users=host.users,
         )
     )
     tentacle = CodexTentacle(

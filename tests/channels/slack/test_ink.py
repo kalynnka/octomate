@@ -332,7 +332,7 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
 ) -> None:
     channel = slack_channel(FakeSlackInk())
     channel.ink = SlackInk(SecretStr("test"))
-    files = channel.files
+    files = channel.managers.files
     files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     user = await a_user("alice", profiles={channel.id: "U1"})
     original = BytesIO()
