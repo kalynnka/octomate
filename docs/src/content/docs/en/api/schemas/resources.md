@@ -2294,6 +2294,32 @@ def reference(self, path: str) -> HabitatFileData
 
 Find the innermost mount. Duplicate roots are ambiguous.
 
+#### `open_file`
+
+```python
+async def open_file(
+    self,
+    source: HabitatFileData,
+) -> AsyncGenerator[OutboundAttachment]
+```
+
+Stream one authorized file from this workspace without copying to core.
+
+#### `write_attachment`
+
+```python
+async def write_attachment(
+    self,
+    stored: FileVariant,
+    chunks: AsyncIterator[bytes],
+) -> MaterializedFile
+```
+
+Copy streamed bytes into a fresh directory under this thread's attachments volume.
+
+Successful copies survive invocation completion; failed transfers are
+cleaned up under a shielded cancel scope.
+
 #### `filesystem`
 
 ```python

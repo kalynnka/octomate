@@ -292,6 +292,8 @@ def compose_slack_feelers(
             approvals=approvals,
             oauth=oauth,
             deferred_actions=actions,
+            files=channel.managers.files,
+            workspaces=channel.managers.workspaces,
             stream_config=channel.config.stream,
         ),
         segments=DefaultSegmentsFeeler(ink=ink, chromo=chromo),

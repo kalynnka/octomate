@@ -197,7 +197,6 @@ class Siphon:
         try:
             if self.channel.config.stream.enabled:
                 async with self.channel.feelers.timeline.open(address) as timeline:
-                    timeline.files = self.channel.managers.files
                     timeline.owner_id = owner_id
                     timeline.artifacts = self.channel.feelers.artifacts
                     await timeline.drive(stream)
@@ -264,7 +263,9 @@ class Siphon:
                 sent = await self.channel.ink.send_reply_file(
                     address,
                     self.channel.managers.files.open_attachment(
-                        group.data, owner_id=owner_id
+                        group.data,
+                        owner_id=owner_id,
+                        workspaces=self.channel.managers.workspaces,
                     ),
                     reply_to=reply_to,
                 )

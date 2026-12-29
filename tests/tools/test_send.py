@@ -43,6 +43,7 @@ from octomate.schemas.segments import (
 )
 from octomate.schemas.triage import DIRECT_TARGET, DirectTarget
 from octomate.schemas.user import UserProfile
+from octomate.schemas.workspaces import Workspace
 from octomate.tentacles.agent import AgentDeps, AgentTentacle
 from octomate.tentacles.channel import ChannelSurfaces
 from octomate.tentacles.fastapi.base import FastapiTentacle
@@ -634,9 +635,9 @@ async def test_invalid_files_refuse_the_entire_send_before_opening_a_dm(
         await refuse({"file": "/outside"})
         with monkeypatch.context() as patched:
             patched.setattr(
-                files,
-                "reference",
-                AsyncMock(side_effect=HabitatError("Habitat RPC is unavailable")),
+                Workspace,
+                "open_file",
+                Mock(side_effect=HabitatError("Habitat RPC is unavailable")),
             )
             await refuse({"file": str(path)})
         await files.storage.delete(stored.key)

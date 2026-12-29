@@ -253,7 +253,6 @@ class Octomate(FastAPI):
             threads=self.threads,
             habitats=self.habitats,
         )
-        self.files.workspaces = self.workspaces
         self.invocations = InvocationManager(
             users=self.users,
             conversations=self.conversations,

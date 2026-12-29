@@ -570,10 +570,10 @@ async def test_temporary_files_share_owner_storage_and_stay_with_their_thread(
         link = second_file.with_name("link")
         link.symlink_to(first_file)
         with pytest.raises(PermissionError):
-            async with app.files.live(right.reference(str(link)), right):
+            async with right.open_file(right.reference(str(link))):
                 pytest.fail("A symlink must not expose another thread's files")
     async with app.workspaces.connect("native", first, owner.id) as reopened:
-        async with app.files.live(source, reopened) as attachment:
+        async with reopened.open_file(source) as attachment:
             assert b"".join([chunk async for chunk in attachment.chunks]) == b"one"
     assert second_file.read_text() == "two"
     other = await app.volumes.slot((await a_user("other")).id, "tmp")

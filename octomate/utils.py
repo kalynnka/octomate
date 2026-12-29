@@ -9,12 +9,18 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import copy_context
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unicodedata import name
 
 import anyio
 from anyio.abc import Process
 
+if TYPE_CHECKING:
+    from octomate.types.files import AsyncFileStream
+
 logger = logging.getLogger(__name__)
+
+CHUNK_SIZE = 512 * 1024
 
 
 def seatbelt_command(
@@ -129,6 +135,29 @@ async def complete_on_cancel[ResultT](operation: Awaitable[ResultT]) -> ResultT:
     if cancellation is not None:
         raise cancellation
     return result
+
+
+async def prefetch(
+    stream: AsyncFileStream,
+    *,
+    expected_size: int,
+) -> AsyncGenerator[bytes]:
+    """Read one chunk ahead while the consumer sends the current chunk."""
+    received = 0
+    pending = asyncio.ensure_future(stream.read(CHUNK_SIZE))
+    try:
+        while chunk := await pending:
+            received += len(chunk)
+            if received > expected_size:
+                raise ValueError("Content size differs from file metadata")
+            pending = asyncio.ensure_future(stream.read(CHUNK_SIZE))
+            yield chunk
+        if received != expected_size:
+            raise ValueError("Content size differs from file metadata")
+    finally:
+        pending.cancel()
+        with anyio.CancelScope(shield=True):
+            await asyncio.gather(pending, return_exceptions=True)
 
 
 async def acquire_in_thread[ResultT](

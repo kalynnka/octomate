@@ -56,6 +56,8 @@ from tentacles.slack.schema import SlackBlock, SlackOutboundMessage
 
 if TYPE_CHECKING:
     from octomate.managers.deferred import DeferredActionManager
+    from octomate.managers.files import FileManager
+    from octomate.managers.workspaces import WorkspaceManager
     from octomate.tentacles.feelers.deferred import (
         ApprovalFeeler,
         QuestionFeeler,
@@ -147,6 +149,8 @@ class SlackTimelineState(TimelineState):
     approvals: ApprovalFeeler
     oauth: OAuthFeeler[SlackOutboundMessage]
     deferred_actions: DeferredActionManager
+    files: FileManager
+    workspaces: WorkspaceManager
     answer_batcher: TextStreamBatcher
     recipient_user_id: str | None = None
     recipient_team_id: str | None = None
@@ -592,6 +596,8 @@ class SlackTimelineFeeler(TimelineFeeler):
         approvals: ApprovalFeeler,
         oauth: OAuthFeeler[SlackOutboundMessage],
         deferred_actions: DeferredActionManager,
+        files: FileManager,
+        workspaces: WorkspaceManager,
         stream_config: ChannelStreamConfig,
     ) -> None:
         self.ink = ink
@@ -600,6 +606,8 @@ class SlackTimelineFeeler(TimelineFeeler):
         self.approvals = approvals
         self.oauth = oauth
         self.deferred_actions = deferred_actions
+        self.files = files
+        self.workspaces = workspaces
         self.stream_config = stream_config
 
     @asynccontextmanager
@@ -618,6 +626,8 @@ class SlackTimelineFeeler(TimelineFeeler):
             approvals=self.approvals,
             oauth=self.oauth,
             deferred_actions=self.deferred_actions,
+            files=self.files,
+            workspaces=self.workspaces,
             answer_batcher=TextStreamBatcher(
                 flush_interval=self.stream_config.flush_interval,
                 min_chars=self.stream_config.min_chars,

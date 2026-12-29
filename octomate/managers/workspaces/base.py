@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio
@@ -21,7 +21,7 @@ from octomate.managers.storages import HostStorageManager
 from octomate.managers.volumes import VolumeManager
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
-from octomate.schemas.volumes import UnregisteredProjectError, Volume, VolumeMount
+from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from octomate.telemetry import habitat_logfire
 from octomate.types.volumes import HabitatUsage
@@ -256,8 +256,8 @@ class WorkspaceManager(Manager):
     @asynccontextmanager
     async def mount(
         self, thread_id: UUID7, *, owner_id: UUID7, volume_id: UUID7
-    ) -> AsyncGenerator[tuple[Habitat, VolumeMount]]:
-        """Authorize one source volume without preparing the rest of the workspace."""
+    ) -> AsyncGenerator[Workspace]:
+        """Authorize one source volume as a single-volume workspace."""
         thread = await self.owned_thread(owner_id, thread_id)
         if thread.kind == "native_thread":
             raise HabitatError(
@@ -287,8 +287,14 @@ class WorkspaceManager(Manager):
         if self.habitats is None:
             raise HabitatError("No habitat can mount the source volume")
         async with self.habitats.acquire(volume) as habitat:
-            root = PurePosixPath(habitat.path(volume))
-            yield habitat, volume.mount(root, thread_id, worktree=thread.worktree)
+            yield Workspace(
+                WorkspaceVolumes(
+                    thread_id=thread_id,
+                    volume=volume,
+                    worktree=thread.worktree,
+                ),
+                habitat,
+            )
 
     async def resolve(
         self,

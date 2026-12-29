@@ -29,11 +29,9 @@ from fastapi import UploadFile
 from opentelemetry import trace
 from pydantic import UUID7
 from pydantic_ai.tools import DeferredToolRequests
-from pydantic_ai.workspaces import WorkspaceUnavailableError
 from starlette.datastructures import Headers
 
 from octomate.config.channels import ChannelConfig
-from octomate.habitat import HabitatError
 from octomate.managers.files import thumbnail_media_type
 from octomate.managers.gateway import GatewayRefusal
 from octomate.nerve import AgentTopic
@@ -185,8 +183,6 @@ class ChannelInk[MessageT](ABC):
             OSError,
             ValueError,
             GatewayRefusal,
-            HabitatError,
-            WorkspaceUnavailableError,
             NotImplementedError,
         ):
             logger.warning(
@@ -386,6 +382,8 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                 approvals=approvals_feeler,
                 oauth=oauth_feeler,
                 deferred_actions=self.managers.deferred_actions,
+                files=self.managers.files,
+                workspaces=self.managers.workspaces,
             ),
             segments=segments_feeler,
             approvals=approvals_feeler,

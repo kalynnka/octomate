@@ -83,6 +83,7 @@ from octomate.types.todos import STATUS_MARKERS
 if TYPE_CHECKING:
     from octomate.managers.deferred import DeferredActionManager
     from octomate.managers.files import FileManager
+    from octomate.managers.workspaces import WorkspaceManager
     from octomate.tentacles.channel import ChannelInk, ChannelOutput, Chromo
     from octomate.tentacles.feelers.artifacts import ArtifactFeeler
     from octomate.tentacles.feelers.deferred import (
@@ -621,9 +622,10 @@ class TimelineState:
     approvals: ApprovalFeeler
     oauth: OAuthFeeler[Any]
     deferred_actions: DeferredActionManager
+    files: FileManager
+    workspaces: WorkspaceManager
     # Bound by the siphon before driving a run, alongside its channel's timeline.
     artifacts: ArtifactFeeler
-    files: FileManager
     owner_id: UUID7 | None
     subagent_timelines: dict[str, OpenSubagentTimeline] | None = None
 
@@ -870,7 +872,11 @@ class TimelineState:
         await self.rotate()
         self.message_id = await ink.send_reply_file(
             self.address,
-            self.files.open_attachment(segment.data, owner_id=self.owner_id),
+            self.files.open_attachment(
+                segment.data,
+                owner_id=self.owner_id,
+                workspaces=self.workspaces,
+            ),
             reply_to=self.reply_to,
         )
         if self.message_id is None:
@@ -1117,6 +1123,8 @@ class DefaultTimelineState[RawT, MessageT](TimelineState):
     approvals: ApprovalFeeler
     oauth: OAuthFeeler[MessageT]
     deferred_actions: DeferredActionManager
+    files: FileManager
+    workspaces: WorkspaceManager
     parts: list[MessageSegment] = field(default_factory=list)
     text_part: MarkdownSegment | None = None
     todos: dict[ChecklistKey, tuple[TodoEntry, ...]] = field(default_factory=dict)
@@ -1193,12 +1201,16 @@ class DefaultTimelineFeeler[RawT, MessageT](TimelineFeeler):
         approvals: ApprovalFeeler,
         oauth: OAuthFeeler[MessageT],
         deferred_actions: DeferredActionManager,
+        files: FileManager,
+        workspaces: WorkspaceManager,
     ) -> None:
         self.segments = DefaultSegmentsFeeler(ink=ink, chromo=chromo)
         self.ask_questions = ask_questions
         self.approvals = approvals
         self.oauth = oauth
         self.deferred_actions = deferred_actions
+        self.files = files
+        self.workspaces = workspaces
 
     @asynccontextmanager
     async def open(
@@ -1211,6 +1223,8 @@ class DefaultTimelineFeeler[RawT, MessageT](TimelineFeeler):
             approvals=self.approvals,
             oauth=self.oauth,
             deferred_actions=self.deferred_actions,
+            files=self.files,
+            workspaces=self.workspaces,
         )
         try:
             yield state

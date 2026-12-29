@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -77,6 +77,16 @@ class Interruption:
             yield
         finally:
             self.handler = None
+
+    async def stream(self, chunks: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:
+        """Check for a run stop before waiting for a chunk and after the read settles."""
+        while True:
+            self.check()
+            chunk = await anext(chunks, None)
+            self.check()
+            if chunk is None:
+                return
+            yield chunk
 
 
 @dataclass(frozen=True, kw_only=True)

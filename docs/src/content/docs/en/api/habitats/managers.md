@@ -533,10 +533,10 @@ async def mount(
     thread_id: UUID7,
     owner_id: UUID7,
     volume_id: UUID7,
-) -> AsyncGenerator[tuple[Habitat, VolumeMount]]
+) -> AsyncGenerator[Workspace]
 ```
 
-Authorize one source volume without preparing the rest of the workspace.
+Authorize one source volume as a single-volume workspace.
 
 #### `resolve`
 

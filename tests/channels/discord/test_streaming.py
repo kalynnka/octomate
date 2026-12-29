@@ -192,6 +192,8 @@ def discord_channel(
         approvals=channel.feelers.approvals,
         oauth=channel.feelers.oauth,
         deferred_actions=channel.managers.deferred_actions,
+        files=channel.managers.files,
+        workspaces=channel.managers.workspaces,
         clock=clock,
     )
     return channel

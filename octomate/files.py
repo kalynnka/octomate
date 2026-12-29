@@ -22,10 +22,11 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.types import Receive, Scope, Send
 
 from octomate.auth import current_user
-from octomate.dependencies import file_manager, thread_manager
+from octomate.dependencies import file_manager, thread_manager, workspace_manager
 from octomate.habitat.base import HabitatError
 from octomate.managers.files import FileLimitExceeded, FileManager
 from octomate.managers.thread import ThreadManager
+from octomate.managers.workspaces import WorkspaceManager
 from octomate.schemas.files import (
     File,
     FileVariant,
@@ -82,12 +83,17 @@ async def live_attachment(
     index: NonNegativeInt,
     user: Annotated[User, Security(current_user, scopes=["api:read"])],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
-    files: Annotated[FileManager, Depends(file_manager)],
+    workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
 ) -> AsyncIterator[OutboundAttachment]:
     """Keep the source workspace mounted through the last response chunk."""
     try:
         source = await threads.attachment_source(message_id, index)
-        async with files.open_attachment(source, owner_id=user.id) as attachment:
+        async with (
+            workspaces.mount(
+                source.thread_id, owner_id=user.id, volume_id=source.volume_id
+            ) as workspace,
+            workspace.open_file(source) as attachment,
+        ):
             yield attachment
     except (FileNotFoundError, PermissionError, IsADirectoryError) as error:
         raise HTTPException(404, "Attachment not found") from error

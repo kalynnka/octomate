@@ -63,6 +63,8 @@ from tentacles.lark.schema import (
 
 if TYPE_CHECKING:
     from octomate.managers.deferred import DeferredActionManager
+    from octomate.managers.files import FileManager
+    from octomate.managers.workspaces import WorkspaceManager
     from octomate.tentacles.feelers.deferred import (
         ApprovalFeeler,
         QuestionFeeler,
@@ -182,6 +184,8 @@ class LarkRunStateCards(TimelineState):
     approvals: ApprovalFeeler
     oauth: OAuthFeeler[LarkOutboundMessage]
     deferred_actions: DeferredActionManager
+    files: FileManager
+    workspaces: WorkspaceManager
 
     message_id: IMMessageID | None = None
     answer_card: LarkStreamCard | None = None
@@ -523,6 +527,8 @@ class LarkTimelineFeeler(TimelineFeeler):
         approvals: ApprovalFeeler,
         oauth: OAuthFeeler[LarkOutboundMessage],
         deferred_actions: DeferredActionManager,
+        files: FileManager,
+        workspaces: WorkspaceManager,
     ) -> None:
         self.ink = ink
         self.chromo = chromo
@@ -531,6 +537,8 @@ class LarkTimelineFeeler(TimelineFeeler):
         self.approvals = approvals
         self.oauth = oauth
         self.deferred_actions = deferred_actions
+        self.files = files
+        self.workspaces = workspaces
 
     @asynccontextmanager
     async def open(self, address: ChannelAddress) -> AsyncGenerator[LarkRunStateCards]:
@@ -557,6 +565,8 @@ class LarkTimelineFeeler(TimelineFeeler):
             approvals=self.approvals,
             oauth=self.oauth,
             deferred_actions=self.deferred_actions,
+            files=self.files,
+            workspaces=self.workspaces,
         )
         try:
             yield state

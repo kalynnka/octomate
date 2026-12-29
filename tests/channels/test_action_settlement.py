@@ -84,6 +84,8 @@ async def surface(
             ask_questions=channel.feelers.ask_questions,
             oauth=channel.feelers.oauth,
             deferred_actions=channel.managers.deferred_actions,
+            files=channel.managers.files,
+            workspaces=channel.managers.workspaces,
         )
         yield channel, edits
 

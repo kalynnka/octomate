@@ -107,7 +107,6 @@ async def drive(
     """A run as a streaming channel draws it: carried onto the nerve, and driven
     onto the timeline the siphon opens for the run."""
     async with channel.feelers.timeline.open(address) as state:
-        state.files = channel.managers.files
         state.owner_id = owner_id
         state.artifacts = channel.feelers.artifacts
         await state.drive(carried(stream))
@@ -137,6 +136,8 @@ def bound(
     state.approvals = channel.feelers.approvals
     state.artifacts = channel.feelers.artifacts
     state.deferred_actions = channel.managers.deferred_actions
+    state.files = channel.managers.files
+    state.workspaces = channel.managers.workspaces
     return state
 
 

@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, asynccontextmanager
+import mimetypes
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 
+from anyio import CancelScope
 from pydantic import UUID7
+from uuid_utils.compat import uuid7
 
 from octomate.habitat.base import Habitat, ManagedHabitat
 from octomate.habitat.reh.filesystem import RemoteFileSystem
+from octomate.schemas.files import (
+    FileVariant,
+    MaterializedFile,
+    OutboundAttachment,
+    validate_writable_filename,
+)
 from octomate.schemas.project import Project
 from octomate.schemas.segments import HabitatFileData
 from octomate.schemas.volumes import Volume, VolumeMount
 from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
+from octomate.utils import prefetch
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -210,6 +220,90 @@ class Workspace:
             volume_id=mount.volume.id,
             relative_path=mount.relative(target),
         )
+
+    @asynccontextmanager
+    async def open_file(
+        self, source: HabitatFileData
+    ) -> AsyncGenerator[OutboundAttachment]:
+        """Stream one authorized file from this workspace without copying to core."""
+        if self.storage.owner_id is None or source.thread_id != self.storage.thread_id:
+            raise PermissionError("A file requires its owning thread's workspace")
+        mount = self.mounts.get(source.volume_id)
+        if mount is None:
+            raise PermissionError("Volume is not selected by this workspace")
+        path = mount.resolve(source.relative_path)
+        filesystem = self.habitat.filesystem
+        resolved = PurePosixPath(await filesystem.realpath(str(path)))
+        if not resolved.is_relative_to(mount.root):
+            raise PermissionError("File resolves outside the authorized directory")
+        async with (
+            filesystem.open(str(resolved), "rb") as (reader, size),
+            aclosing(prefetch(reader, expected_size=size)) as chunks,
+        ):
+            name = source.relative_path.name
+            yield OutboundAttachment(
+                name=name,
+                media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
+                size=size,
+                chunks=chunks,
+            )
+
+    async def write_attachment(
+        self, stored: FileVariant, chunks: AsyncIterator[bytes]
+    ) -> MaterializedFile:
+        """Copy streamed bytes into a fresh directory under this thread's attachments volume.
+
+        Successful copies survive invocation completion; failed transfers are
+        cleaned up under a shielded cancel scope.
+        """
+        attachments = self.storage.attachments
+        thread_directory = self.attachments_dir
+        if (
+            attachments is None
+            or thread_directory is None
+            or self.storage.owner_id is None
+            or self.storage.thread_id is None
+        ):
+            raise ValueError(
+                "File materialization requires an owned attachments volume"
+            )
+        validate_writable_filename(stored.name)
+        filesystem = self.habitat.filesystem
+        allocated: PurePosixPath | None = None
+        try:
+            if not (await filesystem.stat(str(thread_directory.parent))).is_dir:
+                raise NotADirectoryError(str(thread_directory.parent))
+            if await filesystem.realpath(str(thread_directory)) != str(
+                thread_directory
+            ):
+                raise PermissionError(
+                    "Attachment directory resolves outside its allocation"
+                )
+            await self.habitat.mkdir(thread_directory, exist_ok=True)
+            directory = thread_directory / str(uuid7())
+            path = directory / stored.name
+            materialized = MaterializedFile(
+                file=stored,
+                thread_id=self.storage.thread_id,
+                volume_id=attachments.id,
+                relative_path=path.relative_to(thread_directory.parent),
+            )
+            await self.habitat.mkdir(directory)
+            allocated = directory
+            if await filesystem.realpath(str(directory)) != str(directory):
+                raise PermissionError(
+                    "Attachment directory resolves outside its allocation"
+                )
+            async with filesystem.open(str(path), "xb") as (writer, _):
+                async for chunk in chunks:
+                    if await writer.write(chunk) != len(chunk):
+                        raise OSError("Incomplete attachment write")
+            return materialized
+        except BaseException:
+            if allocated is not None:
+                with CancelScope(shield=True):
+                    await filesystem.remove(str(allocated))
+            raise
 
     async def filesystem(self) -> WorkspaceFileSystem:
         """Expose only selected working volumes through the filesystem channel."""

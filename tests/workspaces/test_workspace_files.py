@@ -412,14 +412,18 @@ async def test_download_uses_only_the_selected_volume_without_preparing_checkout
         volume_id=tmp.id,
         relative_path=PurePosixPath(str(thread.id), path.name),
     )
-    async with c.app.files.open_attachment(source, owner_id=c.user.id) as file:
+    async with c.app.files.open_attachment(
+        source, owner_id=c.user.id, workspaces=c.app.workspaces
+    ) as file:
         assert tmp.storage.uses == 1
         assert b"".join([chunk async for chunk in file.chunks]) == b"temporary"
     assert tmp.storage.uses == 0
     assert not c.pool.residences[c.user.id].habitat.mounts["working"]
     with pytest.raises(PermissionError):
         async with c.app.files.open_attachment(
-            replace(source, thread_id=c.thread.id), owner_id=c.user.id
+            replace(source, thread_id=c.thread.id),
+            owner_id=c.user.id,
+            workspaces=c.app.workspaces,
         ):
             pytest.fail("Another thread accessed the temporary file")
 
@@ -427,12 +431,16 @@ async def test_download_uses_only_the_selected_volume_without_preparing_checkout
     report = replace(source, volume_id=additional.volume_id, relative_path=checkout)
     volume = await additional.volume
     with pytest.raises(FileNotFoundError):
-        async with c.app.files.open_attachment(report, owner_id=c.user.id):
+        async with c.app.files.open_attachment(
+            report, owner_id=c.user.id, workspaces=c.app.workspaces
+        ):
             pytest.fail("A missing checkout was readable")
     assert not (volume.path / ".worktrees").exists()
     (volume.path / checkout).parent.mkdir(parents=True)
     (volume.path / checkout).write_bytes(b"additional")
-    async with c.app.files.open_attachment(report, owner_id=c.user.id) as file:
+    async with c.app.files.open_attachment(
+        report, owner_id=c.user.id, workspaces=c.app.workspaces
+    ) as file:
         assert b"".join([chunk async for chunk in file.chunks]) == b"additional"
     assert not (c.root / ".worktrees").exists()
     for invalid in (
@@ -440,7 +448,9 @@ async def test_download_uses_only_the_selected_volume_without_preparing_checkout
         replace(report, thread_id=c.thread.id),
     ):
         with pytest.raises(PermissionError):
-            async with c.app.files.open_attachment(invalid, owner_id=c.user.id):
+            async with c.app.files.open_attachment(
+                invalid, owner_id=c.user.id, workspaces=c.app.workspaces
+            ):
                 pytest.fail("A file outside the selected checkout was readable")
 
 

@@ -242,6 +242,8 @@ def compose_lark_feelers(
             approvals=approvals,
             oauth=oauth,
             deferred_actions=actions,
+            files=channel.managers.files,
+            workspaces=channel.managers.workspaces,
         ),
         segments=DefaultSegmentsFeeler(ink=ink, chromo=chromo),
         approvals=approvals,

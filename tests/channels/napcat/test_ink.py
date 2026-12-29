@@ -458,6 +458,8 @@ async def test_napcat_consume_renders_plain_answer_via_default_timeline() -> Non
             approvals=approvals,
             oauth=oauth,
             deferred_actions=DeferredActionManager(),
+            files=host.files,
+            workspaces=host.workspaces,
         ),
         segments=DefaultSegmentsFeeler(ink=ink, chromo=chromo),
         approvals=approvals,

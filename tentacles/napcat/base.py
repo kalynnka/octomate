@@ -78,6 +78,8 @@ class NapcatTentacle(ChannelTentacle[str | bytes, NapcatOutboundMessage]):
             approvals=self.feelers.approvals,
             oauth=self.feelers.oauth,
             deferred_actions=self.managers.deferred_actions,
+            files=self.managers.files,
+            workspaces=self.managers.workspaces,
         )
         self.ws_url = config.ws_url
         self.access_token = config.access_token

@@ -665,14 +665,18 @@ class OctomateSession:
                     "Supply a file path or file_id. Core determines the source habitat."
                 )
             if isinstance(data, StoredFileData):
-                async with files.dematerialize(data, owner_id=self.owner_id):
+                async with files.stored(data.file_id, owner_id=self.owner_id):
                     return
             invocation = self.invocation
             if invocation is None or invocation.owner_id != self.owner_id:
                 raise GatewayRefusal(
                     "File paths require an active workspace. Supply an owned file_id instead."
                 )
-            segment.data = await files.reference(data.file, invocation=invocation)
+            invocation.interruption.check()
+            source = invocation.workspace.reference(data.file)
+            async with invocation.workspace.open_file(source):
+                invocation.interruption.check()
+                segment.data = source
 
         try:
             async with asyncio.TaskGroup() as tasks:
@@ -697,8 +701,10 @@ class OctomateSession:
         channel = self.channels[target.channel_tentacle_id]
         match group:
             case FileSegment(data=StoredFileData() | HabitatFileData() as source):
-                async with self.files.dematerialize(
-                    source, owner_id=self.owner_id, invocation=self.invocation
+                async with self.files.open_attachment(
+                    source,
+                    owner_id=self.owner_id,
+                    invocation=self.invocation,
                 ) as attachment:
                     message_id = await channel.ink.send_file(
                         target, attachment, reply_to=reply_to

@@ -127,6 +127,8 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
                 approvals=approvals,
                 oauth=oauth,
                 deferred_actions=self.managers.deferred_actions,
+                files=self.managers.files,
+                workspaces=self.managers.workspaces,
             ),
         )
         self.component_router = DiscordComponentRouter(

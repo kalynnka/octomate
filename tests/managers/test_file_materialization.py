@@ -22,12 +22,12 @@ from websockets.asyncio.client import ClientConnection
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.database import async_session
-from octomate.habitat import HabitatError, NativeHabitat
+from octomate.habitat import NativeHabitat
 from octomate.habitat.reh.client import RehClient, RpcValue
 from octomate.habitat.reh.filesystem import FileType
 from octomate.habitat.reh.workspace import RehFileStream
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.files import FileManager, prefetch
+from octomate.managers.files import FileManager, FileUnavailableError
 from octomate.managers.invocation import Invocation, RunInterrupted
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
@@ -47,6 +47,7 @@ from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
 from octomate.types.files import AsyncFileStream
+from octomate.utils import prefetch
 from tests.support.agents import FakeAgent
 from tests.support.managers import (
     FakeUserManager,
@@ -208,10 +209,8 @@ async def stored(
     )
 
 
-async def collect(
-    files: FileManager, source: HabitatFileData, *, invocation: Invocation
-) -> bytes:
-    async with files.live(source, invocation.workspace) as attachment:
+async def collect(source: HabitatFileData, *, invocation: Invocation) -> bytes:
+    async with invocation.workspace.open_file(source) as attachment:
         return b"".join([chunk async for chunk in attachment.chunks])
 
 
@@ -259,7 +258,7 @@ async def test_stream_round_trip(
     )
     copy = await files.materialize(stored.id, invocation=invocation)
     assert (attachments / copy.relative_path).read_bytes() == data
-    async with files.live(copy, invocation.workspace) as attachment:
+    async with invocation.workspace.open_file(copy) as attachment:
         assert attachment.size == size
         parts = [chunk async for chunk in attachment.chunks]
     assert all(0 < len(part) <= 512 * 1024 for part in parts)
@@ -282,7 +281,7 @@ async def test_dematerialize_stops_between_chunks(
         if live
         else StoredFileData(file_id=stored.id)
     )
-    async with files.dematerialize(
+    async with files.open_attachment(
         source, owner_id=owner_id, invocation=invocation
     ) as upload:
         assert await anext(upload.chunks)
@@ -313,7 +312,7 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     assert copy.read_bytes() == data
     edited = b"agent edits the retained copy"
     copy.write_bytes(edited)
-    assert await collect(files, materialized, invocation=invocation) == edited
+    assert await collect(materialized, invocation=invocation) == edited
     assert copy.read_bytes() == edited
     storage = tmp_path / "stored"
     assert [p for p in storage.rglob("*") if p.is_file()] == [storage / stored.key]
@@ -361,7 +360,7 @@ async def test_dematerialize_streams_the_selected_version(
     live = await files.materialize(stored.id, invocation=invocation)
     (attachments / live.relative_path).write_bytes(b"edited")
 
-    async with files.dematerialize(original, owner_id=owner_id) as upload:
+    async with files.open_attachment(original, owner_id=owner_id) as upload:
         assert upload.name == "result.png"
         assert upload.media_type == "application/octet-stream"
         assert upload.size == len(data)
@@ -369,7 +368,7 @@ async def test_dematerialize_streams_the_selected_version(
         assert len(parts) > 1
         assert b"".join(parts) == data
 
-    async with files.dematerialize(
+    async with files.open_attachment(
         live, owner_id=owner_id, invocation=invocation
     ) as upload:
         assert upload.name == "result.png"
@@ -390,7 +389,7 @@ async def test_live_attachment_rejects_length_changes_after_open(
     invocation, attachments = destination
     assert invocation.owner_id is not None
     live = await files.materialize(stored.id, invocation=invocation)
-    async with files.dematerialize(
+    async with files.open_attachment(
         live, owner_id=invocation.owner_id, invocation=invocation
     ) as upload:
         (attachments / live.relative_path).write_bytes(bytes(upload.size + size_delta))
@@ -405,23 +404,22 @@ async def test_dematerialize_requires_the_source_owner_and_live_invocation(
     owner_id = invocation.owner_id
     assert owner_id is not None
     live = await files.materialize(stored.id, invocation=invocation)
-    with pytest.raises(HabitatError, match="Workspace access is unavailable"):
+    with pytest.raises(FileUnavailableError, match="Workspace access is unavailable"):
         async with files.open_attachment(live, owner_id=owner_id):
-            pytest.fail("A standalone file manager cannot reopen a workspace")
+            pytest.fail("A live file requires an invocation or workspace manager")
     with pytest.raises(PermissionError):
-        async with files.dematerialize(live, owner_id=owner_id):
-            pytest.fail("A live file needs an invocation")
-    with pytest.raises(PermissionError):
-        async with files.dematerialize(live, owner_id=uuid7(), invocation=invocation):
+        async with files.open_attachment(live, owner_id=uuid7(), invocation=invocation):
             pytest.fail("A different owner cannot borrow the source invocation")
     with pytest.raises(FileNotFoundError):
-        async with files.dematerialize(
+        async with files.open_attachment(
             StoredFileData(file_id=stored.id), owner_id=uuid7()
         ):
             pytest.fail("A different owner cannot read the stored file")
     (attachments / live.relative_path).unlink()
     with pytest.raises(FileNotFoundError):
-        async with files.dematerialize(live, owner_id=owner_id, invocation=invocation):
+        async with files.open_attachment(
+            live, owner_id=owner_id, invocation=invocation
+        ):
             pytest.fail("A missing live file must not deliver the original")
 
 
@@ -430,7 +428,7 @@ async def test_abandoned_upload_closes_the_stream_without_locking_the_file(
 ) -> None:
     assert stored.owner_id is not None
     source = StoredFileData(file_id=stored.id)
-    async with files.dematerialize(source, owner_id=stored.owner_id) as upload:
+    async with files.open_attachment(source, owner_id=stored.owner_id) as upload:
         assert not files.lock(stored.id).locked()
         assert await anext(upload.chunks)
     assert not files.lock(stored.id).locked()
@@ -449,7 +447,7 @@ async def test_attachment_rejects_a_changed_stream_after_the_size_check(
     storage.open = AsyncMock(return_value=reader)
     manager = FileManager(storage=storage)
     source = StoredFileData(file_id=stored.id)
-    async with manager.dematerialize(source, owner_id=stored.owner_id) as upload:
+    async with manager.open_attachment(source, owner_id=stored.owner_id) as upload:
         with pytest.raises(ValueError, match="differs from file metadata"):
             _ = [chunk async for chunk in upload.chunks]
     reader.close.assert_awaited_once()
@@ -580,13 +578,12 @@ async def test_live_reads_only_the_selected_checkout(
         relative_path=PurePosixPath(workspace.storage.directory) / "result.bin",
     )
     path = invocation.habitat.path(volume) / source.relative_path
-    assert await files.reference(str(path), invocation=invocation) == source
+    assert invocation.workspace.reference(str(path)) == source
     reported = FileSegment(data=FileData(file=str(path)))
     assert await files.reply_file(reported, invocation) == FileSegment(data=source)
-    assert await collect(files, source, invocation=invocation) == b"\x00\xff"
+    assert await collect(source, invocation=invocation) == b"\x00\xff"
     with pytest.raises(PermissionError):
         await collect(
-            files,
             replace(source, relative_path=PurePosixPath("result.bin")),
             invocation=invocation,
         )
@@ -643,7 +640,7 @@ async def test_live_rejects_foreign_references_and_attachment_escapes(
         replace(copy, relative_path=private),
     ):
         with pytest.raises(PermissionError):
-            await collect(files, source, invocation=invocation)
+            await collect(source, invocation=invocation)
 
     if isinstance(invocation.habitat, SbxHabitat):
         foreign = replace(invocation.habitat, user_id=uuid7())
@@ -654,7 +651,7 @@ async def test_live_rejects_foreign_references_and_attachment_escapes(
     path.unlink()
     path.symlink_to(attachments / private)
     with pytest.raises(PermissionError, match="resolves outside"):
-        await collect(files, copy, invocation=invocation)
+        await collect(copy, invocation=invocation)
 
 
 async def test_live_does_not_fall_back_to_the_stored_original(
@@ -664,7 +661,7 @@ async def test_live_does_not_fall_back_to_the_stored_original(
     copy = await files.materialize(stored.id, invocation=invocation)
     (attachments / copy.relative_path).unlink()
     with pytest.raises(FileNotFoundError):
-        await collect(files, copy, invocation=invocation)
+        await collect(copy, invocation=invocation)
 
 
 async def test_dematerialize_checks_interruption_before_reading(
@@ -679,7 +676,7 @@ async def test_dematerialize_checks_interruption_before_reading(
     )
     await invocation.interruption.request()
     with pytest.raises(RunInterrupted):
-        async with files.dematerialize(
+        async with files.open_attachment(
             source, owner_id=invocation.owner_id, invocation=invocation
         ):
             pytest.fail("An interrupted run must not open a file")
@@ -794,10 +791,7 @@ async def test_copy_survives_invocation_teardown_and_reentry(
             == path
         )
         assert await anyio.Path(path).read_bytes() == b"retained attachment"
-        assert (
-            await collect(files, materialized, invocation=second)
-            == b"retained attachment"
-        )
+        assert await collect(materialized, invocation=second) == b"retained attachment"
     assert await anyio.Path(path).exists()
     assert (
         await files.read(stored.id, owner_id=thread.owner_id) == b"retained attachment"
@@ -909,7 +903,7 @@ async def test_preexisting_symlink_is_not_followed_or_removed(
 ) -> None:
     invocation, attachments_path = destination
     allocation_id = uuid7()
-    monkeypatch.setattr("octomate.managers.files.uuid7", lambda: allocation_id)
+    monkeypatch.setattr("octomate.schemas.workspaces.base.uuid7", lambda: allocation_id)
     outside = tmp_path / "outside"
     outside.mkdir()
     sentinel = outside / stored.name
@@ -932,7 +926,7 @@ async def test_allocation_collision_preserves_the_retained_copy(
 ) -> None:
     invocation, attachments = destination
     allocation_id = uuid7()
-    monkeypatch.setattr("octomate.managers.files.uuid7", lambda: allocation_id)
+    monkeypatch.setattr("octomate.schemas.workspaces.base.uuid7", lambda: allocation_id)
     first = await files.materialize(stored.id, invocation=invocation)
     retained = attachments / first.relative_path
     retained.write_bytes(b"retained edits")

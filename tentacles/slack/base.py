@@ -181,6 +181,8 @@ class SlackTentacle(
                 approvals=approvals,
                 oauth=oauth,
                 deferred_actions=self.managers.deferred_actions,
+                files=self.managers.files,
+                workspaces=self.managers.workspaces,
                 stream_config=config.stream,
             ),
             segments=DefaultSegmentsFeeler(ink=self.ink, chromo=self.chromo),
