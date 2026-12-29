@@ -95,7 +95,8 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
     child = _tentacle(conversations)
     child.deps = replace(child.deps, workspaces=RecordingWorkspaceManager())
     child.octomate.connect(child)
-    child.deps.habitats["native"].workspaces = child.deps.workspaces
+    for pool in child.deps.habitats.pools.values():
+        pool.workspaces = child.deps.workspaces
     gate, _, _, context = await _gate(
         agents={child.id: child}, conversations=conversations
     )

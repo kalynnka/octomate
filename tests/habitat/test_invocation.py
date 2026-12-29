@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from unittest.mock import AsyncMock, Mock
@@ -535,10 +536,9 @@ async def test_temporary_files_share_owner_storage_and_stay_with_their_thread(
         ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="second"),
         owner_id=owner.id,
     )
-    manager = app.habitats["native"]
     async with (
-        manager.connect(first, owner.id) as left,
-        manager.connect(second, owner.id) as right,
+        app.habitats.connect("native", first, owner.id) as left,
+        app.habitats.connect("native", second, owner.id) as right,
     ):
         assert left.tmp is not None
         assert right.tmp is not None
@@ -563,7 +563,7 @@ async def test_temporary_files_share_owner_storage_and_stay_with_their_thread(
         with pytest.raises(PermissionError):
             async with app.files.live(right.reference(str(link)), right):
                 pytest.fail("A symlink must not expose another thread's files")
-    async with manager.connect(first, owner.id) as reopened:
+    async with app.habitats.connect("native", first, owner.id) as reopened:
         async with app.files.live(source, reopened) as attachment:
             assert b"".join([chunk async for chunk in attachment.chunks]) == b"one"
     assert second_file.read_text() == "two"
@@ -636,20 +636,20 @@ async def test_disabled_mode_is_rejected_before_creating_a_residence(
         ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="alice"),
         owner_id=owner.id,
     )
-    manager = app.habitats["native"]
-    manager.config = SrtHabitatConfig(reh_dir=Path("/runtime"), modes=("workspace",))
+    app.habitats.pools["native"] = replace(
+        app.habitats.pool("native"),
+        config=SrtHabitatConfig(reh_dir=Path("/runtime"), modes=("workspace",)),
+    )
     with pytest.raises(HabitatError, match="does not enable mode 'hosted'"):
         async with app.invocations.invoke(
             FakeAgent(id="codex", octomate=app),
-            preferences={
-                "habitat": HabitatPreferences(name=manager.name, mode="hosted")
-            },
+            preferences={"habitat": HabitatPreferences(name="native", mode="hosted")},
             owner_id=owner.id,
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="codex"),
         ):
             pytest.fail("A disabled mode must not start")
-    assert not manager.residences
+    assert not app.habitats.pool("native").residences
 
 
 async def test_failed_volume_preparation_does_not_start_native_habitat(
@@ -678,9 +678,7 @@ async def test_failed_volume_preparation_does_not_start_native_habitat(
             pytest.fail("An invocation with failed preparation must not start")
 
     stop.assert_not_awaited()
-    residence = app.habitats["native"].residences[owner.id]
-    assert not residence.needs_cleanup
-    assert not residence.invocations
+    assert not app.habitats.pool("native").residences
     assert not app.workspaces.root(owner.id).exists()
 
 
@@ -977,7 +975,10 @@ async def test_sandbox_dispatch_refuses_before_preparing_anything(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = Octomate()
-    app.habitats["native"].config = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
+    app.habitats.pools["native"] = replace(
+        app.habitats.pool("native"),
+        config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
+    )
     prepare = AsyncMock()
     monkeypatch.setattr(SbxHabitat, "prepare", prepare)
     thread = await app.threads.ensure(
@@ -999,7 +1000,7 @@ async def test_sandbox_dispatch_refuses_before_preparing_anything(
         ):
             pytest.fail("Sandbox execution must not fall back to the host")
     prepare.assert_not_awaited()
-    assert not app.habitats["native"].residences
+    assert not app.habitats.pool("native").residences
     assert not app.workspaces.volumes_dir.exists()
     assert not app.workspaces.volumes_dir.exists()
 
@@ -1011,7 +1012,10 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
     kind: Literal["fake", "acp", "inkling"],
 ) -> None:
     app = Octomate()
-    app.habitats["native"].config = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
+    app.habitats.pools["native"] = replace(
+        app.habitats.pool("native"),
+        config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
+    )
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     monkeypatch.setattr(
@@ -1059,7 +1063,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id=agent.id),
         ) as invocation:
             saved.assert_not_awaited()
-            assert invocation.habitat.config is app.habitats["native"].config
+            assert invocation.habitat.config is app.habitats.pool("native").config
             habitat = invocation.habitat
             assert invocation.habitat.mode == (
                 "workspace" if kind == "inkling" else "hosted"
@@ -1076,7 +1080,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
                 if kind == "inkling"
                 else PurePosixPath("/volumes/profiles/sbx")
             )
-            residence = app.habitats["native"].residences[owner.id]
+            residence = app.habitats.pool("native").residences[owner.id]
             assert residence.invocations == {invocation.id}
             if kind == "acp":
                 other = FakeAgent(id="workspace", octomate=app)
@@ -1109,7 +1113,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
         assert not residence.invocations
         assert not invocation.workspace.path.exists()
     finally:
-        await app.habitats["native"].close()
+        await app.habitats.close()
 
 
 async def test_failed_mounted_directory_preparation_prevents_dispatch(

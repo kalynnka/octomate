@@ -103,7 +103,7 @@ async def test_resident_attachment_edit_and_reentry(
             )
             resources.push_async_callback(tentacle.session_tailer.shutdown)
             resources.push_async_callback(tentacle.ink.close)
-        resources.push_async_callback(host.habitats["native"].close)
+        resources.push_async_callback(host.habitats.close)
         path = ""
         foreign = sandbox_tree.outside / "secret.txt"
         session_id = None
@@ -247,4 +247,4 @@ async def test_deepseek_attachment_file_read_after_reentry(
                 outcome = await call("file", path)
                 assert "retained-attachment-proof" in outcome.text, outcome
     finally:
-        await host.habitats["native"].close()
+        await host.habitats.close()

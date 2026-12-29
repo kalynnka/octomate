@@ -104,20 +104,10 @@ def invocation_manager(
     return app.invocations
 
 
-def habitat_managers(
+def habitat_manager(
     app: Annotated[Octomate, Depends(application)],
-) -> dict[str, HabitatManager]:
+) -> HabitatManager:
     return app.habitats
-
-
-def agent_habitat_managers(
-    app: Annotated[Octomate, Depends(application)],
-) -> dict[str, HabitatManager]:
-    """Habitat managers keyed by the registered agent that uses them."""
-    return {
-        agent_id: app.habitats[app.users.defaults["agents"][agent_id]["habitat"].name]
-        for agent_id in app.agents
-    }
 
 
 def project_manager(app: Annotated[Octomate, Depends(application)]) -> ProjectManager:

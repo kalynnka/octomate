@@ -239,7 +239,7 @@ async def test_catalog_after_restart_follows_the_owners_saved_habitat(
             catalog = await client.post("/api/commands/catalog", json=body)
             assert catalog.json()["status"] == "unavailable"
             assert (await client.get(path)).json() == saved
-        assert not app.habitats["tools"].residences
+        assert not app.habitats.pool("tools").residences
         assert (await client.put(path, json={})).status_code == 204
         catalog = await client.post("/api/commands/catalog", json=body)
         assert catalog.json()["status"] == "ready"

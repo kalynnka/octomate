@@ -157,7 +157,7 @@ class Octomate(FastAPI):
     projects: ProjectManager = field(init=False)
     workspaces: WorkspaceManager = field(init=False)
     nerves: Nerves = field(default_factory=Nerves)
-    habitats: dict[str, HabitatManager] = field(init=False)
+    habitats: HabitatManager = field(init=False)
 
     # Every connected tentacle by id, in connection order — the one registry. A
     # tentacle composes its roles (a channel that is also an MCP tentacle), so
@@ -242,22 +242,19 @@ class Octomate(FastAPI):
             nerve=self.nerves.events,
         )
         self.skills = SkillManager(files=self.files, http_client=self.http_client)
-        self.habitats = {}
         self.workspaces = WorkspaceManager(
             projects=self.projects,
             volumes=self.volumes,
             threads=self.threads,
-            habitats=self.habitats,
         )
+        self.habitats = HabitatManager(
+            config=self.config.habitats,
+            nerve=self.nerves.events,
+            workspaces=self.workspaces,
+            volumes=self.volumes,
+        )
+        self.workspaces.habitats = self.habitats
         self.files.workspaces = self.workspaces
-        for name, config in self.config.habitats.items():
-            self.habitats[name] = HabitatManager(
-                config,
-                self.nerves.events,
-                self.workspaces,
-                volumes=self.volumes,
-                name=name,
-            )
         self.invocations = InvocationManager(
             users=self.users,
             conversations=self.conversations,
@@ -448,13 +445,7 @@ class Octomate(FastAPI):
                 try:
                     yield {"octomate": self}
                 finally:
-                    results = await asyncio.gather(
-                        *(manager.close() for manager in self.habitats.values()),
-                        return_exceptions=True,
-                    )
-                    for result in results:
-                        if isinstance(result, BaseException):
-                            raise result
+                    await self.habitats.close()
 
     @asynccontextmanager
     async def run_tentacles(self) -> AsyncGenerator[None]:

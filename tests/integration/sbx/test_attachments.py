@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import AsyncIterator
+from dataclasses import replace
 
 import pytest
 
@@ -21,12 +22,14 @@ async def attachment_app() -> AsyncIterator[Octomate]:
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     app = Octomate()
-    manager = app.habitats["native"]
-    manager.config = SbxHabitatConfig(image=image)
+    app.habitats.pools["native"] = replace(
+        app.habitats.pool("native"), config=SbxHabitatConfig(image=image)
+    )
     try:
         yield app
     finally:
-        await manager.close()
-        for residence in manager.residences.values():
-            assert isinstance(residence.habitat, SbxHabitat)
-            await remove_sandbox(residence.habitat)
+        await app.habitats.close()
+        for pool in app.habitats.pools.values():
+            for residence in pool.residences.values():
+                assert isinstance(residence.habitat, SbxHabitat)
+                await remove_sandbox(residence.habitat)

@@ -157,7 +157,7 @@ async def test_ssh_relay(
 ) -> None:
     c = workspace_client
     c.principal.scopes = ["habitat:ssh"]
-    habitat = c.manager.residences[c.user.id].habitat
+    habitat = c.pool.residences[c.user.id].habitat
     local, guest = socket.socketpair()
     async with (
         await SocketStream.from_socket(local) as stream,

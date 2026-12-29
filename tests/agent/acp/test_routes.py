@@ -1588,14 +1588,12 @@ async def test_session_paths_use_the_selected_habitat(
 ) -> None:
     app = client.app
     assert isinstance(app, Octomate)
-    app.habitats["selected"] = replace(
-        app.habitats["native"],
+    app.habitats.pools["selected"] = replace(
+        app.habitats.pool("native"),
         name="selected",
-        config=(
-            SrtHabitatConfig(reh_dir=Path("/runtime"))
-            if provider == "srt"
-            else SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
-        ),
+        config=SrtHabitatConfig(reh_dir=Path("/runtime"))
+        if provider == "srt"
+        else SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
     )
     async with async_session() as session:
         owner = await session.one(User, expressions=[User["username"] == "alice"])

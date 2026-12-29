@@ -18,7 +18,7 @@ from octomate.config.habitat import SbxHabitatConfig
 from octomate.config.providers import ProvidersConfig
 from octomate.habitat import HabitatError
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import Nerve
 from octomate.providers import ProviderRegistry
 from octomate.schemas.habitat import InvocationScope
@@ -36,18 +36,22 @@ async def test_guest_codex_rpc_notifications_stderr_and_cleanup(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=image),
+        nerve=Nerve(),
+        workspaces=workspaces,
+        volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    sandbox = manager.residence(scope).habitat
+    sandbox = pool.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     assert (
         sandbox.id
         not in (await sandbox.control("ls", quiet=True)).decode().splitlines()
     )
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(manager.close)
+    sbx_cleanup.push_async_callback(pool.close)
     config = CodexConfig(
         codex_bin="/usr/local/bin/codex",
         cwd="/home/agent/workspace",
@@ -55,7 +59,7 @@ async def test_guest_codex_rpc_notifications_stderr_and_cleanup(
     )
     handler = AsyncMock(return_value={"decision": "decline"})
     client = SharedCodex(config, handler, instrument=True, habitat=sandbox)
-    async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
+    async with pool.enter(scope, uuid7(), a_home_volume(pool, scope)):
         assert not (sandbox.host_home / ".codex/config.toml").exists()
         await sandbox.control("exec", sandbox.id, "mkdir", "-p", "/home/agent/.codex")
         await client.start()
@@ -74,11 +78,11 @@ async def test_guest_codex_rpc_notifications_stderr_and_cleanup(
                 notification = await client._client.next_notification()
         pids = await cli_pids(sandbox, argument_pattern="app-serve[r]")
         assert len(pids) == 1, "Expected one guest Codex app-server"
-    assert not manager.residence(scope).invocations
+    assert not pool.residence(scope).invocations
     assert client.transport.reader_thread is not None
     assert client.transport.reader_thread.is_alive()
     peer = scope.model_copy(update={"conversation_id": uuid7()})
-    async with manager.enter(peer, uuid7(), a_home_volume(manager, peer)):
+    async with pool.enter(peer, uuid7(), a_home_volume(pool, peer)):
         await asyncio.gather(*(client.start() for _ in range(4)))
         path = "/home/agent/workspace/large-transcript.txt"
         await sandbox.control(
@@ -124,7 +128,7 @@ async def test_guest_codex_rpc_notifications_stderr_and_cleanup(
                 pytest.fail("The guest should fail during initialization")
         assert "exit 7" in str(caught.value.__cause__)
         assert "codex-transport-diagnostic" in caplog.text
-    assert not manager.residence(scope).invocations
+    assert not pool.residence(scope).invocations
     handler.assert_not_called()
 
 
@@ -133,17 +137,18 @@ async def test_named_providers_share_a_vm_but_release_keys_independently(
     sbx_cleanup: AsyncExitStack,
 ) -> None:
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=os.environ["SBX_TEST_IMAGE"]),
-        Nerve(),
-        workspaces,
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=os.environ["SBX_TEST_IMAGE"]),
+        nerve=Nerve(),
+        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    sandbox = manager.residence(scope).habitat
+    sandbox = pool.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(manager.close)
+    sbx_cleanup.push_async_callback(pool.close)
     registry = ProviderRegistry(
         ProvidersConfig.model_validate(
             [
@@ -152,7 +157,7 @@ async def test_named_providers_share_a_vm_but_release_keys_independently(
             ]
         )
     )
-    async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
+    async with pool.enter(scope, uuid7(), a_home_volume(pool, scope)):
         home = str(sandbox.mounts["home"])
         address = sbx_cleanup.enter_context(
             local_provider(ScriptedProvider("responses"))

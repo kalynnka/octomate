@@ -18,18 +18,18 @@ from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
 import octomate.habitat.sbx.base as sbx_module
-from octomate.config.habitat import SbxHabitatConfig
+from octomate.config.habitat import NativeHabitatConfig, SbxHabitatConfig
 from octomate.events import HabitatFailedEvent, HabitatProgressEvent
-from octomate.habitat import ManagedHabitat
+from octomate.habitat import ManagedHabitat, NativeHabitat
 from octomate.habitat.base import RehPaths
 from octomate.habitat.sbx import SbxHabitat, SbxOptions
-from octomate.managers.habitat import HabitatError, HabitatManager
+from octomate.managers.habitat import HabitatError, HabitatManager, HabitatPool
 from octomate.nerve import HabitatTopic, Nerve, UserTopic
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from tests.habitat.test_contracts import IMAGE
-from tests.support.managers import a_habitat_manager, a_workspace_manager
+from tests.support.managers import a_workspace_manager
 from tests.support.nerve import held
 
 
@@ -39,15 +39,16 @@ def scope() -> InvocationScope:
 
 
 @pytest.fixture
-def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatManager:
+def pool(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatPool:
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=IMAGE, idle_timeout=0.01),
-        Nerve(),
-        workspaces,
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=IMAGE, idle_timeout=0.01),
+        nerve=Nerve(),
+        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
-    manager.residence(scope).habitat.mounts["home"] = PurePosixPath(
+    pool.residence(scope).habitat.mounts["home"] = PurePosixPath(
         "/volumes/profiles/sbx"
     )
     monkeypatch.setattr(SbxHabitat, "preflight", AsyncMock())
@@ -70,94 +71,171 @@ def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatM
             return json.dumps({"mounts": mounts}).encode()
         if args[0] == "exec":
             assert args[2] == "printenv"
-            assert isinstance(manager.config, SbxHabitatConfig)
-            internet_access = str(manager.config.internet_access).lower()
-            root = manager.workspaces.root(scope.user_id)
+            config = pool.config
+            assert isinstance(config, SbxHabitatConfig)
+            internet_access = str(config.internet_access).lower()
+            root = pool.workspaces.root(scope.user_id)
             return (
-                f"{scope.user_id}\n{hashlib.sha256(str(root).encode()).hexdigest()}\n/volumes\n{manager.residence(scope).habitat.mounts['home']}\n{IMAGE}\n"
+                f"{scope.user_id}\n{hashlib.sha256(str(root).encode()).hexdigest()}\n/volumes\n{pool.residence(scope).habitat.mounts['home']}\n{IMAGE}\n"
                 f"2\n2048\n{internet_access}\n"
-                + json.dumps(
-                    sorted(set(manager.config.denied_domains)), separators=(",", ":")
-                )
+                + json.dumps(sorted(set(config.denied_domains)), separators=(",", ":"))
                 + "\n"
             ).encode()
         return "\n".join(sorted(names)).encode() if args[0] == "ls" else b""
 
     monkeypatch.setattr(SbxHabitat, "control", AsyncMock(side_effect=command))
-    return manager
+    return pool
 
 
-def test_file_habitat_selection_checks_volume_visibility_before_starting(
-    manager: HabitatManager, scope: InvocationScope, tmp_path: Path
+async def test_file_habitat_selection_checks_volume_visibility_before_starting(
+    pool: HabitatPool,
+    scope: InvocationScope,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    native = a_habitat_manager(manager.workspaces)
-    managers = {"sandbox": manager, "native": native}
-    shared = Volume(
-        owner_id=scope.user_id,
-        storage=HostDirectory(manager.workspaces.root(scope.user_id) / "project"),
+    manager = HabitatManager(
+        config={"native": NativeHabitatConfig()},
+        nerve=pool.nerve,
+        workspaces=pool.workspaces,
+        volumes=pool.volumes,
     )
+    native = manager.pool("native")
+    manager.pools = {"default": pool, "native": native}
+    shared_path = pool.workspaces.root(scope.user_id) / "project"
+    shared_path.mkdir(parents=True)
+    shared = Volume(owner_id=scope.user_id, storage=HostDirectory(shared_path))
     outside = Volume(owner_id=scope.user_id, storage=HostDirectory(tmp_path))
-    assert HabitatManager.for_volume(managers, shared) is manager
-    assert HabitatManager.for_volume(managers, outside) is native
-    assert not native.residences
-    assert manager.status(scope).phase == "unknown"
-    with pytest.raises(HabitatError, match="No habitat"):
-        HabitatManager.for_volume({"sandbox": manager}, outside)
-    with pytest.raises(PermissionError):
-        HabitatManager.for_volume(managers, shared.model_copy(update={"usage": "sbx"}))
+    home = Volume(
+        owner_id=scope.user_id,
+        usage="sbx",
+        storage=HostDirectory(pool.workspaces.root(scope.user_id) / "profiles/sbx"),
+    )
+    home.path.mkdir(parents=True)
+    monkeypatch.setattr(pool.volumes, "slot", AsyncMock(return_value=home))
+    monkeypatch.setattr(pool.residence(scope).habitat, "prepare", AsyncMock())
+    monkeypatch.setattr(pool.residence(scope).habitat, "stop", AsyncMock())
+    try:
+        async with manager.open_volume(shared) as selected:
+            assert selected is pool.residence(scope).habitat
+        assert scope.user_id not in native.residences
+        async with manager.open_volume(outside) as selected:
+            assert isinstance(selected, NativeHabitat)
+        manager.pools.pop("native")
+        with pytest.raises(HabitatError, match="No habitat"):
+            async with manager.open_volume(outside):
+                pytest.fail("Unmountable volume opened a habitat")
+        manager.pools["native"] = native
+        with pytest.raises(PermissionError):
+            async with manager.open_volume(shared.model_copy(update={"usage": "sbx"})):
+                pytest.fail("Profile volume was opened for file delivery")
+    finally:
+        await manager.close()
+
+
+async def test_pool_acquire_returns_dedicated_habitat_instances(
+    pool: HabitatPool, scope: InvocationScope
+) -> None:
+    residence = pool.residence(scope)
+    try:
+        async with (
+            pool.acquire(
+                invocation_id=uuid7(),
+                owner_id=scope.user_id,
+                mode="hosted",
+                conversation_id=scope.conversation_id,
+            ) as hosted,
+            pool.acquire(
+                invocation_id=uuid7(),
+                owner_id=scope.user_id,
+                mode="workspace",
+                conversation_id=scope.conversation_id,
+            ) as workspace,
+        ):
+            assert isinstance(hosted, SbxHabitat)
+            assert isinstance(workspace, SbxHabitat)
+            assert hosted is not workspace
+            assert hosted is not residence.habitat
+            assert hosted.id == workspace.id == residence.habitat.id
+            assert hosted.mode == "hosted"
+            assert workspace.mode == "workspace"
+            assert len(residence.invocations) == 2
+        native = HabitatPool(
+            name="native",
+            config=NativeHabitatConfig(),
+            nerve=pool.nerve,
+            workspaces=pool.workspaces,
+            volumes=pool.volumes,
+        )
+        async with native.acquire(
+            invocation_id=uuid7(),
+            owner_id=None,
+            mode="native",
+        ) as unregistered:
+            assert isinstance(unregistered, NativeHabitat)
+            assert unregistered.mode == "native"
+            assert not native.residences
+    finally:
+        await pool.close()
 
 
 async def test_concurrent_acquisitions_share_one_vm_and_keep_peer_alive(
-    manager: HabitatManager, scope: InvocationScope
+    pool: HabitatPool, scope: InvocationScope
 ) -> None:
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def peer() -> None:
-        async with manager.enter(scope, uuid7()):
+        async with pool.enter(scope, uuid7()):
             entered.set()
             await release.wait()
 
     task = asyncio.create_task(peer())
     await entered.wait()
-    async with manager.nerve.subscribe(UserTopic(scope.user_id)) as events:
-        async with manager.enter(scope, uuid7()) as state:
+    async with pool.nerve.subscribe(UserTopic(scope.user_id)) as events:
+        async with pool.enter(scope, uuid7()) as state:
             assert len(state.invocations) == 2
             assert state.status.phase == "ready"
-        await manager.stop(manager.residence(scope))
+        await pool.stop(pool.residence(scope))
         assert state.needs_cleanup
         assert held(events) == []
     release.set()
     await task
-    await manager.close()
-    assert manager.status(scope).phase == "stopped"
+    await pool.close()
+    assert pool.status(scope).phase == "stopped"
     assert not state.needs_cleanup
-    assert not manager.nerve.subscribers
+    assert not pool.nerve.subscribers
     resident = SbxHabitat.resident
     assert isinstance(resident, AsyncMock)
     resident.assert_not_called()
 
 
 async def test_a_conversation_is_residenced_while_inside(
-    manager: HabitatManager, scope: InvocationScope
+    pool: HabitatPool, scope: InvocationScope
 ) -> None:
+    manager = HabitatManager(
+        config={},
+        nerve=pool.nerve,
+        workspaces=pool.workspaces,
+        volumes=pool.volumes,
+    )
+    manager.pools["default"] = pool
     assert not manager.residenced(scope.user_id, scope.conversation_id)
-    async with manager.enter(scope, uuid7()):
-        async with manager.enter(scope, uuid7()):
+    async with pool.enter(scope, uuid7()):
+        async with pool.enter(scope, uuid7()):
             assert manager.residenced(scope.user_id, scope.conversation_id)
         # One of the two has left; the conversation is still inside.
         assert manager.residenced(scope.user_id, scope.conversation_id)
         assert not manager.residenced(scope.user_id, uuid7())
         assert not manager.residenced(uuid7(), scope.conversation_id)
     assert not manager.residenced(scope.user_id, scope.conversation_id)
-    assert not manager.residence(scope).conversations
+    assert not pool.residence(scope).conversations
     await manager.close()
 
 
 async def test_cancelled_prepare_stops_runtime_without_launching_an_agent(
-    manager: HabitatManager, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
+    pool: HabitatPool, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     waiting = asyncio.Event()
-    runtime_prepare = manager.residence(scope).habitat.prepare
+    runtime_prepare = pool.residence(scope).habitat.prepare
 
     async def prepare() -> None:
         await runtime_prepare()
@@ -165,27 +243,27 @@ async def test_cancelled_prepare_stops_runtime_without_launching_an_agent(
         await asyncio.Future[None]()
 
     async def acquire() -> None:
-        async with manager.enter(scope, uuid7()):
+        async with pool.enter(scope, uuid7()):
             pytest.fail("habitat became ready before startup completed")
 
-    monkeypatch.setattr(manager.residence(scope).habitat, "prepare", prepare)
+    monkeypatch.setattr(pool.residence(scope).habitat, "prepare", prepare)
     task = asyncio.create_task(acquire())
     await waiting.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert not manager.residence(scope).needs_cleanup
-    assert manager.status(scope).phase == "failed"
-    assert not manager.nerve.subscribers
+    assert not pool.residence(scope).needs_cleanup
+    assert pool.status(scope).phase == "failed"
+    assert not pool.nerve.subscribers
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
-    command.assert_any_await("stop", manager.residence(scope).habitat.id)
+    command.assert_any_await("stop", pool.residence(scope).habitat.id)
 
 
 async def test_cancel_scope_during_prepare_finishes_cleanup(
-    manager: HabitatManager, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
+    pool: HabitatPool, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     runtime_prepare = residence.habitat.prepare
     runtime_stop = residence.habitat.stop
     stopped = asyncio.Event()
@@ -204,7 +282,7 @@ async def test_cancel_scope_during_prepare_finishes_cleanup(
     monkeypatch.setattr(residence.habitat, "stop", stop)
     try:
         with anyio.CancelScope() as cancellation:
-            async with manager.enter(scope, uuid7()):
+            async with pool.enter(scope, uuid7()):
                 pytest.fail("cancelled preparation entered the habitat")
         assert cancellation.cancelled_caught
         assert stopped.is_set()
@@ -213,10 +291,10 @@ async def test_cancel_scope_during_prepare_finishes_cleanup(
         assert residence.status.phase == "failed"
 
         monkeypatch.setattr(residence.habitat, "prepare", runtime_prepare)
-        async with manager.enter(scope, uuid7()):
+        async with pool.enter(scope, uuid7()):
             assert residence.status.phase == "ready"
     finally:
-        await manager.close()
+        await pool.close()
 
 
 @pytest.mark.parametrize(
@@ -230,28 +308,34 @@ async def test_cancel_scope_during_prepare_finishes_cleanup(
 @pytest.mark.parametrize("internet_access", [True, False])
 @pytest.mark.parametrize("home", ["/volumes/profiles/sbx", "/volumes/profiles/agent"])
 async def test_create_mounts_only_shared_owner_directories(
-    manager: HabitatManager,
+    pool: HabitatPool,
     scope: InvocationScope,
     internet_access: bool,
     denied_domains: list[str],
     deny_network: list[str],
     home: str,
 ) -> None:
-    manager.config = SbxHabitatConfig(
+    config = SbxHabitatConfig(
         image=IMAGE,
         idle_timeout=0.01,
         internet_access=internet_access,
         denied_domains=denied_domains,
     )
-    habitat = manager.residence(scope).habitat
+    pool = HabitatPool(
+        name="default",
+        config=config,
+        nerve=pool.nerve,
+        workspaces=pool.workspaces,
+        volumes=pool.volumes,
+    )
+    habitat = pool.residence(scope).habitat
     assert isinstance(habitat, SbxHabitat)
-    habitat.config = manager.config
     habitat.mounts["home"] = PurePosixPath(home)
     async with (
-        manager.nerve.subscribe(UserTopic(scope.user_id)) as events,
-        manager.nerve.subscribe(HabitatTopic(scope.user_id)) as lifecycle,
+        pool.nerve.subscribe(UserTopic(scope.user_id)) as events,
+        pool.nerve.subscribe(HabitatTopic(scope.user_id)) as lifecycle,
     ):
-        async with manager.enter(scope, uuid7()):
+        async with pool.enter(scope, uuid7()):
             observations = held(events)
             assert held(lifecycle) == observations
             phases: list[str] = []
@@ -259,13 +343,13 @@ async def test_create_mounts_only_shared_owner_directories(
                 assert isinstance(impulse.event, HabitatProgressEvent)
                 phases.append(impulse.event.phase)
             assert phases == ["preparing", "ready"]
-        await manager.close()
+        await pool.close()
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
     create = next(c for c in command.await_args_list if c.args[0] == "create")
     assert create.args[0] == "create"
     assert (Path(create.args[1]) / "spec.yaml").is_file()
-    root = manager.workspaces.root(scope.user_id)
+    root = pool.workspaces.root(scope.user_id)
     assert create.args[2:] == ()
     assert root.is_dir()
     mounts = create.kwargs["mount"]
@@ -298,7 +382,7 @@ async def test_create_mounts_only_shared_owner_directories(
 
 
 async def test_manager_uses_the_habitat_base_class(
-    manager: HabitatManager, scope: InvocationScope, tmp_path: Path
+    pool: HabitatPool, scope: InvocationScope, tmp_path: Path
 ) -> None:
     calls: list[str] = []
 
@@ -306,9 +390,10 @@ async def test_manager_uses_the_habitat_base_class(
         type: ClassVar[HabitatType] = "srt"
 
         def __init__(self) -> None:
+            config = pool.config
             super().__init__(
-                config=manager.config,
-                mode=manager.config.modes[0],
+                config=config,
+                mode=config.modes[0],
                 user_id=scope.user_id,
                 host_path=tmp_path,
                 protected_paths=frozenset(),
@@ -352,7 +437,7 @@ async def test_manager_uses_the_habitat_base_class(
         async def remove(self) -> None:
             calls.append("remove")
 
-    state = manager.residence(scope)
+    state = pool.residence(scope)
     other = OtherHabitat()
     state.habitat = other
     assert other.host_home == tmp_path / "profiles" / "srt"
@@ -363,13 +448,13 @@ async def test_manager_uses_the_habitat_base_class(
         protected_paths=[".agent/auth.json"],
     )
     assert other.mount_key(profile) == "home"
-    await manager.protect_home(state, profile)
+    await pool.protect_home(state, profile)
     assert other.protected_paths == {PurePosixPath(".agent/auth.json")}
-    async with manager.enter(scope, uuid7()):
+    async with pool.enter(scope, uuid7()):
         assert state.status.phase == "ready"
-        assert manager.status(scope).habitat == "another-runtime"
-    await manager.stop(state, reason="release")
-    await manager.close()
+        assert pool.status(scope).habitat == "another-runtime"
+    await pool.stop(state, reason="release")
+    await pool.close()
     assert calls == ["start", "stop", "remove"]
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
@@ -377,29 +462,29 @@ async def test_manager_uses_the_habitat_base_class(
 
 
 async def test_reuse_does_not_create_or_replace_a_habitat(
-    manager: HabitatManager, scope: InvocationScope
+    pool: HabitatPool, scope: InvocationScope
 ) -> None:
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
-    await manager.residence(scope).habitat.prepare()
+    await pool.residence(scope).habitat.prepare()
     assert not any(
         c.args[0] == "exec" and c.args[2] == "printenv" for c in command.await_args_list
     )
     command.reset_mock()
-    async with manager.enter(scope, uuid7()):
+    async with pool.enter(scope, uuid7()):
         pass
-    await manager.close()
+    await pool.close()
     assert "create" not in [c.args[0] for c in command.await_args_list]
     assert "exec" in [c.args[0] for c in command.await_args_list]
 
 
 @pytest.mark.parametrize("whole_owner", [True, False])
 async def test_legacy_owner_mount_is_rejected_before_guest_execution(
-    manager: HabitatManager, scope: InvocationScope, whole_owner: bool
+    pool: HabitatPool, scope: InvocationScope, whole_owner: bool
 ) -> None:
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
-    sandbox = manager.residence(scope).habitat
+    sandbox = pool.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     legacy = (
         {"/volumes": str(sandbox.host_path)}
@@ -412,33 +497,33 @@ async def test_legacy_owner_mount_is_rejected_before_guest_execution(
         b"",
     ]
     with pytest.raises(HabitatError, match="mounts differ"):
-        async with manager.enter(scope, uuid7()):
+        async with pool.enter(scope, uuid7()):
             pytest.fail("Legacy VM was reused")
     assert [call.args[0] for call in command.await_args_list] == ["ls", "inspect", "ls"]
 
 
 @pytest.mark.parametrize("source", ["profiles/sbx", "projects"])
 async def test_sbx_refuses_a_symlink_in_a_mount(
-    manager: HabitatManager, scope: InvocationScope, source: str
+    pool: HabitatPool, scope: InvocationScope, source: str
 ) -> None:
-    root = manager.workspaces.root(scope.user_id)
+    root = pool.workspaces.root(scope.user_id)
     path = root / source
     path.parent.mkdir(parents=True)
     path.symlink_to(root / "home")
     with pytest.raises(HabitatError, match="symlinks"):
-        async with manager.enter(scope, uuid7()):
+        async with pool.enter(scope, uuid7()):
             pytest.fail("Shared mount followed a symlink")
 
 
 @pytest.mark.parametrize("field", [None, *range(9)])
 async def test_configuration_mismatch_stops_runtime_without_replacing_it(
-    manager: HabitatManager, scope: InvocationScope, field: int | None
+    pool: HabitatPool, scope: InvocationScope, field: int | None
 ) -> None:
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
     metadata = [
         str(scope.user_id).encode(),
-        hashlib.sha256(str(manager.workspaces.root(scope.user_id)).encode())
+        hashlib.sha256(str(pool.workspaces.root(scope.user_id)).encode())
         .hexdigest()
         .encode(),
         b"/volumes",
@@ -454,9 +539,9 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
 
     async def existing(*args: str, **options: Unpack[SbxOptions]) -> bytes:
         if args[0] == "ls":
-            return manager.residence(scope).habitat.id.encode() + b"\n"
+            return pool.residence(scope).habitat.id.encode() + b"\n"
         if args[0] == "inspect":
-            habitat = manager.residence(scope).habitat
+            habitat = pool.residence(scope).habitat
             assert isinstance(habitat, SbxHabitat)
             return json.dumps(
                 {"mounts": habitat.host_mounts(PurePosixPath("/volumes/profiles/sbx"))}
@@ -468,22 +553,22 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
     command.side_effect = existing
     reason = "Cannot verify" if field is None else "settings differ"
     with pytest.raises(HabitatError, match=reason):
-        async with manager.enter(scope, uuid7()):
+        async with pool.enter(scope, uuid7()):
             pytest.fail("mismatched habitat was accepted")
-    assert isinstance(manager.status(scope), HabitatFailedEvent)
-    assert not manager.residence(scope).needs_cleanup
+    assert isinstance(pool.status(scope), HabitatFailedEvent)
+    assert not pool.residence(scope).needs_cleanup
     assert "create" not in [c.args[0] for c in command.await_args_list]
-    command.assert_any_await("stop", manager.residence(scope).habitat.id)
-    await manager.close()
+    command.assert_any_await("stop", pool.residence(scope).habitat.id)
+    await pool.close()
 
 
 async def test_idle_stop_runs_only_after_last_reference(
-    manager: HabitatManager, scope: InvocationScope
+    pool: HabitatPool, scope: InvocationScope
 ) -> None:
-    async with manager.nerve.subscribe(UserTopic(scope.user_id)) as events:
-        async with manager.enter(scope, uuid7()):
+    async with pool.nerve.subscribe(UserTopic(scope.user_id)) as events:
+        async with pool.enter(scope, uuid7()):
             held(events)
-            assert manager.residence(scope).idle is None
+            assert pool.residence(scope).idle is None
         async with asyncio.timeout(1):
             event = (await events.receive()).event
             assert isinstance(event, HabitatProgressEvent)
@@ -491,36 +576,36 @@ async def test_idle_stop_runs_only_after_last_reference(
             event = (await events.receive()).event
             assert isinstance(event, HabitatProgressEvent)
             assert event.phase == "stopped"
-    assert not manager.residence(scope).needs_cleanup
-    await manager.close()
+    assert not pool.residence(scope).needs_cleanup
+    await pool.close()
 
 
 async def test_failed_stop_keeps_cleanup_pending(
-    manager: HabitatManager, scope: InvocationScope
+    pool: HabitatPool, scope: InvocationScope
 ) -> None:
-    async with manager.enter(scope, uuid7()):
+    async with pool.enter(scope, uuid7()):
         pass
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
     normal = command.side_effect
     command.side_effect = HabitatError("stop failed")
     with pytest.raises(HabitatError, match="stop failed"):
-        await manager.stop(manager.residence(scope))
-    assert manager.residence(scope).needs_cleanup
-    assert isinstance(manager.status(scope), HabitatFailedEvent)
+        await pool.stop(pool.residence(scope))
+    assert pool.residence(scope).needs_cleanup
+    assert isinstance(pool.status(scope), HabitatFailedEvent)
     command.side_effect = normal
-    await manager.close()
-    assert not manager.residence(scope).needs_cleanup
+    await pool.close()
+    assert not pool.residence(scope).needs_cleanup
 
 
 async def test_cancelled_acquisition_does_not_cancel_an_existing_peer(
-    manager: HabitatManager, scope: InvocationScope
+    pool: HabitatPool, scope: InvocationScope
 ) -> None:
-    async with manager.enter(scope, uuid7()) as state:
+    async with pool.enter(scope, uuid7()) as state:
         entered = asyncio.Event()
 
         async def cancelled() -> None:
-            async with manager.enter(scope, uuid7()):
+            async with pool.enter(scope, uuid7()):
                 entered.set()
                 await asyncio.Future[None]()
 
@@ -531,20 +616,20 @@ async def test_cancelled_acquisition_does_not_cancel_an_existing_peer(
             await task
         assert len(state.invocations) == 1
         assert state.status.phase == "ready"
-    await manager.close()
+    await pool.close()
 
 
 @pytest.mark.parametrize("with_peer", [False, True])
 async def test_cancel_scope_during_release_waits_for_the_lock(
-    manager: HabitatManager, scope: InvocationScope, with_peer: bool
+    pool: HabitatPool, scope: InvocationScope, with_peer: bool
 ) -> None:
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     invocation_id, peer_id = uuid7(), uuid7()
     entered, locked, leaving = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def cancelled() -> None:
         with anyio.CancelScope() as cancellation:
-            async with manager.enter(scope, invocation_id):
+            async with pool.enter(scope, invocation_id):
                 entered.set()
                 await locked.wait()
                 cancellation.cancel()
@@ -563,26 +648,26 @@ async def test_cancel_scope_during_release_waits_for_the_lock(
     try:
         async with AsyncExitStack() as peers:
             if with_peer:
-                await peers.enter_async_context(manager.enter(scope, peer_id))
+                await peers.enter_async_context(pool.enter(scope, peer_id))
             await asyncio.gather(cancelled(), hold_lock())
             assert residence.invocations == ({peer_id} if with_peer else set())
             assert residence.status.phase == "ready"
             if with_peer:
                 assert residence.idle is None
-                await manager.stop(residence)
+                await pool.stop(residence)
                 assert residence.status.phase == "ready"
             else:
                 assert residence.idle is not None
     finally:
-        await manager.close()
+        await pool.close()
 
 
 async def test_first_acquisitions_race_without_creating_two_vms(
-    manager: HabitatManager, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
+    pool: HabitatPool, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     waiting, ready, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     entered: asyncio.Queue[None] = asyncio.Queue()
-    prepare = AsyncMock(wraps=manager.residence(scope).habitat.prepare)
+    prepare = AsyncMock(wraps=pool.residence(scope).habitat.prepare)
 
     async def preparing() -> None:
         waiting.set()
@@ -590,11 +675,11 @@ async def test_first_acquisitions_race_without_creating_two_vms(
         await prepare()
 
     async def run() -> None:
-        async with manager.enter(scope, uuid7()):
+        async with pool.enter(scope, uuid7()):
             await entered.put(None)
             await release.wait()
 
-    monkeypatch.setattr(manager.residence(scope).habitat, "prepare", preparing)
+    monkeypatch.setattr(pool.residence(scope).habitat, "prepare", preparing)
     first = asyncio.create_task(run())
     await waiting.wait()
     second = asyncio.create_task(run())
@@ -607,7 +692,7 @@ async def test_first_acquisitions_race_without_creating_two_vms(
     prepare.assert_awaited_once()
     release.set()
     await asyncio.gather(first, second)
-    await manager.close()
+    await pool.close()
 
 
 def sbx_replies(version: str, forwarding: str = "false") -> AsyncMock:
@@ -710,9 +795,9 @@ async def test_linux_preflight_requires_supported_host_and_accessible_kvm(
 
 
 async def test_prepare_includes_new_volumes_when_reusing_a_habitat(
-    manager: HabitatManager, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
+    pool: HabitatPool, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     habitat = residence.habitat
     first = Volume(
         owner_id=scope.user_id, storage=HostDirectory(habitat.host_path / "first")
@@ -725,10 +810,10 @@ async def test_prepare_includes_new_volumes_when_reusing_a_habitat(
     monkeypatch.setattr(habitat, "prepare", prepare)
     monkeypatch.setattr(habitat, "run", run)
     try:
-        async with manager.enter(scope, uuid7(), first):
+        async with pool.enter(scope, uuid7(), first):
             prepare.assert_awaited_once_with(first)
             run.assert_awaited_once()
-            async with manager.enter(scope, uuid7(), second) as reused:
+            async with pool.enter(scope, uuid7(), second) as reused:
                 assert reused is residence
                 assert prepare.await_count == 2
                 assert run.await_count == 2
@@ -737,13 +822,13 @@ async def test_prepare_includes_new_volumes_when_reusing_a_habitat(
         assert isinstance(command, AsyncMock)
         assert sum(call.args[0] == "create" for call in command.await_args_list) == 1
     finally:
-        await manager.close()
+        await pool.close()
 
 
 async def test_reused_habitat_preparation_failure_keeps_peer_invocations(
-    manager: HabitatManager, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
+    pool: HabitatPool, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     volume = Volume(
         owner_id=scope.user_id,
         storage=HostDirectory(residence.habitat.host_path / "blocked"),
@@ -759,13 +844,13 @@ async def test_reused_habitat_preparation_failure_keeps_peer_invocations(
     )
     peer = uuid7()
     try:
-        async with manager.enter(scope, peer):
+        async with pool.enter(scope, peer):
             with pytest.raises(OSError, match="read-only volume"):
-                async with manager.enter(scope, uuid7(), volume):
+                async with pool.enter(scope, uuid7(), volume):
                     pytest.fail("An unprepared invocation was dispatched")
             assert residence.invocations == {peer}
             assert residence.conversations[scope.conversation_id] == 1
             assert residence.status.phase == "ready"
         assert residence.idle is not None
     finally:
-        await manager.close()
+        await pool.close()

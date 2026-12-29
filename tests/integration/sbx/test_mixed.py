@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.config import OctomateConfig
-from octomate.dependencies import agent_habitat_managers
 from octomate.events import HabitatProgressEvent
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
@@ -65,35 +64,47 @@ async def test_named_habitats_share_isolate_and_expire(
     app.volumes.host_storage.root = Path(
         sbx_cleanup.enter_context(TemporaryDirectory(dir="/private/tmp"))
     )
-    managers = agent_habitat_managers(app)
-    assert managers["codex"] is managers["deepseek"] is app.habitats["shared-sbx"]
-    assert managers["claude"] is app.habitats["local-srt"]
+    codex_pool = app.users.defaults["agents"]["codex"]["habitat"].name
+    deepseek_pool = app.users.defaults["agents"]["deepseek"]["habitat"].name
+    claude_pool = app.users.defaults["agents"]["claude"]["habitat"].name
+    assert codex_pool == deepseek_pool == "shared-sbx"
+    assert claude_pool == "local-srt"
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sibling = owner.model_copy(update={"conversation_id": uuid7()})
     other = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     for scope in (owner, other):
-        sandbox = managers["codex"].residence(scope).habitat
+        sandbox = app.habitats.pool(codex_pool).residence(scope).habitat
         assert isinstance(sandbox, SbxHabitat)
         sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    for manager in app.habitats.values():
-        sbx_cleanup.push_async_callback(manager.close)
+    sbx_cleanup.push_async_callback(app.habitats.close)
 
     async with (
         app.nerves.events.subscribe(HabitatTopic(owner.user_id)) as owner_events,
         app.nerves.events.subscribe(HabitatTopic(other.user_id)) as other_events,
     ):
+        codex_habitat = app.habitats.pool(codex_pool)
+        deepseek_habitat = app.habitats.pool(deepseek_pool)
+        claude_habitat = app.habitats.pool(claude_pool)
         async with (
-            managers["codex"].enter(
-                owner, uuid7(), a_home_volume(managers["codex"], owner)
+            codex_habitat.enter(
+                owner,
+                uuid7(),
+                a_home_volume(codex_habitat, owner),
             ) as first,
-            managers["deepseek"].enter(
-                sibling, uuid7(), a_home_volume(managers["deepseek"], sibling)
+            deepseek_habitat.enter(
+                sibling,
+                uuid7(),
+                a_home_volume(deepseek_habitat, sibling),
             ) as shared,
-            managers["deepseek"].enter(
-                other, uuid7(), a_home_volume(managers["deepseek"], other)
+            deepseek_habitat.enter(
+                other,
+                uuid7(),
+                a_home_volume(deepseek_habitat, other),
             ) as separate,
-            managers["claude"].enter(
-                owner, uuid7(), a_home_volume(managers["claude"], owner)
+            claude_habitat.enter(
+                owner,
+                uuid7(),
+                a_home_volume(claude_habitat, owner),
             ) as srt,
         ):
             assert first is shared

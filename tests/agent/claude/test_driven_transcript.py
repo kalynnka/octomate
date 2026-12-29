@@ -93,7 +93,9 @@ async def a_driven_turn(
         await a_thread(), agent_tentacle_id=tentacle.id
     )
     scope = InvocationScope(user_id=user.id, conversation_id=conversation.id)
-    octomate.habitats["native"].residence(scope).conversations[conversation.id] += 1
+    octomate.habitats.pool("native").residence(scope).conversations[
+        conversation.id
+    ] += 1
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=octomate), base_url="http://core"
     ) as client:
@@ -318,16 +320,18 @@ async def test_only_the_owner_uploads_and_only_while_the_turn_runs(
         )
         assert foreign.status_code == 404
 
-        default = octomate.habitats["native"]
-        default.residences[user.id].conversations.clear()
-        active = replace(default, name="other")
-        octomate.habitats[active.name] = active
+        octomate.habitats.pool("native").residences[user.id].conversations.clear()
+        octomate.habitats.pools["other"] = replace(
+            octomate.habitats.pool("native"), name="other"
+        )
         scope = InvocationScope(user_id=user.id, conversation_id=conversation.id)
-        active.residence(scope).conversations[conversation.id] += 1
+        octomate.habitats.pool("other").residence(scope).conversations[
+            conversation.id
+        ] += 1
         offsets = await client.post(f"{url}/offsets", json=[], headers=AUTH)
         assert offsets.status_code == 200
 
-        active.residences[user.id].conversations.clear()
+        octomate.habitats.pool("other").residences[user.id].conversations.clear()
         late = await client.post(url, params=params, content=FIRST, headers=AUTH)
         assert late.status_code == 404
         offsets = await client.post(f"{url}/offsets", json=[], headers=AUTH)
@@ -351,7 +355,9 @@ async def test_a_subagent_upload_cannot_target_another_parents_child() -> None:
             subagent_id="child",
             parent_conversation_id=other.id,
         )
-        octomate.habitats["native"].residences[user.id].conversations[other.id] += 1
+        octomate.habitats.pool("native").residences[user.id].conversations[
+            other.id
+        ] += 1
         accepted = await client.post(
             f"/hooks/claude/transcripts/{other.id}",
             params={"offset": 0, "transcript_id": str(child.id)},
@@ -436,7 +442,8 @@ async def test_download_serves_the_owners_transcript_after_the_turn() -> None:
             headers=AUTH,
         )
         assert posted.status_code == 200
-        core.habitats["native"].residences.clear()
+        for pool in core.habitats.pools.values():
+            pool.residences.clear()
 
         for _ in range(2):
             response = await client.get(url, headers=AUTH)
@@ -497,7 +504,9 @@ async def test_upload_route_requires_its_connected_harness(agent_id: str) -> Non
         await a_thread(), agent_tentacle_id=agent_id
     )
     scope = InvocationScope(user_id=user.id, conversation_id=conversation.id)
-    octomate.habitats["native"].residence(scope).conversations[conversation.id] += 1
+    octomate.habitats.pool("native").residence(scope).conversations[
+        conversation.id
+    ] += 1
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=octomate), base_url="http://core"
     ) as client:
@@ -541,7 +550,7 @@ async def test_a_tentacle_refuses_another_harness_conversation() -> None:
             conversation.thread_id, agent_tentacle_id="codex"
         )
         scope = InvocationScope(user_id=user.id, conversation_id=other.id)
-        octomate.habitats["native"].residence(scope).conversations[other.id] += 1
+        octomate.habitats.pool("native").residence(scope).conversations[other.id] += 1
         refused = await client.post(
             f"/hooks/claude/transcripts/{other.id}",
             params={"offset": 0, "transcript_id": str(conversation.id)},

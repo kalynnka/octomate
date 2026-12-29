@@ -297,7 +297,8 @@ class FakeAgent(AgentTentacle[FakeRunOutput, AgentDeps], DrivingTrait, NativeTra
             habitats=self.octomate.habitats,
             invocations=self.octomate.invocations,
         )
-        self.deps.habitats["native"].workspaces = workspaces
+        for pool in self.deps.habitats.pools.values():
+            pool.workspaces = workspaces
 
     def stream_turn(
         self,

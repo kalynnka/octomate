@@ -27,12 +27,12 @@ from octomate.auth import current_session, current_user
 from octomate.dependencies import (
     agent_tentacles,
     channel_tentacles,
-    habitat_managers,
+    habitat_manager,
     thread_manager,
     user_manager,
     workspace_manager,
 )
-from octomate.habitat.base import HabitatError
+from octomate.habitat import HabitatError
 from octomate.habitat.reh.client import (
     RehCallError,
     RehError,
@@ -43,7 +43,7 @@ from octomate.habitat.reh.client import (
     header_adapter,
 )
 from octomate.habitat.reh.filesystem import file_errors
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatManager, HabitatPool
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -136,15 +136,56 @@ def workspace_event(event: str, value: RpcPayload) -> RpcPayload:
     return failure
 
 
+async def select_habitat(
+    target: Thread | Project,
+    users: UserManager,
+    habitats: HabitatManager,
+    agents: dict[str, AgentTentacle[Any, Any]],
+    *,
+    entry_agent: str | None = None,
+) -> HabitatPool:
+    """Use the active thread agent or the project owner's preferred entry agent."""
+    preferences = users.preference(await users.saved_preferences(target.owner_id))
+    if isinstance(target, Thread):
+        if target.kind == "native_thread":
+            raise WorkspaceUnavailableError(
+                "Files from external sessions are not available in Trunkline."
+            )
+        agent_id = target.active_agent_tentacle_id
+        if agent_id is None:
+            raise WorkspaceUnavailableError("This thread has no workspace agent.")
+        agent = agents.get(agent_id)
+        if agent is None:
+            raise HabitatError("The workspace agent for this thread is unavailable.")
+    else:
+        agent_id = (
+            preferences.get("agent")
+            or entry_agent
+            or next(iter(users.defaults["agents"]), None)
+        )
+        agent = agents.get(agent_id) if agent_id else None
+        if agent is None:
+            raise HabitatError(
+                "The default agent is unavailable. Check your agent settings."
+            )
+    try:
+        pool, _ = habitats.resolve(agent, preferences["agents"][agent.id]["habitat"])
+    except ValueError as error:
+        raise HabitatError(
+            "The selected habitat is unavailable. Check your agent settings."
+        ) from error
+    return pool
+
+
 async def remote_workspace(
     thread_id: UUID7,
     user: User,
     workspaces: WorkspaceManager,
     threads: ThreadManager,
     users: UserManager,
-    habitats: dict[str, HabitatManager],
+    habitats: HabitatManager,
     agents: dict[str, AgentTentacle[Any, Any]],
-) -> tuple[Thread, HabitatManager]:
+) -> tuple[Thread, HabitatPool]:
     try:
         thread = await workspaces.target(user.id, threads, thread_id=thread_id)
     except FileNotFoundError as error:
@@ -158,12 +199,12 @@ async def remote_workspace(
             409, "SSH access denied because no project is assigned to this chat."
         )
     try:
-        manager = await HabitatManager.for_workspace(habitats, thread, users, agents)
+        pool = await select_habitat(thread, users, habitats, agents)
     except (WorkspaceUnavailableError, HabitatError) as error:
         raise HTTPException(409, str(error)) from error
-    if manager.config.type == "native":
+    if not pool.managed:
         raise HTTPException(403, "Remote editor access is disabled for this workspace.")
-    return thread, manager
+    return thread, pool
 
 
 class WorkspaceEditor(TypedDict):
@@ -179,18 +220,18 @@ async def prepare_workspace_editor(
     workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
     users: Annotated[UserManager, Depends(user_manager)],
-    habitats: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
+    habitats: Annotated[HabitatManager, Depends(habitat_manager)],
     agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
 ) -> WorkspaceEditor:
     """Resolve the owner's remote folder and platform before launching the editor."""
     if len(request.query_params.multi_items()) != 1:
         raise HTTPException(422, "Specify only one thread_id.")
-    thread, manager = await remote_workspace(
+    thread, pool = await remote_workspace(
         thread_id, user, workspaces, threads, users, habitats, agents
     )
 
     try:
-        async with manager.connect(thread, user.id) as workspace:
+        async with habitats.connect(pool.name, thread, user.id) as workspace:
             habitat = workspace.habitat
             client = await habitat.rpc()
             environment = await client.environment()
@@ -217,7 +258,7 @@ async def connect_workspace_ssh(
     workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
     users: Annotated[UserManager, Depends(user_manager)],
-    habitats: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
+    habitats: Annotated[HabitatManager, Depends(habitat_manager)],
     agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
 ) -> None:
     """Relay one SSH connection from the owner's native proxy to guest stdio."""
@@ -233,7 +274,7 @@ async def connect_workspace_ssh(
     except asyncssh.KeyImportError as error:
         raise HTTPException(400, "Invalid SSH public key") from error
     key.set_comment(None)
-    thread, manager = await remote_workspace(
+    thread, pool = await remote_workspace(
         thread_id, user, workspaces, threads, users, habitats, agents
     )
 
@@ -241,8 +282,8 @@ async def connect_workspace_ssh(
     close_code = 1000
     try:
         async with (
-            manager.connect_ssh(
-                thread, user.id, key.export_public_key().decode().strip()
+            habitats.connect_ssh(
+                pool.name, thread, user.id, key.export_public_key().decode().strip()
             ) as stream,
             anyio.create_task_group() as tasks,
         ):
@@ -280,7 +321,7 @@ async def connect_workspace(
     workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
     users: Annotated[UserManager, Depends(user_manager)],
-    habitats: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
+    habitats: Annotated[HabitatManager, Depends(habitat_manager)],
     agents: Annotated[dict[str, AgentTentacle[Any, Any]], Depends(agent_tentacles)],
     channels: Annotated[
         dict[str, ChannelTentacle[Any, Any]], Depends(channel_tentacles)
@@ -322,8 +363,8 @@ async def connect_workspace(
     )
     entry_agent = next(iter(web.agent_ids), None) if web else None
     try:
-        habitat_manager = await HabitatManager.for_workspace(
-            habitats, root, users, agents, entry_agent=entry_agent
+        pool = await select_habitat(
+            root, users, habitats, agents, entry_agent=entry_agent
         )
     except WorkspaceUnavailableError as error:
         await websocket.close(4409, str(error))
@@ -453,7 +494,7 @@ async def connect_workspace(
             pending.pop(request_id, None)
 
     async def serve(session_id: int, target: Thread | Project) -> None:
-        async with habitat_manager.connect(target, user.id) as workspace:
+        async with habitats.connect(pool.name, target, user.id) as workspace:
             filesystem = await workspace.filesystem()
             filesystem.writable = writable
             try:
@@ -472,8 +513,8 @@ async def connect_workspace(
             target = await workspaces.target(
                 user.id, threads, **attach_adapter.validate_python(body)
             )
-            manager = await HabitatManager.for_workspace(
-                habitats, target, users, agents, entry_agent=entry_agent
+            selected = await select_habitat(
+                target, users, habitats, agents, entry_agent=entry_agent
             )
         except ValidationError:
             code, message = (
@@ -487,7 +528,7 @@ async def connect_workspace(
         except HabitatError as error:
             code, message = "AgentUnavailable", str(error)
         else:
-            if manager is habitat_manager:
+            if selected.name == pool.name:
                 await serve(session_id, target)
                 return
             code, message = (
@@ -599,7 +640,7 @@ async def connect_workspace(
             lifetime.start_soon(process_requests, lifetime)
             try:
                 async for frame in receive_workspace_frames(
-                    websocket, habitat_manager.config.rpc_max_message_bytes
+                    websocket, pool.config.rpc_max_message_bytes
                 ):
                     await outgoing.send(frame)
             finally:

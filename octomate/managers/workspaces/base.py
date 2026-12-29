@@ -35,14 +35,12 @@ class WorkspaceManager(Manager):
         projects: ProjectManager,
         volumes: VolumeManager,
         threads: ThreadManager | None = None,
-        habitats: dict[str, HabitatManager] | None = None,
+        habitats: HabitatManager | None = None,
     ) -> None:
         self.projects: ProjectManager = projects
         self.volumes: VolumeManager = volumes
         self.threads: ThreadManager | None = threads
-        self.habitats: dict[str, HabitatManager] = (
-            habitats if habitats is not None else {}
-        )
+        self.habitats: HabitatManager | None = habitats
 
     @property
     def host_storage(self) -> HostStorageManager:
@@ -116,8 +114,9 @@ class WorkspaceManager(Manager):
                 for project in thread.selected_projects
             ):
                 raise PermissionError("Volume is not selected by this workspace")
-        manager = HabitatManager.for_volume(self.habitats, volume)
-        async with manager.connect_volume(volume) as habitat:
+        if self.habitats is None:
+            raise HabitatError("No habitat can mount the source volume")
+        async with self.habitats.open_volume(volume) as habitat:
             root = PurePosixPath(habitat.path(volume))
             yield habitat, volume.mount(root, thread_id, worktree=thread.worktree)
 

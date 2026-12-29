@@ -324,7 +324,7 @@ class DeepseekProcess:
                 self.capture_diagnostic(
                     (await stdout.receive_until(b"\n", 65536)).decode(errors="replace")
                 )
-        except (anyio.EndOfStream, anyio.IncompleteRead):
+        except anyio.EndOfStream, anyio.IncompleteRead:
             return
 
     async def relay_workspace(

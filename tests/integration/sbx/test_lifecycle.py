@@ -15,7 +15,7 @@ from octomate.habitat import HabitatError
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.process import ProcessExit
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from tests.integration.sbx import a_home_volume, remove_sandbox
@@ -30,16 +30,20 @@ async def test_cancelled_command_preserves_concurrent_invocation(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=image),
+        nerve=Nerve(),
+        workspaces=workspaces,
+        volumes=workspaces.volumes,
     )
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sibling = owner.model_copy(update={"conversation_id": uuid7()})
-    state = manager.residence(owner)
+    state = pool.residence(owner)
     sandbox = state.habitat
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(manager.close)
+    sbx_cleanup.push_async_callback(pool.close)
     first_id, peer_id = uuid7(), uuid7()
     ready = {first_id: asyncio.Event(), peer_id: asyncio.Event()}
     output = {first_id: bytearray(), peer_id: bytearray()}
@@ -48,7 +52,7 @@ async def test_cancelled_command_preserves_concurrent_invocation(
         key = peer_id if peer else first_id
 
         async with (
-            manager.enter(scope, key, a_home_volume(manager, scope)) as residence,
+            pool.enter(scope, key, a_home_volume(pool, scope)) as residence,
             AsyncExitStack() as resources,
         ):
             assert residence is state
@@ -112,9 +116,7 @@ async def test_cancelled_command_preserves_concurrent_invocation(
         assert (await peer).code == 0
         assert output[peer_id].endswith(b"peer-completed\n")
         assert not state.invocations
-        async with manager.enter(
-            owner, uuid7(), a_home_volume(manager, owner)
-        ) as resumed:
+        async with pool.enter(owner, uuid7(), a_home_volume(pool, owner)) as resumed:
             assert resumed is state
             result = await sandbox.run(
                 ["cat", "release-peer"], workdir=str(sandbox.mount_path)
@@ -132,32 +134,33 @@ async def test_manual_release_replaces_stale_mounts_and_preserves_the_profile(
     sbx_cleanup: AsyncExitStack,
 ) -> None:
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=os.environ["SBX_TEST_IMAGE"]),
-        Nerve(),
-        workspaces,
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=os.environ["SBX_TEST_IMAGE"]),
+        nerve=Nerve(),
+        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     sandbox = residence.habitat
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(manager.close)
-    profile = a_home_volume(manager, scope)
+    sbx_cleanup.push_async_callback(pool.close)
+    profile = a_home_volume(pool, scope)
     (profile.path / "memory.txt").write_text("retained")
     sandbox.mounts["home"] = PurePosixPath("/volumes/home")
     await sandbox.start()
     await sandbox.stop()
     with pytest.raises(HabitatError, match="mounts differ"):
-        async with manager.enter(scope, uuid7(), profile):
+        async with pool.enter(scope, uuid7(), profile):
             pytest.fail("Stale sandbox was reused")
-    await manager.stop(residence, reason="release")
+    await pool.stop(residence, reason="release")
     assert (
         sandbox.id
         not in (await sandbox.control("ls", quiet=True)).decode().splitlines()
     )
-    async with manager.enter(scope, uuid7(), profile):
+    async with pool.enter(scope, uuid7(), profile):
         result = await sandbox.run(
             ["cat", "memory.txt"], workdir=str(sandbox.path(profile))
         )
@@ -172,20 +175,22 @@ async def test_command_attachment_reuse_and_stop_start_persistence(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=image), Nerve(), workspaces, volumes=workspaces.volumes
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=image),
+        nerve=Nerve(),
+        workspaces=workspaces,
+        volumes=workspaces.volumes,
     )
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     other = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    sandbox = manager.residence(owner).habitat
+    sandbox = pool.residence(owner).habitat
     assert isinstance(sandbox, SbxHabitat)
     existing = (await sandbox.control("ls", "--quiet")).decode().splitlines()
-    assert manager.residence(owner).habitat.id not in existing
-    assert manager.residence(other).habitat.id not in existing
+    assert pool.residence(owner).habitat.id not in existing
+    assert pool.residence(other).habitat.id not in existing
     try:
-        async with manager.enter(
-            owner, uuid7(), a_home_volume(manager, owner)
-        ) as first:
+        async with pool.enter(owner, uuid7(), a_home_volume(pool, owner)) as first:
             async with sandbox.resident(
                 "cat", workdir="/home/agent/workspace"
             ) as stream:
@@ -196,15 +201,11 @@ async def test_command_attachment_reuse_and_stop_start_persistence(
                 )
                 await stream.send_eof()
             assert len(first.invocations) == 1
-            async with manager.enter(
-                owner, uuid7(), a_home_volume(manager, owner)
-            ) as peer:
+            async with pool.enter(owner, uuid7(), a_home_volume(pool, owner)) as peer:
                 assert first is peer
                 assert first.status.phase == "ready"
                 assert len(first.invocations) == 2
-            async with manager.enter(
-                other, uuid7(), a_home_volume(manager, other)
-            ) as second:
+            async with pool.enter(other, uuid7(), a_home_volume(pool, other)) as second:
                 assert first.habitat.id != second.habitat.id
             await sandbox.control(
                 "exec",
@@ -220,11 +221,9 @@ async def test_command_attachment_reuse_and_stop_start_persistence(
                 "Path('/home/agent/session-sentinel').write_text('session')",
             )
         assert not first.invocations
-        await manager.stop(manager.residence(owner))
-        assert manager.status(owner).phase == "stopped"
-        async with manager.enter(
-            owner, uuid7(), a_home_volume(manager, owner)
-        ) as restarted:
+        await pool.stop(pool.residence(owner))
+        assert pool.status(owner).phase == "stopped"
+        async with pool.enter(owner, uuid7(), a_home_volume(pool, owner)) as restarted:
             output = await sandbox.control(
                 "exec",
                 "--workdir",
@@ -245,8 +244,8 @@ async def test_command_attachment_reuse_and_stop_start_persistence(
                 )
             ).strip() == b"installed"
     finally:
-        for state in manager.residences.values():
+        for state in pool.residences.values():
             backend = state.habitat
             if isinstance(backend, SbxHabitat) and backend.managed:
                 sbx_cleanup.push_async_callback(remove_sandbox, backend)
-        sbx_cleanup.push_async_callback(manager.close)
+        sbx_cleanup.push_async_callback(pool.close)

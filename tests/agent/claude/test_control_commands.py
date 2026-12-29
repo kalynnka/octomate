@@ -1,5 +1,6 @@
 """Claude receives fixed slash commands in the configured habitat."""
 
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -65,7 +66,10 @@ async def test_fixed_command_reaches_the_configured_habitat(
     arguments: str,
 ) -> None:
     agent, context, client, host_options = execution
-    agent.octomate.habitats["native"].config = SbxHabitatConfig(image=IMAGE)
+    agent.octomate.habitats.pools["native"] = replace(
+        agent.octomate.habitats.pool("native"),
+        config=SbxHabitatConfig(image=IMAGE),
+    )
     selected = HabitatPreferences(name="native", mode="hosted")
     await agent.octomate.users.update_preferences(
         context.user_id, {"agents": {agent.id: {"habitat": selected}}}
@@ -87,7 +91,7 @@ async def test_fixed_command_reaches_the_configured_habitat(
     try:
         outcome = await deliver(agent, context, command, arguments)
     finally:
-        await agent.octomate.habitats["native"].close()
+        await agent.octomate.habitats.close()
     transport.assert_called_once()
     habitat, _ = transport.call_args.args
     assert isinstance(habitat, SbxHabitat)

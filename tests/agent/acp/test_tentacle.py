@@ -381,8 +381,8 @@ async def test_acp_requires_unambiguous_format_and_slot(
         json.dumps([unknown, secondary])
     )
     async with agent:
-        manager, _ = app.invocations.validate(agent, saved)
-        assert manager is app.habitats["native"]
+        habitat, _ = app.invocations.validate(agent, saved)
+        assert habitat is app.habitats.pool("native")
         (catalog,) = app.invocations.options(agent)["catalogs"]
         assert {choice.provider for choice in catalog["choices"]} == {
             None,

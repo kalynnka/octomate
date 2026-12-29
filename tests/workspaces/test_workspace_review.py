@@ -18,7 +18,7 @@ pytestmark = pytest.mark.parametrize("workspace_client", ["native"], indirect=Tr
 
 @pytest.fixture(autouse=True)
 def git_runtime(workspace_client: WorkspaceClient) -> None:
-    habitat = workspace_client.manager.residences[workspace_client.user.id].habitat
+    habitat = workspace_client.pool.residences[workspace_client.user.id].habitat
     assert isinstance(habitat, NativeHabitat)
     directory = os.environ.get("NATIVE_TEST_REH")
     if not directory:
@@ -305,7 +305,7 @@ async def test_review_stays_in_workspace(
 
 async def test_review_uses_thread_checkout(workspace_client: WorkspaceClient) -> None:
     c = workspace_client
-    async with c.manager.connect(c.thread, c.user.id) as workspace:
+    async with c.manager.connect("native", c.thread, c.user.id) as workspace:
         habitat = workspace.habitat
         await git(habitat, c.root, "init", "--template=")
         await git(
@@ -343,7 +343,7 @@ async def test_root_and_nested_repository_statistics(
     c = workspace_client
     nested = c.root / "clone"
     nested.mkdir()
-    async with c.manager.connect(c.thread, c.user.id) as workspace:
+    async with c.manager.connect("native", c.thread, c.user.id) as workspace:
         habitat = workspace.habitat
         await git(habitat, c.root, "init", "--template=")
         await git(habitat, nested, "init", "--template=")

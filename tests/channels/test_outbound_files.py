@@ -41,7 +41,6 @@ from tentacles.napcat import NapcatInk
 from tentacles.slack.ink import SlackInk
 from tests.channels.discord.fakes import a_message, a_thread
 from tests.support.channels import FakeChannelTentacle, stored_segment
-from tests.support.managers import a_habitat_manager
 from tests.support.nerve import drawing
 from tests.support.users import a_user, an_owned_profile
 
@@ -71,7 +70,9 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
         )
     )
     host = channel.octomate
-    host.habitats["selected"] = a_habitat_manager(host.workspaces)
+    host.habitats.pools["selected"] = replace(
+        host.habitats.pool("native"), name="selected"
+    )
     owner = await a_user(profiles={"im": "alice"})
     sender = an_owned_profile(user=owner)
     address = ChannelAddress("im", "thread", "room", "alice", "task")
@@ -90,7 +91,7 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
             )
         ]
     )
-    async with host.habitats["selected"].connect(thread, owner.id) as workspace:
+    async with host.habitats.connect("selected", thread, owner.id) as workspace:
         volume = {
             "project": workspace.volume,
             "tmp": workspace.tmp,
@@ -119,7 +120,7 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
         address: ChannelAddress, attachment: OutboundAttachment, *, reply_to: str | None
     ) -> str:
         data = b"".join([chunk async for chunk in attachment.chunks])
-        connections = host.habitats["selected"].residences[owner.id].connections
+        connections = host.habitats.pool("selected").residences[owner.id].connections
         assert bool(connections) == (attachment.name == "result.txt")
         uploads.append((len(channel.sent), reply_to, data))
         return "uploaded"
@@ -138,8 +139,8 @@ async def test_reply_files_use_the_source_workspace_and_preserve_order(
                 ChannelTopic(channel.id), Impulse(event, address)
             )
 
-    assert not host.habitats["selected"].residences[owner.id].connections
-    assert owner.id not in host.habitats["native"].residences
+    assert not host.habitats.pool("selected").residences[owner.id].connections
+    assert owner.id not in host.habitats.pool("native").residences
     assert uploads == [(1, "question", b"workspace"), (1, "question", b"stored")]
     text = "\n\n".join(
         message["text"] for _, _, messages, *_ in channel.sent for message in messages

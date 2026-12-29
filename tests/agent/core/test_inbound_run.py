@@ -753,7 +753,7 @@ async def test_handoff_uses_the_linked_senders_preferences_for_the_receiver(
     async with running_turn(host, signal) as receiver:
         assert (
             receiver.turns[0].invocation.habitat.config
-            is host.habitats[selected.name].config
+            is host.habitats.pool(selected.name).config
         )
         assert receiver.turns[0].invocation.habitat.mode == selected.mode
 
@@ -864,7 +864,7 @@ async def test_receiver_owns_execution_and_handoff(
         await receiver.entered.wait()
         assert (
             receiver.turns[0].invocation.habitat.config
-            is host.habitats[selected.name].config
+            is host.habitats.pool(selected.name).config
         )
         assert receiver.turns[0].invocation.habitat.mode == selected.mode
         assert receiver.siphon.reflexes

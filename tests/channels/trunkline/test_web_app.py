@@ -923,7 +923,7 @@ async def test_stale_preferences_block_every_turn_until_the_owner_clears_them(
             assert reason in str(error["message"])
             assert "Update or clear" in str(error["message"])
             assert not agent.turns
-            assert not app.habitats["native"].residences
+            assert all(not pool.residences for pool in app.habitats.pools.values())
             assert await app.users.saved_preferences(CONSOLE_USER_ID) == {
                 "agents": {agent.id: saved}
             }
@@ -1139,7 +1139,7 @@ async def test_a_followup_steers_the_running_trunkline_turn(
         assert followup.status_code == 202, followup.text
         invocation, prompt = await agent.received.get()
         assert invocation is agent.turns[0].invocation
-        assert invocation.habitat.config is octomate.habitats["local-srt"].config
+        assert invocation.habitat.config is octomate.habitats.pool("local-srt").config
         assert isinstance(invocation.habitat, SrtHabitat)
         assert invocation.habitat.mode == "hosted"
         assert isinstance(prompt, str)
@@ -2442,7 +2442,7 @@ async def test_codex_options_match_sbx_credentials_at_dispatch() -> None:
         app.agents["codex"],
         AgentPreferences(habitat=HabitatPreferences(name="managed", mode="hosted")),
     )
-    assert all(not manager.residences for manager in app.habitats.values())
+    assert all(not pool.residences for pool in app.habitats.pools.values())
 
 
 @pytest.mark.parametrize(
@@ -2629,7 +2629,7 @@ async def test_agent_options_list_deployment_choices_independently_of_saved_pref
     assert await app.users.saved_preferences(CONSOLE_USER_ID) == {
         "agents": {"codex": stale}
     }
-    assert all(not manager.residences for manager in app.habitats.values())
+    assert all(not pool.residences for pool in app.habitats.pools.values())
 
 
 @pytest.mark.parametrize(

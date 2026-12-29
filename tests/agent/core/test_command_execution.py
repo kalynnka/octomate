@@ -1107,7 +1107,7 @@ async def test_core_keeps_command_workspace_until_adapter_cleanup(
             prepared = agent.prepared_invocation
             assert prepared is not None
             assert prepared.owner_id == context.user_id
-            assert prepared.habitat.config is app.habitats[selected.name].config
+            assert prepared.habitat.config is app.habitats.pool(selected.name).config
             assert prepared.habitat.mode == selected.mode
             assert context.conversation is not None
             assert prepared.thread_id == context.conversation.thread_id
@@ -1131,7 +1131,10 @@ async def test_only_runtime_commands_require_a_supported_habitat(
     app: Octomate, agent: ExecutingAgent, context: CommandContext, runtime: bool
 ) -> None:
     agent.requires_runtime = runtime
-    app.habitats["native"].config = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
+    app.habitats.pools["native"] = replace(
+        app.habitats.pool("native"),
+        config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
+    )
     command = CommandIntent(command_id="skill")
     async with app.commands.validate(
         agent, context, command, delivery_id="habitat-policy"

@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -188,7 +189,9 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
     in_memory_engine: AsyncEngine,
 ) -> None:
     app = Octomate(config=OctomateConfig(auth=auth_config()))
-    app.habitats["native"].config = habitat.config
+    app.habitats.pools["native"] = replace(
+        app.habitats.pool("native"), config=habitat.config
+    )
     url = "http://127.0.0.1:1234/gateway/proof"
     monkeypatch.setattr(RehMcpGateway, "endpoint", AsyncMock(return_value=url))
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
@@ -257,7 +260,7 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
                 assert request["mcpServers"][0]["url"] == url
                 assert request["mcpServers"][0]["headers"] == []
     finally:
-        await app.habitats["native"].close()
+        await app.habitats.close()
 
 
 async def test_cancelling_guest_connection_reaps_process(

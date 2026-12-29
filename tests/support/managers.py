@@ -89,15 +89,12 @@ def an_invocation_manager(
     return InvocationManager(
         users=users,
         conversations=FakeConversationManager(),
-        habitats={
-            "native": HabitatManager(
-                NativeHabitatConfig(),
-                Nerve(),
-                workspaces,
-                volumes=workspaces.volumes,
-                name="native",
-            )
-        },
+        habitats=HabitatManager(
+            config={"native": NativeHabitatConfig()},
+            nerve=Nerve(),
+            workspaces=workspaces,
+            volumes=workspaces.volumes,
+        ),
         providers=ProviderRegistry(ProvidersConfig()),
     )
 
@@ -105,7 +102,10 @@ def an_invocation_manager(
 def a_habitat_manager(workspaces: WorkspaceManager) -> HabitatManager:
     """A native habitat manager preparing runs in `workspaces`."""
     return HabitatManager(
-        NativeHabitatConfig(), Nerve(), workspaces, volumes=workspaces.volumes
+        config={"native": NativeHabitatConfig()},
+        nerve=Nerve(),
+        workspaces=workspaces,
+        volumes=workspaces.volumes,
     )
 
 

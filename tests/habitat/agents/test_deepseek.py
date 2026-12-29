@@ -260,7 +260,7 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
             assert process.executable == ("/native/bin/dsh" if srt else "dsh")
             assert process.port == 0
             assert process.dsh_home == tmp_path / ".dsh"
-        del host.habitats["local"]
+        del host.habitats.pools["local"]
         assert await ink.acquire(session_id="session-1") is connections[0]
         assert await ink.acquire(session_id="other") is other
         assert connections[0].client.base_url == HttpUrl("http://127.0.0.1:4002")

@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import AsyncGenerator
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
@@ -111,7 +112,9 @@ async def test_independent_tentacle_negotiates_and_serves_callbacks(
     monkeypatch.setattr(AcpAgentTentacle, "habitable", ("workspace",))
     app = Octomate(config=OctomateConfig(auth=auth_config()))
     app.volumes.host_storage.root = storage_root
-    app.habitats["native"].config = habitat.config
+    app.habitats.pools["native"] = replace(
+        app.habitats.pool("native"), config=habitat.config
+    )
     # Make the adapter discoverable only on its configured host PATH.
     (tmp_path / "acp-host").symlink_to("/usr/bin/env")
     custom_provider.args.insert(0, custom_provider.command)
@@ -207,8 +210,9 @@ async def test_independent_tentacle_negotiates_and_serves_callbacks(
                 if callback == "terminal/create":
                     assert response["result"]["terminalId"]
                 if cold and method == "session/new":
-                    for residence in app.habitats["native"].residences.values():
-                        await app.habitats["native"].stop(residence)
-                        assert residence.status.phase == "stopped"
+                    for pool in app.habitats.pools.values():
+                        for residence in pool.residences.values():
+                            await pool.stop(residence)
+                            assert residence.status.phase == "stopped"
     finally:
-        await app.habitats["native"].close()
+        await app.habitats.close()

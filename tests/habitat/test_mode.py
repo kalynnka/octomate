@@ -23,7 +23,6 @@ from octomate.config.habitat import (
     SbxHabitatConfig,
     SrtHabitatConfig,
 )
-from octomate.dependencies import agent_habitat_managers
 from octomate.habitat import (
     HabitatError,
     HostedHabitat,
@@ -32,7 +31,7 @@ from octomate.habitat import (
 from octomate.habitat.native import NativeHabitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.user import HabitatPreferences
@@ -98,7 +97,7 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
     ):
         app = application.create_app()
     assert {
-        name: HabitatManager.resolve(app.habitats, agent, agent.config.habitat)[1]
+        name: app.habitats.resolve(agent, agent.config.habitat)[1]
         for name, agent in app.agents.items()
     } == {
         "codex": codex,
@@ -114,13 +113,12 @@ def test_factory_builds_every_harness_without_launching_a_habitat(
     assert app.agents["external"].habitable == ("native", "hosted")
     assert app.agents["deepseek"].habitable == app.agents["codex"].habitable
     assert OctomateConfig.model_validate_json(config.model_dump_json()) == config
-    assert app.habitats["native"].config == config.habitats["native"]
+    assert app.habitats.pool("native").config == config.habitats["native"]
     for agent in app.agents.values():
-        assert (
-            HabitatManager.resolve(app.habitats, agent, agent.config.habitat)[0]
-            is app.habitats[agent.config.habitat.name]
-        )
-    assert app.habitats["native"].residences == {}
+        assert app.habitats.resolve(agent, agent.config.habitat)[
+            0
+        ] is app.habitats.pool(agent.config.habitat.name)
+    assert all(not pool.residences for pool in app.habitats.pools.values())
     cli.assert_not_called()
 
 
@@ -141,7 +139,7 @@ def test_native_only_agent_cannot_inherit_managed_execution(
     with pytest.raises(ValueError, match=r"supports.*native"):
         app.connect(agent)
     assert not app.agents
-    assert not app.habitats["tools"].residences
+    assert all(not pool.residences for pool in app.habitats.pools.values())
 
 
 def test_native_is_the_default_provider() -> None:
@@ -357,11 +355,15 @@ def test_habitat_types_are_class_metadata_and_native_instances_have_distinct_ids
 
 async def test_native_invocation_shares_runtime_identity_and_cleanup() -> None:
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        NativeHabitatConfig(), Nerve(), workspaces, volumes=workspaces.volumes
+    pool = HabitatPool(
+        name="native",
+        config=NativeHabitatConfig(),
+        nerve=Nerve(),
+        workspaces=workspaces,
+        volumes=workspaces.volumes,
     )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    retained = manager.residence(scope).habitat
+    retained = pool.residence(scope).habitat
     invocation = copy(retained)
     assert invocation.id == retained.id
     assert invocation.reh is retained.reh
@@ -401,18 +403,12 @@ def test_habitat_override_must_be_enabled_and_supported_by_the_agent() -> None:
     agent = application.build_tentacle("claude", config.tentacles["claude"], app)
     assert isinstance(agent, AgentTentacle)
     with pytest.raises(ValueError, match="unknown habitat 'missing'"):
-        HabitatManager.resolve(
-            app.habitats, agent, HabitatPreferences(name="missing", mode="hosted")
-        )
+        app.habitats.resolve(agent, HabitatPreferences(name="missing", mode="hosted"))
     with pytest.raises(ValueError, match=r"enables.*native.*requested.*hosted"):
-        HabitatManager.resolve(
-            app.habitats, agent, HabitatPreferences(name="native", mode="hosted")
-        )
+        app.habitats.resolve(agent, HabitatPreferences(name="native", mode="hosted"))
     with pytest.raises(ValueError, match="does not support workspace"):
-        HabitatManager.resolve(
-            app.habitats, agent, HabitatPreferences(name="tools", mode="workspace")
-        )
-    assert all(not manager.residences for manager in app.habitats.values())
+        app.habitats.resolve(agent, HabitatPreferences(name="tools", mode="workspace"))
+    assert all(not pool.residences for pool in app.habitats.pools.values())
 
 
 def test_agent_requires_a_structured_habitat_selection() -> None:
@@ -455,20 +451,23 @@ async def test_agents_share_selected_pool_per_user_and_shutdown_all_pools(
     monkeypatch.setattr(SrtHabitat, "stop", srt_stop)
     with patch("logfire.configure"), patch("logging.basicConfig"):
         app = application.create_app()
-    managers = agent_habitat_managers(app)
-    assert managers["codex"] is managers["deepseek"] is app.habitats["shared-sbx"]
-    assert managers["codex"].name == "shared-sbx"
-    assert managers["claude"] is app.habitats["local-srt"]
+    codex_pool = app.users.defaults["agents"]["codex"]["habitat"].name
+    deepseek_pool = app.users.defaults["agents"]["deepseek"]["habitat"].name
+    claude_pool = app.users.defaults["agents"]["claude"]["habitat"].name
+    assert codex_pool == deepseek_pool == "shared-sbx"
+    assert claude_pool == "local-srt"
     owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     sibling = owner.model_copy(update={"conversation_id": uuid7()})
     other_user = owner.model_copy(update={"user_id": uuid7()})
     async with app.lifespan(app):
         async with (
-            managers["codex"].enter(owner, uuid7()) as first,
-            managers["deepseek"].enter(sibling, uuid7()) as shared,
-            managers["deepseek"].enter(other_user, uuid7()) as separate_user,
-            managers["claude"].enter(owner, uuid7()) as srt,
-            app.habitats["other-sbx"].enter(owner, uuid7()) as separate_pool,
+            app.habitats.pool(codex_pool).enter(owner, uuid7()) as first,
+            app.habitats.pool(deepseek_pool).enter(sibling, uuid7()) as shared,
+            app.habitats.pool(deepseek_pool).enter(
+                other_user, uuid7()
+            ) as separate_user,
+            app.habitats.pool(claude_pool).enter(owner, uuid7()) as srt,
+            app.habitats.pool("other-sbx").enter(owner, uuid7()) as separate_pool,
         ):
             assert first is shared
             assert isinstance(first.habitat, SbxHabitat)
@@ -484,13 +483,13 @@ async def test_agents_share_selected_pool_per_user_and_shutdown_all_pools(
             assert sbx_start.await_count == 3
             srt_start.assert_awaited_once()
         assert first.idle is not None
-    assert all(manager.closed for manager in app.habitats.values())
+    assert app.habitats.closed
     assert sbx_stop.await_count == 3
     srt_stop.assert_awaited_once()
     assert all(
         not residence.needs_cleanup
-        for manager in app.habitats.values()
-        for residence in manager.residences.values()
+        for pool in app.habitats.pools.values()
+        for residence in pool.residences.values()
     )
 
 
@@ -536,9 +535,7 @@ def test_acp_rejects_hosted_execution_without_nested_sandboxing() -> None:
         ("vm", "hosted"),
     }
     with pytest.raises(ValueError, match="OS sandbox"):
-        HabitatManager.resolve(
-            app.habitats, agent, AgentHabitatConfig(name="workspace")
-        )
+        app.habitats.resolve(agent, AgentHabitatConfig(name="workspace"))
     with pytest.raises(ValueError, match=r"OS sandbox.*saved preferences"):
         app.invocations.validate(
             agent, {"habitat": HabitatPreferences(name="workspace", mode="hosted")}
@@ -593,12 +590,13 @@ async def test_each_user_gets_one_habitat_shared_by_their_invocations(
     provider: type[SbxHabitat] | type[SrtHabitat],
 ) -> None:
     workspaces = a_workspace_manager()
-    manager = HabitatManager(
-        SbxHabitatConfig(image=IMAGE, idle_timeout=60)
+    pool = HabitatPool(
+        name="default",
+        config=SbxHabitatConfig(image=IMAGE, idle_timeout=60)
         if provider is SbxHabitat
         else SrtHabitatConfig(reh_dir=Path("/runtime")),
-        Nerve(),
-        workspaces,
+        nerve=Nerve(),
+        workspaces=workspaces,
         volumes=workspaces.volumes,
     )
     monkeypatch.setattr(provider, "prepare", AsyncMock())
@@ -609,22 +607,22 @@ async def test_each_user_gets_one_habitat_shared_by_their_invocations(
     other = owner.model_copy(update={"user_id": uuid7()})
     try:
         async with (
-            manager.enter(owner, uuid7()) as first,
-            manager.enter(peer, uuid7()) as shared,
-            manager.enter(other, uuid7()) as separate,
+            pool.enter(owner, uuid7()) as first,
+            pool.enter(peer, uuid7()) as shared,
+            pool.enter(other, uuid7()) as separate,
         ):
             assert first is shared
             assert first is not separate
             assert first.habitat.id != separate.habitat.id
             assert len(first.invocations) == 2
             assert len(separate.invocations) == 1
-        await manager.stop(first)
+        await pool.stop(first)
         assert first.status.phase == "stopped"
         assert separate.status.phase == "ready"
         assert separate.needs_cleanup
         stop.assert_awaited_once()
     finally:
-        await manager.close()
+        await pool.close()
     assert separate.status.phase == "stopped"
     assert stop.await_count == 2
 
@@ -661,9 +659,14 @@ def test_agent_uses_first_compatible_configured_mode(
     app = Octomate(config=config)
     agent = application.build_tentacle("codex", config.tentacles["codex"], app)
     assert isinstance(agent, AgentTentacle)
-    manager = app.habitats["execution"]
-    assert manager.create_habitat(uuid7()).mode == manager.config.modes[0]
-    assert HabitatManager.resolve(app.habitats, agent, agent.config.habitat) == (
-        manager,
+    pool = app.habitats.pool("execution")
+    assert (
+        pool.residence(
+            InvocationScope(user_id=uuid7(), conversation_id=uuid7())
+        ).habitat.mode
+        == pool.config.modes[0]
+    )
+    assert app.habitats.resolve(agent, agent.config.habitat) == (
+        pool,
         expected,
     )

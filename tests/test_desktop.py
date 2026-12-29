@@ -442,8 +442,11 @@ async def test_desktop_grants_only_the_local_owner_native_host_profiles(
         server = DesktopServer(app, child, "alice")
         owner = await server.auth.local_owner(create_as="alice")
         assert owner is not None
-        native = app.habitats["native"]
-        habitat = native.residence(HabitatScope(user_id=owner.id)).habitat
+        habitat = (
+            app.habitats.pool("native")
+            .residence(HabitatScope(user_id=owner.id))
+            .habitat
+        )
         assert isinstance(habitat, NativeHabitat)
         assert not habitat.host_profiles
         await server.startup()
@@ -497,17 +500,25 @@ async def test_desktop_grants_only_the_local_owner_native_host_profiles(
                 assert (agent.ink.pool.config.env or {})["CODEX_HOME"] == str(
                     profiles[name]
                 )
-    async with native.connect_profile(
-        HabitatScope(user_id=owner.id), "native"
-    ) as unscoped:
+    profile = await app.volumes.find_profile(owner.id, "native")
+    assert profile is not None
+    async with (
+        profile(),
+        app.habitats.pool("native").acquire(
+            profile, owner_id=owner.id, mode="native"
+        ) as unscoped,
+    ):
         assert isinstance(unscoped, NativeHabitat)
         assert unscoped.host_profiles == {}
-    async with native.connect_profile(
-        HabitatScope(user_id=owner.id), "native", agent_id="deepseek"
-    ) as scoped:
+    async with (
+        profile(),
+        app.habitats.pool("native").acquire(
+            profile, owner_id=owner.id, mode="native", agent_id="deepseek"
+        ) as scoped,
+    ):
         assert isinstance(scoped, NativeHabitat)
         assert scoped.host_profiles == {"deepseek": profiles["deepseek"]}
-    await app.habitats["native"].close()
+    await app.habitats.close()
 
 
 @pytest.mark.parametrize("granted", [False, True])
@@ -586,7 +597,7 @@ async def test_acp_only_uses_the_granted_agent_profile_for_native_turns(
                 )
     assert "MY_AGENT_DIR" not in custom_provider.env
     assert "HOME" not in custom_provider.env
-    await app.habitats["native"].close()
+    await app.habitats.close()
 
 
 @pytest.mark.parametrize("setup", ["prompt", "cancel", "reopen", "explicit"])

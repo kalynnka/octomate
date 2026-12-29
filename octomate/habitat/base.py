@@ -82,10 +82,10 @@ class HostedHabitat(Protocol):
     ) -> AbstractAsyncContextManager[ByteStream]: ...
 
 
-@runtime_checkable
-class PublishedHabitat(Protocol):
+class PublishedHabitat(ABC):
     """Expose a guest TCP service to core for the lifetime of the context."""
 
+    @abstractmethod
     def publish(self, port: int) -> AbstractAsyncContextManager[str]: ...
 
 

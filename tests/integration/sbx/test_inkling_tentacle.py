@@ -4,6 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -44,7 +45,10 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     host = Octomate()
-    host.habitats["native"].config = SbxHabitatConfig(image=image, modes=("workspace",))
+    host.habitats.pools["native"] = replace(
+        host.habitats.pool("native"),
+        config=SbxHabitatConfig(image=image, modes=("workspace",)),
+    )
     owner = await a_user("inkling-owner")
     project = await host.projects.create(owner.id, name="inkling-habitat")
     (project.root / "AGENTS.md").write_text("INKLING HABITAT ACCEPTANCE INSTRUCTIONS")
@@ -60,10 +64,10 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
     )
     address = thread.key.address("inkling-owner")
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
-    sandbox = host.habitats["native"].residence(scope).habitat
+    sandbox = host.habitats.pool("native").residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(host.habitats["native"].close)
+    sbx_cleanup.push_async_callback(host.habitats.close)
     requests = 0
     returned: list[ToolReturnPart] = []
 
@@ -177,7 +181,7 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
             assert "Linux" in shell.model_response_str()
             assert str(invocation.cwd) in shell.model_response_str()
         if turn == 0:
-            boot = await expire_idle(host.habitats["native"], scope)
+            boot = await expire_idle(host.habitats.pool("native"), scope)
     read = next(part for part in returned if part.tool_call_id == "read")
     assert "habitat-proof" in read.model_response_str()
     assert (project.root / "proof.txt").read_text() == "habitat-proof"

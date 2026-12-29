@@ -28,6 +28,7 @@ from octomate.habitat.base import (
     HabitatError,
     ManagedHabitat,
     ProxidCredential,
+    PublishedHabitat,
     RehPaths,
 )
 from octomate.schemas.volumes import Volume
@@ -79,7 +80,7 @@ class SbxOptions(TypedDict, total=False):
 
 
 @dataclass(kw_only=True)
-class SbxHabitat(ManagedHabitat):
+class SbxHabitat(ManagedHabitat, PublishedHabitat):
     type: ClassVar[HabitatType] = "sbx"
     mount_path: ClassVar[PurePosixPath] = PurePosixPath("/volumes")
     config: SbxHabitatConfig

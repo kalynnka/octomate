@@ -27,7 +27,6 @@ from octomate.schemas.commands import (
     CommandOutcome,
     CommandResult,
 )
-from octomate.schemas.habitat import HabitatScope
 from octomate.schemas.segments import TextSegment
 from octomate.tentacles.agent import AgentDeps
 from octomate.tentacles.deferred import DeferredSuspender
@@ -80,18 +79,27 @@ class DeepseekCommands:
                     )
             else:
                 name, mode = context.profile
-                manager = self.agent.deps.habitats[name]
-                scope = HabitatScope(
-                    user_id=context.user_id, thread_id=conversation.thread_id
+                pool = self.agent.deps.habitats.pool(name)
+                profile = await self.agent.deps.volumes.find_profile(
+                    context.user_id, pool.type
                 )
+                if profile is None:
+                    return CommandCatalog(
+                        context=context,
+                        status="unavailable",
+                        message="No DSH profile exists in the selected habitat.",
+                    )
+                await resources.enter_async_context(profile())
                 habitat = await resources.enter_async_context(
-                    manager.connect_profile(
-                        scope,
-                        mode,
+                    pool.acquire(
+                        profile,
+                        owner_id=context.user_id,
+                        mode=mode,
+                        thread_id=conversation.thread_id,
                         agent_id=self.agent.id if context.provider is None else None,
                     )
                 )
-                if habitat is None or habitat.mounts["home"] is None:
+                if habitat.mounts["home"] is None:
                     return CommandCatalog(
                         context=context,
                         status="unavailable",

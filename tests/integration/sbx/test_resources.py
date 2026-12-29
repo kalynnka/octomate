@@ -18,7 +18,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatPool
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from tests.habitat.test_contracts import IMAGE
@@ -126,9 +126,15 @@ async def test_single_user_resource_cost(
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     config = SbxHabitatConfig(image=image)
     workspaces = a_workspace_manager()
-    manager = HabitatManager(config, Nerve(), workspaces, volumes=workspaces.volumes)
+    pool = HabitatPool(
+        name="default",
+        config=config,
+        nerve=Nerve(),
+        workspaces=workspaces,
+        volumes=workspaces.volumes,
+    )
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    sandbox = manager.residence(scope).habitat
+    sandbox = pool.residence(scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     assert (
         sandbox.id
@@ -137,7 +143,7 @@ async def test_single_user_resource_cost(
     before = await host_usage()
     started = monotonic()
     try:
-        async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
+        async with pool.enter(scope, uuid7(), a_home_volume(pool, scope)):
             startup_seconds = monotonic() - started
             invoked = monotonic()
             async with sandbox.resident(
@@ -186,10 +192,10 @@ async def test_single_user_resource_cost(
             )
             peak_rss_mib = await sample_load(sandbox, pids)
         stopped = monotonic()
-        await manager.stop(manager.residence(scope))
+        await pool.stop(pool.residence(scope))
         stop_seconds = monotonic() - stopped
         resumed = monotonic()
-        async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
+        async with pool.enter(scope, uuid7(), a_home_volume(pool, scope)):
             resume_seconds = monotonic() - resumed
         report = {
             "host": f"{platform.system()} {platform.machine()}",
@@ -214,8 +220,8 @@ async def test_single_user_resource_cost(
         print(output.read_text())
         print(f"Resource report: {output}")
     finally:
-        for state in manager.residences.values():
+        for state in pool.residences.values():
             backend = state.habitat
             if isinstance(backend, SbxHabitat) and backend.managed:
                 sbx_cleanup.push_async_callback(remove_sandbox, backend)
-        sbx_cleanup.push_async_callback(manager.close)
+        sbx_cleanup.push_async_callback(pool.close)

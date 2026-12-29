@@ -131,7 +131,7 @@ Host managers injected into an `AgentTentacle` and carried as its default `Agent
 | `commands` | `CommandManager` | — | — |
 | `providers` | `ProviderRegistry` | — | — |
 | `invocations` | `InvocationManager` | — | — |
-| `habitats` | `dict[str, HabitatManager]` | — | — |
+| `habitats` | `HabitatManager` | — | — |
 | `projects` | `ProjectManager` | — | — |
 | `threads` | `ThreadManager` | — | — |
 | `files` | `FileManager` | — | — |

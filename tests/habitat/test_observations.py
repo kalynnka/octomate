@@ -59,9 +59,9 @@ async def client(app: Octomate) -> AsyncIterator[httpx2.AsyncClient]:
 async def test_snapshot_is_owner_scoped_and_does_not_create_residences(
     app: Octomate, owner: User, client: httpx2.AsyncClient
 ) -> None:
-    manager = app.habitats["sandbox"]
+    pool = app.habitats.pool("sandbox")
     bob = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    manager.report(manager.residence(bob), "ready")
+    pool.report(pool.residence(bob), "ready")
     response = await client.get(f"/api/habitats?user_id={bob.user_id}")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
@@ -74,7 +74,7 @@ async def test_snapshot_is_owner_scoped_and_does_not_create_residences(
     ]
     assert all("provider" not in row for row in statuses)
     assert all(row["event"] is None for row in statuses)
-    assert all(owner.id not in manager.residences for manager in app.habitats.values())
+    assert all(owner.id not in pool.residences for pool in app.habitats.pools.values())
     assert list(app.tentacles) == []
 
 
@@ -111,7 +111,7 @@ async def test_release_removes_only_the_owners_named_sandbox_after_core_restart(
     control.assert_awaited_with("rm", "--force", name)
     assert (await client.delete("/api/habitats/sandbox/runtime")).status_code == 200
     assert control.await_count == 3
-    assert not app.habitats["other-sandbox"].residences
+    assert not app.habitats.pool("other-sandbox").residences
     assert (await client.delete("/api/habitats/missing/runtime")).status_code == 404
     assert (await client.delete("/api/habitats/native/runtime")).status_code == 409
 
@@ -122,14 +122,14 @@ async def test_release_rejects_active_runs_and_connections_then_stops_workspace(
     client: httpx2.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manager = app.habitats["workspace"]
+    pool = app.habitats.pool("workspace")
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     stop = AsyncMock()
     monkeypatch.setattr(residence.habitat, "stop", stop)
     monkeypatch.setattr(residence.habitat, "prepare", AsyncMock())
     url = "/api/habitats/workspace/runtime"
-    async with manager.enter(scope, uuid7()):
+    async with pool.enter(scope, uuid7()):
         assert (await client.delete(url)).status_code == 409
     residence.connections.add(uuid7())
     assert (await client.delete(url)).status_code == 409
@@ -146,34 +146,34 @@ async def test_failed_removal_can_be_retried_without_startup(
     client: httpx2.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manager = app.habitats["sandbox"]
+    pool = app.habitats.pool("sandbox")
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
-    residence = manager.residence(scope)
-    manager.report(residence, "failed", error=HabitatError("Mounts differ"))
+    residence = pool.residence(scope)
+    pool.report(residence, "failed", error=HabitatError("Mounts differ"))
     remove = AsyncMock(side_effect=[HabitatError("Removal failed"), None])
     monkeypatch.setattr(SbxHabitat, "remove", remove)
     url = "/api/habitats/sandbox/runtime"
     response = await client.delete(url)
     assert response.status_code == 409
     assert response.json()["detail"] == "Removal failed"
-    assert manager.status(scope).phase == "failed"
+    assert pool.status(scope).phase == "failed"
     assert (await client.delete(url)).json()["phase"] == "stopped"
 
 
 async def test_named_updates_are_private_and_readers_do_not_own_invocations(
     app: Octomate, owner: User
 ) -> None:
+    sandbox = app.habitats.pool("sandbox")
+    other = app.habitats.pool("other-sandbox")
     scope = InvocationScope(
         user_id=owner.id, conversation_id=uuid7(), thread_id=uuid7()
     )
-    manager = app.habitats["sandbox"]
-    residence = manager.residence(scope)
+    residence = sandbox.residence(scope)
     invocations = {uuid7(), uuid7()}
     residence.invocations.update(invocations)
-    manager.report(
+    sandbox.report(
         residence, "ready", scope=scope, invocation_id=next(iter(invocations))
     )
-    other = app.habitats["other-sandbox"]
     bob = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     socket = ConsoleSocket(app, f"user_id={bob.user_id}", path="/api/habitats/live")
     assert (await socket.outbound.get())["type"] == "websocket.accept"
@@ -201,37 +201,37 @@ async def test_subscription_precedes_snapshot_and_reconnect(
     monkeypatch: pytest.MonkeyPatch,
     during: str,
 ) -> None:
-    manager = app.habitats["workspace"]
+    pool = app.habitats.pool("workspace")
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
-    residence = manager.residence(scope)
-    manager.report(residence, "preparing")
+    residence = pool.residence(scope)
+    pool.report(residence, "preparing")
     accepting = WebSocket.accept
 
     async def accept(socket: WebSocket) -> None:
         await accepting(socket)
         if during == "handshake":
-            manager.report(residence, "ready")
+            pool.report(residence, "ready")
 
     monkeypatch.setattr(WebSocket, "accept", accept)
     socket = ConsoleSocket(app, path="/api/habitats/live")
     assert (await socket.outbound.get())["type"] == "websocket.accept"
     response = await client.get("/api/habitats")
-    observed = next(row for row in response.json() if row["name"] == manager.name)
+    observed = next(row for row in response.json() if row["name"] == "workspace")
     assert observed["event"]["phase"] == (
         "ready" if during == "handshake" else "preparing"
     )
     if during == "snapshot":
-        manager.report(residence, "ready")
+        pool.report(residence, "ready")
     message = await socket.outbound.get()
     assert message["type"] == "websocket.send"
     assert wire_event_adapter.validate_json(message["text"]) == residence.status
     await socket.leave()
     monkeypatch.undo()
-    manager.report(residence, "stopped")
+    pool.report(residence, "stopped")
     socket = ConsoleSocket(app, path="/api/habitats/live")
     assert (await socket.outbound.get())["type"] == "websocket.accept"
     response = await client.get("/api/habitats")
-    observed = next(row for row in response.json() if row["name"] == manager.name)
+    observed = next(row for row in response.json() if row["name"] == "workspace")
     assert observed["event"] == residence.status.model_dump(mode="json")
     assert socket.outbound.empty()
     await socket.leave()
@@ -243,9 +243,9 @@ async def test_unexpected_startup_diagnostics_are_not_exposed(
     client: httpx2.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manager = app.habitats["workspace"]
+    pool = app.habitats.pool("workspace")
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     monkeypatch.setattr(
         residence.habitat,
         "prepare",
@@ -253,12 +253,12 @@ async def test_unexpected_startup_diagnostics_are_not_exposed(
     )
     monkeypatch.setattr(residence.habitat, "stop", AsyncMock())
     with pytest.raises(RuntimeError, match="secret guest diagnostic"):
-        async with manager.enter(scope, uuid7()):
+        async with pool.enter(scope, uuid7()):
             pytest.fail("Failed preparation dispatched an invocation")
     response = await client.get("/api/habitats")
     assert "secret guest diagnostic" not in response.text
     assert (
-        next(row for row in response.json() if row["name"] == manager.name)["event"][
+        next(row for row in response.json() if row["name"] == "workspace")["event"][
             "phase"
         ]
         == "failed"
@@ -269,14 +269,14 @@ async def test_unexpected_startup_diagnostics_are_not_exposed(
 async def test_slow_reader_disconnects_without_changing_runtime_state(
     app: Octomate, owner: User
 ) -> None:
-    manager = app.habitats["workspace"]
+    pool = app.habitats.pool("workspace")
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
-    residence = manager.residence(scope)
+    residence = pool.residence(scope)
     socket = ConsoleSocket(app, path="/api/habitats/live")
     assert (await socket.outbound.get())["type"] == "websocket.accept"
     # Fill the bounded subscription without yielding to its reader.
     for _ in range(257):
-        manager.report(residence, "ready")
+        pool.report(residence, "ready")
     while True:
         message = await asyncio.wait_for(socket.outbound.get(), 2)
         if message["type"] == "websocket.close":

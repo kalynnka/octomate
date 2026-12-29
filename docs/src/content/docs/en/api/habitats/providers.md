@@ -60,7 +60,7 @@ def resident(
 ### `PublishedHabitat`
 
 ```python
-class PublishedHabitat(Protocol)
+class PublishedHabitat(ABC)
 ```
 
 Expose a guest TCP service to core for the lifetime of the context.
@@ -68,6 +68,7 @@ Expose a guest TCP service to core for the lifetime of the context.
 #### `publish`
 
 ```python
+@abstractmethod
 def publish(self, port: int) -> AbstractAsyncContextManager[str]
 ```
 
@@ -907,7 +908,7 @@ CLI controls; the kit defines the sandbox itself.
 
 ```python
 @dataclass(kw_only=True)
-class SbxHabitat(ManagedHabitat)
+class SbxHabitat(ManagedHabitat, PublishedHabitat)
 ```
 
 **Attributes**

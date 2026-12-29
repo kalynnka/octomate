@@ -19,7 +19,6 @@ from octomate.config.agents import (
 )
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.srt import SrtHabitat
-from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import HabitatScope
 from tests.channels.trunkline.test_web_app import ConsoleSocket
 from tests.support.agents import FakeAgent
@@ -57,26 +56,21 @@ async def test_workspace_ssh(
     for path in (operator, native, sbx):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("synthetic")
-    manager = HabitatManager(
+    pool = await c.select_habitat(
+        "srt-ssh",
         SrtHabitatConfig(
             executable=os.environ["SRT_TEST_EXECUTABLE"],
             reh_dir=Path(os.environ["SRT_TEST_REH"]),
         ),
-        c.app.nerves.events,
-        c.app.workspaces,
-        volumes=c.app.volumes,
     )
-    residence = manager.residence(
-        HabitatScope(user_id=c.user.id, thread_id=c.thread.id)
-    )
-    await c.select_habitat(manager)
+    residence = pool.residence(HabitatScope(user_id=c.user.id, thread_id=c.thread.id))
     c.principal.scopes = ["habitat:ssh"]
     key = asyncssh.generate_private_key("ssh-ed25519")
     client, relay = socket.socketpair()
     relay.setblocking(False)
     loop = asyncio.get_running_loop()
     async with AsyncExitStack() as resources:
-        resources.push_async_callback(manager.close)
+        resources.push_async_callback(c.manager.close)
         resources.enter_context(client)
         resources.enter_context(relay)
         habitat = residence.habitat

@@ -28,11 +28,11 @@ from octomate import Octomate
 from octomate.auth import current_session
 from octomate.config import OctomateConfig
 from octomate.config.channels import FastapiChannelConfig
-from octomate.config.habitat import SbxHabitatConfig
+from octomate.config.habitat import HabitatConfig, SbxHabitatConfig
 from octomate.database import async_session
-from octomate.habitat.base import HabitatError, ManagedHabitat
+from octomate.habitat import HabitatError, ManagedHabitat
 from octomate.habitat.reh.client import RehClient, RpcValue, decode, encode
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatManager, HabitatPool
 from octomate.schemas.auth import UserSession
 from octomate.schemas.authorization import OAuthPrincipal
 from octomate.schemas.files import File
@@ -70,12 +70,24 @@ class WorkspaceClient:
     def project_url(self) -> str:
         return f"/api/workspace/rpc?project_id={self.project.id}"
 
-    async def select_habitat(self, manager: HabitatManager) -> None:
-        self.app.habitats[manager.name] = manager
-        selected = HabitatPreferences(name=manager.name, mode=manager.config.modes[0])
+    @property
+    def pool(self) -> HabitatPool:
+        return self.manager.pool("native")
+
+    async def select_habitat(self, name: str, config: HabitatConfig) -> HabitatPool:
+        pool = HabitatPool(
+            name=name,
+            config=config,
+            nerve=self.app.nerves.events,
+            workspaces=self.app.workspaces,
+            volumes=self.app.volumes,
+        )
+        self.app.habitats.pools[name] = pool
+        selected = HabitatPreferences(name=name, mode=config.modes[0])
         await self.app.users.update_preferences(
             self.user.id, {"agents": {"inkling": {"habitat": selected}}}
         )
+        return pool
 
     def resource(
         self, path: str = "", volume_id: UUID7 | None = None
@@ -137,15 +149,18 @@ async def workspace_client(
         )
         await session.commit()
     agent = FakeAgent(octomate=app)
-    manager = app.habitats["native"]
+    manager = app.habitats
     if remote:
-        manager.config = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
+        manager.pools["native"] = replace(
+            manager.pool("native"),
+            config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
+        )
     app.connect(agent)
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
-    residence = manager.residence(
+    residence = manager.pool("native").residence(
         InvocationScope(
             user_id=user.id, conversation_id=conversation.id, thread_id=thread.id
-        )
+        ),
     )
 
     if remote:
@@ -313,7 +328,7 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
         assert response.headers["content-disposition"].endswith("''report.pdf")
         if c.remote:
             assert not (await c.project.volume).path.exists()
-        mounts = c.manager.residences[c.user.id].habitat.mounts
+        mounts = c.pool.residences[c.user.id].habitat.mounts
         assert not mounts.get("tmp")
         assert not mounts["attachments"]
         assert not mounts["environments"]
@@ -338,7 +353,7 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
         c.principal.user_id = other.id
         assert (await client.get(f"{url}/1/content")).status_code == 404
         c.principal.user_id = c.user.id
-        c.app.habitats.clear()
+        c.app.habitats.pools.clear()
         assert (await client.get(f"{url}/1/content")).status_code == 409
 
 
@@ -351,13 +366,13 @@ async def test_download_holds_an_active_chat_volume_without_reopening_expired_st
     async with volume() as root:
         path = root / "output.txt"
         path.write_text("active")
-        async with c.manager.connect_volume(volume):
+        async with c.manager.open_volume(volume):
             assert volume.storage.uses == 2
         assert path.read_text() == "active"
     root.mkdir()
     path.write_text("abandoned")
     with pytest.raises(FileNotFoundError):
-        async with c.manager.connect_volume(volume):
+        async with c.manager.open_volume(volume):
             pytest.fail("A download revived an expired workspace")
     assert path.read_text() == "abandoned"
     assert volume.storage.uses == 0
@@ -402,7 +417,7 @@ async def test_download_uses_only_the_selected_volume_without_preparing_checkout
         assert tmp.storage.uses == 1
         assert b"".join([chunk async for chunk in file.chunks]) == b"temporary"
     assert tmp.storage.uses == 0
-    assert not c.manager.residences[c.user.id].habitat.mounts["working"]
+    assert not c.pool.residences[c.user.id].habitat.mounts["working"]
     with pytest.raises(PermissionError):
         async with c.app.files.open_attachment(
             replace(source, thread_id=c.thread.id), owner_id=c.user.id
@@ -447,7 +462,7 @@ async def test_editor_target_uses_primary_habitat_directory(
         return
     assert response.status_code == 200
     assert response.json() == {"directory": "/volumes/project", "os": "linux"}
-    assert not c.manager.residences[c.user.id].connections
+    assert not c.pool.residences[c.user.id].connections
 
 
 async def test_project_workspace_needs_no_thread(
@@ -841,7 +856,7 @@ async def test_multiplexed_threads_keep_separate_roots_and_permissions(
             encode([100, 4, "remoteFilesystem", "readFile", 1]) + encode([file])
         )
         assert receive(socket) == ([201, 4], b"other")
-    assert not c.manager.residences[c.user.id].connections
+    assert not c.pool.residences[c.user.id].connections
 
 
 async def test_attachment_rechecks_ownership_and_habitat_without_closing_socket(
@@ -851,13 +866,8 @@ async def test_attachment_rechecks_ownership_and_habitat_without_closing_socket(
     target = await c.app.threads.get(c.thread.id, with_messages=False)
     assert target is not None
     target.owner_id = uuid7()
-    c.app.habitats["other"] = HabitatManager(
-        c.manager.config,
-        c.app.nerves.events,
-        c.app.workspaces,
-        volumes=c.app.volumes,
-        name="other",
-    )
+    native_config = c.pool.config
+    c.app.habitats.pools["other"] = replace(c.pool, name="other")
     agent = FakeAgent(id="other", octomate=c.app)
     c.app.connect(agent)
     await c.app.users.update_preferences(
@@ -866,7 +876,7 @@ async def test_attachment_rechecks_ownership_and_habitat_without_closing_socket(
             "agents": {
                 agent.id: {
                     "habitat": HabitatPreferences(
-                        name="other", mode=c.manager.config.modes[0]
+                        name="other", mode=native_config.modes[0]
                     )
                 }
             }
@@ -980,8 +990,8 @@ async def test_cold_connection_reuses_habitat_and_balances_uses(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    residence = c.manager.residences.get(c.user.id)
-    async with c.manager.connect(c.thread, c.user.id) as workspace:
+    residence = c.pool.residences.get(c.user.id)
+    async with c.manager.connect("native", c.thread, c.user.id) as workspace:
         volume = workspace.volume
         assert (
             workspace.habitat.mounts["working"][volume.id]
@@ -994,11 +1004,11 @@ async def test_cold_connection_reuses_habitat_and_balances_uses(
             assert not residence.invocations
             assert not residence.conversations
             assert residence.idle is None
-        async with c.manager.connect(c.thread, c.user.id) as peer:
+        async with c.manager.connect("native", c.thread, c.user.id) as peer:
             assert peer.volume.storage.uses == 2
             if residence is not None:
                 assert peer.habitat is workspace.habitat
-                await c.manager.stop(residence)
+                await c.pool.stop(residence)
                 assert residence.status.phase == "ready"
                 assert len(residence.connections) == 2
         assert volume.storage.uses == 1
@@ -1009,12 +1019,12 @@ async def test_cold_connection_reuses_habitat_and_balances_uses(
         assert not residence.connections
         first_timer = residence.idle
         assert first_timer is not None
-        async with c.manager.connect(c.thread, c.user.id):
+        async with c.manager.connect("native", c.thread, c.user.id):
             assert first_timer.cancelled()
             assert residence.idle is None
-        await c.manager.stop(residence)
+        await c.pool.stop(residence)
         assert residence.status.phase == "stopped"
-        async with c.manager.connect(c.thread, c.user.id):
+        async with c.manager.connect("native", c.thread, c.user.id):
             assert residence.status.phase == "ready"
 
 
@@ -1029,17 +1039,19 @@ async def test_stdio_holds_the_owners_guest_worktree(
         project=c.project,
         worktree=True,
     )
-    residence = c.manager.residences[c.user.id]
+    residence = c.pool.residences[c.user.id]
     process = AsyncMock()
     launch = Mock(return_value=process)
     monkeypatch.setattr(residence.habitat, "bootstrap", launch)
-    monkeypatch.setattr(c.manager.workspaces, "worktree", AsyncMock())
+    monkeypatch.setattr(c.pool.workspaces, "worktree", AsyncMock())
     with pytest.raises(PermissionError, match="owner"):
-        async with c.manager.connect_stdio(thread, uuid7(), "cat"):
+        async with c.manager.connect_stdio("native", thread, uuid7(), "cat"):
             pytest.fail("Another user opened the workspace")
     launch.assert_not_called()
     with anyio.CancelScope() as scope:
-        async with c.manager.connect_stdio(thread, c.user.id, "cat") as stream:
+        async with c.manager.connect_stdio(
+            "native", thread, c.user.id, "cat"
+        ) as stream:
             launch.assert_called_once_with(
                 "cat",
                 workdir=f"/volumes/project/.worktrees/{thread.id}",
@@ -1060,7 +1072,7 @@ async def test_stdio_refuses_native_execution(
 ) -> None:
     c = workspace_client
     with pytest.raises(HabitatError, match="managed habitat"):
-        async with c.manager.connect_stdio(c.thread, c.user.id, "cat"):
+        async with c.manager.connect_stdio("native", c.thread, c.user.id, "cat"):
             pytest.fail("Native execution was allowed")
 
 
@@ -1071,12 +1083,12 @@ async def test_agent_and_connection_keep_each_other_warm(
     scope = InvocationScope(
         user_id=c.user.id, thread_id=c.thread.id, conversation_id=uuid7()
     )
-    async with c.manager.enter(scope, uuid7()) as residence:
-        async with c.manager.connect(c.thread, c.user.id):
+    async with c.pool.enter(scope, uuid7()) as residence:
+        async with c.manager.connect("native", c.thread, c.user.id):
             assert len(residence.connections) == len(residence.invocations) == 1
         assert not residence.connections
         assert residence.idle is None
-        await c.manager.stop(residence)
+        await c.pool.stop(residence)
         assert residence.status.phase == "ready"
     assert residence.idle is not None
 
@@ -1085,10 +1097,10 @@ async def test_startup_failure_releases_storage(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    residence = c.manager.residences[c.user.id]
+    residence = c.pool.residences[c.user.id]
     residence.habitat.prepare = AsyncMock(side_effect=OSError("failed to start"))
     with pytest.raises(OSError, match="failed to start"):
-        async with c.manager.connect(c.thread, c.user.id):
+        async with c.manager.connect("native", c.thread, c.user.id):
             pytest.fail("Failed habitat must not connect")
     assert not residence.connections
     assert residence.status.phase == "failed"
@@ -1104,7 +1116,7 @@ async def test_concurrent_calls_and_cancellation(
     cancel_request: bool,
 ) -> None:
     c = workspace_client
-    async with c.manager.connect(c.thread, c.user.id) as workspace:
+    async with c.manager.connect("native", c.thread, c.user.id) as workspace:
         filesystem = await workspace.filesystem()
         started, cancelled = asyncio.Event(), asyncio.Event()
         socket = AsyncMock(spec=WebSocket)
@@ -1181,7 +1193,7 @@ async def test_disconnect_during_cold_start_releases_connection(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    residence = c.manager.residences[c.user.id]
+    residence = c.pool.residences[c.user.id]
     started = asyncio.Event()
 
     async def prepare(*volumes: Volume) -> None:
@@ -1234,7 +1246,7 @@ async def test_worktree_filesystem_uses_checkout_root(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    async with c.manager.connect(c.thread, c.user.id) as workspace:
+    async with c.manager.connect("native", c.thread, c.user.id) as workspace:
         checkout = c.root / ".worktrees" / str(c.thread.id)
         checkout.mkdir(parents=True)
         (checkout / "file").write_bytes(b"checkout")
@@ -1255,7 +1267,7 @@ async def test_additional_projects_are_selected_once_per_connection(
 ) -> None:
     c = workspace_client
     host = (
-        c.manager.residences[c.user.id].habitat.host_path / "extra"
+        c.pool.residences[c.user.id].habitat.host_path / "extra"
         if c.remote
         else c.root.parent / "extra"
     )
@@ -1266,12 +1278,12 @@ async def test_additional_projects_are_selected_once_per_connection(
     async with async_session() as session:
         session.add(extra)
         await session.commit()
-    async with c.manager.connect(c.thread, c.user.id) as workspace:
+    async with c.manager.connect("native", c.thread, c.user.id) as workspace:
         filesystem = await workspace.filesystem()
         with pytest.raises(PermissionError):
             await filesystem.call("readFile", [c.resource("file", extra.volume_id)])
     thread = await c.app.threads.set_additional_projects(c.thread, [extra])
-    async with c.manager.connect(thread, c.user.id) as workspace:
+    async with c.manager.connect("native", thread, c.user.id) as workspace:
         filesystem = await workspace.filesystem()
         assert (
             await filesystem.call("readFile", [c.resource("file", extra.volume_id)])

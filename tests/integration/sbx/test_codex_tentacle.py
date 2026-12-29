@@ -78,7 +78,9 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
             {"openai": {"api_key": os.environ["SBX_TEST_OPENAI_API_KEY"]}}
         )
     host = Octomate(config=config)
-    host.habitats["native"].config = SbxHabitatConfig(image=image)
+    host.habitats.pools["native"] = replace(
+        host.habitats.pool("native"), config=SbxHabitatConfig(image=image)
+    )
     owner = await a_user("codex-owner", profiles={"im": "codex-owner"})
     profile = await host.users.profile("im", "codex-owner")
     assert profile is not None
@@ -102,13 +104,13 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
         channel_thread_id="codex-work",
     )
     sandbox = (
-        host.habitats["native"]
+        host.habitats.pool("native")
         .residence(InvocationScope(user_id=owner.id, conversation_id=uuid7()))
         .habitat
     )
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
-    sbx_cleanup.push_async_callback(host.habitats["native"].close)
+    sbx_cleanup.push_async_callback(host.habitats.close)
 
     async with AsyncExitStack() as resources:
         overrides: tuple[str, ...] = ()
@@ -306,17 +308,17 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                     {"serverId": "octomate", "name": "projects_list", "args": {}},
                 )
             assert (
-                not host.habitats["native"]
+                not host.habitats.pool("native")
                 .residence(
                     InvocationScope(
                         user_id=owner.id, conversation_id=invocation.conversation.id
-                    )
+                    ),
                 )
                 .invocations
             )
             if turn == 1:
                 boot = await expire_idle(
-                    host.habitats["native"],
+                    host.habitats.pool("native"),
                     InvocationScope(
                         user_id=owner.id, conversation_id=invocation.conversation.id
                     ),

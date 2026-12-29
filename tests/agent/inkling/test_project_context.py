@@ -286,7 +286,7 @@ async def attachment_app() -> AsyncIterator[Octomate]:
     try:
         yield app
     finally:
-        await app.habitats["native"].close()
+        await app.habitats.close()
 
 
 @pytest.mark.parametrize("cold_reentry", [False, True])
@@ -392,10 +392,10 @@ async def test_attachment_read_approval_and_thread_reentry(
             )
             assert result.output == "done"
         if turn == 0 and cold_reentry:
-            manager = octomate.habitats["native"]
-            for residence in manager.residences.values():
-                await manager.stop(residence)
-                assert residence.status.phase == "stopped"
+            for pool in octomate.habitats.pools.values():
+                for residence in pool.residences.values():
+                    await pool.stop(residence)
+                    assert residence.status.phase == "stopped"
     assert len(invocation_ids) == 4
     assert len(results) == 2
     assert (

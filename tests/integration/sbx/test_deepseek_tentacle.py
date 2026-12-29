@@ -76,13 +76,14 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     owner, other = await a_user("dsh-owner"), await a_user("dsh-other")
     owner_scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
     other_scope = InvocationScope(user_id=other.id, conversation_id=uuid7())
-    sandbox = host.habitats["shared-sbx"].residence(owner_scope).habitat
-    peer = host.habitats["shared-sbx"].residence(other_scope).habitat
+    pool = host.habitats.pool("shared-sbx")
+    sandbox = pool.residence(owner_scope).habitat
+    peer = pool.residence(other_scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     assert isinstance(peer, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
     sbx_cleanup.push_async_callback(remove_sandbox, peer)
-    sbx_cleanup.push_async_callback(host.habitats["shared-sbx"].close)
+    sbx_cleanup.push_async_callback(host.habitats.close)
     core_home = tmp_path / "core-dsh"
     core_home.mkdir()
     credentials = "version: 1\nrefs:\n  OCTOMATE_DSH_TEST_TOKEN: synthetic\n"
@@ -143,10 +144,10 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     monkeypatch.setattr(tentacle, "answer_approval", approval)
     monkeypatch.setattr(tentacle, "answer_questions", question)
     async with tentacle:
-        async with host.habitats["shared-sbx"].enter(
+        async with pool.enter(
             owner_scope,
             uuid7(),
-            a_home_volume(host.habitats["shared-sbx"], owner_scope),
+            a_home_volume(pool, owner_scope),
         ):
             guest_module = await sandbox.control(
                 "exec",
@@ -254,7 +255,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 )
                 await assert_harness_sharing(host, invocation, other_scope)
             if turn == 1:
-                boot = await expire_idle(host.habitats["shared-sbx"], owner_scope)
+                boot = await expire_idle(pool, owner_scope)
         assert conversation is not None
         assert len(conversation.runs) == 3
         assert approval.await_count == question.await_count == 3
@@ -273,8 +274,9 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
 async def assert_harness_sharing(
     host: Octomate, invocation: Invocation, other_scope: InvocationScope
 ) -> None:
+    pool = host.habitats.pool("shared-sbx")
     sandbox = invocation.habitat
-    peer = host.habitats["shared-sbx"].residence(other_scope).habitat
+    peer = pool.residence(other_scope).habitat
     assert isinstance(sandbox, SbxHabitat)
     assert isinstance(peer, SbxHabitat)
     # A second harness reads the DSH-created file inside the very same VM.
@@ -301,10 +303,10 @@ async def assert_harness_sharing(
             response_model=FsReadFileResponse,
         )
         assert b64decode(content.data_base64) == b"habitat-proof"
-        async with host.habitats["shared-sbx"].enter(
+        async with pool.enter(
             other_scope,
             uuid7(),
-            a_home_volume(host.habitats["shared-sbx"], other_scope),
+            a_home_volume(pool, other_scope),
         ):
             assert peer.id != sandbox.id
             hidden = await peer.control(

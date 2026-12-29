@@ -167,7 +167,7 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     owner = await a_user()
     tentacle = _tentacle(FakeConversationManager())
     habitat = (
-        tentacle.deps.habitats["native"]
+        tentacle.deps.habitats.pool("native")
         .residence(HabitatScope(user_id=owner.id))
         .habitat
     )

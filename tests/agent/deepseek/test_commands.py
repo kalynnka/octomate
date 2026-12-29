@@ -46,7 +46,10 @@ async def agent(
 ) -> AsyncGenerator[DeepseekTentacle]:
     host = Octomate()
     if getattr(request, "param", "native") == "srt":
-        host.habitats["native"].config = SrtHabitatConfig(reh_dir=Path("/runtime"))
+        host.habitats.pools["native"] = replace(
+            host.habitats.pool("native"),
+            config=SrtHabitatConfig(reh_dir=Path("/runtime")),
+        )
     agent = DeepseekTentacle(host, config=DeepseekConfig(), deps=host.managers)
     host.connect(agent)
     connection = DeepseekConnection(client)

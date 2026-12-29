@@ -68,8 +68,7 @@ async def host(
     try:
         yield host
     finally:
-        for manager in host.habitats.values():
-            await manager.close()
+        await host.habitats.close()
 
 
 async def wait_for_child(task: asyncio.Task[str], path: Path) -> None:
@@ -132,7 +131,6 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
 
     model = FunctionModel(stream_function=respond)
     child_name = "child" if separate else "parent"
-    child_manager = host.habitats[child_name]
     parent = InklingTentacle(
         "parent",
         host,
@@ -163,7 +161,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         invocation_for(
             parent, conversation_address=origin, thread_id=thread.id, owner_id=owner.id
         ) as invocation,
-        child_manager.enter(scope, peer_id)
+        host.habitats.pool(child_name).enter(scope, peer_id)
         if commission_config.type != "native"
         else nullcontext(),
     ):
@@ -192,7 +190,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             invocations=host.invocations,
         )
         peer = (
-            child_manager.residence(scope).habitat
+            host.habitats.pool(child_name).residence(scope).habitat
             if commission_config.type != "native"
             else invocation.habitat
         )
@@ -217,9 +215,9 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             if isinstance(peer, ManagedHabitat):
                 assert peer.user_id == owner.id
                 assert (peer.reh is invocation.habitat.reh) is not separate
-                assert len(child_manager.residence(scope).invocations) == (
-                    2 if separate else 3
-                )
+                assert len(
+                    host.habitats.pool(child_name).residence(scope).invocations
+                ) == (2 if separate else 3)
             if ending in {"complete", "failure"}:
                 (invocation.workspace.path / "release").touch()
             elif ending == "cancel":
@@ -242,7 +240,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             )
             assert result.exit_code == 0
             if isinstance(peer, ManagedHabitat):
-                assert child_manager.residence(scope).invocations == (
+                assert host.habitats.pool(child_name).residence(scope).invocations == (
                     {peer_id} if separate else {peer_id, invocation.id}
                 )
             [saved] = await host.conversations.subagents(invocation.conversation.id)
