@@ -154,6 +154,51 @@ def test_prepare_fresh_installation_once(
     assert OctomateConfig().port == 9001
 
 
+async def test_desktop_probes_each_host_agent_once_until_rescan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(
+        auth=auth,
+        tentacles={
+            "ui": TrunklineConfig(static_dir=tmp_path),
+            "deepseek": DeepseekConfig(host_provider=True),
+            "codex": CodexConfig(enabled=False),
+        },
+    )
+    detected = AgentProbeResult("credentials detected", HostProvider("claude"))
+    with (
+        patch.object(
+            ClaudeCodeConfig, "probe_host_provider", return_value=detected
+        ) as claude,
+        patch.object(
+            DeepseekConfig,
+            "probe_host_provider",
+            return_value=AgentProbeResult("signed out"),
+        ) as deepseek,
+        patch.object(CodexConfig, "probe_host_provider") as codex,
+    ):
+        probes = await discover_agents(config, tmp_path)
+        app = Octomate(config=config)
+        for name, agent in config.tentacles.items():
+            if isinstance(agent, AgentConfig) and agent.enabled:
+                app.connect(build_tentacle(name, agent, app))
+        app.providers.startup_probes = probes
+        await app.providers.discover_host_providers(app.agents)
+        claude.assert_called_once()
+        deepseek.assert_called_once()
+        codex.assert_not_called()
+        assert app.providers.host_providers == {"claude": "octomate-claude"}
+
+        claude.return_value = AgentProbeResult("signed out")
+        await app.providers.discover_host_providers(app.agents)
+        assert claude.call_count == 2
+        assert not app.providers.host_providers
+
+
 @pytest.mark.parametrize("port", [None, 3081, 9012])
 async def test_desktop_rediscovers_missing_agents_without_overriding_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, port: int | None

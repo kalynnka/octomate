@@ -35,6 +35,7 @@ from octomate.managers.auth import AuthManager
 from octomate.providers import probe_host_agents
 from octomate.schemas.habitat import HabitatScope
 from octomate.server import ReplicaAlreadyRunning, Server, single_replica
+from octomate.types.providers import AgentProbeResult
 
 
 def prepare_installation(static_dir: Path) -> None:
@@ -84,7 +85,9 @@ def prepare_installation(static_dir: Path) -> None:
     command.upgrade(Config(str(ini)), "head")
 
 
-async def discover_agents(config: OctomateConfig, static_dir: Path) -> None:
+async def discover_agents(
+    config: OctomateConfig, static_dir: Path
+) -> dict[str, AgentProbeResult]:
     """Fill missing Desktop defaults for this launch without rewriting user settings."""
     if (
         config_home() != data_root() / "config"
@@ -93,7 +96,7 @@ async def discover_agents(config: OctomateConfig, static_dir: Path) -> None:
         or not config.auth.local.enabled
         or not isinstance(config.habitats.get("native"), NativeHabitatConfig)
     ):
-        return
+        return {}
     candidates = [
         agent
         for agent in (
@@ -115,6 +118,7 @@ async def discover_agents(config: OctomateConfig, static_dir: Path) -> None:
         and "port" not in deepseek.native.model_fields_set
     ):
         deepseek.native.port = 0
+    return results
 
 
 class DesktopServer(Server):
@@ -206,9 +210,11 @@ if __name__ == "__main__":
             # Importing the factory reads the configuration created during setup.
             from octomate.app import config, create_app
 
-            asyncio.run(discover_agents(config, static_dir))
+            probes = asyncio.run(discover_agents(config, static_dir))
+            app = create_app()
+            app.providers.startup_probes = probes
             username = sys.argv[1] if len(sys.argv) > 1 else None
-            DesktopServer(create_app(), pipe, username).run()
+            DesktopServer(app, pipe, username).run()
     except ReplicaAlreadyRunning as error:
         with pipe:
             pipe.sendall(json.dumps({"error": str(error)}).encode())

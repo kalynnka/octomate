@@ -122,6 +122,8 @@ class ProviderRegistry:
             for entry in config
             if entry.models
         }
+        # A launcher may already have probed agents while choosing startup defaults.
+        self.startup_probes: dict[str, AgentProbeResult] = {}
         self.discovered: dict[str, HostProvider] = {}
         self.providers: dict[str, Provider[Any]] = {}
         # Hosts of the built providers' base URLs, kept in step with `providers`;
@@ -163,17 +165,21 @@ class ProviderRegistry:
     ) -> None:
         """Keep stable host keys separate from the names reported by live catalogs."""
         configured = {entry.name for entry in self.config}
-        for agent_id in agents:
+        results: dict[str, AgentProbeResult] = {}
+        pending: dict[str, AgentConfig] = {}
+        for agent_id, agent in agents.items():
             name = f"octomate-{agent_id}"
             if name in configured:
                 raise ValueError(f"Provider name {name!r} is reserved for the host")
-        results = await probe_host_agents(
-            {
-                agent_id: agent.config
-                for agent_id, agent in agents.items()
-                if agent.config.host_provider
-            }
-        )
+            if not agent.config.host_provider:
+                continue
+            if agent_id in self.startup_probes:
+                results[agent_id] = self.startup_probes[agent_id]
+            else:
+                pending[agent_id] = agent.config
+        self.startup_probes = {}
+        if pending:
+            results.update(await probe_host_agents(pending))
         discovered = {
             agent_id: replace(result.provider, available=True)
             for agent_id, result in results.items()
