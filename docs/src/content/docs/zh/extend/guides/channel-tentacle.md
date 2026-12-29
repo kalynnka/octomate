@@ -95,11 +95,23 @@ class MyTentacle(ChannelTentacle[MyRawEvent, MyOutboundMessage]):
         sub_thread=True, direct_message=True
     )
 
-    def __init__(self, id: str, octomate: Octomate, *, config: MyChannelConfig) -> None:
+    def __init__(
+        self,
+        id: str,
+        octomate: Octomate,
+        *,
+        managers: AgentDeps,
+        config: MyChannelConfig,
+    ) -> None:
         self.ink = MyInk(config.bot_token)
         self.chromo = MyChromo()
         super().__init__(
-            id=id, octomate=octomate, ink=self.ink, chromo=self.chromo, config=config
+            id=id,
+            octomate=octomate,
+            managers=managers,
+            ink=self.ink,
+            chromo=self.chromo,
+            config=config,
         )
 
     async def __aenter__(self) -> Self:

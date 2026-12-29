@@ -14,18 +14,19 @@ Projects are **user-owned persistent `Volume`s** managed in SQLite (`volumes` an
    - `tree/<volume_id>` — temporary working volumes created for projectless chats (`ephemeral=True`). Any active chat tree can be promoted in place (`projects_promote`) into a named persistent `Project` without moving files.
    - `environments/` — reusable dependency caches and environments persisted across runs.
    - `attachments/` — uploaded chat media and files made available to agent turns.
+   - `tmp/` — thread-scoped temporary directories (`TMPDIR`) isolated per thread under `<thread_id>/`.
    - `profiles/<provider>` — per-habitat credential home (`native`, `srt`, `sbx`), carrying persisted `protected_paths` (such as `.claude/.credentials.json`) enforced even after a tentacle is removed from config.
-2. **Composed `Workspace` (`WorkspaceManager.resolve`):** each invocation composes the thread's primary `Project` volume (or temporary `tree`), any attached `additional_projects`, plus the owner's `environments`, `attachments`, and habitat-matched `Profile` volume.
+2. **Composed `Workspace` (`WorkspaceManager.acquire`):** each invocation resolves the thread's primary `Project` volume (or temporary `tree`), any attached `additional_projects`, plus the owner's `environments`, `attachments`, `tmp`, and habitat-matched `Profile` volume, and pairs them with a prepared `Habitat` into a `Workspace`.
 3. **Optional detached Git `Worktree` mode (`worktree=True`):** by default, threads work directly inside the persistent `Project` volume. When isolating concurrent threads in a Git project, enabling `Worktree` mode creates or reuses a detached Git worktree under `.worktrees/<thread_id>` inside the project volume (requiring **Git 2.48+** so relative worktree links survive habitat mount root changes).
 4. **Unregistered chats:** fall back to a temporary OS directory (`octomate-unregistered/<thread_id>`) and cannot bind persistent projects.
 
 ## Habitat providers, `REH` RPC & Sandbox IDE
 
-A `Habitat` (`octomate/habitat/base.py`) wraps runtime startup, concurrent volume mounting (`Mounts`: `home`, `environments`, `attachments`, `working`), an internal **VSCodium `REH` (`1.143.17232+`) RPC bridge** (`octomate/habitat/reh/`), and **Habitat SSH** (`octomate/habitat/ssh.py`).
+A `Habitat` (`octomate/habitat/base.py`) wraps runtime startup, concurrent volume mounting (`Mounts`: `home`, `environments`, `attachments`, `tmp`, `working`), an internal **VSCodium `REH` (`1.143.17232+`) RPC bridge** (`octomate/habitat/reh/`), and **Habitat SSH** (`octomate/habitat/ssh.py`).
 
 - **`REH` RPC (`ManagedHabitat`):** powers `Trunkline`'s remote file browser, workspace text search, Git diff review, and managed command execution (`RemoteCommands` + `resident` stdio pipes).
 - **Sandbox IDE (`Habitat SSH`):** `octomate login --ssh` registers an OpenSSH `Include` entry using `ProxyCommand octomate habitat ssh-proxy` over an OAuth-authenticated WebSocket (`/api/threads/{thread}/workspace/ssh`), running an in-habitat `AsyncSSH` server (`agent_forwarding=False`, zero exposed SSH ports on the server) for terminal and one-click VS Code `Remote-SSH` access straight inside the sandbox.
-- **Named pools:** `habitats:` in `config/octomate.yaml` maps habitat names to provider configs; agents referencing the same name share one runtime pool per user and release idle runtimes after `idle_timeout` while keeping persistent volumes intact.
+- **Single `HabitatManager` & named `HabitatPool`s:** `habitats:` in `config/octomate.yaml` declares named `HabitatPool` instances under one `HabitatManager`; agents referencing the same pool name share one runtime residence per user and release idle runtimes after `idle_timeout` while keeping persistent volumes intact.
 
 ### `native` Habitat & intended audience
 
@@ -79,7 +80,8 @@ Owner storage separates each habitat provider's home directory under `profiles/`
 ├── projects/<project_id>/    # Named persistent Project volumes (optional .worktrees/<thread_id>)
 ├── tree/<volume_id>/         # Ephemeral chat volumes (promotable to Projects)
 ├── environments/             # Reusable dependency environments & caches
-└── attachments/              # Uploaded chat attachments
+├── attachments/              # Uploaded chat attachments
+└── tmp/                      # Thread-scoped temporary directories (TMPDIR)
 ```
 
 :::caution[Known SRT boundaries & exposure risks]
