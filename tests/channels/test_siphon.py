@@ -84,6 +84,7 @@ def texts(channel: FakeChannelTentacle) -> list[str]:
 async def test_context_owns_subscription_and_reader(failed: bool) -> None:
     channel, _ = a_channel(stream=False)
     topic = ChannelTopic(channel.id)
+    reading: asyncio.Task[None] | None = None
     with pytest.raises(RuntimeError, match="body failed") if failed else nullcontext():
         async with channel.siphon as siphon:
             assert siphon is channel.siphon
@@ -92,6 +93,7 @@ async def test_context_owns_subscription_and_reader(failed: bool) -> None:
             assert topic in channel.octomate.nerves.events.subscribers
             if failed:
                 raise RuntimeError("body failed")
+    assert reading is not None
     assert reading.done()
     assert topic not in channel.octomate.nerves.events.subscribers
 
