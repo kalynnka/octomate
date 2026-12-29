@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from octomate.config.agents.common import (
     AgentConfig,
+    ConfigPath,
     ProtectedPaths,
     probe_cli,
 )
@@ -113,6 +114,9 @@ class CodexConfig(AgentConfig):
     type: Literal["codex"] = "codex"  # ty: ignore[incompatible-mutable-override]
     api_formats: ClassVar[tuple[ApiFormat, ...]] = ("openai-responses", "responses")
     protected_paths: ProtectedPaths = (".codex/auth.json", ".codex/auth.lock")
+    executable: ConfigPath | None = Field(
+        default=None, description="Path to the Codex executable on the host only."
+    )
 
     enabled: bool = Field(
         default=True,
@@ -196,16 +200,24 @@ class CodexConfig(AgentConfig):
         return super().profile_path or Path(home).expanduser().absolute()
 
     def probe_host_provider(self) -> AgentProbeResult:
-        if find_spec("openai_codex") is None:
-            return AgentProbeResult("unavailable")
-        package = find_spec("codex_cli_bin")
-        if package is None or not package.origin:
-            return AgentProbeResult("unavailable")
+        if self.executable is not None:
+            binary = self.executable
+        elif self.runtime.codex_bin:
+            binary = Path(self.runtime.codex_bin)
+        else:
+            package = find_spec("codex_cli_bin")
+            if (
+                package is None
+                or not package.origin
+                or find_spec("openai_codex") is None
+            ):
+                return AgentProbeResult("unavailable")
+            binary = Path(package.origin).parent / "bin/codex"
         home = self.profile_path
         if not home.is_dir():
             return AgentProbeResult("unconfigured")
         status, output = probe_cli(
-            Path(package.origin).parent / "bin/codex",
+            binary,
             "login",
             "status",
             env={"CODEX_HOME": str(home)},

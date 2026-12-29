@@ -356,6 +356,7 @@ class CodexInk(AgentInk):
             )
         self.pool = CodexClientPool(
             sdk_runtime,
+            host_executable=config.executable,
             provider=provider,
             handler=handler,
             instrument=config.instrument,

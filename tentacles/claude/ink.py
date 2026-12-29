@@ -194,6 +194,7 @@ class ClaudeInk(AgentInk):
     ) -> ClaudeServerInfo:
         """Read a fresh initialization snapshot without submitting a prompt."""
         options = ClaudeAgentOptions(
+            cli_path=config.executable,
             cwd=cwd,
             session_id=session_id,
             env={"CLAUDE_CONFIG_DIR": str(config.profile_path)}
@@ -261,6 +262,13 @@ class ClaudeInk(AgentInk):
                     CLAUDE_CODE_ENHANCED_TELEMETRY_BETA="1",
                 )
         return ClaudeAgentOptions(
+            cli_path=config.executable
+            if not managed
+            or (
+                isinstance(invocation.habitat, ManagedHabitat)
+                and invocation.habitat.host_executables
+            )
+            else None,
             cwd=str(invocation.cwd),
             settings=settings,
             add_dirs=list(map(str, invocation.writable_dirs)),

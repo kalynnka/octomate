@@ -3,7 +3,7 @@ const { closeSync, mkdirSync, openSync, realpathSync } = require('node:fs')
 const { homedir, userInfo } = require('node:os')
 const { isAbsolute, join } = require('node:path')
 const { createInterface } = require('node:readline')
-const { app, dialog, session } = require('electron')
+const { app, BrowserWindow, dialog, session } = require('electron')
 
 async function launchLocal(username) {
   const root = process.env.OCTOMATE_DATA_ROOT ?? join(homedir(), '.octomate')
@@ -17,7 +17,7 @@ async function launchLocal(username) {
   mkdirSync(join(root, 'logs'), { recursive: true, mode: 0o700 })
   const log = openSync(join(root, 'logs', 'server.log'), 'a', 0o600)
   const python = app.isPackaged
-    ? join(process.resourcesPath, 'python', 'bin', 'python3.14')
+    ? join(process.resourcesPath, 'python', 'bin', 'python3')
     : join(__dirname, '..', '.venv', 'bin', 'python')
   const args = [join(__dirname, 'host.py')]
   const env = { ...process.env, OCTOMATE_DATA_ROOT: root }
@@ -42,7 +42,27 @@ async function launchLocal(username) {
   const pipe = child.stdio[3]
   child.once('error', error => pipe.destroy(error))
   const messages = createInterface({ input: pipe })[Symbol.asyncIterator]()
-  const { url, cookies, chooseUsername, error } = JSON.parse((await messages.next()).value)
+  let reply = JSON.parse((await messages.next()).value)
+  if (reply.installing) {
+    const progress = new BrowserWindow({
+      width: 390, height: 150, resizable: false, title: 'Octomate',
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    })
+    const quit = () => app.quit()
+    progress.once('closed', quit)
+    try {
+      await progress.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`
+        <meta name="color-scheme" content="light dark">
+        <style>body { font: 14px system-ui; text-align: center; margin: 26px } progress { width: 90% }</style>
+        <p>Installing dependencies for your integrations…</p><progress></progress>
+      `))
+      reply = JSON.parse((await messages.next()).value)
+    } finally {
+      progress.off('closed', quit)
+      if (!progress.isDestroyed()) progress.destroy()
+    }
+  }
+  const { url, cookies, chooseUsername, error } = reply
   if (error) {
     dialog.showErrorBox('Could not start local Octomate', error)
     return null

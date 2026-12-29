@@ -1,16 +1,21 @@
 """Start the app-owned service and return its session over Electron's private pipe."""
 
 import asyncio
+import hashlib
 import json
 import secrets
+import shutil
 import socket
 import sqlite3
+import subprocess
 import sys
+import sysconfig
 from contextlib import closing
 from email.utils import parsedate_to_datetime
 from http.cookies import SimpleCookie
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import uvicorn
 import yaml
@@ -43,10 +48,15 @@ from octomate.types.providers import AgentProbeResult
 DESKTOP_UI = Path("@desktop")
 ALEMBIC_INI = files("octomate").joinpath("migrations", "alembic.ini")
 PACKAGED_HEAD = Path(__file__).with_name("schema-head")
+REQUIREMENTS = Path(__file__).with_name("requirements")
 
 
 class DesktopUpgradeError(RuntimeError):
     """A database error safe to display in the startup dialog."""
+
+
+class DesktopDependencyError(RuntimeError):
+    """An optional integration could not be installed before startup."""
 
 
 def uses_desktop_database(database: Path) -> bool:
@@ -177,6 +187,13 @@ async def apply_desktop_defaults(
         )
         if agent.type not in config.tentacles
     ]
+    for agent in [*candidates, *config.tentacles.values()]:
+        if not agent.enabled or not isinstance(agent, (CodexConfig, ClaudeCodeConfig)):
+            continue
+        if isinstance(agent, CodexConfig) and agent.runtime.codex_bin:
+            continue
+        if agent.executable is None and (binary := shutil.which(agent.type)):
+            agent.executable = Path(binary)
     results = await probe_host_agents({agent.type: agent for agent in candidates})
     for agent in candidates:
         result = results[agent.type]
@@ -190,6 +207,87 @@ async def apply_desktop_defaults(
     ):
         deepseek.native.port = 0
     return results
+
+
+def install_dependencies(
+    config: OctomateConfig, pipe: socket.socket | None = None
+) -> None:
+    """Activate only locked dependencies of enabled types, outside the signed app."""
+    enabled: set[str] = {
+        item.type for item in config.tentacles.values() if item.enabled
+    }
+    codex = config.tentacles.get("codex")
+    if (
+        isinstance(codex, CodexConfig)
+        and codex.enabled
+        and not codex.executable
+        and not codex.runtime.codex_bin
+        and codex.runtime.launch_args_override is None
+    ):
+        enabled.add("codex-runtime")
+    claude = config.tentacles.get("claude")
+    runtime = f"{sys.implementation.cache_tag}-{sysconfig.get_platform()}"
+    root = data_root() / "dependencies" / runtime
+    paths: list[str] = []
+    for requirements in sorted(REQUIREMENTS.glob("*.txt")):
+        selected = enabled.intersection(requirements.stem.split("+"))
+        if not selected:
+            continue
+        host_claude = (
+            requirements.stem == "claude"
+            and isinstance(claude, ClaudeCodeConfig)
+            and claude.executable is not None
+        )
+        digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
+        target = root / (digest + ("-host" if host_claude else ""))
+        if not target.is_dir():
+            if pipe is not None:
+                pipe.sendall(b'{"installing":true}\n')
+                pipe = None
+            try:
+                install_wheels(requirements, target, host_claude)
+            except (OSError, subprocess.CalledProcessError) as error:
+                raise DesktopDependencyError(
+                    f"Could not install dependencies for {', '.join(sorted(selected))}. "
+                    f"See {data_root() / 'logs/server.log'} for details."
+                ) from error
+        if str(target) not in sys.path:
+            paths.append(str(target))
+    sys.path.extend(paths)
+
+
+def install_wheels(requirements: Path, target: Path, host_claude: bool) -> None:
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent) as staging:
+        packages = Path(staging) / "packages"
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(Path(sys.base_prefix) / "pip.whl" / "pip"),
+                "--isolated",
+                "--disable-pip-version-check",
+                "--no-input",
+                "--no-cache-dir",
+                "--timeout",
+                "60",
+                "install",
+                "--no-compile",
+                "--require-hashes",
+                "--no-deps",
+                "--only-binary=:all:",
+                "-r",
+                str(requirements),
+                "--target",
+                str(packages),
+            ],
+            check=True,
+        )
+        if host_claude:
+            # The upstream SDK ships its CLI inside the same wheel.
+            (packages / "claude_agent_sdk/_bundled/claude").unlink()
+        packages.rename(target)
 
 
 class DesktopServer(Server):
@@ -283,11 +381,16 @@ if __name__ == "__main__":
 
             upgrade_installation(config)
             probes = asyncio.run(apply_desktop_defaults(config, static_dir))
+            install_dependencies(config, pipe)
             app = create_app()
             app.providers.startup_probes = probes
             username = sys.argv[1] if len(sys.argv) > 1 else None
             DesktopServer(app, pipe, username).run()
-    except (ReplicaAlreadyRunning, DesktopUpgradeError) as error:
+    except (
+        ReplicaAlreadyRunning,
+        DesktopUpgradeError,
+        DesktopDependencyError,
+    ) as error:
         with pipe:
             pipe.sendall(json.dumps({"error": str(error)}).encode())
         raise

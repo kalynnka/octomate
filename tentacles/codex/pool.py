@@ -55,11 +55,14 @@ class CodexClientPool:
         handler: RequestHandler,
         instrument: bool,
         handle_request: RequestHandler,
+        host_executable: Path | None = None,
         provider: Provider[AsyncOpenAI] | None = None,
         agent_id: str = "codex",
     ) -> None:
         self.agent_id = agent_id
         self.config = config
+        if host_executable is not None:
+            config = replace(config, codex_bin=str(host_executable))
         if instrument and (exporter := octomate_trace_environment()) is not None:
             config = replace(
                 config,
@@ -220,6 +223,12 @@ class CodexClientPool:
             cwd = str(codex_home.parent)
             guest = mode == "hosted"
             config = self.config if guest else self.host_config
+            if (
+                guest
+                and isinstance(habitat, ManagedHabitat)
+                and habitat.host_executables
+            ):
+                config = replace(config, codex_bin=self.host_config.codex_bin)
             overrides = (
                 *config.config_overrides,
                 f"sqlite_home={json.dumps(str(codex_home))}",

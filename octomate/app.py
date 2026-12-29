@@ -71,7 +71,8 @@ def build_tentacle(
 
             return AcpChannelTentacle(id=id, octomate=octomate)
         case AcpAgentConfig():
-            from octomate.tentacles.acp.base import AcpAgentTentacle
+            with require_extra_deps("acp_agent", f"Tentacle {id!r}"):
+                from octomate.tentacles.acp.base import AcpAgentTentacle
 
             return AcpAgentTentacle(
                 id=id,

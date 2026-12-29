@@ -3,6 +3,8 @@ import json
 import socket
 import sqlite3
 import subprocess
+import sys
+import tomllib
 from contextlib import closing
 from contextvars import Context
 from importlib.machinery import ModuleSpec
@@ -15,15 +17,17 @@ from alembic import command as alembic_command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from octomate_protocol.config import config_home
-from pydantic import HttpUrl, SecretStr
+from pydantic import HttpUrl, SecretStr, TypeAdapter
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from desktop.host import (
     ALEMBIC_INI,
+    DesktopDependencyError,
     DesktopServer,
     DesktopUpgradeError,
     apply_desktop_defaults,
+    install_dependencies,
     prepare_installation,
     upgrade_installation,
 )
@@ -36,12 +40,13 @@ from octomate.config import (
     DeepseekConfig,
     OctomateConfig,
 )
-from octomate.config.acp import AcpProvider
+from octomate.config.acp import AcpChannelConfig, AcpProvider
 from octomate.config.agents import AgentConfig
 from octomate.config.agents.common import public_host_url
 from octomate.config.channels import FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.habitat import NativeHabitatConfig
+from octomate.config.tentacles import TentacleConfigVariant
 from octomate.config.trunkline import TrunklineConfig
 from octomate.habitat import NativeHabitat
 from octomate.managers.files import FileManager
@@ -96,6 +101,7 @@ def test_prepare_fresh_installation_once(
     monkeypatch.delenv("OCTOMATE_HOME")
     monkeypatch.delenv("OCTOMATE_DB_URL")
     monkeypatch.delenv("DSH_HOME", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
     deepseek = DeepseekConfig(host_provider=True)
     deepseek.native.port = 0
     if agents == ("deepseek",):
@@ -165,6 +171,104 @@ def test_prepare_fresh_installation_once(
     assert tentacles.read_text() == manual
     assert (root / ".env").read_bytes() == original
     assert OctomateConfig().port == 9001
+
+
+def test_each_tentacle_has_an_installable_extra() -> None:
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    extras = project["project"]["optional-dependencies"]
+    variants = TypeAdapter(TentacleConfigVariant).json_schema()["discriminator"][
+        "mapping"
+    ]
+    assert set(extras) == {*variants, "all"}
+    assert extras["all"] == [f"octomate[{','.join(sorted(variants))}]"]
+
+
+async def test_desktop_discovers_host_clis_before_installing_sdks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(
+        auth=auth, tentacles={"ui": TrunklineConfig(static_dir=tmp_path)}
+    )
+    for name, output in (
+        ("codex", "Logged in using ChatGPT"),
+        ("claude", '{"authMethod":"claude.ai","apiProvider":"firstParty"}'),
+    ):
+        binary = tmp_path / name
+        binary.write_text(f"#!/bin/sh\necho '{output}'\n")
+        binary.chmod(0o700)
+    with (
+        patch("octomate.config.agents.codex.find_spec", return_value=None),
+        patch("octomate.config.agents.claude.find_spec", return_value=None),
+    ):
+        await apply_desktop_defaults(config, tmp_path)
+    codex = config.tentacles["codex"]
+    claude = config.tentacles["claude"]
+    assert isinstance(codex, CodexConfig)
+    assert codex.executable == tmp_path / "codex"
+    assert isinstance(claude, ClaudeCodeConfig)
+    assert claude.executable == tmp_path / "claude"
+    codex.executable = tmp_path / "override"
+    await apply_desktop_defaults(config, tmp_path)
+    assert codex.executable == tmp_path / "override"
+
+
+def test_desktop_installs_only_missing_enabled_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr("desktop.host.REQUIREMENTS", tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    for group in ("acp+acp_agent", "codex", "codex-runtime", "claude"):
+        (tmp_path / f"{group}.txt").write_text(group)
+    config = OctomateConfig(tentacles={"codex": CodexConfig(enabled=False)})
+    installed: list[tuple[str, bool]] = []
+
+    def install(requirements: Path, target: Path, host_claude: bool) -> None:
+        installed.append((requirements.stem, host_claude))
+        target.mkdir(parents=True)
+
+    monkeypatch.setattr("desktop.host.install_wheels", install)
+    install_dependencies(config)
+    assert not installed
+    config.tentacles["adapter"] = AcpAgentConfig(provider=AcpProvider(command="agent"))
+    install_dependencies(config)
+    config.tentacles["channel"] = AcpChannelConfig()
+    config.tentacles["codex"] = CodexConfig(executable=tmp_path / "codex")
+    config.tentacles["claude"] = ClaudeCodeConfig(executable=tmp_path / "claude")
+    sender, receiver = socket.socketpair()
+    with sender, receiver:
+        install_dependencies(config, sender)
+        install_dependencies(config, sender)
+        sender.shutdown(socket.SHUT_WR)
+        assert receiver.recv(1024) == b'{"installing":true}\n'
+        assert receiver.recv(1024) == b""
+    assert installed == [("acp+acp_agent", False), ("claude", True), ("codex", False)]
+    config.tentacles["codex"] = CodexConfig()
+    config.tentacles["claude"] = ClaudeCodeConfig()
+    install_dependencies(config)
+    assert installed[3:] == [("claude", False), ("codex-runtime", False)]
+
+
+def test_desktop_discards_incomplete_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr("desktop.host.REQUIREMENTS", tmp_path)
+    (tmp_path / "acp.txt").write_text("test")
+    config = OctomateConfig(tentacles={"channel": AcpChannelConfig()})
+    with (
+        patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "pip")),
+        pytest.raises(DesktopDependencyError, match="acp"),
+    ):
+        install_dependencies(config)
+    assert not list((tmp_path / "dependencies").glob("*/*"))
 
 
 async def test_desktop_probes_each_host_agent_once_until_rescan(

@@ -47,11 +47,20 @@ dependencies = [
     "pillow>=13",
     "av>=19.1,<20",
     "pypdfium2>=5.15,<6",
-    "agent-client-protocol>=0.11,<0.12",
     "puremagic>=2.3,<3",
 ]
 
 [project.optional-dependencies]
+acp = ["agent-client-protocol>=0.11,<0.12"]
+acp_agent = ["octomate[acp]"]
+# These tentacles currently use only shared core dependencies.
+bare = []
+fastapi = []
+github = []
+napcat = []
+oauth = []
+oauth_discovery = []
+web = []
 codex = [
     "openai-codex>=0.179.0",
     "pydantic-ai-slim[openai]>=2.82.0,<3",
@@ -60,6 +69,7 @@ claude = [
     "claude-agent-sdk>=0.2.200",
     "pydantic-ai-slim[anthropic]>=2.82.0,<3",
 ]
+deepseek = ["pydantic-ai-slim[openai]>=2.82.0,<3"]
 inkling = [
     "pydantic-ai[bedrock]>=2.82.0,<3",
     "pydantic-ai-harness[code-mode]>=0.82.0",
@@ -78,7 +88,7 @@ slack = [
     "slack-bolt>=1.18",
 ]
 all = [
-    "octomate[codex,claude,inkling,lark,discord,slack]",
+    "octomate[acp,acp_agent,bare,claude,codex,deepseek,discord,fastapi,github,inkling,lark,napcat,oauth,oauth_discovery,slack,web]",
 ]
 
 [project.urls]

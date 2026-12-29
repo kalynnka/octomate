@@ -12,6 +12,7 @@ from pydantic import ConfigDict, Field
 
 from octomate.config.agents.common import (
     AgentConfig,
+    ConfigPath,
     ProtectedPaths,
     probe_cli,
     public_host_url,
@@ -35,6 +36,9 @@ class ClaudeCodeConfig(AgentConfig):
 
     type: Literal["claude"] = "claude"  # ty: ignore[incompatible-mutable-override]
     protected_paths: ProtectedPaths = (CLAUDE_CREDENTIALS,)
+    executable: ConfigPath | None = Field(
+        default=None, description="Path to the Claude Code executable on the host."
+    )
 
     enabled: bool = Field(
         default=True,
@@ -74,14 +78,17 @@ class ClaudeCodeConfig(AgentConfig):
         return super().profile_path or Path(home).expanduser().absolute()
 
     def probe_host_provider(self) -> AgentProbeResult:
-        package = find_spec("claude_agent_sdk")
-        if package is None or not package.origin:
-            return AgentProbeResult("unavailable")
+        binary = self.executable
+        if binary is None:
+            package = find_spec("claude_agent_sdk")
+            if package is None or not package.origin:
+                return AgentProbeResult("unavailable")
+            binary = Path(package.origin).parent / "_bundled/claude"
         home = self.profile_path
         if not home.is_dir():
             return AgentProbeResult("unconfigured")
         status, output = probe_cli(
-            Path(package.origin).parent / "_bundled/claude",
+            binary,
             "auth",
             "status",
             env={"CLAUDE_CONFIG_DIR": str(home)},

@@ -10,8 +10,8 @@ from secrets import compare_digest, token_urlsafe
 
 import anyio
 from anyio.streams.buffered import BufferedByteReceiveStream
-from codex_cli_bin import bundled_codex_path
 from openai_codex.api import Sandbox
+from openai_codex.client import _resolve_codex_bin
 from openai_codex.generated.v2_all import LegacyAppPathString, TurnEnvironmentParams
 from uuid_utils.compat import uuid7
 from websockets.asyncio.server import ServerConnection, serve
@@ -35,9 +35,7 @@ async def execution(
     binary = Path("codex")
     if owner.host_executables:
         binary = Path(
-            await anyio.Path(
-                client.transport.config.codex_bin or bundled_codex_path()
-            ).resolve()
+            await anyio.Path(_resolve_codex_bin(client.transport.config)).resolve()
         )
     async with owner.scope(
         Path(invocation.cwd),

@@ -9,8 +9,9 @@ if [[ -e "$out" ]]; then
   exit 1
 fi
 electron=desktop/node_modules/electron/dist
-python=$(uv python find --system --managed-python 3.14)
-prefix=$("$python" -I -c 'import sys; print(sys.base_prefix)')
+python=$(uv python find --system --managed-python --resolve-links "${UV_PYTHON:-$(<.python-version)}")
+export UV_PYTHON="$python"
+prefix=${python%/bin/*}
 mkdir -p "$(dirname "$out")"
 work=$(mktemp -d "$(dirname "$out")/.octomate-build.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -18,11 +19,13 @@ bundle="$work/Octomate.app"
 contents="$bundle/Contents"
 resources="$contents/Resources"
 runtime="$resources/python"
+interpreter="$runtime/bin/python3"
 
-pnpm --dir app build
-uv export --locked --no-default-groups --no-editable --extra codex --extra claude \
+uv export --locked --no-default-groups --no-editable \
   --output-file "$work/requirements.txt" >/dev/null
-uv pip install --python "$python" --target "$work/packages" --link-mode copy \
+pnpm --dir app build
+uv pip install --python "$python" --prefix "$work/packages" --link-mode copy \
+  --refresh-package octomate --refresh-package octomate-cli --refresh-package octomate-protocol \
   --no-deps -r "$work/requirements.txt"
 
 rsync -a --exclude=default_app.asar --exclude=electron.icns "$electron/Electron.app/" "$bundle/"
@@ -36,20 +39,14 @@ mkdir -p "$resources/app/config" "$runtime/bin"
 cp desktop/{main.cjs,local.cjs,username.cjs,package.json,host.py} "$resources/app/"
 cp desktop/config/auth.yaml "$resources/app/config/"
 cp -R app/dist "$resources/app/"
-cp "$prefix/bin/python3.14" "$runtime/bin/"
-rsync -a --exclude=site-packages --exclude=__pycache__ "$prefix/lib/" "$runtime/lib/"
-rsync -a --exclude=/bin --exclude=/include --exclude=.lock --exclude=direct_url.json \
-  "$work/packages/" "$runtime/lib/python3.14/site-packages/"
+cp "$python" "$interpreter"
+rsync -a --exclude=site-packages --exclude=__pycache__ --exclude=ensurepip "$prefix/lib/" "$runtime/lib/"
+rsync -a --exclude=.lock --exclude=direct_url.json "$work/packages/lib/" "$runtime/lib/"
 
-# Read the shipped migration graph once, before signing the bundle.
-"$runtime/bin/python3.14" -I -B -c '
-from pathlib import Path
-import sys
-from alembic.script import ScriptDirectory
-
-head, = ScriptDirectory(sys.argv[1]).get_heads()
-Path(sys.argv[2]).write_text(head)
-' "$runtime/lib/python3.14/site-packages/octomate/migrations" "$resources/app/schema-head"
+# Run pip from its wheel without installing it into the app.
+cp "$prefix"/lib/python*/ensurepip/_bundled/pip-*.whl "$runtime/pip.whl"
+"$interpreter" -I -B "$runtime/pip.whl/pip" --version
+"$interpreter" -I -B desktop/requirements.py "$resources/app"
 
 mv "$contents/MacOS/Electron" "$contents/MacOS/Octomate"
 plist="$contents/Info.plist"

@@ -20,10 +20,9 @@ from anyio import from_thread
 from anyio.abc import ByteStream
 from anyio.lowlevel import EventLoopToken, current_token
 from anyio.streams.buffered import BufferedByteReceiveStream
-from codex_cli_bin import bundled_codex_path
 from openai_codex import AsyncCodex, CodexConfig
 from openai_codex._message_router import _TurnSubscription
-from openai_codex.client import CodexClient
+from openai_codex.client import CodexClient, _resolve_codex_bin
 from openai_codex.errors import CodexError, InvalidRequestError, TransportClosedError
 from openai_codex.generated.v2_all import (
     ApiKeyLoginAccountParams,
@@ -431,7 +430,7 @@ class SharedCodex(AsyncCodex):
             binary = config.codex_bin
             if binary is None:
                 binary = (
-                    str(bundled_codex_path())
+                    str(_resolve_codex_bin(config))
                     if self.habitat.host_executables
                     else "codex"
                 )
