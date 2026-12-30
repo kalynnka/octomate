@@ -4,6 +4,9 @@ contextBridge.exposeInMainWorld('octomateDesktop', Object.freeze({
   isDesktop: true,
   platform: process.platform,
   config: process.argv.includes('--octomate-local') ? {
+    updateChannel: process.argv.includes('--octomate-updates')
+      ? (value) => ipcRenderer.invoke('desktop-config', 'update-channel', value)
+      : undefined,
     openFolder: () => ipcRenderer.invoke('desktop-config', 'open'),
     restart: () => ipcRenderer.invoke('desktop-config', 'restart'),
   } : undefined,

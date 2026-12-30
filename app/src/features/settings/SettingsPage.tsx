@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useConsole } from '@/state/console'
 import { useAgents, useChannels, useManagedProjects, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
 import { refusalText } from '@/lib/api/auth'
@@ -39,7 +39,7 @@ import { settingsHints, settingsOrder } from './sections'
 import { HabitatsPanel } from './HabitatsPanel'
 import { ProjectsPanel } from './ProjectsPanel'
 import { TelemetryPanel } from './TelemetryPanel'
-import { isDesktopApp } from '@/lib/desktop'
+import { isDesktopApp, type UpdateChannel } from '@/lib/desktop'
 
 const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string }> = {
   projects: {
@@ -73,6 +73,37 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
     title: 'Telemetry',
     desc: 'Configure Logfire or your own OpenTelemetry collector for the app.',
   },
+}
+
+function Updates({ channel }: { channel: (value?: UpdateChannel) => Promise<UpdateChannel> }) {
+  const queryKey = ['app-update-channel']
+  const current = useQuery({ queryKey, queryFn: () => channel(), retry: false })
+  const save = useMutation({
+    mutationFn: (value: UpdateChannel) => channel(value),
+    onSuccess: (value) => queryClient.setQueryData(queryKey, value),
+  })
+  const selected = save.isPending ? save.variables : current.data
+  return (
+    <fieldset className="trk-setting" disabled={current.isPending || save.isPending}>
+      <legend style={label(11)}>Updates</legend>
+      <p className="trk-settings-note">Choose which releases appear in Help → Check for Updates. Switching channels never downgrades the app.</p>
+      <div className="trk-setting-options">
+        {([
+          ['stable', 'Stable', 'Stable releases only'],
+          ['rc', 'RC', 'Includes release candidates'],
+          ['beta', 'Beta', 'Includes RCs and betas'],
+        ] as const).map(([value, name, note]) => (
+          <label key={value} className="trk-setting-option" data-selected={selected === value}>
+            <input type="radio" name="update-channel" value={value} checked={selected === value} onChange={() => save.mutate(value)} />
+            <span style={mono(12, 700)}>{name}</span>
+            <span style={{ ...mono(10), color: 'var(--fg-2)' }}>{note}</span>
+          </label>
+        ))}
+      </div>
+      {save.isError && <p role="alert">Could not save your update channel. Try again.</p>}
+      {current.isError && !save.isError && <p role="alert">Could not read your update channel. Choose a channel to save it again.</p>}
+    </fieldset>
+  )
 }
 
 function DotCell({ color, children }: { color: string; children: ReactNode }) {
@@ -653,6 +684,7 @@ export function SettingsPage() {
           {mgmtSec === 'telemetry' && desktop && <TelemetryPanel />}
           {mgmtSec === 'config' && desktop?.config && (
             <div className="trk-settings-scroll">
+              {desktop.config.updateChannel && <Updates channel={desktop.config.updateChannel} />}
               <section className="trk-setting">
                 <h3 style={label(11)}>Configuration files</h3>
                 <p className="trk-settings-note">Open the active config folder and edit the YAML files in your preferred editor.</p>

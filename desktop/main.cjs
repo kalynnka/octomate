@@ -1,9 +1,12 @@
+const { execFile } = require('node:child_process')
 const { readFile } = require('node:fs/promises')
 const { join } = require('node:path')
+const { promisify } = require('node:util')
 const { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } = require('electron')
 const { launchLocal, themeBackground } = require('./local.cjs')
 
 const remoteUrl = process.env.OCTOMATE_DESKTOP_URL
+const supportsUpdates = process.platform === 'darwin' && process.arch === 'arm64' && !process.defaultApp
 let startUrl
 const webPreferences = { sandbox: true, contextIsolation: true, nodeIntegration: false }
 
@@ -62,13 +65,28 @@ function sendGuideCommand(action) {
   mainWindow.webContents.send('tour', { action })
 }
 
+const run = promisify(execFile)
+
+async function appCommand(...args) {
+  const python = join(process.resourcesPath, 'python', 'bin', 'python3')
+  const bundle = join(process.resourcesPath, '..', '..')
+  const { stdout } = await run(python, ['-I', '-B', '-m', 'octomate_cli.main', 'app', ...args, '--path', bundle])
+  return stdout.trim()
+}
+
 function installConfigControls(service) {
   webPreferences.additionalArguments = ['--octomate-local']
-  ipcMain.handle('desktop-config', async (event, action) => {
+  if (supportsUpdates) webPreferences.additionalArguments.push('--octomate-updates')
+  ipcMain.handle('desktop-config', async (event, action, value) => {
     const frame = event.senderFrame
     if (!mainWindow || event.sender !== mainWindow.webContents ||
         frame !== event.sender.mainFrame || frame.origin !== startUrl.origin) {
       throw new Error('Expected the local Octomate workbench')
+    }
+    if (action === 'update-channel' && supportsUpdates) {
+      if (value === undefined) return appCommand('channel')
+      if (!['stable', 'rc', 'beta'].includes(value)) throw new Error('Invalid update channel')
+      return appCommand('channel', value)
     }
     if (action === 'open') {
       const error = await shell.openPath(service.configHome)
@@ -86,6 +104,34 @@ function installConfigControls(service) {
   })
 }
 
+async function checkForUpdates(item) {
+  item.enabled = false
+  try {
+    const version = await appCommand('upgrade', '--check')
+    if (!version) {
+      await dialog.showMessageBox({ message: 'No newer version available', detail: `You’re using Octomate ${app.getVersion()}.` })
+      return
+    }
+    const { response } = await dialog.showMessageBox({
+      message: `Octomate ${version} is available`,
+      detail: 'Download the app and its bundled core to Downloads and verify the checksum. Your current session will stay open.',
+      buttons: ['Download', 'Later'], cancelId: 1,
+    })
+    if (response !== 0) return
+    const path = await appCommand('upgrade')
+    if (!path) throw new Error('The update is no longer available.')
+    shell.showItemInFolder(path)
+    await dialog.showMessageBox({
+      message: 'Download verified',
+      detail: 'Finish active runs and imports, quit Octomate, then open the disk image and replace Octomate in Applications.',
+    })
+  } catch (error) {
+    dialog.showErrorBox('Could not update Octomate', error.stderr?.trim() || error.message)
+  } finally {
+    item.enabled = true
+  }
+}
+
 function installMenu() {
   if (process.platform !== 'darwin') return
   const template = [
@@ -97,6 +143,9 @@ function installMenu() {
     {
       role: 'help',
       submenu: [
+        ...(supportsUpdates
+          ? [{ label: 'Check for Updates…', click: checkForUpdates }, { type: 'separator' }]
+          : []),
         { label: 'Feature Guides', accelerator: 'CmdOrCtrl+Shift+/', click: () => sendGuideCommand('guides') },
         { label: 'Replay Quick Tour', click: () => sendGuideCommand('tour') },
       ],

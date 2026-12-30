@@ -11,17 +11,21 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
+from collections.abc import Iterator
 from contextlib import aclosing
 from datetime import UTC, datetime
+from http.client import HTTPException
 from importlib.util import find_spec
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypedDict
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import typer
 from octomate_protocol.deployment import DatabaseBackup
+from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, TypeAdapter
 from rich.console import Console
 from rich.table import Table
@@ -38,39 +42,50 @@ service_typer.command()(init)
 service_typer.add_typer(user_typer, name="user")
 
 
+class ReleaseAsset(TypedDict):
+    name: str
+
+
 class Release(BaseModel):
-    """GitHub release metadata used to select a server upgrade."""
+    """GitHub release metadata for the core service and packaged app."""
 
     tag_name: str
     draft: bool
     prerelease: bool
+    assets: list[ReleaseAsset] = Field(default_factory=list)
 
 
-def latest_server_release() -> Release:
-    """Find the highest stable server version across all release pages."""
-    latest: Release | None = None
-    latest_version = (0, 0, 0)
+RELEASES = TypeAdapter(list[Release])
+
+
+def published_releases() -> Iterator[Release]:
+    """Read published GitHub releases across all components and pages."""
     page = 1
-    adapter = TypeAdapter(list[Release])
     while True:
         request = Request(
             f"{RELEASE_URL}?per_page=100&page={page}",
             headers={"Accept": "application/vnd.github+json"},
         )
         with urlopen(request, timeout=30) as response:
-            releases = adapter.validate_json(response.read())
-        for release in releases:
-            match = re.fullmatch(
-                r"octomate-v([0-9]+)\.([0-9]+)\.([0-9]+)", release.tag_name
-            )
-            if release.draft or release.prerelease or match is None:
-                continue
-            version = tuple(int(part) for part in match.groups())
-            if latest is None or version > latest_version:
-                latest, latest_version = release, version
+            releases = RELEASES.validate_json(response.read())
+        yield from (release for release in releases if not release.draft)
         if len(releases) < 100:
-            break
+            return
         page += 1
+
+
+def latest_server_release() -> Release:
+    """Find the highest stable server version across all release pages."""
+    latest = max(
+        (
+            release
+            for release in published_releases()
+            if not release.prerelease
+            and re.fullmatch(r"octomate-v[0-9]+\.[0-9]+\.[0-9]+", release.tag_name)
+        ),
+        key=lambda release: Version(release.tag_name.removeprefix("octomate-v")),
+        default=None,
+    )
     if latest is None:
         raise ValueError("No stable octomate-vX.Y.Z server release is available.")
     return latest
@@ -402,9 +417,46 @@ def manage_service(action: Literal["start", "stop", "restart", "upgrade"]) -> No
 
 
 @service_typer.command()
-def upgrade() -> None:
-    """Update the GUI service's release, dependencies and database, then restart."""
-    manage_service("upgrade")
+def upgrade(
+    check: Annotated[
+        bool,
+        typer.Option(
+            "--check",
+            help="Compare versions without downloading or changing the installation.",
+        ),
+    ] = False,
+) -> None:
+    """Check or upgrade the managed macOS service, including its dependencies and database."""
+    if not check:
+        manage_service("upgrade")
+        return
+    service = PlistService.load()
+    try:
+        with (service.checkout / "pyproject.toml").open("rb") as source:
+            project = tomllib.load(source)["project"]
+        installed = project["version"]
+        if (
+            project["name"] != "octomate"
+            or not isinstance(installed, str)
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", installed)
+        ):
+            raise ValueError(
+                "Expected an octomate checkout with a stable core version."
+            )
+        release = latest_server_release()
+    except (OSError, HTTPException, KeyError, TypeError, ValueError) as error:
+        console.print(f"Could not check the core service version: {error}", style="red")
+        raise typer.Exit(1) from error
+    latest = release.tag_name.removeprefix("octomate-v")
+    console.print(
+        f"Installed core: {installed}\nLatest stable release: {release.tag_name}"
+    )
+    if Version(installed) < Version(latest):
+        console.print("Run octomate service upgrade to install the new release.")
+    elif installed == latest:
+        console.print("The core service is up to date.")
+    else:
+        console.print("The installed core is newer than the latest stable release.")
 
 
 @service_typer.command()

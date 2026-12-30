@@ -83,6 +83,22 @@ OCTOMATE_DATA_ROOT="$HOME/.octomate-work" /Applications/Octomate.app/Contents/Ma
 
 ### 升级桌面应用
 
+在 Apple 芯片的 Mac 上，打开 **Settings → Config → Updates** 选择发布通道。默认通道取决于已安装的版本。选定后，应用和 CLI 会共用这一偏好，升级后也会保留。**Stable** 只接收稳定版，**RC** 还会接收候选版，**Beta** 可接收全部三类版本。
+
+选择 **Help → Check for Updates** 查找符合条件的最新版本。从 Beta 切换到 Stable 时，如果最新稳定版比当前版本旧，应用会保留当前版本，等到有更新的稳定版再提示升级。选择 **Download** 后，应用会下载磁盘映像、核对 SHA-256 校验值，并在 Finder 中显示文件。
+
+终端使用同一项偏好。例如，运行 `octomate app channel stable` 即可退出 Beta 通道，无需立即下载。
+
+| 命令 | 效果 |
+|---|---|
+| `octomate app channel` | 显示当前通道，不访问 GitHub。 |
+| `octomate app upgrade --check` | 检查当前通道，不下载。 |
+| `octomate app upgrade --check --channel rc` | 临时检查候选版和稳定版，保留原先的通道设置。 |
+| `octomate app upgrade --channel stable` | 保存 Stable 偏好，有更新的稳定版时下载。 |
+| `octomate app upgrade` | 将符合条件的最新映像下载到 `~/Downloads` 并校验。 |
+
+两条命令默认查找 `/Applications/Octomate.app`。如果应用安装在其他位置，可加上 `--path ~/Applications/Octomate.app` 指定路径。内置的 Python 核心服务随应用一起升级。
+
 退出 Octomate、先按 [升级与备份](/zh/get-started/operations/upgrading/) 备份 `~/.octomate`，再用新版 `.dmg` 替换 `/Applications/Octomate.app`。下次启动时，桌面端会在持有单实例锁的前提下自动将 `octomate.db` 向前迁移至当前内置 Schema 版本（若遇到未知或更新版本的数据库，会拒绝改动并给出提示），同时自动更新预装的 `Octomate` Skill Pack。
 
 ## 6. 连接远端 Server（远程模式）

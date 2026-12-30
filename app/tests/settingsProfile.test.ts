@@ -65,6 +65,28 @@ test('the status bar displays account status and leaves sign-out to Profiles', a
   assert.match(page, />Sign out</)
 })
 
+test('Config shows the saved update channel only when the app supports updates', () => {
+  useConsole.getInitialState().mgmtSec = 'config'
+  queryClient.setQueryData(['app-update-channel'], 'rc')
+  const page = createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage))
+  const config = { updateChannel: async () => 'rc' }
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true, value: { octomateDesktop: { isDesktop: true, config } },
+  })
+  try {
+    const html = renderToStaticMarkup(page)
+    const inputs = html.match(/<input[^>]*name="update-channel"[^>]*>/g) ?? []
+    assert.equal(inputs.length, 3)
+    assert.deepEqual(inputs.filter(input => input.includes('checked')).map(input => input.match(/value="([^"]+)"/)?.[1]), ['rc'])
+    Reflect.deleteProperty(config, 'updateChannel')
+    assert.doesNotMatch(renderToStaticMarkup(page), /name="update-channel"/)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'window', previous)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
+
 test('habitats have their own settings page and are absent from the dashboard', () => {
   useConsole.getInitialState().mgmtSec = 'habitats'
   const navigation = renderToStaticMarkup(createElement(SettingsRail))

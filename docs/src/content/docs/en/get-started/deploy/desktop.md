@@ -83,6 +83,22 @@ OCTOMATE_DATA_ROOT="$HOME/.octomate-work" /Applications/Octomate.app/Contents/Ma
 
 ### Upgrading Desktop
 
+On Apple silicon, choose **Settings → Config → Updates** to set the release channel. The default follows your installed version until you make a choice. The app and CLI remember your choice across upgrades. **Stable** accepts stable releases only, **RC** also accepts release candidates, and **Beta** accepts all three.
+
+Choose **Help → Check for Updates** to find the newest eligible version. If you switch from beta to stable and the latest stable version is older, you keep your current build until a newer stable release appears. Choose **Download** to verify the disk image against its SHA-256 checksum and reveal it in Finder.
+
+The terminal uses the same preference. For example, to leave beta without starting a download, run `octomate app channel stable`.
+
+| Command | Result |
+|---|---|
+| `octomate app channel` | Show the current channel without contacting GitHub. |
+| `octomate app upgrade --check` | Check the current channel without downloading. |
+| `octomate app upgrade --check --channel rc` | Preview RC and stable releases once, keeping your saved channel. |
+| `octomate app upgrade --channel stable` | Save Stable and download a newer stable version if available. |
+| `octomate app upgrade` | Download and verify the newest eligible image in `~/Downloads`. |
+
+Both commands look for `/Applications/Octomate.app` by default. For another location, add `--path ~/Applications/Octomate.app`. The app and its bundled Python core update together.
+
 Quit Octomate, back up `~/.octomate` (see [Upgrades & Backups](/en/get-started/operations/upgrading/)), and replace `/Applications/Octomate.app` with the newer `.dmg` release. On next launch, Desktop holds the single-replica lock, automatically migrates `octomate.db` forward to the bundled schema revision (refusing unknown or newer database versions without modifying the file), and refreshes the bundled `Octomate` Skill Pack.
 
 ## 6. Connecting Desktop to a remote server

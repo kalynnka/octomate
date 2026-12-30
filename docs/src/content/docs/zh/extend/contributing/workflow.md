@@ -39,11 +39,11 @@ Octomate 在同一个 Release Please PR 中评审三个 Python 包、Web 应用�
 | CLI | `cli/` | `octomate-cli-v0.0.8` |
 | Protocol | `protocol/` | `octomate-protocol-v0.0.6` |
 | Web 应用 | `app/` | `octomate-web-v0.1.0` |
-| Mac 应用 | `desktop/` 及打包到应用中的 `app/` 变更 | `octomate-app-v0.1.0-beta.1` |
+| Mac 应用 | `desktop/`、内置 Web UI 和 Python 核心服务 | `octomate-app-v0.1.0-beta.1` |
 
 在 `1.0.0` 之前，Python 包和 Web 应用遇到破坏性变更时递增次版本号，遇到新功能或修复时递增修订号。
 
-Mac 应用内置 Web UI，因此 Web 修复会同时写入两份 Changelog。仅修改 Mac 应用时，Web 版本保持不变。同时涉及两个目录的 commit 在每份 Changelog 中只出现一次。仅修改 Web 应用的 commit 中的 `Release-As` 只影响 Web 版本。
+Web 修复以及 `octomate/`、`tentacles/`、`pyproject.toml` 或 `uv.lock` 中的核心服务变更也会触发 Mac 应用发布。仅修改 Mac 应用时，Web 和核心服务版本保持不变。每个 commit 在每份 Changelog 中只出现一次。内置组件的 `Release-As` 尾注只影响该组件的版本。
 
 工作流在发布 PR 上运行 `uv lock`。合并后，Release Please 创建 Git Tag 和 GitHub Release。检查通过后，CI 将本次发布的 Python 包上传到 PyPI，并将 Web 应用的 `.tar.gz` 和 Apple 芯片版 Mac 应用的 `.dmg` 分别上传到对应的 [GitHub Release](https://github.com/kalynnka/octomate/releases)，每个文件都附带 `.sha256` 校验文件。
 

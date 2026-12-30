@@ -251,6 +251,88 @@ def upgrade() -> None
 
 Upgrade a standalone uv tool installation of octomate-cli.
 
+## `octomate_cli.app`
+
+Check and download updates for the Mac app and its bundled core.
+
+**Module Constants & Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `APP_VERSION` | — | `re.compile('[0-9]+\\.[0-9]+\\.[0-9]+(?:-(?:beta\|rc)\\.[1-9][0-9]*)?')` | — |
+| `app_typer` | — | `typer.Typer(help='Manage the Octomate app and its bundled core.')` | — |
+| `console` | — | `Console(stderr=True, markup=False, highlight=False)` | — |
+
+### `UpdateChannel`
+
+```python
+class UpdateChannel(StrEnum)
+```
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `stable` | — | `'stable'` | — |
+| `rc` | — | `'rc'` | — |
+| `beta` | — | `'beta'` | — |
+
+### `installed_version`
+
+```python
+def installed_version(bundle: Path) -> str
+```
+
+### `update_channel`
+
+```python
+def update_channel(
+    installed: str,
+    selected: UpdateChannel | None,
+    save: bool,
+) -> UpdateChannel
+```
+
+Use the user's preference across app replacements, defaulting to the installed channel.
+
+### `channel`
+
+```python
+def channel(
+    value: Annotated[UpdateChannel | None, typer.Argument(help='Channel to remember for future checks.')] = None,
+    path: Annotated[Path, typer.Option('--path', help='Location of the installed Octomate.app bundle.')] = Path('/Applications/Octomate.app'),
+) -> None
+```
+
+Show or change the app's update channel without contacting GitHub.
+
+### `upgrade`
+
+```python
+def upgrade(
+    check: Annotated[bool, typer.Option('--check', help='Check for a compatible release without downloading it.')] = False,
+    channel: Annotated[UpdateChannel | None, typer.Option('--channel', help='Remember this channel. With --check, preview it once.')] = None,
+    path: Annotated[Path, typer.Option('--path', help='Location of the installed Octomate.app bundle.')] = Path('/Applications/Octomate.app'),
+) -> None
+```
+
+Download and verify the latest compatible Mac app for manual installation.
+
+### `upgrade_app`
+
+```python
+def upgrade_app(
+    bundle: Path,
+    check: bool,
+    channel: UpdateChannel | None = None,
+) -> None
+```
+
+Check the app channel or save its verified Apple silicon DMG in Downloads.
+
+A check prints the newer version on stdout when available. A download prints
+the verified path. Neither operation modifies the installed app or service.
+
 ## `octomate_cli.service`
 
 Run the server and manage the desktop account's GUI service.
@@ -262,6 +344,19 @@ Run the server and manage the desktop account's GUI service.
 | `RELEASE_URL` | — | `'https://api.github.com/repos/kalynnka/octomate/releases'` | — |
 | `console` | — | `Console(stderr=True, markup=False, highlight=False)` | — |
 | `service_typer` | — | `typer.Typer(help='Prepare macOS, Linux or Docker deployments; run the server and manage its m...` | — |
+| `RELEASES` | — | `TypeAdapter(list[Release])` | — |
+
+### `ReleaseAsset`
+
+```python
+class ReleaseAsset(TypedDict)
+```
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
 
 ### `Release`
 
@@ -271,7 +366,7 @@ Run the server and manage the desktop account's GUI service.
 class Release(BaseModel)
 ```
 
-GitHub release metadata used to select a server upgrade.
+GitHub release metadata for the core service and packaged app.
 
 **Fields**
 
@@ -280,6 +375,7 @@ GitHub release metadata used to select a server upgrade.
 | `tag_name` | `str` | — | — |
 | `draft` | `bool` | — | — |
 | `prerelease` | `bool` | — | — |
+| `assets` | `list[ReleaseAsset]` | — | — |
 
 ### `PlistService`
 
@@ -372,6 +468,14 @@ def report(self, message: str) -> None
 
 Print service status and log it beside the plist's configured checkout.
 
+### `published_releases`
+
+```python
+def published_releases() -> Iterator[Release]
+```
+
+Read published GitHub releases across all components and pages.
+
 ### `latest_server_release`
 
 ```python
@@ -391,10 +495,12 @@ Serialize service changes, preserving the installed release on ordinary starts.
 ### `upgrade`
 
 ```python
-def upgrade() -> None
+def upgrade(
+    check: Annotated[bool, typer.Option('--check', help='Compare versions without downloading or changing the installation.')] = False,
+) -> None
 ```
 
-Update the GUI service's release, dependencies and database, then restart.
+Check or upgrade the managed macOS service, including its dependencies and database.
 
 ### `start`
 

@@ -269,6 +269,57 @@ def test_removed_commands_are_rejected(command: list[str]) -> None:
     assert "No such" in unstyle(result.output)
 
 
+@pytest.mark.parametrize(
+    ("installed", "expected"),
+    [
+        ("0.0.1", "Run octomate service upgrade"),
+        ("0.0.2", "up to date"),
+        ("0.0.10", "newer than"),
+    ],
+)
+def test_check_only_compares_managed_core_versions(
+    service: tuple[Path, Operations], installed: str, expected: str
+) -> None:
+    plist, operations = service
+    operations.loaded = True
+    (plist.parent / "app/pyproject.toml").write_text(
+        f'[project]\nname = "octomate"\nversion = "{installed}"\n'
+    )
+    result = CliRunner().invoke(app, ["service", "upgrade", "--check"])
+    assert result.exit_code == 0, result.output
+    assert installed in result.output
+    assert "octomate-v0.0.2" in result.output
+    assert expected in result.output
+    assert operations.events == []
+    assert operations.loaded
+    assert not (plist.parent / "control").exists()
+
+
+def test_check_does_not_offer_an_upgrade_on_release_lookup_failure(
+    service: tuple[Path, Operations],
+) -> None:
+    plist, operations = service
+    (plist.parent / "app/pyproject.toml").write_text(
+        '[project]\nname = "octomate"\nversion = "0.0.1"\n'
+    )
+    with patch("octomate_cli.service.urlopen", side_effect=URLError("offline")):
+        result = CliRunner().invoke(app, ["service", "upgrade", "--check"])
+    assert result.exit_code == 1
+    assert "offline" in result.output
+    assert "Run octomate service upgrade" not in result.output
+    assert operations.events == []
+
+
+def test_service_upgrade_rejects_app_flag(service: tuple[Path, Operations]) -> None:
+    _, operations = service
+    result = CliRunner().invoke(
+        app, ["service", "upgrade", "--app", "/Applications/Octomate.app", "--check"]
+    )
+    assert result.exit_code == 2
+    assert "No such option" in result.output
+    assert operations.events == []
+
+
 def test_upgrade_fetches_release_before_stop_backup_checkout_sync_migrate_start(
     service: tuple[Path, Operations],
 ) -> None:

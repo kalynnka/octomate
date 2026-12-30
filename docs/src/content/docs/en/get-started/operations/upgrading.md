@@ -9,6 +9,7 @@ The operator CLI and the server upgrade independently:
 |---|---|---|
 | `octomate upgrade` | Standalone `octomate-cli` (`uv tool upgrade`) | Server, its `.venv`, and database |
 | `octomate service upgrade` | Managed macOS GUI service (release, deps, DB) | Standalone CLI |
+| `octomate app upgrade` | Downloads and verifies the [Mac app and bundled core](/en/get-started/deploy/desktop/#upgrading-desktop) for manual installation | Running app, managed service and database |
 
 The transcript WebSocket negotiates a wire protocol version on connect, so CLI and server package numbers do not need to match identically.
 
@@ -40,6 +41,8 @@ export OCTOMATE_DB_URL="sqlite+aiosqlite:///$OCTOMATE_INSTALL_ROOT/octomate.db"
 ```
 
 ## macOS managed upgrade
+
+Run `octomate service upgrade --check` to compare the managed checkout with the latest stable core release. This reads the checkout version and GitHub release list without stopping the service or opening its database. The upgrade itself also checks Git history before making changes.
 
 Run `octomate service upgrade` from the **standalone** CLI (never `app/.venv`). It automatically:
 

@@ -834,6 +834,7 @@ API_PAGES: tuple[ApiPageSpec, ...] = (
             m("octomate_cli.main"),
             m("octomate_cli.config"),
             m("octomate_cli.cli"),
+            m("octomate_cli.app"),
             m("octomate_cli.service"),
             m("octomate_cli.init"),
             m("octomate_cli.users"),

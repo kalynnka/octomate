@@ -9,6 +9,7 @@ description: 安全备份 SQLite 与核心密钥、在副本上演练 Alembic Mi
 |---|---|---|
 | `octomate upgrade` | 独立安装的 `octomate-cli`（`uv tool upgrade`） | Server、服务端 `.venv` 与数据库 |
 | `octomate service upgrade` | macOS 托管 GUI 服务（Release、依赖、数据库） | 独立 CLI |
+| `octomate app upgrade` | 下载并校验 [Mac 应用及内置核心服务](/zh/get-started/deploy/desktop/#升级桌面应用)，由用户手动安装 | 运行中的应用、托管服务和数据库 |
 
 Transcript WebSocket 握手时会协商协议版本，因此客户端与服务端的版本号不必完全一致。
 
@@ -40,6 +41,8 @@ export OCTOMATE_DB_URL="sqlite+aiosqlite:///$OCTOMATE_INSTALL_ROOT/octomate.db"
 ```
 
 ## macOS 托管升级
+
+先运行 `octomate service upgrade --check`，比较托管服务源码目录中的版本与 GitHub 上最新的稳定版。检查时不会停止服务或打开数据库。实际升级前还会检查 Git 历史。
 
 务必从**独立 CLI** 运行 `octomate service upgrade`（不要调用 `app/.venv` 中的版本），它会自动完成：
 
