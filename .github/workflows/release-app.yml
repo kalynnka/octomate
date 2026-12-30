@@ -1,0 +1,146 @@
+name: Release app
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "App candidate version (e.g. 0.1.0-rc.1)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-app-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: inputs.ref == ''
+    uses: ./.github/workflows/checks.yml
+    with:
+      ref: ${{ github.sha }}
+
+  app:
+    if: inputs.ref == ''
+    uses: ./.github/workflows/app.yml
+    with:
+      ref: ${{ github.sha }}
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version }}
+      RELEASE_REF: ${{ inputs.ref }}
+    steps:
+      - name: Check app version and architecture
+        run: |
+          number='(0|[1-9][0-9]*)'
+          pattern="^$number[.]$number[.]$number"
+          if [ -z "$RELEASE_REF" ]; then pattern+='-rc\.[1-9][0-9]*'; fi
+          if ! [[ "$VERSION" =~ ${pattern}$ ]]; then
+            echo "::error::Expected a release version or a manual candidate such as 0.1.0-rc.1"
+            exit 1
+          fi
+          test "$(uname -m)" = arm64
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          version: "0.13.7"
+          python-version: "3.14"
+      - uses: pnpm/action-setup@v6
+        with:
+          version: "10.32.1"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: |
+            app/pnpm-lock.yaml
+            desktop/pnpm-lock.yaml
+      - name: Install build dependencies
+        run: |
+          uv python install 3.14
+          pnpm --dir app install --frozen-lockfile
+          pnpm --dir desktop install --frozen-lockfile
+          pnpm --dir desktop exec install-electron
+      - name: Build the app
+        run: |
+          if [ -n "$RELEASE_REF" ]; then
+            test "$(node -p 'require("./desktop/package.json").version')" = "$VERSION"
+          else
+            npm --prefix desktop pkg set version="${VERSION%%-*}"
+          fi
+          bash desktop/package-macos.sh dist/image/Octomate.app
+      - name: Package and verify the disk image
+        run: |
+          contents=dist/image/Octomate.app/Contents
+          lipo "$contents/MacOS/Octomate" -verify_arch arm64
+          test "$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")" = "${VERSION%%-*}"
+          test -s "$contents/Resources/app/dist/index.html"
+          "$contents/Resources/python/bin/python3" -I -B -c \
+            'import runpy, sys; runpy.run_path(sys.argv[1])' "$contents/Resources/app/host.py"
+          ln -s /Applications dist/image/Applications
+          mkdir -p dist/release
+          cd dist/release
+          dmg="Octomate-$VERSION-macos-arm64.dmg"
+          hdiutil create -volname Octomate -srcfolder ../image -fs HFS+ -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          shasum -a 256 "$dmg" > "$dmg.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist/release/*
+          if-no-files-found: error
+          compression-level: 0
+
+  upload:
+    needs: [checks, app, macos]
+    # Release Please runs both test workflows before calling this workflow.
+    if: >-
+      !cancelled() && needs.macos.result == 'success' &&
+      (inputs.ref != '' || (needs.checks.result == 'success' && needs.app.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64
+      - name: Attach assets to the app release or create a draft candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_REF: ${{ inputs.ref }}
+        run: |
+          dmg="Octomate-$VERSION-macos-arm64.dmg"
+          sha256sum -c "$dmg.sha256"
+          tag="octomate-app-v$VERSION"
+          if [ -n "$RELEASE_REF" ]; then
+            test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$RELEASE_REF"
+            gh release upload "$tag" "$dmg#$dmg (ad-hoc signed, not notarized)" "$dmg.sha256" --clobber
+            exit 0
+          fi
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            echo "::error::Tag $tag already exists. Choose a new candidate version."
+            exit 1
+          fi
+          gh release create "$tag" "$dmg" "$dmg.sha256" \
+            --target "$GITHUB_SHA" --title "Octomate $VERSION for macOS" \
+            --draft --prerelease --latest=false \
+            --notes "For Macs with Apple silicon. This build is ad-hoc signed and has not been notarized by Apple. macOS may block it on first launch."

@@ -6,6 +6,8 @@ on:
     paths:
       - "octomate/**"
       - "tentacles/**"
+      - "app/**"
+      - "desktop/**"
       - "cli/**"
       - "protocol/**"
       - "pyproject.toml"
@@ -40,7 +42,9 @@ jobs:
     outputs:
       created: ${{ steps.release.outputs.releases_created }}
       packages: ${{ steps.packages.outputs.matrix }}
-      sha: ${{ steps.release.outputs.sha || steps.release.outputs['cli--sha'] || steps.release.outputs['protocol--sha'] }}
+      app_version: ${{ steps.release.outputs.app_version }}
+      web_tag: ${{ steps.release.outputs['app--tag_name'] }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v7
@@ -53,20 +57,9 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           NODE_PATH: ${{ runner.temp }}/release-please/node_modules
         run: node .github/release/run.cjs
-      - name: Verify releases share the checked commit
-        if: steps.release.outputs.releases_created == 'true'
-        env:
-          SERVER_SHA: ${{ steps.release.outputs.sha }}
-          CLI_SHA: ${{ steps.release.outputs['cli--sha'] }}
-          PROTOCOL_SHA: ${{ steps.release.outputs['protocol--sha'] }}
-        run: |
-          release_sha="${SERVER_SHA:-${CLI_SHA:-$PROTOCOL_SHA}}"
-          for sha in "$SERVER_SHA" "$CLI_SHA" "$PROTOCOL_SHA"; do
-            if [ -n "$sha" ]; then test "$sha" = "$release_sha"; fi
-          done
       - name: Select released packages
         id: packages
-        if: steps.release.outputs.releases_created == 'true'
+        if: steps.release.outputs.tag_name || steps.release.outputs['cli--tag_name'] || steps.release.outputs['protocol--tag_name']
         env:
           SERVER_TAG: ${{ steps.release.outputs.tag_name }}
           CLI_TAG: ${{ steps.release.outputs['cli--tag_name'] }}
@@ -115,11 +108,44 @@ jobs:
     uses: ./.github/workflows/app.yml
     with:
       ref: ${{ needs.release.outputs.sha }}
+      web_tag: ${{ needs.release.outputs.web_tag }}
+
+  publish-web:
+    needs: [release, checks, app]
+    if: needs.release.outputs.web_tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+      - name: Attach web bundle to its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WEB_TAG: ${{ needs.release.outputs.web_tag }}
+          RELEASE_REF: ${{ needs.release.outputs.sha }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/$WEB_TAG" --jq .sha)" = "$RELEASE_REF"
+          web="Octomate-${WEB_TAG#octomate-web-v}-web.tar.gz"
+          sha256sum -c "$web.sha256"
+          gh release upload "$WEB_TAG" "$web" "$web.sha256" --clobber
+
+  publish-app:
+    needs: [release, checks, app]
+    if: needs.release.outputs.app_version != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-app.yml
+    with:
+      ref: ${{ needs.release.outputs.sha }}
+      version: ${{ needs.release.outputs.app_version }}
 
   publish:
     name: Publish ${{ matrix.package }}
     needs: [release, checks, app]
-    if: needs.release.outputs.created == 'true'
+    if: needs.release.outputs.packages != ''
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

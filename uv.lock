@@ -1623,7 +1623,7 @@ requires-dist = [
     { name = "lark-oapi", marker = "extra == 'lark'", specifier = ">=1.7.5" },
     { name = "logfire", extras = ["httpx", "sqlalchemy"], specifier = ">=4.29.0" },
     { name = "octomate", extras = ["acp"], marker = "extra == 'acp-agent'" },
-    { name = "octomate", extras = ["acp", "acp-agent", "bare", "claude", "codex", "deepseek", "discord", "fastapi", "github", "inkling", "lark", "napcat", "oauth", "oauth-discovery", "slack", "web"], marker = "extra == 'all'" },
+    { name = "octomate", extras = ["acp", "acp-agent", "bare", "claude", "codex", "deepseek", "desktop", "discord", "fastapi", "github", "inkling", "lark", "napcat", "oauth", "oauth-discovery", "slack", "web"], marker = "extra == 'all'" },
     { name = "octomate-cli", editable = "cli" },
     { name = "octomate-protocol", editable = "protocol" },
     { name = "openai-codex", marker = "extra == 'codex'", specifier = ">=0.179.0" },
@@ -1653,7 +1653,7 @@ requires-dist = [
     { name = "websockets", specifier = ">=15" },
     { name = "yarl", specifier = ">=1.20" },
 ]
-provides-extras = ["acp", "acp-agent", "bare", "fastapi", "github", "napcat", "oauth", "oauth-discovery", "web", "codex", "claude", "deepseek", "inkling", "lark", "discord", "slack", "all"]
+provides-extras = ["acp", "acp-agent", "bare", "desktop", "fastapi", "github", "napcat", "oauth", "oauth-discovery", "web", "codex", "claude", "deepseek", "inkling", "lark", "discord", "slack", "all"]
 
 [package.metadata.requires-dev]
 dev = [
