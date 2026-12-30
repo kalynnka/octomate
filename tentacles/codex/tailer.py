@@ -472,7 +472,7 @@ class CodexTranscriptTailer:
             ) as events:
                 async for event in events:
                     yield event
-            if state.catchup_end and end >= state.catchup_end:
+            if not state.once and state.catchup_end and end >= state.catchup_end:
                 state.catchup_end = 0
                 if state.open_turn is not None and state.open_turn.native is not None:
                     yield RunActivityChangedEvent(activity="working")
@@ -848,9 +848,12 @@ class CodexTranscriptTailer:
                     tail.thread_id, turn_id, tail.existing_run_ids
                 )
                 if tail.conversation is not None and run_id not in tail.recorded:
-                    self.thread_manager.publish_subagent(
-                        state.sender.user_id, tail.conversation
-                    )
+                    if state.replay:
+                        state.replay_dirty = True
+                    else:
+                        self.thread_manager.publish_subagent(
+                            state.sender.user_id, tail.conversation
+                        )
                 tail.open_turn = OpenTurn(
                     turn_id=turn_id,
                     run_id=run_id,
@@ -1025,9 +1028,12 @@ class CodexTranscriptTailer:
         if conversation is None:
             raise RuntimeError(f"subagent {tail.thread_id} has no conversation")
         if not turn.messages:
-            self.thread_manager.publish_subagent(
-                state.sender.user_id, conversation, status="cancelled"
-            )
+            if state.replay:
+                state.replay_dirty = True
+            else:
+                self.thread_manager.publish_subagent(
+                    state.sender.user_id, conversation, status="cancelled"
+                )
             return
         for message in reversed(turn.messages):
             if isinstance(message, ModelResponse):
@@ -1086,11 +1092,14 @@ class CodexTranscriptTailer:
                 if run is None:
                     return
                 tail.recorded.add(run_id)
-                self.thread_manager.publish_subagent(
-                    state.sender.user_id,
-                    conversation,
-                    status="cancelled" if aborted else "completed",
-                )
+                if state.replay:
+                    state.replay_dirty = True
+                else:
+                    self.thread_manager.publish_subagent(
+                        state.sender.user_id,
+                        conversation,
+                        status="cancelled" if aborted else "completed",
+                    )
                 if tail.compactions_pending and state.offset >= state.catchup_end:
                     await self.conversation_manager.record_native_memberships(
                         conversation, tail.thread_id
@@ -1242,6 +1251,7 @@ class CodexTranscriptTailer:
             async for reference, stored in self.files.store_native_html(
                 snapshots, owner_id=owner_id
             ):
+                quiet = state.replay
                 message = await self.thread_manager.record_artifact(
                     conversation.thread_id,
                     HtmlArtifact(
@@ -1252,7 +1262,12 @@ class CodexTranscriptTailer:
                     ),
                     sender=state.sender,
                     agent_tentacle_id=self.agent_tentacle_id,
+                    happened_at=run.messages[position].timestamp,
+                    quiet=quiet,
+                    historical=True,
                 )
+                if quiet:
+                    state.replay_dirty = True
                 await self.thread_manager.bind_messages(
                     [message.id],
                     run.messages[position].id,

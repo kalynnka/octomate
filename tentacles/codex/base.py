@@ -343,6 +343,7 @@ class CodexTentacle(
             hello.client_version or "unversioned",
         )
         state.catchup_end = hello.catchup_end
+        state.once = hello.once
 
         async def events() -> AsyncGenerator[ReactStreamEvent[str]]:
             async for key, message in lines:
@@ -366,10 +367,13 @@ class CodexTentacle(
                 ) as lines,
                 contextlib.aclosing(events()) as source,
             ):
-                while not self.closing and (turn := await state.next_turn(source)):
+                while not self.closing and (
+                    turn := await state.next_turn(source, threads=self.deps.threads)
+                ):
                     await self.siphon.sense(state.awake_signal, source=turn)
             await self.session_tailer.flush_compactions(state)
         finally:
+            await state.flush_replay(self.deps.threads)
             self.session_tailer.detach_remote(state)
         with contextlib.suppress(Exception):
             await websocket.close()

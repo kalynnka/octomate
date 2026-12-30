@@ -365,6 +365,7 @@ class ClaudeTentacle(
             hello.session_id, Path(hello.transcript_path), sender, address, impulses
         )
         state.catchup_end = hello.catchup_end
+        state.once = hello.once
         conversation = state.conversation
         if conversation is None:
             raise RuntimeError(f"session {hello.session_id} attached without a home")
@@ -554,7 +555,9 @@ class ClaudeTentacle(
         reader = asyncio.create_task(read_socket())
         try:
             async with contextlib.aclosing(events()) as source:
-                while not self.closing and (turn := await state.next_turn(source)):
+                while not self.closing and (
+                    turn := await state.next_turn(source, threads=self.deps.threads)
+                ):
                     await self.siphon.sense(state.awake_signal, source=turn)
         except WebSocketDisconnect:
             pass
@@ -565,6 +568,7 @@ class ClaudeTentacle(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            await state.flush_replay(self.deps.threads)
             self.session_tailer.detach_remote(state)
         with contextlib.suppress(Exception):
             await websocket.close()

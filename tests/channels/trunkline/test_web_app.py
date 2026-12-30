@@ -59,6 +59,7 @@ from octomate.dependencies import invocation_manager
 from octomate.events import (
     RunActivityChangedEvent,
     RunEndedEvent,
+    RunStartedEvent,
     ThreadTitleChangedEvent,
 )
 from octomate.habitat import NativeHabitat
@@ -489,6 +490,57 @@ async def test_activity_socket_multiplexes_without_streaming_content(
         octomate.nerves.events.deliver(topics[0], Impulse(RunEndedEvent()))
         ended = await asyncio.wait_for(socket.outbound.get(), 1)
         assert json.loads(ended["text"])["event"]["event_kind"] == "run_ended"
+    finally:
+        await socket.leave()
+    assert octomate.nerves.events.subscribers == {}
+
+
+@pytest.mark.parametrize("replay_mode", ["false", "true", "batch"])
+async def test_live_thread_socket_skips_replay_impulses(
+    replay_mode: str,
+) -> None:
+    octomate = Octomate()
+    agent, _ = build_scripted_agent(["done"])
+    await _register(octomate, agent)
+    key = "thread-replay"
+    address = _console_address(key)
+    topic = ThreadTopic(ThreadKey.model_validate(address))
+    octomate.nerves.events.retained[topic] = [
+        Impulse(RunStartedEvent(address=address), replay=True),
+        Impulse(RunActivityChangedEvent(activity="thinking"), replay=True),
+        Impulse(RunActivityChangedEvent(activity="writing"), replay=False),
+    ]
+    socket = ConsoleSocket(octomate, f"thread_key={key}&replay={replay_mode}")
+    assert (await socket.outbound.get())["type"] == "websocket.accept"
+    try:
+        if replay_mode == "batch":
+            initial = json.loads(
+                (await asyncio.wait_for(socket.outbound.get(), 1))["text"]
+            )
+            assert [item["activity"] for item in initial] == ["writing"]
+        elif replay_mode == "true":
+            initial = json.loads(
+                (await asyncio.wait_for(socket.outbound.get(), 1))["text"]
+            )
+            assert initial["activity"] == "writing"
+
+        octomate.nerves.events.deliver(
+            topic,
+            Impulse(
+                PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="old")),
+                replay=True,
+            ),
+        )
+        octomate.nerves.events.deliver(
+            topic,
+            Impulse(
+                PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="live")),
+                replay=False,
+            ),
+        )
+        live = json.loads((await asyncio.wait_for(socket.outbound.get(), 1))["text"])
+        assert live["delta"]["content_delta"] == "live"
+        assert socket.outbound.empty()
     finally:
         await socket.leave()
     assert octomate.nerves.events.subscribers == {}

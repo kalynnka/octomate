@@ -294,6 +294,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
             impulses,
         )
         state.catchup_end = hello.catchup_end
+        state.once = hello.once
         logger.info(
             "session %s: remote tail connected (octomate-cli %s)",
             hello.session_id,
@@ -386,7 +387,9 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
         relay = asyncio.create_task(relay_finalize())
         try:
             async with contextlib.aclosing(events()) as source:
-                while not self.closing and (turn := await state.next_turn(source)):
+                while not self.closing and (
+                    turn := await state.next_turn(source, threads=self.deps.threads)
+                ):
                     await self.siphon.sense(state.awake_signal, source=turn)
         except WebSocketDisconnect:
             pass
@@ -398,6 +401,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
             relay.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await relay
+            await state.flush_replay(self.deps.threads)
             self.session_tailer.detach_remote(state)
         with contextlib.suppress(Exception):
             await websocket.close()

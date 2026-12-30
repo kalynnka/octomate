@@ -138,6 +138,13 @@ html.octomate-desktop-mac #root > * {
   pointer-events: auto;
 }
 
+#desktop-import-widget[data-closing="true"] {
+  opacity: 0;
+  transform: translateY(6px) scale(.98);
+  pointer-events: none;
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+}
+
 #desktop-import-widget[data-collapsed="true"] {
   width: auto;
   max-width: 312px;
@@ -287,6 +294,7 @@ html.octomate-desktop-mac #root > * {
   box-shadow: var(--dg-shadow);
   color: var(--color-ink);
   pointer-events: auto;
+  outline: none;
 }
 
 #desktop-tour .dt-head {
@@ -574,12 +582,14 @@ html.octomate-desktop-mac #root > * {
 .dg-replay:hover { filter: brightness(1.06); }
 
 /* ============================================================================
-   Non-blocking Click-Proximate Contextual First-Visit Tip
+   Non-blocking Bottom-Right Contextual First-Visit Tip
    ========================================================================== */
 #desktop-lazy-tip {
   position: fixed;
+  right: 14px;
+  bottom: 34px;
   z-index: 16;
-  width: 312px;
+  width: min(320px, calc(100vw - 28px));
   padding: 14px 16px;
   border-radius: 14px;
   background: var(--dg-glass);

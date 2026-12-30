@@ -372,7 +372,7 @@ class ClaudeTranscriptTailer:
             if line is not None:
                 async for event in self.process_line(state, line, start, end):
                     yield event
-            if state.catchup_end and end >= state.catchup_end:
+            if not state.once and state.catchup_end and end >= state.catchup_end:
                 state.catchup_end = 0
                 if state.open_turn is not None and state.open_turn.native is not None:
                     yield RunActivityChangedEvent(activity="working")
@@ -617,7 +617,9 @@ class ClaudeTranscriptTailer:
                 chat_id=state.session_id,
             )
         )
-        await self.thread_manager.rename(thread, title)
+        await self.thread_manager.rename(thread, title, replay=state.replay)
+        if state.replay:
+            state.replay_dirty = True
 
     async def harvest_subagent_call(
         self, state: TailState, line: TranscriptUserLine
@@ -731,11 +733,14 @@ class ClaudeTranscriptTailer:
         await self.conversation_manager.set_name(child, name)
         # The child's file can reach us before its parent names the task.
         if tail.open_turn is not None or tail.recorded:
-            self.thread_manager.publish_subagent(
-                state.sender.user_id,
-                child,
-                status=None if tail.open_turn is not None else "completed",
-            )
+            if state.replay or tail.offset <= tail.catchup_end:
+                state.replay_dirty = True
+            else:
+                self.thread_manager.publish_subagent(
+                    state.sender.user_id,
+                    child,
+                    status=None if tail.open_turn is not None else "completed",
+                )
 
     async def observe_subagent_calls(
         self, state: TailState, line: TranscriptAssistantLine
@@ -1089,9 +1094,12 @@ class ClaudeTranscriptTailer:
                         tail.conversation is not None
                         and f"{tail.agent_id}:{line.prompt_id}" not in tail.recorded
                     ):
-                        self.thread_manager.publish_subagent(
-                            state.sender.user_id, tail.conversation
-                        )
+                        if state.replay or end <= tail.catchup_end:
+                            state.replay_dirty = True
+                        else:
+                            self.thread_manager.publish_subagent(
+                                state.sender.user_id, tail.conversation
+                            )
                 working = self.working_subagents.get(state.session_id, [])
                 if (
                     prompt_text(line.message).startswith(INTERRUPTED)
@@ -1215,11 +1223,14 @@ class ClaudeTranscriptTailer:
                 if run is None:
                     return
                 tail.recorded.add(run_id)
-                self.thread_manager.publish_subagent(
-                    state.sender.user_id,
-                    conversation,
-                    status="cancelled" if interrupted else "completed",
-                )
+                if state.replay or tail.offset <= tail.catchup_end:
+                    state.replay_dirty = True
+                else:
+                    self.thread_manager.publish_subagent(
+                        state.sender.user_id,
+                        conversation,
+                        status="cancelled" if interrupted else "completed",
+                    )
                 if tail.compactions_pending:
                     await self.conversation_manager.record_native_memberships(
                         conversation, state.session_id

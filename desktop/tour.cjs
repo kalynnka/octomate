@@ -150,28 +150,18 @@ function isAgentsTab(tabLabel) {
 }
 
 const LAZY_TIPS = [
-  // Settings pages
-  {
-    id: 'settings-dashboard',
-    match: () => isSettingsSection('Dashboard'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
-    title: 'Dashboard',
-    text: 'At-a-glance counts for registered agents, active model routes, installed MCP tools, and connected channels.',
-  },
+  // Only show first-visit tips for Octomate-specific concepts; straightforward
+  // views (Dashboard, Appearance, Profiles, API Keys, Composer, Workspace,
+  // Search, Changes, Timeline) stay uncluttered.
   {
     id: 'settings-projects',
     match: () => isSettingsSection('Projects'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
     title: 'Projects',
     text: 'Projects link persistent folders to your threads so agents keep working in the same repository. Archiving hides a project without deleting files.',
   },
   {
     id: 'settings-habitats',
     match: () => isSettingsSection('Habitats'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
     wide: true,
     title: 'Habitats & Isolation',
     bullets: [
@@ -184,8 +174,6 @@ const LAZY_TIPS = [
   {
     id: 'settings-providers',
     match: () => isAgentsTab('Providers'),
-    anchor: '.trk-bracket-tabs button[aria-pressed="true"]',
-    place: 'below',
     wide: true,
     title: 'Model Providers',
     bullets: [
@@ -198,8 +186,6 @@ const LAZY_TIPS = [
   {
     id: 'settings-agents',
     match: () => isAgentsTab('Agents'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
     wide: true,
     title: 'Agents Configuration',
     bullets: [
@@ -212,91 +198,20 @@ const LAZY_TIPS = [
   {
     id: 'settings-mcp',
     match: () => isSettingsSection('MCP Servers'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
     title: 'MCP Servers',
     text: 'Built-in tools (Gateway, Projects, History, Skills) are always available. Install external MCP servers or connect OAuth tentacles here.',
   },
   {
     id: 'settings-skills',
     match: () => isSettingsSection('Skills'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
     title: 'Skills',
     text: 'Package reusable instructions and reference files into skill packs so every agent follows the same playbook across threads.',
   },
   {
-    id: 'settings-profile',
-    match: () => isSettingsSection('Profiles'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
-    title: 'Profiles',
-    text: 'Your local Octomate account and any linked messaging channel identities live here. Select a card to inspect or unlink it.',
-  },
-  {
-    id: 'settings-keys',
-    match: () => isSettingsSection('API Keys'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
-    title: 'API Keys',
-    text: 'Create scoped bearer tokens for CLI hooks, native session streaming (`octomate import` / `tail`), or external MCP clients.',
-  },
-  {
-    id: 'settings-appearance',
-    match: () => isSettingsSection('Appearance'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
-    title: 'Appearance',
-    text: 'Switch between Warm Paper (Light), Warm Charcoal (Dark), or System palette, and adjust text & interface scale for this display.',
-  },
-  {
-    id: 'settings-composer',
-    match: () => isSettingsSection('Composer'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
-    title: 'Composer',
-    text: 'Configure how follow-up messages steer an active turn while your agent is still running.',
-  },
-  {
     id: 'settings-telemetry',
     match: () => isSettingsSection('Telemetry'),
-    anchor: '#trk-mgmt-panel button[aria-current="page"]',
-    place: 'right',
     title: 'Telemetry (Desktop)',
     text: 'Connect Octomate Desktop to Pydantic Logfire or your own OpenTelemetry OTLP/HTTP endpoint. Tokens stay local in `.env` and apply on restart.',
-  },
-  // Workbench inspector tabs
-  {
-    id: 'inspector-workspace',
-    match: () => Boolean(document.querySelector('#trk-trace-panel:not([data-folded]) #trk-sidebar-workspace-tab[aria-selected="true"]')),
-    anchor: '#trk-sidebar-workspace-tab',
-    place: 'below-left',
-    title: 'Workspace Explorer',
-    text: 'Browse project or temporary workspace files beside chat. Click any file to preview it or filter loaded folders.',
-  },
-  {
-    id: 'inspector-search',
-    match: () => Boolean(document.querySelector('#trk-trace-panel:not([data-folded]) #trk-sidebar-search-tab[aria-selected="true"]')),
-    anchor: '#trk-sidebar-search-tab',
-    place: 'below-left',
-    title: 'Workspace Search',
-    text: 'Search across files in this workspace (⌘⇧F) and jump directly to matching lines in a split viewer.',
-  },
-  {
-    id: 'inspector-changes',
-    match: () => Boolean(document.querySelector('#trk-trace-panel:not([data-folded]) #trk-sidebar-changes-tab[aria-selected="true"]')),
-    anchor: '#trk-sidebar-changes-tab',
-    place: 'below-left',
-    title: 'Git Changes',
-    text: 'Inspect modified files side by side with your chat, stage or discard changes, and review recorded agent edits.',
-  },
-  {
-    id: 'inspector-timeline',
-    match: () => Boolean(document.querySelector('#trk-trace-panel:not([data-folded]) #trk-sidebar-timeline-tab[aria-selected="true"]')),
-    anchor: '#trk-sidebar-timeline-tab',
-    place: 'below-left',
-    title: 'Agent Timeline',
-    text: 'Follow every turn step, command, and tool call in real time; expand any entry to inspect inputs and outputs.',
   },
 ]
 
@@ -507,7 +422,7 @@ function setupGuideShell(options) {
     popoverBody.append(list)
   }
 
-  // --- Non-blocking Contextual First-Visit Tip Card (positioned near click/anchor) ---
+  // --- Non-blocking Contextual First-Visit Tip Card (bottom-right dock) ---
   const lazyTip = document.createElement('aside')
   lazyTip.id = 'desktop-lazy-tip'
   lazyTip.hidden = true
@@ -533,7 +448,7 @@ function setupGuideShell(options) {
   tour.setAttribute('aria-label', 'Quick Tour')
   tour.innerHTML = `
     <div class="dt-spot"></div>
-    <div class="dt-card">
+    <div class="dt-card" tabindex="-1">
       <header class="dt-head">
         <div class="dt-dots" aria-hidden="true"></div>
         <button type="button" class="dt-skip">Skip</button>
@@ -577,33 +492,80 @@ function setupGuideShell(options) {
   let pulseTimer = null
   let importDismissed = false
   let importCollapsed = false
-  let lastClick = null
+  let importHovering = false
+  let importRendered = false
+  let importAutoHideTimer = null
+  let importFadeTimer = null
+  let importAutoHideScheduled = false
   const openedPanels = new Set()
-
-  window.addEventListener('pointerdown', event => {
-    if (layer.contains(event.target)) return
-    lastClick = {
-      x: event.clientX,
-      y: event.clientY,
-      target: event.target instanceof Element ? event.target : null,
-      at: Date.now(),
-    }
-  }, true)
 
   function topSafeInset() {
     return process.platform === 'darwin' ? 38 : 14
   }
 
-  function updatePopoverOffset() {
+  function updateFloatingOffsets() {
     const widgetVisible = !importWidget.hidden
     const extra = widgetVisible ? importWidget.offsetHeight + 10 : 0
-    popover.style.bottom = `${34 + extra}px`
+    const bottom = `${34 + extra}px`
+    popover.style.bottom = bottom
+    lazyTip.style.bottom = bottom
   }
 
+  function clearImportTimers() {
+    clearTimeout(importAutoHideTimer)
+    clearTimeout(importFadeTimer)
+    importAutoHideTimer = null
+    importFadeTimer = null
+  }
+
+  function dismissImportWidget() {
+    clearImportTimers()
+    if (importWidget.hidden) {
+      importDismissed = true
+      return
+    }
+    importDismissed = true
+    importWidget.dataset.closing = 'true'
+    importFadeTimer = setTimeout(() => {
+      importFadeTimer = null
+      importWidget.hidden = true
+      delete importWidget.dataset.closing
+      updateFloatingOffsets()
+    }, 220)
+  }
+
+  function scheduleImportAutoHide(delayMs) {
+    clearTimeout(importAutoHideTimer)
+    importAutoHideTimer = setTimeout(() => {
+      importAutoHideTimer = null
+      if (!importHovering) dismissImportWidget()
+    }, delayMs)
+  }
+
+  importWidget.addEventListener('mouseenter', () => {
+    importHovering = true
+    clearTimeout(importAutoHideTimer)
+    importAutoHideTimer = null
+  })
+  importWidget.addEventListener('mouseleave', () => {
+    importHovering = false
+    if (importAutoHideScheduled && !importDismissed && !importWidget.hidden) {
+      scheduleImportAutoHide(1800)
+    }
+  })
+
   function renderImportProgress(progress) {
-    if (!progress || importDismissed) return
-    importWidget.hidden = false
+    if (!progress) return
     const done = Boolean(progress.done)
+    if (!done) {
+      importDismissed = false
+      importAutoHideScheduled = false
+      clearImportTimers()
+      delete importWidget.dataset.closing
+    }
+    if (importDismissed) return
+    importRendered = true
+    importWidget.hidden = false
     const convDone = Number(progress.conversationsDone ?? 0)
     const convTotal = Number(progress.conversationsTotal ?? 0)
     const imported = Number(progress.imported ?? 0)
@@ -658,19 +620,19 @@ function setupGuideShell(options) {
       fillEl.style.width = '100%'
       subEl.hidden = !failed
       if (failed) subEl.textContent = `${failed} item${failed === 1 ? '' : 's'} failed (see logs/server.log)`
+      if (!importAutoHideScheduled) {
+        importAutoHideScheduled = true
+        scheduleImportAutoHide(failed ? 8500 : 4500)
+      }
     }
-    requestAnimationFrame(updatePopoverOffset)
+    requestAnimationFrame(updateFloatingOffsets)
   }
 
   importWidget.querySelector('.diw-toggle').onclick = () => {
     importCollapsed = !importCollapsed
     if (pendingImportProgress) renderImportProgress(pendingImportProgress)
   }
-  importWidget.querySelector('.diw-close').onclick = () => {
-    importDismissed = true
-    importWidget.hidden = true
-    updatePopoverOffset()
-  }
+  importWidget.querySelector('.diw-close').onclick = () => dismissImportWidget()
 
   function positionTrigger() {
     const habitatChip = document.querySelector('.trk-habitat-chip')
@@ -694,7 +656,7 @@ function setupGuideShell(options) {
   function openGuides() {
     if (activeTour) finishTour()
     hideLazyTip()
-    updatePopoverOffset()
+    updateFloatingOffsets()
     popover.hidden = false
     trigger.setAttribute('aria-expanded', 'true')
     popover.querySelector('.dg-close')?.focus()
@@ -703,50 +665,6 @@ function setupGuideShell(options) {
   function hideLazyTip() {
     lazyTip.hidden = true
     activeLazyTip = null
-  }
-
-  function positionLazyTip(tip) {
-    if (!tip || lazyTip.hidden) return
-    const width = lazyTip.offsetWidth || (tip.wide ? 356 : 312)
-    const height = lazyTip.offsetHeight || 168
-    const margin = 14
-    const topMin = topSafeInset()
-    const bottomReserve = 36 + (importWidget.hidden ? 0 : importWidget.offsetHeight + 12)
-    const maxTop = Math.max(topMin, window.innerHeight - height - bottomReserve)
-    const maxLeft = Math.max(margin, window.innerWidth - width - margin)
-
-    const anchorEl = tip.anchor ? queryVisible(tip.anchor) : null
-    const freshClick = lastClick && (Date.now() - lastClick.at < 1500) ? lastClick : null
-    let x = window.innerWidth - width - 16
-    let y = maxTop
-
-    if (anchorEl) {
-      const rect = anchorEl.getBoundingClientRect()
-      if (tip.place === 'right') {
-        x = rect.right + 14
-        y = rect.top - 6
-        if (x + width + margin > window.innerWidth) {
-          x = rect.left + 12
-          y = rect.bottom + 10
-        }
-      } else if (tip.place === 'below') {
-        x = rect.left
-        y = rect.bottom + 12
-      } else if (tip.place === 'below-left') {
-        x = rect.right - width
-        y = rect.bottom + 12
-      }
-    } else if (freshClick) {
-      x = freshClick.x + 14
-      y = freshClick.y + 14
-      if (x + width + margin > window.innerWidth) x = freshClick.x - width - 14
-      if (y + height + bottomReserve > window.innerHeight) y = freshClick.y - height - 14
-    }
-
-    lazyTip.style.left = `${Math.round(clamp(x, margin, maxLeft))}px`
-    lazyTip.style.top = `${Math.round(clamp(y, topMin, maxTop))}px`
-    lazyTip.style.right = 'auto'
-    lazyTip.style.bottom = 'auto'
   }
 
   function showPulse(selector) {
@@ -795,7 +713,7 @@ function setupGuideShell(options) {
       return
     }
     if (activeLazyTip?.id === matched.id && !lazyTip.hidden) {
-      positionLazyTip(matched)
+      updateFloatingOffsets()
       return
     }
     activeLazyTip = matched
@@ -816,9 +734,9 @@ function setupGuideShell(options) {
     } else {
       list.hidden = true
     }
+    updateFloatingOffsets()
     lazyTip.hidden = false
     for (const anim of lazyTip.getAnimations()) anim.currentTime = 0
-    requestAnimationFrame(() => positionLazyTip(matched))
   }
 
   function positionTour() {
@@ -915,6 +833,7 @@ function setupGuideShell(options) {
     tour.hidden = false
     tour.inert = false
     showTourStep(0)
+    card.focus({ preventScroll: true })
   }
 
   async function finishTour() {
@@ -958,17 +877,22 @@ function setupGuideShell(options) {
   window.addEventListener('keydown', event => {
     if (activeTour) {
       if (event.key === 'Escape') {
+        event.preventDefault()
         event.stopPropagation()
         finishTour()
-      } else if (event.key === 'ArrowRight' || event.key === 'Enter') {
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        event.stopPropagation()
+        showTourStep(tourIndex + 1)
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (tourIndex > 0) showTourStep(tourIndex - 1)
+      } else if (event.key === 'Enter') {
         if (document.activeElement?.tagName === 'BUTTON') return
         event.preventDefault()
         event.stopPropagation()
         showTourStep(tourIndex + 1)
-      } else if (event.key === 'ArrowLeft' && tourIndex > 0) {
-        event.preventDefault()
-        event.stopPropagation()
-        showTourStep(tourIndex - 1)
       }
       return
     }
@@ -986,8 +910,7 @@ function setupGuideShell(options) {
   window.addEventListener('resize', () => {
     positionTrigger()
     if (activeTour) positionTour()
-    else if (activeLazyTip) positionLazyTip(activeLazyTip)
-    updatePopoverOffset()
+    updateFloatingOffsets()
   })
 
   let pendingAutoTour = Boolean(options?.autoTour)
@@ -1000,7 +923,7 @@ function setupGuideShell(options) {
       rafScheduled = false
       if (!layer.isConnected && document.body) document.body.append(layer)
       positionTrigger()
-      if (pendingImportProgress) renderImportProgress(pendingImportProgress)
+      if (pendingImportProgress && !importRendered) renderImportProgress(pendingImportProgress)
       if (pendingAutoTour && document.querySelector('.trk-composer-input')) {
         pendingAutoTour = false
         startTour()

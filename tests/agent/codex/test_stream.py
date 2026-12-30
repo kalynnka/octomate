@@ -14,6 +14,7 @@ import json
 from collections.abc import AsyncGenerator
 from compression import zstd
 from contextlib import ExitStack, aclosing, asynccontextmanager
+from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Literal
@@ -61,9 +62,11 @@ from octomate.events import (
     RunEndedEvent,
     RunResultEvent,
     RunStartedEvent,
+    ThreadMessageRecordedEvent,
+    ThreadTitleChangedEvent,
     to_wire,
 )
-from octomate.nerve import Impulse, ThreadTopic
+from octomate.nerve import Impulse, ThreadTopic, UserTopic
 from octomate.schemas.artifacts import HtmlArtifact, HtmlView
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import Html
@@ -1507,3 +1510,137 @@ def test_snapshot_upload_spools_to_disk_and_fast_skips_once_backfill(
             websocket.send_text(StreamEof().model_dump_json())
             with pytest.raises(WebSocketDisconnect):
                 websocket.receive_text()
+
+
+def test_once_backfill_preserves_historical_updated_at_and_coalesces_notifications(
+    tmp_path: Path,
+) -> None:
+    client, tentacle = stream_client(storage=tmp_path)
+    host = tentacle.octomate
+    key = ThreadKey.model_validate(SESSION_ADDRESS)
+    records = [parent_metadata(), *TURN_A, *TURN_B]
+    data = b"".join(map(line_bytes, records))
+
+    async def load_owner() -> User:
+        async with async_session() as session:
+            [owner] = await session.list(User, limit=None)
+            return owner
+
+    async def load_thread() -> Thread:
+        thread = await host.threads.get(key, with_messages=False)
+        assert thread is not None
+        return thread
+
+    with client, ExitStack() as subscriptions:
+        assert client.portal is not None
+        owner = client.portal.call(load_owner)
+        live_thread = subscriptions.enter_context(
+            client.portal.wrap_async_context_manager(
+                host.nerves.events.subscribe(ThreadTopic(key))
+            )
+        )
+        live_user = subscriptions.enter_context(
+            client.portal.wrap_async_context_manager(
+                host.nerves.events.subscribe(UserTopic(owner.id))
+            )
+        )
+
+        with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(
+                StreamHello(
+                    protocol=STREAM_PROTOCOL,
+                    session_id=SESSION_ID,
+                    transcript_path=str(CLIENT_PATH),
+                    first_line=json.dumps(records[0]),
+                    catchup_end=len(data),
+                    once=True,
+                ).model_dump_json()
+            )
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            for _, start, end, line in frames(records):
+                websocket.send_text(
+                    StreamLine(
+                        conversation_id=welcome.conversation_id,
+                        start=start,
+                        end=end,
+                        line=line,
+                    ).model_dump_json()
+                )
+            upload_transcript(websocket, welcome.conversation_id, data)
+            websocket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect):
+                websocket.receive_text()
+
+        assert held(live_thread) == []
+        user_events = [impulse.event for impulse in held(live_user)]
+        recorded = [
+            item for item in user_events if isinstance(item, ThreadMessageRecordedEvent)
+        ]
+        titled = [
+            item for item in user_events if isinstance(item, ThreadTitleChangedEvent)
+        ]
+        assert len(recorded) == 1
+        assert len(titled) == 1
+        thread = client.portal.call(load_thread)
+        expected_ts = datetime(2026, 7, 16, 10, 0, 6, tzinfo=UTC)
+        assert thread.updated_at == expected_ts
+        assert recorded[0].updated_at == expected_ts
+        assert titled[0].updated_at == expected_ts
+
+        # Re-importing an already-synced session publishes no notifications at all.
+        with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(
+                StreamHello(
+                    protocol=STREAM_PROTOCOL,
+                    session_id=SESSION_ID,
+                    transcript_path=str(CLIENT_PATH),
+                    first_line=json.dumps(records[0]),
+                    catchup_end=len(data),
+                    once=True,
+                ).model_dump_json()
+            )
+            StreamWelcome.model_validate_json(websocket.receive_text())
+            websocket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect):
+                websocket.receive_text()
+        assert held(live_thread) == []
+        assert held(live_user) == []
+
+        # A trailing unclosed turn during once=True must not wake a live reflex.
+        incomplete_id = "incomplete-once-session"
+        incomplete_key = ThreadKey(
+            channel_tentacle_id="codex", chat_type="thread", chat_id=incomplete_id
+        )
+        incomplete_live = subscriptions.enter_context(
+            client.portal.wrap_async_context_manager(
+                host.nerves.events.subscribe(ThreadTopic(incomplete_key))
+            )
+        )
+        incomplete_records = [parent_metadata(), *TURN_A[:-1]]
+        incomplete_data = b"".join(map(line_bytes, incomplete_records))
+        with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(
+                StreamHello(
+                    protocol=STREAM_PROTOCOL,
+                    session_id=incomplete_id,
+                    transcript_path=str(CLIENT_PATH),
+                    first_line=json.dumps(incomplete_records[0]),
+                    catchup_end=len(incomplete_data),
+                    once=True,
+                ).model_dump_json()
+            )
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            for _, start, end, line in frames(incomplete_records):
+                websocket.send_text(
+                    StreamLine(
+                        conversation_id=welcome.conversation_id,
+                        start=start,
+                        end=end,
+                        line=line,
+                    ).model_dump_json()
+                )
+            websocket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect):
+                websocket.receive_text()
+        assert held(incomplete_live) == []
+        assert incomplete_key not in host.active_reflexes

@@ -257,12 +257,20 @@ def seq_of(entry: JsonValue) -> int | None:
 
 
 def new_entries(
-    client: DshHistoryClient, session_id: str, cursor: int
+    client: DshHistoryClient,
+    session_id: str,
+    cursor: int,
+    *,
+    initial_snapshot: dict[str, JsonValue] | None = None,
 ) -> list[dict[str, JsonValue]]:
     """The session's history entries at or past `cursor`, in seq order — pages
     walked back from the tail until the window reaches the cursor."""
     collected: dict[int, dict[str, JsonValue]] = {}
-    value = client.snapshot(session_id)
+    value = (
+        initial_snapshot
+        if initial_snapshot is not None
+        else client.snapshot(session_id)
+    )
     through_seq = value.get("cursor")
     if not isinstance(through_seq, int):
         raise DshCompatibilityError("dsh snapshot has no cursor")
@@ -436,6 +444,15 @@ async def stream_session(
         url,
         additional_headers={"Authorization": f"Bearer {credential.get_secret_value()}"},
     ) as websocket:
+        initial_snapshot: dict[str, JsonValue] | None = None
+        if once:
+            catchup_end = sys.maxsize
+        else:
+            initial_snapshot = await asyncio.to_thread(client.snapshot, session_id)
+            raw_cursor = initial_snapshot.get("cursor")
+            catchup_end = (
+                raw_cursor + 1 if isinstance(raw_cursor, int) and raw_cursor >= 0 else 0
+            )
         await websocket.send(
             StreamHello(
                 protocol=STREAM_PROTOCOL,
@@ -443,7 +460,7 @@ async def stream_session(
                 transcript_path=str(transcript_path),
                 cwd=cwd,
                 client_version=CLIENT_VERSION,
-                catchup_end=sys.maxsize if once else 0,
+                catchup_end=catchup_end,
                 once=once,
             ).model_dump_json()
         )
@@ -471,8 +488,11 @@ async def stream_session(
                     return
 
         async def pump() -> bool:
-            nonlocal cursor
-            entries = await asyncio.to_thread(new_entries, client, session_id, cursor)
+            nonlocal cursor, initial_snapshot
+            snapshot, initial_snapshot = initial_snapshot, None
+            entries = await asyncio.to_thread(
+                new_entries, client, session_id, cursor, initial_snapshot=snapshot
+            )
             ready = shippable(entries)
             if once:
                 # For one-shot backfill, stop at the last completed turn boundary.
