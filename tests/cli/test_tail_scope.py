@@ -23,6 +23,7 @@ from octomate_cli.streaming.codex import CodexSessionTail
 from octomate_cli.streaming.files import tail_path
 from octomate_protocol.stream import (
     StreamFinalize,
+    StreamHello,
     StreamLine,
     StreamWelcome,
 )
@@ -85,6 +86,7 @@ async def test_extra_uploads_require_user_opt_in(
     received: list[str | bytes] = []
 
     async def server(websocket: ServerConnection) -> None:
+        assert not websocket.protocol.extensions
         await websocket.recv()
         await websocket.send(welcome.model_dump_json())
         await websocket.send(StreamFinalize().model_dump_json())
@@ -132,6 +134,58 @@ async def test_extra_uploads_require_user_opt_in(
             assert read.call_count == int(opt_in)
             assert frame.attachment_sizes == ({key: 3} if opt_in else {})
             assert received[1:-1] == ([b"doc"] if opt_in else [])
+
+
+async def test_deepseek_live_tail_sets_catchup_end_from_initial_snapshot(
+    client_config: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = client_config.parent
+    transcript = workspace / "session.jsonl"
+    root = uuid7()
+    welcome = StreamWelcome(conversation_id=root, offsets={root: 0})
+    hellos: list[StreamHello] = []
+
+    async def server(websocket: ServerConnection) -> None:
+        raw_hello = await websocket.recv()
+        assert isinstance(raw_hello, str)
+        hellos.append(StreamHello.model_validate_json(raw_hello))
+        await websocket.send(welcome.model_dump_json())
+        await websocket.send(StreamFinalize().model_dump_json())
+        async for message in websocket:
+            if isinstance(message, str) and json.loads(message)["type"] == "eof":
+                return
+
+    records = [
+        {
+            "event": {
+                "seq": seq,
+                "type": "user/message",
+                "data": {"content": [{"type": "text", "text": f"hi {seq}"}]},
+            }
+        }
+        for seq in range(5)
+    ]
+    history = Mock(return_value={"cursor": 4, "records": records})
+    monkeypatch.setattr(deepseek.DshHistoryClient, "snapshot", history)
+
+    async with asyncio.timeout(5), serve(server, "127.0.0.1", 0) as host:
+        url = f"ws://127.0.0.1:{next(iter(host.sockets)).getsockname()[1]}"
+        assert await deepseek.stream_session(
+            url,
+            "session",
+            transcript,
+            str(workspace),
+            "test-token",
+            "http://localhost:3080",
+            once=False,
+        )
+
+    assert len(hellos) == 1
+    assert hellos[0].once is False
+    assert hellos[0].catchup_end == 5
+    # Initial snapshot is reused by the first pump; only the post-finalize drain polls again.
+    assert history.call_count == 2
 
 
 def test_runtime_scope_is_config_location_not_values(

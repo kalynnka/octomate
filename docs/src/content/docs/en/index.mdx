@@ -10,18 +10,19 @@ import DossierCard from '../../../components/docs/DossierCard.astro';
 import DossierLinkCard from '../../../components/docs/DossierLinkCard.astro';
 
 <DossierHero
-  eyebrow="Self-Hosted Agent Hub · Local to Server"
+  eyebrow="Desktop App & Self-Hosted Agent Hub"
   code="OCTOMATE"
   title="Your agents. Your channels. Your workspaces — wherever you need them"
   actions={[
     { label: 'Get Started', href: '/en/get-started/quickstart/', variant: 'accent' },
+    { label: 'Desktop App (macOS)', href: '/en/get-started/deploy/desktop/', variant: 'outline' },
     { label: 'Usage Guide', href: '/en/usage/', variant: 'outline' },
-    { label: 'Extend Octomate', href: '/en/extend/', variant: 'outline' },
   ]}
 >
   <p>
-    Octomate brings Claude Code, Codex, DeepSeek, ACP, and built-in Inkling into one self-hosted
-    hub. Keep your local workflow, Teleport active tasks onto your server inside isolated Habitats,
+    Octomate brings Claude Code, Codex, DeepSeek, ACP, and built-in Inkling together — starting
+    with the standalone macOS Desktop app (Apple Silicon first) and scaling up to your own
+    self-hosted server. Keep your local workflow, Teleport active tasks inside isolated Habitats,
     inspect remote files in Trunkline, and stay in sync from any chat channel.
   </p>
 </DossierHero>
@@ -96,7 +97,7 @@ Octomate keeps the agents you already use and adds the layer between local and r
     index="01"
     icon="terminal"
     title="Get Started"
-    description="Deploy an Octomate server on macOS, Linux, or Docker and connect your local agents."
+    description="Launch the macOS Desktop app (Apple Silicon) or deploy an Octomate server on macOS, Linux, or Docker."
     href="/en/get-started/quickstart/"
   />
   <DossierLinkCard

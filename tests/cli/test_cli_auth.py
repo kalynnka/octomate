@@ -414,7 +414,13 @@ async def test_tails_resolve_credentials_on_every_connection(
     store = saved_login(expires_at=time.time() + 3600)
     received: list[str] = []
 
-    def connect(url: str, *, additional_headers: dict[str, str]) -> NoReturn:
+    def connect(
+        url: str,
+        *,
+        additional_headers: dict[str, str],
+        compression: str | None = "deflate",
+    ) -> NoReturn:
+        assert compression == "deflate"
         received.append(additional_headers["Authorization"])
         raise RuntimeError("checked credential")
 

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-9 -21 130 130">
+<style>@media (prefers-color-scheme: dark) { .accent { stroke: #EDE6D6 } }</style>
+<g fill="none" stroke="#1A1814" stroke-linejoin="round" stroke-linecap="round">
+<path fill="#EDE6D6" stroke-width="4.4" d="M37 62C24 39 33 15 56 10C75 6 88 19 90 36C92 45 102 41 104 49C107 60 96 57 95 66C93 79 83 84 75 76C73 74 72 74 70 77C65 86 51 86 49 74L49 66Z"/>
+<g transform="translate(60 32) rotate(-14)">
+<circle fill="#1A1814" stroke-width="0" cx="-5.4" cy="0" r="2.2"/>
+<circle fill="#1A1814" stroke-width="0" cx="5.4" cy="0" r="2.2"/>
+<path fill="none" stroke-width="3.15" d="M-4.6 7Q0 9.5 4.6 7"/>
+</g>
+<g transform="translate(4 61) rotate(3)">
+<g transform="translate(0 -5.4)">
+<path fill="#EDE6D6" stroke-width="3.55" d="M5.4 -5.4H39q-3 5.4 0 10.8H5.4a5.4 5.4 0 0 1 0 -10.8Z"/>
+<path fill="none" stroke-width="2.1" d="M8.4 0H35"/>
+</g>
+<g transform="translate(-3 -16.2)">
+<path fill="#EDE6D6" stroke-width="3.55" d="M5.4 -5.4H40q-3 5.4 0 10.8H5.4a5.4 5.4 0 0 1 0 -10.8Z"/>
+<path fill="none" stroke-width="2.1" d="M8.4 0H36"/>
+</g>
+<g transform="translate(1 -27)">
+<path fill="#EDE6D6" stroke-width="3.55" d="M5.4 -5.4H39q-3 5.4 0 10.8H5.4a5.4 5.4 0 0 1 0 -10.8Z"/>
+<path fill="none" stroke-width="2.1" d="M8.4 0H35"/>
+</g>
+</g>
+<path fill="#EDE6D6" stroke-width="4.4" d="M60 54Q56 63 40 61C29 60 28 74 40 75Q54 77 61 70"/>
+<path class="accent" fill="none" stroke-width="2.6" d="M101 69Q108 67 111 60M104 75Q108 74 111 71"/>
+</g>
+</svg>

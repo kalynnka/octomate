@@ -141,7 +141,7 @@
 .trk-workbench-sidebar:not([data-folded]) { border-left: 1px solid var(--trk-rail-divider, var(--line-divider)); }
 .trk-workbench-sidebar-head { display: flex; align-items: center; gap: 6px; height: var(--trk-head-h, 44px); padding: 0 10px; box-sizing: border-box; flex-shrink: 0; border-bottom: 1px solid var(--line-divider); }
 .trk-workbench-sidebar-title { flex-shrink: 0; color: var(--fg-1); font: 700 9px var(--font-mono); letter-spacing: .16em; text-transform: uppercase; }
-.trk-workbench-sidebar-key { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font: 700 8.5px var(--font-mono); color: var(--color-accent); }
+.trk-workbench-sidebar-key { margin-left: auto; flex: 0 1 auto; max-width: 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font: 700 8.5px var(--font-mono); color: var(--color-accent); }
 .trk-workbench-sidebar-tabs { display: flex; flex-shrink: 0; box-sizing: border-box; height: 22px; border-radius: var(--radius-small); overflow: hidden; border: 1px solid var(--line-divider); background: var(--surface-raised); }
 .trk-workbench-sidebar-tabs > button { display: flex; align-items: center; justify-content: center; width: 24px; border: 0; border-radius: 0; padding: 0; cursor: pointer; background: transparent; color: var(--fg-3); }
 .trk-workbench-sidebar-tabs > button + button { border-left: 1px solid var(--line-divider); }
@@ -294,6 +294,15 @@
 #trk-sidebar-changes .trk-outline-heading small { font-weight: 700; font-size: 9px; color: var(--fg-2); }
 #trk-sidebar-changes .trk-review-row .trk-outline-heading small { min-width: 3ch; padding: 2px 5px; border-radius: 10px; background: var(--hover); text-align: center; letter-spacing: normal; }
 .trk-review-warning { margin: 0; padding: 6px 10px; font: var(--meta); color: var(--color-red); }
+.trk-workbench-sidebar-head .trk-review-warning {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 4px;
+  font: 500 9px/1.2 var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .trk-review-list { flex: 1; min-height: 0; overflow: auto; color: var(--fg-2); font: 400 10px/1.5 var(--font-mono); }
 .trk-review-list p, .trk-review-list .trk-workbench-tree-skeleton { margin: 0; padding: 12px; overflow-wrap: anywhere; }
 #trk-sidebar-changes > .trk-review-list { flex-basis: auto; max-height: 100%; }

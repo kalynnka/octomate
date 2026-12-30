@@ -33,13 +33,14 @@ import json
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from itertools import zip_longest
 from pathlib import Path
 from time import monotonic
 from typing import Literal
+from urllib.parse import urlsplit
 
 from httpx2 import HTTPError
 from octomate_protocol.stream import (
@@ -90,7 +91,7 @@ REFUSED = 1008
 LOCK_GRACE = 15.0
 LOCK_POLL = 0.2
 
-SNAPSHOT_CHUNK_SIZE = 64 * 1024
+SNAPSHOT_CHUNK_SIZE = 512 * 1024
 STREAM_ACK_TIMEOUT = 60.0
 
 try:
@@ -115,6 +116,7 @@ class FileCursor:
 
     path: Path
     offset: int = 0
+    max_offset: int | None = None
 
     @staticmethod
     def size(path: Path) -> int:
@@ -146,29 +148,36 @@ class FileCursor:
             return SubagentMeta.model_validate_json(
                 path.with_suffix(".meta.json").read_bytes()
             )
-        except (OSError, ValidationError):
+        except OSError, ValidationError:
             return SubagentMeta()
+
+    def iter_lines(self) -> Generator[tuple[int, int, bytes]]:
+        """Yield new complete lines as `(start, end, raw)` without buffering whole files."""
+        try:
+            size = self.path.stat().st_size
+        except FileNotFoundError:
+            return
+        if size < self.offset:  # truncation guard, mirroring the server pump's
+            self.offset = 0
+        limit = size if self.max_offset is None else min(size, self.max_offset)
+        if limit <= self.offset:
+            return
+        with self.path.open("rb") as handle:
+            handle.seek(self.offset)
+            while self.offset < limit:
+                line = handle.readline(limit - self.offset)
+                if not line or not line.endswith(b"\n"):
+                    break
+                start = self.offset
+                self.offset += len(line)
+                # Blank lines ship too: the server advances its expected offset from
+                # every frame, so skipping one here would read as a gap there.
+                yield start, self.offset, line[:-1]
 
     def read_lines(self) -> list[tuple[int, int, bytes]]:
         """New complete lines as (start, end, raw) — offsets in this file's own byte
         space, `end` past the newline each line was framed on."""
-        try:
-            size = self.path.stat().st_size
-        except FileNotFoundError:
-            return []
-        if size < self.offset:  # truncation guard, mirroring the server pump's
-            self.offset = 0
-        with self.path.open("rb") as handle:
-            handle.seek(self.offset)
-            chunk = handle.read()
-        lines: list[tuple[int, int, bytes]] = []
-        for raw in chunk.split(b"\n")[:-1]:
-            start = self.offset
-            self.offset += len(raw) + 1
-            # Blank lines ship too: the server advances its expected offset from
-            # every frame, so skipping one here would read as a gap there.
-            lines.append((start, self.offset, raw))
-        return lines
+        return list(self.iter_lines())
 
 
 def tail_path(agent: Literal["claude", "codex", "deepseek"], session_id: str) -> Path:
@@ -206,10 +215,15 @@ class SessionTail:
     spooled: dict[str, Path] = field(default_factory=dict)
     cwd: str = ""  # Working directory reported by the native session.
     upload_html_snapshots: bool = False
+    max_offset: int | None = None
+    count_message: Callable[[bytes], int] | None = None
+    on_frame: Callable[[int, int], None] | None = None
 
     def __post_init__(self) -> None:
         self.files[self.conversation_id] = FileCursor(
-            self.transcript_path, self.offsets[self.conversation_id]
+            self.transcript_path,
+            self.offsets[self.conversation_id],
+            max_offset=self.max_offset,
         )
 
     def discover(self) -> dict[str, Path]:
@@ -273,26 +287,47 @@ class SessionTail:
     async def pump(self, websocket: ClientConnection) -> bool:
         """Send complete lines under their conversation UUID, interleaving files."""
         root = self.conversation_id
-        root_lines = iter(self.files[root].read_lines())
-        first = next(root_lines, None)
-        sent = first is not None
-        if first is not None:
-            # Codex identifies children from the parent rollout's opening metadata.
-            await websocket.send((await self.frame(root, *first)).model_dump_json())
-        for name, path in self.discover().items():
-            await self.open_subagent(websocket, name, path)
-        children = [id_ for id_ in self.files if id_ != root]
-        keys = [*children, root]
-        streams = [iter(self.files[id_].read_lines()) for id_ in children]
-        streams.append(root_lines)
-        for batch in zip_longest(*streams):
-            for id_, line in zip(keys, batch, strict=True):
-                if line is None:
-                    continue
-                start, end, raw = line
-                frame = await self.frame(id_, start, end, raw)
-                await websocket.send(frame.model_dump_json())
+        sent = False
+        with contextlib.ExitStack() as stack:
+            root_lines = stack.enter_context(
+                contextlib.closing(self.files[root].iter_lines())
+            )
+            first = next(root_lines, None)
+            if first is not None:
                 sent = True
+                # Codex identifies children from the parent rollout's opening metadata.
+                await websocket.send((await self.frame(root, *first)).model_dump_json())
+                if self.on_frame is not None:
+                    messages = (
+                        self.count_message(first[2])
+                        if self.count_message is not None
+                        else 0
+                    )
+                    self.on_frame(1, messages)
+            for name, path in self.discover().items():
+                await self.open_subagent(websocket, name, path)
+            children = [id_ for id_ in self.files if id_ != root]
+            keys = [*children, root]
+            streams = [
+                stack.enter_context(contextlib.closing(self.files[id_].iter_lines()))
+                for id_ in children
+            ]
+            streams.append(root_lines)
+            for batch in zip_longest(*streams):
+                for id_, line in zip(keys, batch, strict=True):
+                    if line is None:
+                        continue
+                    start, end, raw = line
+                    frame = await self.frame(id_, start, end, raw)
+                    await websocket.send(frame.model_dump_json())
+                    sent = True
+                    if self.on_frame is not None:
+                        messages = (
+                            self.count_message(raw)
+                            if id_ == root and self.count_message is not None
+                            else 0
+                        )
+                        self.on_frame(1, messages)
         if sent:
             self.last_active = monotonic()
         if self.stored_offset is not None:
@@ -372,15 +407,28 @@ async def stream_session(
     spool: Path | None = None,
     *,
     tail_type: type[SessionTail] = SessionTail,
+    once: bool = False,
+    max_offset: int | None = None,
+    count_message: Callable[[bytes], int] | None = None,
+    on_frame: Callable[[int, int], None] | None = None,
 ) -> bool:
     """One connection's life. True when the session is done (the server said finalize,
-    or it went idle and drained out); False to reconnect and resume."""
+    it went idle and drained out, or a one-shot backfill reached EOF); False to
+    reconnect and resume."""
     credential = await asyncio.to_thread(bearer, url, token)
     if credential is None:
         raise LoginRequired("No CLI credential found. Run `octomate login`.")
+    catchup_end = (
+        max_offset
+        if max_offset is not None
+        else await asyncio.to_thread(FileCursor.size, transcript_path)
+    )
     async with connect(
         url,
         additional_headers={"Authorization": f"Bearer {credential.get_secret_value()}"},
+        compression=None
+        if urlsplit(url).hostname in {"127.0.0.1", "localhost", "::1"}
+        else "deflate",
     ) as websocket:
         await websocket.send(
             StreamHello(
@@ -390,11 +438,12 @@ async def stream_session(
                 first_line=await asyncio.to_thread(
                     FileCursor.opening_line, transcript_path
                 )
-                if spool is not None
+                if spool is not None or tail_type is not SessionTail
                 else None,
                 cwd=cwd,
                 client_version=CLIENT_VERSION,
-                catchup_end=await asyncio.to_thread(FileCursor.size, transcript_path),
+                catchup_end=catchup_end,
+                once=once,
             ).model_dump_json()
         )
         welcome = server_message_adapter.validate_json(await websocket.recv())
@@ -409,9 +458,17 @@ async def stream_session(
             spool=spool,
             cwd=cwd,
             upload_html_snapshots=cli_settings().attachments.upload_html_snapshots,
+            max_offset=max_offset,
+            count_message=count_message,
+            on_frame=on_frame,
         )
         checkpoint = welcome.transcript
-        if checkpoint is not None:
+        if checkpoint is not None and not (
+            once
+            and max_offset is not None
+            and tail.files[welcome.conversation_id].offset >= max_offset
+            and checkpoint.offset >= max_offset
+        ):
             digest = hashlib.sha256()
             if checkpoint.offset:
                 for chunk in tail.snapshot(checkpoint.offset):
@@ -447,6 +504,12 @@ async def stream_session(
         receiver = asyncio.create_task(receive_server())
         try:
             await tail.pump(websocket)
+            if once:
+                await websocket.send(StreamEof().model_dump_json())
+                with contextlib.suppress(ConnectionClosed, TimeoutError):
+                    async with asyncio.timeout(STREAM_ACK_TIMEOUT * 2):
+                        await receiver
+                return True
             async for _ in awatch(
                 transcript_path.parent,
                 stop_event=stop,
@@ -523,7 +586,7 @@ async def run_tail(
                 )
                 return
             attempt += 1
-        except (OSError, InvalidHandshake, TimeoutError):
+        except OSError, InvalidHandshake, TimeoutError:
             attempt += 1
         try:
             # This single metadata probe stays synchronous in reconnect bookkeeping.

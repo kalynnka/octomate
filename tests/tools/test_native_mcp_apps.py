@@ -199,7 +199,9 @@ async def test_codex_app_capture_survives_upload_and_replay(
                 ],
             )
             assert {b.tool_call_id for b in bindings} == set(calls)
-            assert {b.run_id for b in bindings} == {codex.TURN_ID}
+            assert {b.run_id for b in bindings} == {
+                f"{codex.SESSION_ID}:{codex.TURN_ID}"
+            }
             assert len({b.model_message_id for b in bindings}) == 1
         for entry in entries:
             loaded = await t.host.artifacts.load_from_message(

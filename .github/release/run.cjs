@@ -1,5 +1,6 @@
 const { appendFileSync } = require("node:fs");
 const { GitHub, Manifest } = require("release-please");
+require("./bundled-web.cjs");
 require("./scoped-python.cjs");
 
 async function main() {
@@ -17,12 +18,17 @@ async function main() {
     (release) => release !== undefined,
   );
   const output = [`releases_created=${releases.length > 0}`];
+  if (releases.length > 0) {
+    const { sha } = releases[0];
+    if (!sha || releases.some((release) => release.sha !== sha)) {
+      throw new Error("All packages must be released from the same commit");
+    }
+    output.push(`sha=${sha}`);
+  }
   for (const release of releases) {
     const prefix = release.path === "." ? "" : `${release.path}--`;
-    output.push(
-      `${prefix}tag_name=${release.tagName}`,
-      `${prefix}sha=${release.sha}`,
-    );
+    output.push(`${prefix}tag_name=${release.tagName}`);
+    output.push(`${prefix}version=${release.version}`);
   }
   const prManifest = await Manifest.fromManifest(github, branch);
   const prs = (await prManifest.createPullRequests()).filter(

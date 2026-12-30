@@ -40,6 +40,7 @@ from octomate.config.channels import (
     SlackStreamConfig,
 )
 from octomate.config.database import DatabaseSettings, database_settings
+from octomate.config.desktop import DesktopConfig
 from octomate.config.file import FileConfig
 from octomate.config.github import GithubConfig
 from octomate.config.habitat import (
@@ -63,7 +64,15 @@ from octomate.config.models import (
     supported_providers,
 )
 from octomate.config.oauth import OAuthConfig
-from octomate.config.observability import LogfireConfig, LoggingConfig, LogLevel
+from octomate.config.observability import (
+    LogfireExporterConfig,
+    LoggingConfig,
+    LogLevel,
+    OtlpExporterConfig,
+    TelemetryConfig,
+    TelemetryExporterConfig,
+    TelemetryInstrumentConfig,
+)
 from octomate.config.providers import (
     AnthropicProviderConfig,
     ApiKeyAuth,
@@ -88,6 +97,7 @@ __all__ = [  # noqa: RUF022
     "AcpAgentConfig",
     "AcpChannelConfig",
     "ArtifactConfig",
+    "DesktopConfig",
     "FileConfig",
     "GithubConfig",
     "NativeHabitatConfig",
@@ -155,7 +165,11 @@ __all__ = [  # noqa: RUF022
     # oauth
     "OAuthConfig",
     # observability
-    "LogfireConfig",
+    "LogfireExporterConfig",
     "LoggingConfig",
     "LogLevel",
+    "OtlpExporterConfig",
+    "TelemetryConfig",
+    "TelemetryExporterConfig",
+    "TelemetryInstrumentConfig",
 ]

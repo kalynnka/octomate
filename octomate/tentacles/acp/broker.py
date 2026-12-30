@@ -734,11 +734,13 @@ class AcpBroker:
             if isinstance(event, ReflexAsleepEvent):
                 session.running = False
                 if event.outcome == "failed":
-                    raise acp.RequestError.internal_error(
-                        {"reason": failure.message, "trace_id": failure.trace_id}
-                        if failure is not None
-                        else {"reason": "Agent run failed"}
-                    )
+                    if failure is None:
+                        error_data: dict[str, str] = {"reason": "Agent run failed"}
+                    else:
+                        error_data = {"reason": failure.message}
+                        if failure.trace_id is not None:
+                            error_data["trace_id"] = failure.trace_id
+                    raise acp.RequestError.internal_error(error_data)
                 if event.outcome == "cancelled":
                     return "cancelled"
                 return response or "end_turn"

@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: Launch an Octomate server in five minutes on macOS, Linux, or Docker Compose.
+description: Start fast with the Octomate Desktop app on Apple Silicon macOS, or deploy a self-hosted server on macOS, Linux, or Docker Compose.
 ---
 
 import { Steps } from '@astrojs/starlight/components';
@@ -18,6 +18,7 @@ command to the installed CLI \`--version\` / \`--help\`:
   - https://kalynnka.github.io/octomate/en/get-started/core-concepts/
   - https://kalynnka.github.io/octomate/en/get-started/deployment-tiers/
 - Requirements & Platform Deploy Guides:
+  - https://kalynnka.github.io/octomate/en/get-started/deploy/desktop/
   - https://kalynnka.github.io/octomate/en/get-started/deploy/requirements/
   - https://kalynnka.github.io/octomate/en/get-started/deploy/macos/
   - https://kalynnka.github.io/octomate/en/get-started/deploy/linux/
@@ -100,7 +101,7 @@ and confirm each item below with me:
      (\`max_file_size\`, \`max_message_size\`, \`max_http_body_size\`,
      \`max_files_per_message\`).
    - Observability (\`observability.yaml\`): \`logging.level\` and
-     optional \`logfire\` export / instrumentation toggles.
+     optional \`telemetry\` (\`logfire\` / \`otlp\`) export and instrumentation toggles.
 
 7. Local native clients & Sandbox IDE (optional)
    - Run \`octomate login\` (OAuth-first; pass \`--ssh\` for one-click
@@ -131,13 +132,23 @@ Execution & safety rules:
   \`Trunkline\` (plus enabled IM channels, Habitat, and local
   hook/MCP), then activate the background service.`;
 
-Get your Octomate server running with `Trunkline` (the web workbench) and your first agent (`Claude Code` or `Codex`). You can add `Slack`, `Lark`, `Discord`, `NapCat`, and `MCP` connectors right after your first working conversation.
+Start locally with **Octomate Desktop** on Apple Silicon macOS, or deploy an always-on **Octomate Server** with `Trunkline` and your first agent (`Claude Code` or `Codex`). You can add `Slack`, `Lark`, `Discord`, `NapCat`, and `MCP` connectors right after your first working conversation.
+
+## Fastest start: Desktop App (macOS)
+
+Download `Octomate-<version>-macos-arm64.dmg` from the `octomate-app-vX.Y.Z` release on [GitHub Releases](https://github.com/kalynnka/octomate/releases), drag **Octomate.app** into `/Applications`, and open it. Desktop bundles Python and `Trunkline`, auto-detects signed-in `Codex`, `Claude Code`, and `DeepSeek` CLIs, and optionally imports recent history in the background.
+
+:::note[Sorry — Apple Silicon macOS only for now]
+We apologize to Linux, Windows, and Intel Mac users: the Desktop app currently ships for **Apple Silicon macOS (`arm64`) only**, and current builds are ad-hoc signed (not yet notarized by Apple). Follow the [Desktop App (macOS)](/en/get-started/deploy/desktop/) guide for first-launch instructions, or use the server deployment flow below on Linux, Windows, or Intel Macs.
+:::
+
+## Self-hosted server (Tier 2)
 
 :::caution[One server instance per database]
 Octomate currently runs as one server instance per database (`replicas: 1`). **macOS** is tested end to end with live agents; **Linux** (`systemd --user`) and **Docker Compose** (recommended for **Windows**) follow the same CLI workflow. See [Deployment Tiers](/en/get-started/deployment-tiers/) for details.
 :::
 
-## TL;DR — Let your agent set it up
+### TL;DR — Let your agent set up a server
 
 Paste this brief directly into `Claude Code`, `Codex`, or any local agent. It includes the live GitHub Pages docs links and asks the agent to confirm your `Habitat`, `Tentacles`, core configuration files, and local client setup before making changes:
 
@@ -149,7 +160,7 @@ Paste this brief directly into `Claude Code`, `Codex`, or any local agent. It in
   prompt={setupPrompt}
 />
 
-## Manual setup (4 steps)
+### Manual server setup (4 steps)
 
 <Steps>
 
@@ -209,6 +220,6 @@ Paste this brief directly into `Claude Code`, `Codex`, or any local agent. It in
 
 ## Next steps
 
-- Follow the full OS walkthrough: [macOS](/en/get-started/deploy/macos/), [Linux](/en/get-started/deploy/linux/), or [Docker](/en/get-started/deploy/docker/).
-- Connect your local CLI sessions (`hooks` + `MCP`): [Connect Local Agents](/en/get-started/clients/).
+- Follow the full deployment guide: [Desktop App (macOS)](/en/get-started/deploy/desktop/), [macOS Server](/en/get-started/deploy/macos/), [Linux](/en/get-started/deploy/linux/), or [Docker](/en/get-started/deploy/docker/).
+- Connect your local CLI sessions (`hooks` + `MCP`) or bulk-import history: [Connect Local Agents](/en/get-started/clients/).
 - Access your server privately from other devices: [Networking (Tailscale / Caddy)](/en/get-started/operations/networking/).

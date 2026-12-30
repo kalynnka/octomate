@@ -1170,7 +1170,7 @@ messages are encoded by Chromo and sent by the configured ink implementation.
 | `thread_strategy` | `ThreadStrategy` | `'main_only'` | — |
 | `surfaces` | `ChannelSurfaces` | `ChannelSurfaces()` | — |
 | `self_profile` | `UserProfile` | — | — |
-| `feelers` | `Feelers` | `Feelers(status=(PlainTextStatusFeeler(segments_feeler)), markdown=markdown_feeler, timeline=(...` | — |
+| `feelers` | `Feelers[MessageT]` | `Feelers(status=(PlainTextStatusFeeler(segments_feeler)), markdown=markdown_feeler, timeline=(...` | — |
 | `siphon` | `Siphon` | `Siphon(self)` | — |
 | `ink` | `ChannelInk[MessageT]` | `ink` | — |
 | `chromo` | `Chromo[RawT, MessageT]` | `chromo` | — |

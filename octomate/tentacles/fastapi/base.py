@@ -245,7 +245,11 @@ class FastapiSiphon(Siphon):
         )
         # Snapshot the retained suffix and subscribe before the handshake can
         # yield. Events arriving during the handshake belong to the live stream.
-        batch = [item.event for item in kept[ended:]] if replay == "batch" else []
+        batch = (
+            [item.event for item in kept[ended:] if not item.replay]
+            if replay == "batch"
+            else []
+        )
         del kept
         async with nerve.subscribe(
             topic, backlog=CONSOLE_BACKLOG, replay=ended if replay == "true" else None
@@ -261,6 +265,8 @@ class FastapiSiphon(Siphon):
                     )
                     batch.clear()
                 async for impulse in impulses:
+                    if impulse.replay:
+                        continue
                     await websocket.send_text(
                         wire_event_adapter.dump_json(
                             impulse.event, warnings=False

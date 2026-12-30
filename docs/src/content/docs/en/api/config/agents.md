@@ -187,6 +187,7 @@ model catalog. `claude` runs as a local subprocess.
 |---|---|---|---|
 | `type` | `Literal['claude']` | `'claude'` | — |
 | `protected_paths` | `ProtectedPaths` | `(CLAUDE_CREDENTIALS,)` | — |
+| `executable` | `ConfigPath \| None` | `None` | Path to the Claude Code executable on the host. |
 | `enabled` | `bool` | `True` | Whether to register the Claude tentacle when the config block exists. |
 | `instrument` | `bool` | `False` | Export native Claude OTLP spans to Octomate's Logfire project under the driving trace. |
 | `permission_mode` | `ClaudePermissionMode \| None` | `None` | Override Claude Code's default permission mode. |
@@ -277,6 +278,7 @@ per-run overrides before calling the SDK.
 | `type` | `Literal['codex']` | `'codex'` | — |
 | `api_formats` | `tuple[ApiFormat, ...]` | `('openai-responses', 'responses')` | — |
 | `protected_paths` | `ProtectedPaths` | `('.codex/auth.json', '.codex/auth.lock')` | — |
+| `executable` | `ConfigPath \| None` | `None` | Path to the Codex executable on the host only. |
 | `enabled` | `bool` | `True` | Whether to register the Codex tentacle when the config block exists. |
 | `instrument` | `bool` | `False` | Export native Codex OTLP spans to Octomate's Logfire project under the driving trace. |
 | `runtime` | `CodexRuntimeConfig` | — | Default SDK runtime config used to launch the local Codex app-server. |

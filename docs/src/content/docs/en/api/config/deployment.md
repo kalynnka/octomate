@@ -52,7 +52,7 @@ environment validate into.
 | `artifacts` | `ArtifactConfig` | `Field(default_factory=ArtifactConfig, description='Shared artifact viewer path and isolated b...` | — |
 | `tentacles` | `dict[str, TentacleConfigVariant]` | `Field(default_factory=dict, description='Tentacles keyed by deployment ID, with type selectin...` | — |
 | `logging` | `LoggingConfig` | `Field(default_factory=LoggingConfig)` | — |
-| `logfire` | `LogfireConfig` | `Field(default_factory=LogfireConfig)` | — |
+| `telemetry` | `TelemetryConfig` | `Field(default_factory=TelemetryConfig)` | — |
 | `providers` | `ProvidersConfig` | `Field(default_factory=ProvidersConfig, repr=False)` | — |
 | `oauth` | `OAuthConfig` | `Field(default_factory=OAuthConfig)` | — |
 | `auth` | `AuthConfig \| None` | `Field(default=None, description='Local account credentials; required to sign in to Trunkline.')` | — |

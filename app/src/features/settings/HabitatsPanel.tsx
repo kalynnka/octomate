@@ -2,12 +2,44 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { releaseHabitat, useHabitats, watchHabitats, type HabitatStatus } from '@/state/habitats'
 import { Button } from '@/components/Button'
+import { CopyButton } from '@/components/CopyButton'
 import { Skeleton } from '@/components/Skeleton'
 import { mono } from '@/components/text'
+import { isDesktopApp } from '@/lib/desktop'
 import { closeDialog } from '@/lib/dialog'
 import { useDialogDrag } from '@/lib/useDialogDrag'
 
-function habitatStatusText(habitat: HabitatStatus): string {
+const APP_CLI = '/Applications/Octomate.app/Contents/Resources/python/bin/python3 -I -B -m octomate_cli.main'
+const INSTALL_GUIDES = {
+  srt: {
+    title: 'Set up SRT',
+    summary: 'Keep your agent on this Mac and isolate workspace commands with the macOS sandbox.',
+    steps: <>
+      <li>Install Node.js with npm, then run <code>npm install -g @anthropic-ai/sandbox-runtime</code> in Terminal.</li>
+      <li>Get <a href="https://github.com/VSCodium/vscodium/releases" target="_blank" rel="noreferrer">VSCodium REH</a> 1.143.17232 or newer for this Mac. Its folder must contain node and product.json. Replace the example path below with that folder.</li>
+    </>,
+    command: `${APP_CLI} habitat setup srt --check --reh-dir "$HOME/.local/share/octomate/reh/1.143.17232"`,
+    entry: '  srt:\n    type: srt\n    reh_dir: /absolute/path/to/reh',
+    replace: 'Use the absolute REH path from the check.',
+  },
+  sbx: {
+    title: 'Set up SBX',
+    summary: 'Run agents in a persistent virtual machine. Agents using the same habitat share that machine.',
+    steps: <>
+      <li>On Apple Silicon with macOS 14 or newer, install <a href="https://github.com/docker/sbx-releases/releases/tag/v0.51.0" target="_blank" rel="noreferrer">Docker Sandboxes CLI 0.51.0</a>. Run <code>sbx login</code> as your Mac user.</li>
+      <li>Check <code>sbx settings get ssh.agentForwardingEnabled</code>. If enabled, wait for active work to finish, then run <code>sbx settings set ssh.agentForwardingEnabled false</code> and <code>sbx daemon restart</code>.</li>
+      <li>Get a trusted ARM64 agent image and its SHA-256 digest. Docker sign-in is separate from your model provider.</li>
+    </>,
+    command: `${APP_CLI} habitat setup sbx --check`,
+    entry: '  sbx:\n    type: sbx\n    image: "registry/repository@sha256:<digest>"',
+    replace: 'Replace the image with its full name and 64-digit SHA-256 digest.',
+  },
+}
+
+function habitatStatusText(habitat: HabitatStatus, desktop: boolean): string {
+  if (habitat.configured === false) {
+    return desktop ? 'Not installed' : 'Disabled'
+  }
   if (habitat.type === 'native') return 'Native execution'
   const subject = habitat.type === 'srt' ? 'Workspace' : 'Environment'
   return {
@@ -19,6 +51,56 @@ function habitatStatusText(habitat: HabitatStatus): string {
     stopped: `${subject} released`,
     failed: `${subject} failed`,
   }[habitat.event?.phase ?? 'unknown']
+}
+
+function InstallHabitatDialog({ type, onClose }: { type: 'srt' | 'sbx'; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const drag = useDialogDrag(dialog)
+  const guide = INSTALL_GUIDES[type]
+  const example = `habitats:\n  native: {type: native}\n${guide.entry}`
+  const close = () => void closeDialog(dialog.current, onClose)
+
+  useEffect(() => {
+    const element = dialog.current!
+    element.showModal()
+    return () => element.close()
+  }, [])
+
+  return (
+    <dialog ref={dialog} className="trk-dialog" aria-labelledby="install-habitat-title"
+      onCancel={event => { event.preventDefault(); close() }}>
+      <div className="trk-dialog-layout" {...drag}>
+        <aside className="trk-dialog-panel">
+          <span className="trk-dialog-index" aria-hidden="true">{type.toUpperCase()}</span>
+          <h2 id="install-habitat-title">{guide.title}</h2>
+          <p>{guide.summary}</p>
+          <p>Need help? Open Settings → Skills → Octomate. You can read the setup skills even without an agent.</p>
+        </aside>
+        <div className="trk-dialog-main">
+          <header className="trk-dialog-header">
+            <span>Habitats</span>
+            <button type="button" className="trk-dialog-close hov-wash" aria-label="Close" onClick={close}>×</button>
+          </header>
+          <div className="trk-habitat-install-body">
+            <ol>
+              {guide.steps}
+              <li>Run this check in Terminal. Adjust the app path if you moved Octomate.</li>
+            </ol>
+            <div className="trk-habitat-install-cmd">
+              <code>{guide.command}</code>
+              <CopyButton text={guide.command} label="Copy command" className="trk-dialog-close" />
+            </div>
+            <p>After the check passes, open the folder in Settings → Config. Merge the example into octomate.yaml, keeping Native and existing habitats. {guide.replace}</p>
+            <div className="trk-habitat-install-cmd">
+              <code>{example}</code>
+              <CopyButton text={example} label="Copy YAML example" className="trk-dialog-close" />
+            </div>
+            <p>Confirm the restart in Config. Under Settings → Agents, choose a compatible provider and {type.toUpperCase()} for one agent. Start a new thread and check for Ready in Habitats.</p>
+          </div>
+        </div>
+      </div>
+    </dialog>
+  )
 }
 
 function DeleteSandboxDialog({ name, busy, onClose }: {
@@ -90,6 +172,8 @@ function ReleaseHabitat({ habitat }: { habitat: HabitatStatus }) {
 
 export function HabitatsPanel() {
   const { habitats, connection, reconnect } = useHabitats()
+  const [installing, setInstalling] = useState<'srt' | 'sbx' | null>(null)
+  const desktop = isDesktopApp()
   const loading = connection === 'connecting' && habitats.length === 0
   useEffect(() => watchHabitats(), [])
   return (
@@ -110,20 +194,52 @@ export function HabitatsPanel() {
             <span className="lt-skeleton" />
           </div>)}
         </div>
-        {habitats.map(habitat => <article key={habitat.name} className="trk-habitat" data-phase={habitat.event?.phase} aria-label={`Habitat ${habitat.name}`}>
-          <header>
-            <strong>{habitat.name.charAt(0).toUpperCase() + habitat.name.slice(1)}</strong>
-            <span style={mono(10)}>{habitat.type}</span>
-          </header>
-          <div className="trk-habitat-phase">{habitatStatusText(habitat)}</div>
-          {habitat.event?.event_kind === 'habitat_failed' && <p className="trk-habitat-error">{habitat.event.message}</p>}
-          <p>{habitat.type === 'native' ? 'Runs directly on the host.' : habitat.type === 'srt'
-            ? 'Workspace operations are isolated. Harness services may run on the host.'
-            : 'Harness processes run in your hosted environment.'}</p>
-          {habitat.event?.thread_id && <a href={`/threads/${encodeURIComponent(habitat.event.thread_id)}`}>View triggering thread</a>}
-          {habitat.type !== 'native' && <ReleaseHabitat habitat={habitat} />}
-        </article>)}
+        {habitats.map(habitat => {
+          const configured = habitat.configured !== false
+          const title = habitat.name === 'srt' ? 'SRT' : habitat.name === 'sbx' ? 'SBX'
+            : habitat.name.charAt(0).toUpperCase() + habitat.name.slice(1)
+          return (
+            <article
+              key={habitat.name}
+              className="trk-habitat"
+              data-phase={configured ? habitat.event?.phase : undefined}
+              data-configured={configured ? 'true' : 'false'}
+              aria-label={`Habitat ${habitat.name}`}
+            >
+              <header>
+                <strong>{title}</strong>
+                <span className="trk-habitat-meta">
+                  {!desktop && (
+                    <span className="trk-habitat-badge" data-enabled={configured ? 'true' : 'false'}>
+                      {configured ? 'Enabled' : 'Disabled'}
+                    </span>
+                  )}
+                  <span style={mono(10)}>{habitat.type}</span>
+                </span>
+              </header>
+              <div className="trk-habitat-phase">{habitatStatusText(habitat, desktop)}</div>
+              {configured && habitat.event?.event_kind === 'habitat_failed' && (
+                <p className="trk-habitat-error">{habitat.event.message}</p>
+              )}
+              <p>{habitat.type === 'native' ? 'Runs directly on the host.' : habitat.type === 'srt'
+                ? 'Workspace operations are isolated. Harness services may run on the host.'
+                : 'Harness processes run in your hosted environment.'}</p>
+              {configured && habitat.event?.thread_id && (
+                <a href={`/threads/${encodeURIComponent(habitat.event.thread_id)}`}>View triggering thread</a>
+              )}
+              {configured && habitat.type !== 'native' && <ReleaseHabitat habitat={habitat} />}
+              {!configured && desktop && (habitat.type === 'srt' || habitat.type === 'sbx') && (
+                <div style={{ marginTop: 12 }}>
+                  <Button style={{ padding: '6px 10px', fontSize: 9 }} onClick={() => setInstalling(habitat.type as 'srt' | 'sbx')}>
+                    Install
+                  </Button>
+                </div>
+              )}
+            </article>
+          )
+        })}
       </div>
+      {installing && <InstallHabitatDialog type={installing} onClose={() => setInstalling(null)} />}
       {connection === 'live' && habitats.length === 0 && <p>No habitats configured.</p>}
     </section>
   )

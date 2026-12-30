@@ -1091,7 +1091,7 @@ to the one it was operated from.
 |---|---|---|---|
 | `event_kind` | `Literal['run_error']` | `'run_error'` | — |
 | `message` | `str` | — | — |
-| `trace_id` | `str` | — | The trace holding the failure's detail. |
+| `trace_id` | `str \| None` | `None` | The trace holding the failure's detail, or None when tracing is inactive. |
 
 ### `GatewayEvent`
 

@@ -31,11 +31,11 @@ from sqlalchemy.engine import make_url
 
 from octomate.config import (
     AuthConfig,
-    LogfireConfig,
     LoggingConfig,
     OAuthConfig,
     OctomateConfig,
     ProvidersConfig,
+    TelemetryConfig,
     TentacleConfigVariant,
 )
 from octomate.config.channels import (
@@ -361,7 +361,7 @@ def prepare(
         ),
         providers=ProvidersConfig(),
         logging=LoggingConfig(),
-        logfire=LogfireConfig(),
+        telemetry=TelemetryConfig(),
         oauth=OAuthConfig(
             encryption_key=SecretStr(encryption_key) if encryption_key else None,
             callback_base_uri=AnyHttpUrl(f"http://localhost:{port}") if mcps else None,
@@ -383,7 +383,7 @@ def prepare(
         "tentacles": ("tentacles",),
         "auth": ("auth",),
         "providers": ("providers",),
-        "observability": ("logging", "logfire"),
+        "observability": ("logging", "telemetry"),
         "oauth": ("oauth",),
     }
     root.chmod(0o700)

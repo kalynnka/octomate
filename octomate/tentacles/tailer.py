@@ -61,10 +61,19 @@ class TranscriptState:
     recorded: set[str] = field(default_factory=set)
     catchup_end: int = 0
     offset: int = 0
+    once: bool = False
+    replay_dirty: bool = False
 
     @property
     def replay(self) -> bool:
-        return 0 < self.offset <= self.catchup_end
+        return self.once or (0 < self.offset <= self.catchup_end)
+
+    async def flush_replay(self, threads: ThreadManager) -> None:
+        """Publish one summary refresh if quiet catch-up persisted new rows."""
+        if not self.replay_dirty:
+            return
+        self.replay_dirty = False
+        await threads.publish_replay_summary(self.address)
 
     @property
     def awake_signal(self) -> NativeAwakeSignal:
@@ -78,7 +87,10 @@ class TranscriptState:
         )
 
     async def next_turn(
-        self, source: AsyncGenerator[ReactStreamEvent[str]]
+        self,
+        source: AsyncGenerator[ReactStreamEvent[str]],
+        *,
+        threads: ThreadManager | None = None,
     ) -> AsyncGenerator[ReactStreamEvent[str]] | None:
         """Publish replay directly and return one live turn, or None at EOF."""
 
@@ -92,12 +104,16 @@ class TranscriptState:
                     return
 
         async for event in source:
+            if self.once:
+                continue
             if self.replay or isinstance(event, RunEndedEvent):
                 if (wire := to_wire(event)) is not None:
                     await self.impulses.send(
                         Impulse(wire, self.address, replay=self.replay)
                     )
                 continue
+            if threads is not None:
+                await self.flush_replay(threads)
             return turn_events(event)
         return None
 
@@ -113,6 +129,7 @@ class NativeRun:
     """
 
     run_id: str
+    state: TranscriptState
     files: FileManager
     threads: ThreadManager
     locks: SessionLocks
@@ -140,6 +157,7 @@ class NativeRun:
         cls,
         *,
         run_id: str,
+        native_turn_id: str | None = None,
         state: TranscriptState,
         conversations: ConversationManager,
         files: FileManager,
@@ -153,7 +171,7 @@ class NativeRun:
             return None
         address = state.address
         driven = await conversations.driven_run(
-            address.channel_tentacle_id, address.chat_id, run_id
+            address.channel_tentacle_id, address.chat_id, native_turn_id or run_id
         )
         if driven is not None:
             state.recorded.add(run_id)
@@ -164,6 +182,7 @@ class NativeRun:
             )
         return cls(
             run_id=run_id,
+            state=state,
             files=files,
             threads=threads,
             locks=locks,
@@ -235,6 +254,7 @@ class NativeRun:
                 body, metadata={"annotations": annotations.model_dump(mode="json")}
             )
         agent = annotations.agent if annotations else None
+        quiet = self.state.replay
         async with self.locks.hold(self.address.chat_id):
             inbound = await self.threads.record_native_prompt(
                 self.address,
@@ -244,7 +264,10 @@ class NativeRun:
                 timestamp=timestamp,
                 actor_kind="agent" if agent is not None else actor_kind,
                 attachments=accepted,
+                quiet=quiet,
             )
+        if quiet:
+            self.state.replay_dirty = True
         attachment_ids: list[JsonValue] = [
             str(segment.data.file_id)
             for segment in inbound.segments
@@ -333,6 +356,15 @@ class NativeRun:
         }
         if len(prompts) != len(self.prompts):
             raise ValueError("A native prompt disappeared from the committed history")
-        return await self.threads.bind_native_run(
-            self.address, run, prompts=prompts, answer=answer, sender=self.sender
+        quiet = self.state.replay
+        reply_id = await self.threads.bind_native_run(
+            self.address,
+            run,
+            prompts=prompts,
+            answer=answer,
+            sender=self.sender,
+            quiet=quiet,
         )
+        if quiet:
+            self.state.replay_dirty = True
+        return reply_id

@@ -20,6 +20,7 @@ export interface HabitatStatus {
   name: string
   type: 'native' | 'srt' | 'sbx'
   event: HabitatEvent | null
+  configured?: boolean
 }
 
 interface HabitatState {

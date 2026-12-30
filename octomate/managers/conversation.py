@@ -6,6 +6,7 @@ from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from operator import attrgetter
 from pathlib import Path
 from typing import ClassVar, Literal, TypeVar, cast
@@ -13,6 +14,7 @@ from typing import ClassVar, Literal, TypeVar, cast
 from arcanus import Cursor, Page, RelationCollection
 from arcanus.criteria import Ordering
 from arcanus.materia.sqlalchemy import (
+    aliased,
     lazyload,
     noload,
     raiseload,
@@ -44,7 +46,9 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.usage import RequestUsage, RunUsage
 from sqlalchemy import (
+    CTE,
     JSON,
+    BigInteger,
     Select,
     and_,
     case,
@@ -56,6 +60,9 @@ from sqlalchemy import (
     select,
     type_coerce,
     union_all,
+)
+from sqlalchemy import (
+    cast as sql_cast,
 )
 from sqlalchemy.orm.exc import StaleDataError
 from uuid_utils.compat import uuid7
@@ -95,7 +102,7 @@ from octomate.types.compactions import (
     CompactionTrigger,
 )
 from octomate.types.files import FileProviderName
-from octomate.types.json import JsonValue
+from octomate.types.json import JsonObject, JsonValue
 from octomate.types.permissions import AgentPermissionMode
 
 RunT = TypeVar("RunT", bound=AgentRun)
@@ -103,6 +110,7 @@ RunT = TypeVar("RunT", bound=AgentRun)
 request_usage_adapter: TypeAdapter[RequestUsage] = TypeAdapter(RequestUsage)
 # Caps non-envelope previews in AgentRunBrief fetched lazily per hovered run/group.
 RUN_BRIEF_MAX = 600
+MESSAGE_ID_BATCH_SIZE = 500
 
 
 def own_runs(
@@ -130,6 +138,108 @@ class ConversationNotFound(ValueError):
 
 class IncompleteCompactionContext(ValueError):
     """Native provenance cannot yet establish the effective context."""
+
+
+@dataclass(frozen=True)
+class SurvivingAfterSlice:
+    compaction_id: UUID7
+    min_position: int
+    order_offset: int
+
+
+@dataclass(frozen=True)
+class EffectiveContextPlan:
+    after_slices: tuple[SurvivingAfterSlice, ...]
+    archive_skip: int
+    archive_len: int | None
+
+    @property
+    def uncompacted(self) -> bool:
+        return self.archive_len is None
+
+    @property
+    def has_surviving_archive(self) -> bool:
+        return self.archive_len is not None and self.archive_skip < self.archive_len
+
+    @property
+    def empty(self) -> bool:
+        return (
+            self.archive_len is not None
+            and not self.after_slices
+            and self.archive_skip == self.archive_len
+        )
+
+
+def effective_ids_cte(conversation_id: UUID7, plan: EffectiveContextPlan) -> CTE:
+    """Build a small CTE yielding surviving `(model_message_id, ord)` rows."""
+    parts: list[Select[tuple[UUID7, int]]] = []
+    if plan.after_slices:
+        slice_filters = [
+            and_(
+                CompactionMembership["compaction_id"] == item.compaction_id,
+                CompactionMembership["position"] >= item.min_position,
+            )
+            for item in plan.after_slices
+        ]
+        if len(plan.after_slices) == 1:
+            order_offset = literal(plan.after_slices[0].order_offset)
+            after_where = [CompactionMembership["stage"] == "after", slice_filters[0]]
+        else:
+            order_offset = case(
+                *(
+                    (
+                        CompactionMembership["compaction_id"] == item.compaction_id,
+                        literal(item.order_offset),
+                    )
+                    for item in plan.after_slices
+                )
+            )
+            after_where = [
+                CompactionMembership["stage"] == "after",
+                CompactionMembership["compaction_id"].in_(
+                    [item.compaction_id for item in plan.after_slices]
+                ),
+                or_(*slice_filters),
+            ]
+        parts.append(
+            select(
+                CompactionMembership["model_message_id"].label("model_message_id"),
+                sql_cast(
+                    order_offset + CompactionMembership["position"], BigInteger
+                ).label("ord"),
+            )
+            .select_from(CompactionMembership)
+            .where(*after_where)
+        )
+    if plan.has_surviving_archive:
+        archive_rows = (
+            select(
+                ModelMessage["id"].label("model_message_id"),
+                (
+                    func.row_number().over(
+                        order_by=(
+                            AgentRun["started_at"],
+                            AgentRun["id"],
+                            ModelMessage["id"],
+                        )
+                    )
+                    - 1
+                ).label("ord"),
+            )
+            .select_from(ConversationRun)
+            .join(AgentRun, AgentRun["id"] == ConversationRun["run_id"])
+            .join(ModelMessage, ModelMessage["run_id"] == AgentRun["id"])
+            .where(ConversationRun["conversation_id"] == conversation_id)
+            .subquery("archive_rows")
+        )
+        parts.append(
+            select(
+                archive_rows.c.model_message_id.label("model_message_id"),
+                archive_rows.c.ord.label("ord"),
+            ).where(archive_rows.c.ord >= plan.archive_skip)
+        )
+    statement = parts[0] if len(parts) == 1 else union_all(*parts)
+    return statement.cte("effective_ids")
 
 
 @dataclass(eq=False, kw_only=True)
@@ -236,140 +346,229 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 )
             )
 
+    async def plan_effective_context(
+        self,
+        session: AsyncSession,
+        conversation_id: UUID7,
+        *,
+        pending: tuple[UUID7, ...] = (),
+    ) -> EffectiveContextPlan:
+        """Validate compaction links and compute surviving slices from stage counts.
+
+        Only the `K` linked compaction summaries are loaded into Python; exact
+        prefix equality is enforced when compactions are recorded.
+        """
+        link_filters = [ConversationCompaction["conversation_id"] == conversation_id]
+        unlinked_filters = [Compaction["conversation_id"] == conversation_id]
+        if pending:
+            link_filters.append(ConversationCompaction["compaction_id"].not_in(pending))
+            unlinked_filters.append(Compaction["id"].not_in(pending))
+        linked_ids = select(ConversationCompaction["compaction_id"]).where(
+            *link_filters
+        )
+        unlinked_filters.append(Compaction["id"].not_in(linked_ids))
+
+        archive_count = (
+            select(func.count())
+            .select_from(ConversationRun)
+            .join(ModelMessage, ModelMessage["run_id"] == ConversationRun["run_id"])
+            .where(ConversationRun["conversation_id"] == conversation_id)
+            .scalar_subquery()
+        )
+        conv_exists, unlinked, archive_len = (
+            await session.execute(
+                select(
+                    select(Conversation["id"])
+                    .where(Conversation["id"] == conversation_id)
+                    .exists(),
+                    select(Compaction["id"]).where(*unlinked_filters).exists(),
+                    case(
+                        (linked_ids.exists(), archive_count),
+                        else_=sql_cast(literal(None), BigInteger),
+                    ),
+                )
+            )
+        ).one()
+        if not conv_exists:
+            raise ConversationNotFound(f"unknown conversation {conversation_id}")
+        if unlinked:
+            raise IncompleteCompactionContext(
+                "effective context requires every compaction to be linked"
+            )
+        if archive_len is None:
+            return EffectiveContextPlan(
+                after_slices=(), archive_skip=0, archive_len=None
+            )
+
+        links = (
+            await session.execute(
+                select(
+                    ConversationCompaction["compaction_id"],
+                    ConversationCompaction["position"],
+                    Compaction["membership_complete"],
+                    func.count(case((CompactionMembership["stage"] == "before", 1))),
+                    func.count(case((CompactionMembership["stage"] == "after", 1))),
+                    func.max(
+                        case(
+                            (
+                                CompactionMembership["stage"] == "before",
+                                CompactionMembership["position"],
+                            )
+                        )
+                    ),
+                    func.max(
+                        case(
+                            (
+                                CompactionMembership["stage"] == "after",
+                                CompactionMembership["position"],
+                            )
+                        )
+                    ),
+                )
+                .select_from(ConversationCompaction)
+                .join(
+                    Compaction,
+                    Compaction["id"] == ConversationCompaction["compaction_id"],
+                )
+                .outerjoin(
+                    CompactionMembership,
+                    CompactionMembership["compaction_id"]
+                    == ConversationCompaction["compaction_id"],
+                )
+                .where(*link_filters)
+                .group_by(
+                    ConversationCompaction["compaction_id"],
+                    ConversationCompaction["position"],
+                    Compaction["membership_complete"],
+                )
+                .order_by(ConversationCompaction["position"])
+            )
+        ).all()
+
+        shift = 0
+        steps: list[tuple[UUID7, int, int, int]] = []
+        for index, (
+            compaction_id,
+            position,
+            complete,
+            before_len,
+            after_len,
+            before_max_pos,
+            after_max_pos,
+        ) in enumerate(links):
+            if position != index or not complete:
+                raise IncompleteCompactionContext(
+                    "effective context requires complete, ordered compactions"
+                )
+            if (
+                before_len == 0
+                or before_max_pos != before_len - 1
+                or (after_len > 0 and after_max_pos != after_len - 1)
+            ):
+                raise IncompleteCompactionContext(
+                    "compaction input does not match the effective context"
+                )
+            watermark = shift + before_len
+            shift = watermark - after_len
+            steps.append((compaction_id, after_len, shift, watermark))
+
+        later_max: int | None = None
+        surviving: list[SurvivingAfterSlice] = []
+        for compaction_id, after_len, shift_after, watermark in reversed(steps):
+            min_position = 0 if later_max is None else max(0, later_max - shift_after)
+            if min_position < after_len:
+                surviving.append(
+                    SurvivingAfterSlice(compaction_id, min_position, shift_after)
+                )
+            later_max = watermark if later_max is None else max(later_max, watermark)
+
+        archive_skip = later_max or 0
+        if archive_skip > archive_len:
+            raise IncompleteCompactionContext(
+                "compaction input does not match the effective context"
+            )
+        return EffectiveContextPlan(
+            after_slices=tuple(surviving),
+            archive_skip=archive_skip,
+            archive_len=archive_len,
+        )
+
     async def effective_messages(
         self, conversation: Conversation, *, pending: tuple[UUID7, ...] = ()
     ) -> list[ModelRequest | ModelResponse]:
         """Load only the bodies remaining after replaying complete compactions."""
-        message_ids = await self.effective_message_ids(conversation, pending=pending)
-        if not message_ids:
-            return []
         async with async_session() as session:
-            # Arcanus resolves the abstract query anchor through its concrete mappings.
-            rows = cast(
-                Sequence[ModelRequest | ModelResponse],
-                await session.list(
-                    ModelMessage,
-                    limit=None,
-                    expressions=[ModelMessage["id"].in_(message_ids)],
-                ),
+            plan = await self.plan_effective_context(
+                session, conversation.id, pending=pending
             )
-        by_id = {message.id: message for message in rows}
-        return [by_id[message_id] for message_id in message_ids]
+            if plan.empty:
+                return []
+            if plan.uncompacted:
+                statement = (
+                    select(ModelMessage)
+                    .select_from(ConversationRun)
+                    .join(AgentRun, AgentRun["id"] == ConversationRun["run_id"])
+                    .join(ModelMessage, ModelMessage["run_id"] == AgentRun["id"])
+                    .where(ConversationRun["conversation_id"] == conversation.id)
+                    .order_by(
+                        AgentRun["started_at"], AgentRun["id"], ModelMessage["id"]
+                    )
+                )
+            else:
+                effective_ids = effective_ids_cte(conversation.id, plan)
+                statement = (
+                    select(ModelMessage)
+                    .select_from(effective_ids)
+                    .join(
+                        ModelMessage,
+                        ModelMessage["id"] == effective_ids.c.model_message_id,
+                    )
+                    .where(
+                        ModelMessage["id"].in_(select(effective_ids.c.model_message_id))
+                    )
+                    .order_by(effective_ids.c.ord)
+                )
+            # Arcanus resolves the abstract query anchor through its concrete mappings.
+            return list(
+                cast(
+                    Sequence[ModelRequest | ModelResponse],
+                    (await session.scalars(statement)).all(),
+                )
+            )
 
     async def effective_message_ids(
         self, conversation: Conversation, *, pending: tuple[UUID7, ...] = ()
     ) -> list[UUID7]:
-        """Replay complete, ordered rewrites over the run archive.
+        """Resolve surviving message ids in effective order in the database.
 
-        Each input must match the effective prefix at that boundary. Later run
-        messages follow its replacement; unknown membership or order cannot be
-        replayed safely and is refused rather than reviving the archive. Only
-        message ids are replayed; bodies are loaded for the final context.
-
-        Native adapters may exclude their pending boundaries while proving the
-        next rewrite. Agent context reads never exclude a boundary.
+        Unknown membership or order cannot be replayed safely and is refused
+        rather than reviving the archive. Native adapters may exclude their
+        pending boundaries while proving the next rewrite; agent context reads
+        never exclude a boundary.
         """
         async with async_session() as session:
-            linked = select(ConversationCompaction["compaction_id"]).where(
-                ConversationCompaction["conversation_id"] == conversation.id,
-                ConversationCompaction["compaction_id"].not_in(pending),
+            plan = await self.plan_effective_context(
+                session, conversation.id, pending=pending
             )
-            exists, unlinked = (
-                await session.execute(
-                    select(
-                        select(Conversation["id"])
-                        .where(Conversation["id"] == conversation.id)
-                        .exists(),
-                        select(Compaction["id"])
-                        .where(
-                            Compaction["conversation_id"] == conversation.id,
-                            Compaction["id"].not_in(pending),
-                            Compaction["id"].not_in(linked),
-                        )
-                        .exists(),
-                    )
-                )
-            ).one()
-            if not exists:
-                raise ConversationNotFound(f"unknown conversation {conversation.id}")
-            if unlinked:
-                raise IncompleteCompactionContext(
-                    "effective context requires every compaction to be linked"
-                )
-            links = (
-                await session.execute(
-                    select(
-                        ConversationCompaction["compaction_id"],
-                        ConversationCompaction["position"],
-                        Compaction["membership_complete"],
-                    )
-                    .join(
-                        Compaction,
-                        Compaction["id"] == ConversationCompaction["compaction_id"],
-                    )
-                    .where(
-                        ConversationCompaction["conversation_id"] == conversation.id,
-                        ConversationCompaction["compaction_id"].not_in(pending),
-                    )
-                    .order_by(ConversationCompaction["position"])
-                )
-            ).all()
-            if any(
-                position != index or not complete
-                for index, (_, position, complete) in enumerate(links)
-            ):
-                raise IncompleteCompactionContext(
-                    "effective context requires complete, ordered compactions"
-                )
-            message_ids = deque(
-                (
-                    await session.scalars(
-                        select(ModelMessage["id"])
-                        .select_from(Conversation)
-                        .join(Conversation["runs"])
-                        .join(AgentRun["messages"])
-                        .where(Conversation["id"] == conversation.id)
-                        .order_by(
-                            AgentRun["started_at"], AgentRun["id"], ModelMessage["id"]
-                        )
-                    )
-                ).all()
-            )
-            members = (
-                await session.execute(
-                    select(
-                        CompactionMembership["compaction_id"],
-                        CompactionMembership["stage"],
-                        CompactionMembership["model_message_id"],
-                    )
-                    .where(CompactionMembership["compaction_id"].in_(linked))
+            if plan.empty:
+                return []
+            if plan.uncompacted:
+                statement = (
+                    select(ModelMessage["id"])
+                    .select_from(ConversationRun)
+                    .join(AgentRun, AgentRun["id"] == ConversationRun["run_id"])
+                    .join(ModelMessage, ModelMessage["run_id"] == AgentRun["id"])
+                    .where(ConversationRun["conversation_id"] == conversation.id)
                     .order_by(
-                        CompactionMembership["compaction_id"],
-                        CompactionMembership["stage"],
-                        CompactionMembership["position"],
+                        AgentRun["started_at"], AgentRun["id"], ModelMessage["id"]
                     )
                 )
-                if links
-                else []
-            )
-            stages: dict[UUID7, dict[CompactionStage, list[UUID7]]] = {
-                compaction_id: {"before": [], "after": []}
-                for compaction_id, _, _ in links
-            }
-            for compaction_id, stage, message_id in members:
-                stages[compaction_id][stage].append(message_id)
-            for compaction_id, _, _ in links:
-                before = stages[compaction_id]["before"]
-                if (
-                    not before
-                    or len(before) > len(message_ids)
-                    or any(message_ids.popleft() != message_id for message_id in before)
-                ):
-                    raise IncompleteCompactionContext(
-                        "compaction input does not match the effective context"
-                    )
-                message_ids.extendleft(reversed(stages[compaction_id]["after"]))
-            return list(message_ids)
+            else:
+                effective_ids = effective_ids_cte(conversation.id, plan)
+                statement = select(effective_ids.c.model_message_id).order_by(
+                    effective_ids.c.ord
+                )
+            return list((await session.scalars(statement)).all())
 
     async def record_context_compaction(
         self,
@@ -513,33 +712,124 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
     ) -> None:
         """Complete proven replacements; missing or split source identities stay unknown."""
         records = await self.native_compactions(conversation, native_session_id)
-        pending = [row for row in records if not row.membership_complete]
+        pending = sorted(row for row in records if not row.membership_complete)
         if not pending or any(
             row.conversation_id != pending[0].conversation_id for row in pending
         ):
             return
-        owner = await self.get(pending[0].conversation_id, with_runs=False)
-        try:
-            context = await self.effective_messages(
-                owner, pending=tuple(row.id for row in pending)
-            )
-        except IncompleteCompactionContext:
+        first = pending[0]
+        if not first.messages or first.native_compaction_id is None:
             return
-        rewrites: list[CompactionRewrite] = []
-        for row in sorted(pending):
-            if not row.messages or row.native_compaction_id is None:
-                break
-            boundary = NativeMessage.model_validate(
-                row.messages[0].metadata or {}
-            ).compaction_context
-            if boundary is None:
-                break
-            if len(set(boundary.replacement_ids)) != len(boundary.replacement_ids):
-                break
-            identities: dict[str, list[ModelRequest | ModelResponse]] = {}
-            sources: dict[UUID7, list[str]] = {}
-            cutoff: int | None = None
-            for index, message in enumerate([*context, *row.messages]):
+        first_boundary = NativeMessage.model_validate(
+            first.messages[0].metadata or {}
+        ).compaction_context
+        if first_boundary is None or len(set(first_boundary.replacement_ids)) != len(
+            first_boundary.replacement_ids
+        ):
+            return
+        owner = await self.get(first.conversation_id, with_runs=False)
+        pending_ids = tuple(row.id for row in pending)
+        response = aliased(ModelResponse, name="effective_response")
+        async with async_session() as session:
+            try:
+                plan = await self.plan_effective_context(
+                    session, owner.id, pending=pending_ids
+                )
+            except IncompleteCompactionContext:
+                return
+            if plan.empty:
+                context_rows: Sequence[tuple[UUID7, JsonObject | None, str | None]] = ()
+            elif plan.uncompacted:
+                context_rows = (
+                    await session.execute(
+                        select(
+                            ModelMessage["id"],
+                            ModelMessage["metadata"],
+                            response["provider_response_id"],
+                        )
+                        .select_from(ConversationRun)
+                        .join(AgentRun, AgentRun["id"] == ConversationRun["run_id"])
+                        .join(ModelMessage, ModelMessage["run_id"] == AgentRun["id"])
+                        .outerjoin(response, response["id"] == ModelMessage["id"])
+                        .where(ConversationRun["conversation_id"] == owner.id)
+                        .order_by(
+                            AgentRun["started_at"], AgentRun["id"], ModelMessage["id"]
+                        )
+                    )
+                ).all()
+            else:
+                effective_ids = effective_ids_cte(owner.id, plan)
+                context_rows = (
+                    await session.execute(
+                        select(
+                            effective_ids.c.model_message_id,
+                            ModelMessage["metadata"],
+                            response["provider_response_id"],
+                        )
+                        .select_from(effective_ids)
+                        .outerjoin(
+                            ModelMessage,
+                            ModelMessage["id"] == effective_ids.c.model_message_id,
+                        )
+                        .outerjoin(
+                            response,
+                            response["id"] == effective_ids.c.model_message_id,
+                        )
+                        .order_by(effective_ids.c.ord)
+                    )
+                ).all()
+
+        context_ids: list[UUID7] = []
+        meta_by_id: dict[UUID7, JsonObject | None] = {}
+        response_id_by_id: dict[UUID7, str | None] = {}
+        for message_id, metadata, provider_response_id in context_rows:
+            context_ids.append(message_id)
+            meta_by_id[message_id] = metadata
+            if provider_response_id is not None:
+                response_id_by_id[message_id] = provider_response_id
+
+        base_refs: dict[UUID7, list[str]] = {}
+        missing_refs: list[UUID7] = []
+        for message_id in context_ids:
+            refs = NativeMessage.model_validate(
+                meta_by_id.get(message_id) or {}
+            ).native_item_ids
+            if refs:
+                base_refs[message_id] = refs
+            else:
+                missing_refs.append(message_id)
+
+        hydrated: dict[UUID7, ModelRequest | ModelResponse] = {}
+        if missing_refs:
+            async with async_session() as session:
+                for batch in batched(missing_refs, MESSAGE_ID_BATCH_SIZE, strict=False):
+                    rows = cast(
+                        Sequence[ModelRequest | ModelResponse],
+                        await session.list(
+                            ModelMessage,
+                            limit=None,
+                            expressions=[ModelMessage["id"].in_(batch)],
+                        ),
+                    )
+                    for message in rows:
+                        hydrated[message.id] = message
+            for message_id in missing_refs:
+                message = hydrated.get(message_id)
+                refs = []
+                if message is not None:
+                    refs = [
+                        ("call:" if isinstance(part, NativeToolCallPart) else "return:")
+                        + part.tool_call_id
+                        for part in message.parts
+                        if isinstance(part, NativeToolCallPart | NativeToolReturnPart)
+                    ]
+                if not refs and (provider_id := response_id_by_id.get(message_id)):
+                    refs = [provider_id]
+                base_refs[message_id] = refs
+
+        for row in pending:
+            for message in row.messages:
+                hydrated[message.id] = message
                 refs = NativeMessage.model_validate(
                     message.metadata or {}
                 ).native_item_ids
@@ -556,49 +846,90 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                     and message.provider_response_id
                 ):
                     refs = [message.provider_response_id]
+                base_refs[message.id] = refs
+
+        rewrites: list[CompactionRewrite] = []
+        context = list(context_ids)
+        for row in pending:
+            if not row.messages or row.native_compaction_id is None:
+                break
+            boundary = NativeMessage.model_validate(
+                row.messages[0].metadata or {}
+            ).compaction_context
+            if boundary is None:
+                break
+            if len(set(boundary.replacement_ids)) != len(boundary.replacement_ids):
+                break
+            identities: dict[str, list[UUID7]] = {}
+            sources: dict[UUID7, list[str]] = {}
+            cutoff: int | None = None
+            row_ids = [message.id for message in row.messages]
+            for index, message_id in enumerate([*context, *row_ids]):
+                refs = base_refs[message_id]
                 if boundary.item_aliases:
                     refs = [boundary.item_aliases.get(ref, ref) for ref in refs]
-                sources[message.id] = refs
+                sources[message_id] = refs
                 for ref in refs:
-                    identities.setdefault(ref, []).append(message)
+                    identities.setdefault(ref, []).append(message_id)
                 if boundary.last_item_id in refs and index < len(context):
                     cutoff = index + 1
             if cutoff is None or any(
                 ref not in identities for ref in boundary.replacement_ids
             ):
                 break
-            if any(
-                len(messages) > 1
-                and not all(
-                    isinstance(part, ThinkingPart)
-                    for message in messages
-                    for part in message.parts
-                )
-                for messages in identities.values()
-            ):
-                break
+            duplicate_ids = {
+                message_id
+                for message_ids in identities.values()
+                if len(message_ids) > 1
+                for message_id in message_ids
+            }
+            if duplicate_ids:
+                to_load = [
+                    message_id
+                    for message_id in duplicate_ids
+                    if message_id not in hydrated
+                ]
+                if to_load:
+                    async with async_session() as session:
+                        for batch in batched(
+                            to_load, MESSAGE_ID_BATCH_SIZE, strict=False
+                        ):
+                            rows = cast(
+                                Sequence[ModelRequest | ModelResponse],
+                                await session.list(
+                                    ModelMessage,
+                                    limit=None,
+                                    expressions=[ModelMessage["id"].in_(batch)],
+                                ),
+                            )
+                            for message in rows:
+                                hydrated[message.id] = message
+                if any(
+                    len(message_ids) > 1
+                    and not all(
+                        isinstance(part, ThinkingPart)
+                        for message_id in message_ids
+                        for part in hydrated[message_id].parts
+                    )
+                    for message_ids in identities.values()
+                ):
+                    break
             before = context[:cutoff]
-            allowed = {message.id for message in [*before, *row.messages]}
+            allowed = {*before, *row_ids}
             selected = set(boundary.replacement_ids)
             after = list(
-                {
-                    message.id: message
+                dict.fromkeys(
+                    message_id
                     for ref in boundary.replacement_ids
-                    for message in identities[ref]
-                }.values()
-            )
-            if any(
-                message.id not in allowed or not set(sources[message.id]) <= selected
-                for message in after
-            ):
-                break
-            rewrites.append(
-                CompactionRewrite(
-                    row.id,
-                    [message.id for message in before],
-                    [message.id for message in after],
+                    for message_id in identities[ref]
                 )
             )
+            if any(
+                message_id not in allowed or not set(sources[message_id]) <= selected
+                for message_id in after
+            ):
+                break
+            rewrites.append(CompactionRewrite(row.id, before, after))
             context[:cutoff] = after
         await self.record_compaction_memberships(owner, rewrites)
 
@@ -1628,6 +1959,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         permission_mode: AgentPermissionMode | None = None,
         cwd: Path | None = None,
         native_session_id: str,
+        native_turn_id: str | None = None,
         source: str | None = None,
         start_offset: int | None = None,
         end_offset: int | None = None,
@@ -1645,8 +1977,9 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         The native session becomes the conversation's resumable external_id;
         cwd records the directory reported by the hook or transcript.
         """
+        turn_key = native_turn_id or run_id
         driven = await self.driven_run(
-            conversation.agent_tentacle_id, native_session_id, run_id
+            conversation.agent_tentacle_id, native_session_id, turn_key
         )
         if driven is not None:
             return None
@@ -1657,6 +1990,22 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 run_id,
                 options=[raiseload(AgentRun["messages"])] if reserving else [],
             )
+            if (
+                stored is None
+                and native_turn_id is not None
+                and native_turn_id != run_id
+            ):
+                legacy = await session.one_or_none(
+                    ExternalAgentRun,
+                    expressions=[
+                        ExternalAgentRun["conversation_id"] == conversation.id,
+                        ExternalAgentRun["native_session_id"] == native_session_id,
+                        ExternalAgentRun["id"] == native_turn_id,
+                    ],
+                    options=[raiseload(AgentRun["messages"])],
+                )
+                if legacy is not None and legacy.end_offset is not None:
+                    return None
             if stored is not None and not isinstance(stored, ExternalAgentRun):
                 return None
             if stored is not None:
@@ -1677,7 +2026,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                     {
                         "conversation_id": conversation.id,
                         "native_session_id": native_session_id,
-                        "native_turn_id": run_id,
+                        "native_turn_id": turn_key,
                         "parent_run_id": parent_run_id,
                         "parent_tool_call_id": parent_tool_call_id
                         or run.parent_tool_call_id,
@@ -1958,6 +2307,18 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                     )
                 )
                 dropped = set(await session.scalars(select(unfinished.c.id)))
+                dropped_turn_ids = (
+                    set(
+                        await session.scalars(
+                            select(ExternalAgentRun["native_turn_id"]).where(
+                                ExternalAgentRun["id"].in_(dropped),
+                                ExternalAgentRun["native_turn_id"].is_not(None),
+                            )
+                        )
+                    )
+                    if dropped
+                    else set()
+                )
                 # Every run in the history of a conversation in the source thread,
                 # but the unfinished ones.
                 kept = select(ConversationRun["run_id"]).where(
@@ -1980,7 +2341,9 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                             ),
                             or_(
                                 ThreadMessage["platform_message_id"].is_(None),
-                                ThreadMessage["platform_message_id"].not_in(dropped),
+                                ThreadMessage["platform_message_id"].not_in(
+                                    dropped | dropped_turn_ids
+                                ),
                             ),
                             ThreadMessage["happened_at"]
                             <= select(func.max(ModelMessage["timestamp"]))

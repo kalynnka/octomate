@@ -62,6 +62,11 @@ class StreamHello(BaseModel):
         default=0,
         description="Transcript byte length at connection time; earlier lines restore history.",
     )
+    once: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description="One-shot backfill ending at catchup_end; allows skipping an already-complete stored transcript.",
+    )
 
 
 class StreamLine(BaseModel):

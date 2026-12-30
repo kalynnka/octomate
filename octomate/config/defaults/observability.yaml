@@ -1,23 +1,27 @@
-# Logging and tracing.
+# Logging and telemetry.
 #
-# send_to_logfire is opt-in: telemetry only ships when it is true AND a
-# LOGFIRE_TOKEN is present. scrub redacts identifier attributes (conversation key,
-# user/chat/message ids) in the backend while keeping channel/run labels.
+# Trace export is opt-in via `telemetry.exporter`:
+#   - `type: logfire` ships when `LOGFIRE_TOKEN` is set in the environment.
+#   - `type: otlp` ships OTLP/HTTP traces to `endpoint` (optional headers in
+#     `OTEL_EXPORTER_OTLP_HEADERS`).
+# `scrub` redacts identifier attributes (conversation key, user/chat/message ids)
+# in the backend while keeping channel/run labels.
 #
-# instrument.* toggles per-library auto-instrumentation, all off by default — each
-# traces a whole library's internals (every request / statement / model call).
-# Octomate's own spans are not behind these: they always emit whenever tracing
-# itself is on.
+# `instrument.*` toggles per-library auto-instrumentation, all off by default —
+# each traces a whole library's internals (every request / statement / model
+# call). Octomate's own spans are not behind these: they always emit whenever
+# tracing itself is on.
 
 # logging:
 #   level: INFO
 #   loggers:                # per-logger overrides applied on top of `level`
 #     httpx: WARNING
 
-# logfire:
+# telemetry:
 #   service_name: octomate
 #   environment: development
-#   send_to_logfire: false
+#   exporter:               # omit or set null to disable remote export
+#     type: logfire         # or `type: otlp` with `endpoint: http://127.0.0.1:4318/v1/traces`
 #   console: false
 #   scrub: true
 #   instrument:

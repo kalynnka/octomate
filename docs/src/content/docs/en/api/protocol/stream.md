@@ -58,6 +58,7 @@ under its project exactly as the http hooks' `cwd` does.
 | `cwd` | `str` | `''` | — |
 | `client_version` | `str` | `''` | — |
 | `catchup_end` | `NonNegativeInt` | `0` | Transcript byte length at connection time; earlier lines restore history. |
+| `once` | `bool` | `False` | One-shot backfill ending at catchup_end; allows skipping an already-complete stored transcript. |
 
 ### `StreamLine`
 

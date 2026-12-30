@@ -1,7 +1,11 @@
 import asyncio
 import json
 import socket
+import sqlite3
 import subprocess
+import sys
+import tomllib
+from contextlib import closing
 from contextvars import Context
 from importlib.machinery import ModuleSpec
 from pathlib import Path
@@ -9,12 +13,26 @@ from unittest.mock import patch
 
 import httpx2
 import pytest
+from alembic import command as alembic_command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from octomate_protocol.config import config_home
-from pydantic import HttpUrl, SecretStr
+from pydantic import HttpUrl, SecretStr, TypeAdapter
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from desktop.host import DesktopServer, discover_agents, prepare_installation
+from desktop.host import (
+    ALEMBIC_INI,
+    DesktopDependencyError,
+    DesktopServer,
+    DesktopUpgradeError,
+    Setup,
+    apply_desktop_defaults,
+    install_dependencies,
+    prepare_installation,
+    prepare_launch,
+    upgrade_installation,
+)
 from octomate import Octomate
 from octomate.app import build_tentacle
 from octomate.config import (
@@ -22,14 +40,16 @@ from octomate.config import (
     ClaudeCodeConfig,
     CodexConfig,
     DeepseekConfig,
+    DesktopConfig,
     OctomateConfig,
 )
-from octomate.config.acp import AcpProvider
+from octomate.config.acp import AcpChannelConfig, AcpProvider
 from octomate.config.agents import AgentConfig
 from octomate.config.agents.common import public_host_url
 from octomate.config.channels import FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.habitat import NativeHabitatConfig
+from octomate.config.tentacles import TentacleConfigVariant
 from octomate.config.trunkline import TrunklineConfig
 from octomate.habitat import NativeHabitat
 from octomate.managers.files import FileManager
@@ -84,6 +104,7 @@ def test_prepare_fresh_installation_once(
     monkeypatch.delenv("OCTOMATE_HOME")
     monkeypatch.delenv("OCTOMATE_DB_URL")
     monkeypatch.delenv("DSH_HOME", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
     deepseek = DeepseekConfig(host_provider=True)
     deepseek.native.port = 0
     if agents == ("deepseek",):
@@ -107,9 +128,10 @@ def test_prepare_fresh_installation_once(
         for name in ("codex", "claude", "deepseek")
     }
     prepare_installation(static_dir)
+    static_dir = static_dir.rename(tmp_path / "moved web")
     config = OctomateConfig()
     with patch("desktop.host.probe_host_agents", return_value=results) as probe:
-        asyncio.run(discover_agents(config, static_dir))
+        asyncio.run(apply_desktop_defaults(config, static_dir))
         probe.assert_awaited_once()
         assert set(probe.call_args.args[0]) == set(results)
     assert config.auth is not None
@@ -132,6 +154,7 @@ def test_prepare_fresh_installation_once(
         **({"deepseek": deepseek} if "deepseek" in agents else {}),
         "trunkline": FastapiChannelConfig(agents=[]),
         "ui": TrunklineConfig(static_dir=static_dir),
+        "desktop": DesktopConfig(),
     }
     assert database.stat().st_size > 0
     assert (root / ".env").stat().st_mode & 0o077 == 0
@@ -147,11 +170,146 @@ def test_prepare_fresh_installation_once(
     tentacles.write_text(manual)
     with patch("desktop.host.probe_host_agents") as probe:
         prepare_installation(static_dir)
-        asyncio.run(discover_agents(OctomateConfig(), static_dir))
+        asyncio.run(apply_desktop_defaults(OctomateConfig(), static_dir))
         probe.assert_not_called()
     assert tentacles.read_text() == manual
     assert (root / ".env").read_bytes() == original
     assert OctomateConfig().port == 9001
+
+
+def test_each_tentacle_has_an_installable_extra() -> None:
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    extras = project["project"]["optional-dependencies"]
+    variants = TypeAdapter(TentacleConfigVariant).json_schema()["discriminator"][
+        "mapping"
+    ]
+    assert set(extras) == {*variants, "all"}
+    assert extras["all"] == [f"octomate[{','.join(sorted(variants))}]"]
+
+
+async def test_desktop_discovers_host_clis_before_installing_sdks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(
+        auth=auth, tentacles={"ui": TrunklineConfig(static_dir=tmp_path)}
+    )
+    for name, output in (
+        ("codex", "Logged in using ChatGPT"),
+        ("claude", '{"authMethod":"claude.ai","apiProvider":"firstParty"}'),
+    ):
+        binary = tmp_path / name
+        binary.write_text(f"#!/bin/sh\necho '{output}'\n")
+        binary.chmod(0o700)
+    with (
+        patch("octomate.config.agents.codex.find_spec", return_value=None),
+        patch("octomate.config.agents.claude.find_spec", return_value=None),
+    ):
+        await apply_desktop_defaults(config, tmp_path)
+    codex = config.tentacles["codex"]
+    claude = config.tentacles["claude"]
+    assert isinstance(codex, CodexConfig)
+    assert codex.executable == tmp_path / "codex"
+    assert isinstance(claude, ClaudeCodeConfig)
+    assert claude.executable == tmp_path / "claude"
+    codex.executable = tmp_path / "override"
+    await apply_desktop_defaults(config, tmp_path)
+    assert codex.executable == tmp_path / "override"
+
+
+def test_desktop_installs_only_missing_enabled_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr("desktop.host.REQUIREMENTS", tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    for group in ("acp+acp_agent", "codex", "codex-runtime", "claude"):
+        (tmp_path / f"{group}.txt").write_text(group)
+    config = OctomateConfig(tentacles={"codex": CodexConfig(enabled=False)})
+    installed: list[tuple[str, bool]] = []
+
+    def install(requirements: Path, target: Path, host_claude: bool) -> None:
+        installed.append((requirements.stem, host_claude))
+        target.mkdir(parents=True)
+
+    monkeypatch.setattr("desktop.host.install_wheels", install)
+    install_dependencies(config)
+    assert not installed
+    config.tentacles["adapter"] = AcpAgentConfig(provider=AcpProvider(command="agent"))
+    install_dependencies(config)
+    config.tentacles["channel"] = AcpChannelConfig()
+    config.tentacles["codex"] = CodexConfig(executable=tmp_path / "codex")
+    config.tentacles["claude"] = ClaudeCodeConfig(executable=tmp_path / "claude")
+    sender, receiver = socket.socketpair()
+    with sender, receiver, receiver.makefile("rb") as stream:
+        install_dependencies(config, sender)
+        install_dependencies(config, sender)
+        sender.shutdown(socket.SHUT_WR)
+        assert [json.loads(line) for line in stream] == [
+            {"installing": ["claude"]},
+            {"installing": ["codex"]},
+        ]
+    assert installed == [("acp+acp_agent", False), ("claude", True), ("codex", False)]
+    config.tentacles["codex"] = CodexConfig()
+    config.tentacles["claude"] = ClaudeCodeConfig()
+    install_dependencies(config)
+    assert installed[3:] == [("claude", False), ("codex-runtime", False)]
+
+
+def test_desktop_retries_only_the_failed_dependency_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr("desktop.host.REQUIREMENTS", tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    for name in ("acp", "claude"):
+        (tmp_path / f"{name}.txt").write_text(name)
+    config = OctomateConfig(
+        tentacles={"adapter": AcpChannelConfig(), "claude": ClaudeCodeConfig()}
+    )
+    attempts: list[str] = []
+
+    def install(requirements: Path, target: Path, host_claude: bool) -> None:
+        attempts.append(requirements.stem)
+        if len(attempts) == 2:
+            raise subprocess.CalledProcessError(1, "pip")
+        target.mkdir(parents=True)
+
+    monkeypatch.setattr("desktop.host.install_wheels", install)
+    sender, receiver = socket.socketpair()
+    with sender, receiver, receiver.makefile("rb") as stream:
+        receiver.sendall(b"retry\n")
+        receiver.shutdown(socket.SHUT_WR)
+        install_dependencies(config, sender)
+        sender.shutdown(socket.SHUT_WR)
+        assert [json.loads(line) for line in stream] == [
+            {"installing": ["acp"]},
+            {"installing": ["claude"]},
+            {"installFailed": True},
+            {"installing": ["claude"]},
+        ]
+    assert attempts == ["acp", "claude", "claude"]
+
+
+def test_desktop_discards_incomplete_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr("desktop.host.REQUIREMENTS", tmp_path)
+    (tmp_path / "acp.txt").write_text("test")
+    config = OctomateConfig(tentacles={"channel": AcpChannelConfig()})
+    with (
+        patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "pip")),
+        pytest.raises(DesktopDependencyError, match="acp"),
+    ):
+        install_dependencies(config)
+    assert not list((tmp_path / "dependencies").glob("*/*"))
 
 
 async def test_desktop_probes_each_host_agent_once_until_rescan(
@@ -181,7 +339,7 @@ async def test_desktop_probes_each_host_agent_once_until_rescan(
         ) as deepseek,
         patch.object(CodexConfig, "probe_host_provider") as codex,
     ):
-        probes = await discover_agents(config, tmp_path)
+        probes = await apply_desktop_defaults(config, tmp_path)
         app = Octomate(config=config)
         for name, agent in config.tentacles.items():
             if isinstance(agent, AgentConfig) and agent.enabled:
@@ -231,7 +389,7 @@ async def test_desktop_rediscovers_missing_agents_without_overriding_settings(
         with patch(
             "desktop.host.probe_host_agents", return_value={"claude": result}
         ) as probe:
-            await discover_agents(config, tmp_path)
+            await apply_desktop_defaults(config, tmp_path)
             assert set(probe.call_args.args[0]) == {"claude"}
         assert ("claude" in config.tentacles) is ready
         assert not config.tentacles["codex"].enabled
@@ -239,6 +397,21 @@ async def test_desktop_rediscovers_missing_agents_without_overriding_settings(
         assert isinstance(deepseek, DeepseekConfig)
         assert deepseek.native.port == (port or 0)
         assert tentacles.read_text() == original
+
+
+async def test_desktop_leaves_custom_web_root_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    ui = TrunklineConfig(static_dir=tmp_path / "custom")
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(auth=auth, tentacles={"ui": ui})
+    with patch("desktop.host.probe_host_agents") as probe:
+        await apply_desktop_defaults(config, tmp_path / "bundle")
+        probe.assert_not_called()
+    assert ui.static_dir == tmp_path / "custom"
 
 
 def test_setup_does_not_adopt_an_existing_database(
@@ -252,6 +425,105 @@ def test_setup_does_not_adopt_an_existing_database(
     assert database.read_bytes() == b"existing installation"
     assert not config_home().exists()
     assert not (tmp_path / ".env").exists()
+
+
+@pytest.fixture
+def installed_desktop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> OctomateConfig:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME", raising=False)
+    config_home().mkdir()
+    (tmp_path / ".env").touch()
+    database = tmp_path / "octomate.db"
+    url = f"sqlite+aiosqlite:///{database}"
+    monkeypatch.setenv("OCTOMATE_DB_URL", url)
+    monkeypatch.setattr(database_settings, "db_url", url)
+    assert make_url(database_settings.db_url).database == str(database)
+    auth = auth_config()
+    auth.local.enabled = True
+    return OctomateConfig(auth=auth)
+
+
+def test_desktop_upgrades_once_and_preserves_wal(
+    installed_desktop: OctomateConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alembic = Config(str(ALEMBIC_INI))
+    head = ScriptDirectory.from_config(alembic).get_current_head()
+    assert head
+    alembic_command.upgrade(alembic, "b12e450477a9")
+    with closing(sqlite3.connect(tmp_path / "octomate.db")) as source:
+        source.execute("PRAGMA journal_mode=WAL")
+        source.execute("CREATE TABLE pending (value TEXT)")
+        source.execute("INSERT INTO pending VALUES ('saved')")
+        source.commit()
+        upgrade_installation(installed_desktop)
+        assert source.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            (head,)
+        ]
+        source.execute("SELECT preferences FROM users")
+        source.execute("SELECT model FROM conversations")
+        assert source.execute("SELECT value FROM pending").fetchall() == [("saved",)]
+
+    with patch("desktop.host.command.upgrade") as upgrade:
+        upgrade_installation(installed_desktop)
+        marker = tmp_path / "schema-head"
+        marker.write_text(head + "\n")
+        monkeypatch.setattr("desktop.host.PACKAGED_HEAD", marker)
+        with patch("desktop.host.ScriptDirectory.from_config") as scripts:
+            upgrade_installation(installed_desktop)
+            scripts.assert_not_called()
+        upgrade.assert_not_called()
+    assert not (tmp_path / "backups").exists()
+
+
+def test_desktop_refuses_unknown_revision_and_skips_external_database(
+    installed_desktop: OctomateConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with closing(sqlite3.connect(tmp_path / "octomate.db")) as source:
+        source.execute("CREATE TABLE alembic_version (version_num TEXT)")
+        source.execute("INSERT INTO alembic_version VALUES ('future')")
+        source.commit()
+    with pytest.raises(DesktopUpgradeError, match="not supported"):
+        upgrade_installation(installed_desktop)
+    monkeypatch.setattr(
+        database_settings, "db_url", f"sqlite+aiosqlite:///{tmp_path}/other.db"
+    )
+    with patch("desktop.host.sqlite3.connect") as connect:
+        upgrade_installation(installed_desktop)
+        connect.assert_not_called()
+    assert not (tmp_path / "backups").exists()
+
+
+def test_desktop_rolls_back_the_entire_failed_upgrade(
+    installed_desktop: OctomateConfig, tmp_path: Path
+) -> None:
+    alembic_command.upgrade(Config(str(ALEMBIC_INI)), "b12e450477a9")
+    database = tmp_path / "octomate.db"
+    with closing(sqlite3.connect(database)) as source:
+        source.execute("PRAGMA journal_mode=WAL")
+        # Fail after the preferences and model columns have both been added.
+        source.execute("""
+            CREATE TRIGGER fail_upgrade BEFORE UPDATE ON alembic_version
+            WHEN NEW.version_num = 'df21aea705b6'
+            BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END
+        """)
+        source.commit()
+    with pytest.raises(DesktopUpgradeError, match="upgrade failed") as error:
+        upgrade_installation(installed_desktop)
+    assert "injected migration failure" in str(error.value.__cause__)
+    assert "injected migration failure" not in str(error.value)
+    with closing(sqlite3.connect(database)) as source:
+        assert source.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            ("b12e450477a9",)
+        ]
+        assert "preferences" not in {
+            row[1] for row in source.execute("PRAGMA table_info(users)")
+        }
+        assert "model" not in {
+            row[1] for row in source.execute("PRAGMA table_info(conversations)")
+        }
+    assert not (tmp_path / "backups").exists()
 
 
 def test_host_profiles_default_to_cli_directories(
@@ -402,7 +674,7 @@ def test_desktop_requires_local_auth() -> None:
     app = Octomate(config=OctomateConfig(auth=auth_config()))
     parent, child = socket.socketpair()
     with parent, child, pytest.raises(ValueError, match=r"auth\.local\.enabled"):
-        DesktopServer(app, child, "alice")
+        DesktopServer(app, child, Setup(username="alice"))
 
 
 @pytest.mark.parametrize("claude_detected", [False, True])
@@ -439,7 +711,7 @@ async def test_desktop_grants_only_the_local_owner_native_host_profiles(
         await app.providers.discover_host_providers(app.agents)
     parent, child = socket.socketpair()
     with parent, child, patch.object(Server, "startup"):
-        server = DesktopServer(app, child, "alice")
+        server = DesktopServer(app, child, Setup(username="alice"))
         owner = await server.auth.local_owner(create_as="alice")
         assert owner is not None
         habitat = (
@@ -558,7 +830,7 @@ async def test_acp_only_uses_the_granted_agent_profile_for_native_turns(
         assert discovery["custom_home"] == (str(profile) if dedicated else None)
         parent, child = socket.socketpair()
         with parent, child, patch.object(Server, "startup"):
-            server = DesktopServer(app, child, "alice")
+            server = DesktopServer(app, child, Setup(username="alice"))
             await server.startup()
         owner = await server.auth.local_owner()
         assert owner is not None
@@ -600,10 +872,184 @@ async def test_acp_only_uses_the_granted_agent_profile_for_native_turns(
     await app.habitats.close()
 
 
+@pytest.mark.parametrize(
+    "selected", [[], ["claude"], ["claude", "codex"], ["deepseek"]]
+)
+async def test_desktop_selects_agents_before_installation(
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    selected: list[str],
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    home = config_home()
+    home.mkdir()
+    path = home / "tentacles.yaml"
+    original = "tentacles:\n  ui: {type: web, static_dir: '@desktop'}\n"
+    path.write_text(original)
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(auth=auth)
+    parent, child = socket.socketpair()
+
+    async def discover(agents: dict[str, AgentConfig]) -> dict[str, AgentProbeResult]:
+        parent.setblocking(False)
+        assert json.loads(parent.recv(1024)) == {"chooseUsername": True}
+        parent.sendall(
+            json.dumps(
+                {"username": "alice", "agents": selected, "history": "7"}
+            ).encode()
+            + b"\n"
+        )
+        return {
+            name: AgentProbeResult("signed out")
+            if name == "deepseek"
+            else AgentProbeResult("credentials detected", HostProvider(name))
+            for name in agents
+        }
+
+    with parent, child, patch("desktop.host.probe_host_agents", side_effect=discover):
+        if "deepseek" in selected:
+            with pytest.raises(ValueError, match="selection"):
+                await prepare_launch(config, tmp_path, child, None)
+            assert path.read_text() == original
+            return
+        setup, probes = await prepare_launch(config, tmp_path, child, None)
+        assert setup == Setup(username="alice", agents=set(selected), history="7")
+        assert json.loads(parent.recv(1024)) == {
+            "agents": {
+                "codex": "credentials detected",
+                "claude": "credentials detected",
+                "deepseek": "signed out",
+            }
+        }
+    assert set(config.tentacles) == {"ui", "desktop", *selected}
+    assert set(probes) == {"deepseek", *selected}
+    reopened = OctomateConfig(auth=auth)
+    assert reopened.tentacles["ui"] == TrunklineConfig(static_dir=Path("@desktop"))
+    for name in {"codex", "claude"} - set(selected):
+        agent = reopened.tentacles[name]
+        assert isinstance(agent, AgentConfig)
+        assert not agent.enabled
+        assert agent.host_provider
+    assert set(selected).isdisjoint(reopened.tentacles)
+    assert "deepseek" not in reopened.tentacles
+    if len(selected) == 2:
+        assert path.read_text() == original
+
+
+async def test_desktop_installs_the_octomate_pack_only_once(
+    in_memory_engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr("desktop.host.APP_VERSION", "0.1.0")
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(auth=auth)
+    setup = Setup(username="alice")
+    app = Octomate(config=config)
+    parent, child = socket.socketpair()
+    with parent, child, patch.object(Server, "startup"):
+        server = DesktopServer(app, child, setup)
+        await server.startup()
+    owner = await server.auth.local_owner()
+    assert owner is not None
+
+    reopened = Octomate(config=config)
+    [pack] = await reopened.skills.list_packs(owner.id)
+    assert pack.name == "Octomate"
+    directory = Path(__file__).parents[1] / "desktop/skills/octomate"
+    members = {skill.manifest.frontmatter.name: skill.id for skill in pack.skills}
+    assert members.keys() == {
+        "setup-habitat",
+        "connect-agent",
+        "configure-provider",
+        "diagnose-environment",
+    }
+    for name, skill_id in members.items():
+        content = await reopened.skills.read(owner.id, skill_id, "SKILL.md")
+        assert content == (directory / name / "SKILL.md").read_bytes()
+
+    monkeypatch.setattr("desktop.host.APP_VERSION", "0.2.0")
+    parent, child = socket.socketpair()
+    with parent, child, patch.object(Server, "startup"):
+        await DesktopServer(reopened, child, None).startup()
+    [current] = await reopened.skills.list_packs(owner.id)
+    assert current.id == pack.id
+    assert {skill.id for skill in current.skills} == set(members.values())
+
+    await reopened.skills.delete_pack(owner.id, pack.id)
+    for version in ("0.2.0", "0.3.0"):
+        monkeypatch.setattr("desktop.host.APP_VERSION", version)
+        parent, child = socket.socketpair()
+        with parent, child, patch.object(Server, "startup"):
+            await DesktopServer(reopened, child, setup).startup()
+        assert await reopened.skills.list_packs(owner.id) == []
+
+
+async def test_desktop_updates_changed_skill_files_on_bundle_upgrade(
+    in_memory_engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr("desktop.host.APP_VERSION", "0.2.0-rc.1")
+    auth = auth_config()
+    auth.local.enabled = True
+    app = Octomate(config=OctomateConfig(auth=auth))
+    assert app.auth is not None
+    owner = await app.auth.local_owner(create_as="alice")
+    assert owner is not None
+    directory = tmp_path / "skills"
+    monkeypatch.setattr("desktop.host.BUNDLED_SKILLS", directory)
+    skill = directory / "setup-habitat"
+    skill.mkdir(parents=True)
+    entry = b"---\nname: setup-habitat\ndescription: Choose a habitat.\n---\n"
+    (skill / "SKILL.md").write_bytes(entry)
+    guide = skill / "guide.md"
+    guide.write_bytes(b"old")
+    personal = await app.skills.install_files(
+        owner.id, {"SKILL.md": entry.decode()}, "utf-8"
+    )
+
+    parent, child = socket.socketpair()
+    with parent, child, patch.object(Server, "startup"):
+        server = DesktopServer(app, child, None)
+        await server.upgrade_bundle(owner.id, first_setup=True)
+        [_, original] = await app.skills.list_packs(owner.id)
+        guide.write_bytes(b"new")
+        with patch.object(app.skills, "list_packs") as listing:
+            await server.upgrade_bundle(owner.id, first_setup=False)
+            monkeypatch.setattr("desktop.host.APP_VERSION", "0.1.0")
+            await server.upgrade_bundle(owner.id, first_setup=False)
+            listing.assert_not_called()
+
+        monkeypatch.setattr("desktop.host.APP_VERSION", "0.2.0-rc.2")
+        with patch.object(
+            app.skills, "install_pack", side_effect=OSError("upload failed")
+        ):
+            with pytest.raises(OSError, match="upload failed"):
+                await server.upgrade_bundle(owner.id, first_setup=False)
+        assert (tmp_path / "app-version").read_text() == "0.2.0-rc.1"
+        assert (
+            await app.skills.read(owner.id, original.skills[0].id, "guide.md") == b"old"
+        )
+        await server.startup()
+
+    assert (tmp_path / "app-version").read_text() == "0.2.0-rc.2"
+    [untouched, updated] = await app.skills.list_packs(owner.id)
+    assert untouched.id == personal.id
+    assert updated.id != original.id
+    assert await app.skills.read(owner.id, updated.skills[0].id, "guide.md") == b"new"
+
+
 @pytest.mark.parametrize("setup", ["prompt", "cancel", "reopen", "explicit"])
 async def test_desktop_hands_session_only_to_parent(
-    in_memory_engine: AsyncEngine, setup: str
+    in_memory_engine: AsyncEngine,
+    setup: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
     auth = auth_config()
     auth.local.enabled = True
     parent, child = socket.socketpair()
@@ -619,31 +1065,34 @@ async def test_desktop_hands_session_only_to_parent(
                 managers=app.managers,
             )
         )
-        server = DesktopServer(app, child, "alice" if setup == "explicit" else None)
+        assert app.auth is not None
         if setup == "reopen":
-            await server.auth.local_owner(create_as="alice")
+            await app.auth.local_owner(create_as="alice")
+        parent.settimeout(10)
+        if setup == "prompt":
+            parent.sendall(b'{"username":"alice"}\n')
+        if setup == "cancel":
+            parent.shutdown(socket.SHUT_WR)
+            with pytest.raises(SystemExit):
+                await prepare_launch(app.config, Path("web"), child, None)
+            assert await app.auth.local_owner() is None
+            return
+        setup_data, _ = await prepare_launch(
+            app.config, Path("web"), child, "alice" if setup == "explicit" else None
+        )
+        if setup == "prompt":
+            assert json.loads(stream.readline()) == {"chooseUsername": True}
+            assert json.loads(stream.readline()) == {"agents": {}}
+            assert await app.auth.local_owner() is None
+        server = DesktopServer(app, child, setup_data)
         # The real host starts outside the fixture's active SQLAlchemy materia.
         serving = asyncio.create_task(
             server.serve(sockets=[listener]), context=Context()
         )
         try:
-            parent.settimeout(10)
-            if setup in {"prompt", "cancel"}:
-                prompt = json.loads(await asyncio.to_thread(stream.readline))
-                assert prompt == {
-                    "chooseUsername": True,
-                    "url": f"http://127.0.0.1:{port}",
-                }
-                assert await server.auth.local_owner() is None
-            if setup == "cancel":
-                parent.shutdown(socket.SHUT_WR)
-                assert await asyncio.to_thread(stream.read) == b""
-                assert await server.auth.local_owner() is None
-                return
-            if setup == "prompt":
-                parent.sendall(b'"alice"\n')
             handoff = json.loads(await asyncio.to_thread(stream.read))
             assert handoff["url"] == f"http://127.0.0.1:{port}"
+            assert handoff["configHome"] == str(config_home().resolve())
             cookies = handoff["cookies"]
             assert {(c["name"], c["path"]) for c in cookies} == {
                 ("octomate_access", "/api"),
@@ -663,6 +1112,10 @@ async def test_desktop_hands_session_only_to_parent(
                 client.cookies.update(jar)
                 assert (await client.get("/api/auth/me")).json()["username"] == "alice"
                 assert (await client.get("/api/agents/routes")).json() == []
+                packs = (await client.get("/api/skills/packs")).json()
+                assert [pack["name"] for pack in packs] == (
+                    [] if setup == "reopen" else ["Octomate"]
+                )
                 sent = await client.post(
                     "/api/threads/test/messages",
                     json={"text": "hello"},

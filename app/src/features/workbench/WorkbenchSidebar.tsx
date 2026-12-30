@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
 import { PROJECT_WORKSPACE_PREFIX } from '@/lib/api/workspace'
@@ -39,6 +39,19 @@ export function WorkbenchSidebar() {
   const reviews = new Set(tabs.flatMap(tab => tab.kind === 'file' && tab.diff && tab.diff.scope !== 'activity'
     && (tab.id === shown.left || (split && tab.id === shown.right)) ? [tab.threadId] : []))
   if (show && sidebar === 'changes' && target) reviews.add(target)
+  const [failedWatches, setFailedWatches] = useState<Record<string, boolean>>({})
+  const onWatchFailure = useCallback((id: string, failed: boolean) => {
+    setFailedWatches(prev => {
+      if (Boolean(prev[id]) === failed) return prev
+      if (!failed) {
+        const next = { ...prev }
+        delete next[id]
+        return next
+      }
+      return { ...prev, [id]: true }
+    })
+  }, [])
+  const reviewWatchFailed = [...reviews].some(id => failedWatches[id])
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -86,6 +99,11 @@ export function WorkbenchSidebar() {
     <div className="trk-workbench-sidebar-head">
       {show && <SidebarToggle expanded />}
       <TextSwap className="trk-workbench-sidebar-title">{title}</TextSwap>
+      {sidebar === 'changes' && reviewWatchFailed && (
+        <p role="alert" className="trk-review-warning" title="Live Git updates stopped. Refresh to check for changes.">
+          Live Git updates stopped. Refresh to check for changes.
+        </p>
+      )}
       {threadId && (!project || sidebar === 'timeline') && <TextSwap data-testid="timeline-thread-key" className="trk-workbench-sidebar-key">{threadKey}</TextSwap>}
     </div>
     <div id="trk-sidebar-workspace" role="tabpanel" aria-labelledby="trk-sidebar-workspace-tab"
@@ -98,7 +116,7 @@ export function WorkbenchSidebar() {
     </div>
     <div id="trk-sidebar-changes" role="tabpanel" aria-labelledby="trk-sidebar-changes-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'changes'}>
-      {[...reviews].map(id => <ReviewWatch key={id} threadId={id} />)}
+      {[...reviews].map(id => <ReviewWatch key={id} threadId={id} onFailureChange={onWatchFailure} />)}
       {show && sidebar === 'changes' && <WorkspaceChanges key={target} threadId={target} actions={viewSwitch} />}
     </div>
     <div id="trk-sidebar-timeline" role="tabpanel" aria-labelledby="trk-sidebar-timeline-tab"

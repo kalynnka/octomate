@@ -40,7 +40,11 @@ from octomate.config.agents import AgentConfig, CodexReasoningEffort, CodexRunti
 from octomate.config.base import CONFIG_FILES, DEFAULTS_DIR, config_home
 from octomate.config.channels import SLACK_MCP_SCOPES, FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
-from octomate.config.observability import LogfireConfig
+from octomate.config.observability import (
+    LogfireExporterConfig,
+    OtlpExporterConfig,
+    TelemetryConfig,
+)
 from octomate.config.trunkline import TrunklineConfig
 from octomate.schemas.agent import AgentChoice
 from octomate.tentacles.acp.base import AcpAgentTentacle
@@ -1059,14 +1063,46 @@ tentacles:
     assert config.tentacles["napcat"].stream.flush_interval == 0.3
 
 
-def test_logfire_instrumentation_defaults_off() -> None:
+def test_telemetry_instrumentation_defaults_off() -> None:
     """Library auto-instrumentation is opt-in per library: a fresh config traces
     nothing but Octomate's own spans. A default flipping on here silently turns
     every HTTP request / SQL statement / model call into span volume."""
-    instrument = LogfireConfig().instrument
-    assert not instrument.pydantic_ai
-    assert not instrument.httpx
-    assert not instrument.sqlalchemy
+    telemetry = TelemetryConfig()
+    assert telemetry.exporter is None
+    assert not telemetry.instrument.pydantic_ai
+    assert not telemetry.instrument.httpx
+    assert not telemetry.instrument.sqlalchemy
+
+
+def test_telemetry_exporters_load_from_observability_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_HOME", str(tmp_path))
+    assert OctomateConfig().telemetry.exporter is None
+
+    (tmp_path / "observability.yaml").write_text(
+        "telemetry:\n"
+        "  service_name: octomate-lab\n"
+        "  exporter:\n"
+        "    type: logfire\n"
+        "    base_url: https://logfire-eu.pydantic.dev\n"
+    )
+    loaded = OctomateConfig().telemetry
+    assert loaded.service_name == "octomate-lab"
+    assert loaded.exporter == LogfireExporterConfig(
+        base_url="https://logfire-eu.pydantic.dev"
+    )
+
+    (tmp_path / "observability.yaml").write_text(
+        "telemetry:\n"
+        "  exporter:\n"
+        "    type: otlp\n"
+        "    endpoint: http://127.0.0.1:4318/v1/traces\n"
+    )
+    loaded_otlp = OctomateConfig().telemetry
+    assert loaded_otlp.exporter == OtlpExporterConfig(
+        endpoint="http://127.0.0.1:4318/v1/traces"
+    )
 
 
 def test_model_metadata_does_not_assume_a_harness_effort_vocabulary() -> None:
@@ -1888,9 +1924,57 @@ def test_app_sets_distributed_tracing_policy(
 ) -> None:
     application = importlib.import_module("octomate.app")
     config = OctomateConfig.model_validate(
-        {"logfire": {"distributed_tracing": accept_context}}
+        {"telemetry": {"distributed_tracing": accept_context}}
     )
     monkeypatch.setattr(application, "config", config)
     with patch("logfire.configure") as configure, patch("logging.basicConfig"):
         application.create_app()
     assert configure.call_args.kwargs["distributed_tracing"] is accept_context
+
+
+def test_app_configures_logfire_and_otlp_exporters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    application = importlib.import_module("octomate.app")
+
+    logfire_cfg = OctomateConfig.model_validate(
+        {
+            "telemetry": {
+                "exporter": {
+                    "type": "logfire",
+                    "base_url": "https://logfire-eu.pydantic.dev",
+                }
+            }
+        }
+    )
+    monkeypatch.setattr(application, "config", logfire_cfg)
+    with patch("logfire.configure") as configure, patch("logging.basicConfig"):
+        application.create_app()
+    assert configure.call_args.kwargs["send_to_logfire"] == "if-token-present"
+    assert configure.call_args.kwargs["additional_span_processors"] is None
+    assert (
+        configure.call_args.kwargs["advanced"].base_url
+        == "https://logfire-eu.pydantic.dev"
+    )
+
+    otlp_cfg = OctomateConfig.model_validate(
+        {
+            "telemetry": {
+                "exporter": {
+                    "type": "otlp",
+                    "endpoint": "http://127.0.0.1:4318",
+                }
+            }
+        }
+    )
+    monkeypatch.setattr(application, "config", otlp_cfg)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
+    with patch("logfire.configure") as configure, patch("logging.basicConfig"):
+        application.create_app()
+    assert configure.call_args.kwargs["send_to_logfire"] is False
+    processors = configure.call_args.kwargs["additional_span_processors"]
+    assert processors is not None
+    assert len(processors) == 1
+    assert os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == (
+        "http://127.0.0.1:4318/v1/traces"
+    )

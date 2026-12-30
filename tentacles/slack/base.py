@@ -111,7 +111,6 @@ class SlackTentacle(
     label = "Slack"
     upstream = "https://mcp.slack.com/mcp"
     instructions = SLACK_MCP_INSTRUCTIONS
-    feelers: Feelers
     # Channel construction fixes these concrete types for its lifetime.
     # Use checker-independent ignores instead of duplicate attributes.
     ink: SlackInk  # type: ignore  # noqa: PGH003

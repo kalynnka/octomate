@@ -363,7 +363,7 @@ class RecordingSubagentTimelineState(SubagentTimelineState):
 
 
 @dataclass
-class RecordingFeelers(Feelers):
+class RecordingFeelers(Feelers[NativeMessage]):
     """Real feelers that also log what the graph reports outside a run."""
 
     presented: list[tuple[ChannelAddress, GatewayEvent | RunErrorEvent]] = field(

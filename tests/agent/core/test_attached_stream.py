@@ -54,6 +54,8 @@ from tests.support.agents import FakeAgent
 from tests.support.nerve import held, listening
 from tests.support.users import a_user, an_owned_profile
 
+RUN_ID = f"{SESSION_ID}:{TURN_ID}"
+
 
 @pytest.fixture
 async def attached(
@@ -119,7 +121,8 @@ async def test_uploaded_transcript_produces_agent_events_after_binding(
                 async with async_session() as session:
                     [run] = await session.list(ExternalAgentRun, limit=None)
                     assert await session.count(MessageBinding) == 2
-                assert run.id == run.native_turn_id == TURN_ID
+                assert run.id == RUN_ID
+                assert run.native_turn_id == TURN_ID
                 assert run.native_session_id == SESSION_ID
                 assert run.end_offset == state.offset
                 assert state.conversation is not None
@@ -147,7 +150,7 @@ async def test_uploaded_transcript_produces_agent_events_after_binding(
     assert ended.external
     assert ended.outcome == ("cancelled" if interrupted else "completed")
     assert ended.thread_message_id is not None
-    assert state.recorded == {TURN_ID}
+    assert state.recorded == {RUN_ID}
     assert held(receiving) == []
 
     replay = [event async for event in uploaded(tailer, state, transcript)]
@@ -215,7 +218,7 @@ async def test_closing_decoder_after_result_releases_commit_lock(
                 break
     with anyio.fail_after(1):
         async with tailer.locks.hold(state.session_id):
-            assert TURN_ID in state.recorded
+            assert RUN_ID in state.recorded
 
 
 @pytest.fixture
@@ -291,7 +294,7 @@ async def test_react_consumes_uploaded_events_without_rebinding_or_extra_boundar
         assert isinstance(result, End)
         assert isinstance(result.data, ReflexResult)
         assert result.data.result is not None
-        assert result.data.result.run_id == TURN_ID
+        assert result.data.result.run_id == RUN_ID
         assert result.data.result.output == "done"
     else:
         with pytest.raises(RunInterrupted):

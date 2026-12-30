@@ -9,6 +9,7 @@ from fastapi import APIRouter
 from pydantic import UUID7
 
 from octomate.tentacles.base import Tentacle
+from octomate.utils import require_extra_deps
 
 if TYPE_CHECKING:
     from octomate.tentacles.acp.broker import AcpBroker
@@ -30,7 +31,8 @@ class AcpChannelTentacle(Tentacle):
     )  # Public threads attached to a connection.
 
     def routers(self) -> tuple[APIRouter, ...]:
-        # The router's authentication dependency imports this class.
-        from octomate.tentacles.acp.routes import build_acp_router
+        with require_extra_deps("acp", f"Tentacle {self.id!r}"):
+            # The router's authentication dependency imports this class.
+            from octomate.tentacles.acp.routes import build_acp_router
 
         return (build_acp_router(self),)

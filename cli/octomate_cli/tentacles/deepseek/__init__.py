@@ -11,6 +11,8 @@ from uuid import UUID
 import typer
 
 from octomate_cli.config import CLISettings, cli_settings
+from octomate_cli.history import resolve_import_options, run_import_cli
+from octomate_cli.tentacles.deepseek.config import DEFAULT_DSH_URL, DSH_URL_ENV
 from octomate_cli.tentacles.deepseek.hooks import (
     DEEPSEEK_HOOK_PATH,
     DEEPSEEK_STREAM_PATH,
@@ -19,15 +21,6 @@ from octomate_cli.tentacles.deepseek.hooks import (
 )
 from octomate_cli.tentacles.deepseek.mcp import mcp_typer
 from octomate_cli.transcripts import upload_transcripts
-
-# Where this machine's dsh gateway answers, resolved at fire time: the
-# environment names it when the operator moved the port, else dsh's default
-# bind — the same default `agents.deepseek.port` carries server-side.
-DSH_URL_ENV = "DSH_API_URL"
-
-
-DEFAULT_DSH_URL = "http://127.0.0.1:3080"
-
 
 deepseek_typer = typer.Typer(
     help="Operate the native dsh (DeepSeek Harness) integration.",
@@ -112,6 +105,75 @@ def tail(
         url=url,
         cwd=cwd,
         dsh_url=dsh_url,
+    )
+
+
+@deepseek_typer.command("import")
+def import_history(
+    since: Annotated[
+        str,
+        typer.Option(
+            help="History window: `7d`, `30d`, `24h`, `all`, integer days, or ISO date."
+        ),
+    ] = "7d",
+    concurrency: Annotated[
+        int,
+        typer.Option(
+            "--concurrency",
+            "-c",
+            min=1,
+            max=32,
+            help="Maximum conversations streamed concurrently.",
+        ),
+    ] = 8,
+    url: Annotated[
+        str | None,
+        typer.Option(
+            help=f"Octomate base URL; defaults to ${CLISettings.env('url')} or cli.toml."
+        ),
+    ] = None,
+    token: Annotated[
+        str | None,
+        typer.Option(
+            help=f"Hook-scoped bearer token; defaults to ${CLISettings.env('token')} or `octomate login`."
+        ),
+    ] = None,
+    dsh_url: Annotated[
+        str | None,
+        typer.Option(
+            help=f"Local DSH gateway URL; defaults to ${DSH_URL_ENV}, cli.toml, or {DEFAULT_DSH_URL}."
+        ),
+    ] = None,
+    profile_dir: Annotated[
+        Path | None,
+        typer.Option("--dir", help="Override local DSH home directory."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option(
+            "--json",
+            help="Emit newline-delimited JSON progress updates on stdout.",
+        ),
+    ] = False,
+) -> None:
+    """Bulk-import local DeepSeek (dsh) conversations into Octomate."""
+    base, since_dt = resolve_import_options(url, since)
+    from octomate_cli.tentacles.deepseek.history import (  # websockets; only when importing
+        import_sessions,
+    )
+
+    run_import_cli(
+        "deepseek",
+        run=lambda on_progress: import_sessions(
+            base_url=base,
+            since=since_dt,
+            concurrency=concurrency,
+            token=token or cli_settings().token,
+            dsh_url=dsh_url,
+            profile_dir=profile_dir,
+            on_progress=on_progress,
+        ),
+        json_output=json_output,
     )
 
 

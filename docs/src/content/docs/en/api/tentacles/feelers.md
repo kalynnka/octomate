@@ -29,7 +29,7 @@ Per-channel human-interaction surface.
 | `segments` | `SegmentsFeeler` | — | — |
 | `approvals` | `ApprovalFeeler` | — | — |
 | `ask_questions` | `QuestionFeeler` | — | — |
-| `oauth` | `OAuthFeeler` | — | — |
+| `oauth` | `OAuthFeeler[MessageT]` | — | — |
 | `artifacts` | `ArtifactFeeler` | — | — |
 | `status` | `StatusFeeler` | — | — |
 

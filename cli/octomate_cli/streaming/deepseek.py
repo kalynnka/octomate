@@ -42,7 +42,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -87,6 +87,7 @@ from octomate_cli.streaming.files import (
     LOCK_POLL,
     REFUSED,
     SNAPSHOT_CHUNK_SIZE,
+    STREAM_ACK_TIMEOUT,
     tail_path,
 )
 
@@ -130,7 +131,7 @@ class DshHistoryClient:
             try:
                 with self.opener.open(f"{self.url}/?{query}", timeout=RPC_TIMEOUT):
                     pass
-            except (urllib.error.URLError, OSError):
+            except urllib.error.URLError, OSError:
                 raise DshCompatibilityError(
                     "Could not authenticate to dsh; save its current launch URL "
                     "with octomate configure --dsh-url, or check DSH_API_URL and DSH_LAUNCH_TOKEN"
@@ -256,15 +257,25 @@ def seq_of(entry: JsonValue) -> int | None:
 
 
 def new_entries(
-    client: DshHistoryClient, session_id: str, cursor: int
+    client: DshHistoryClient,
+    session_id: str,
+    cursor: int,
+    *,
+    initial_snapshot: dict[str, JsonValue] | None = None,
 ) -> list[dict[str, JsonValue]]:
     """The session's history entries at or past `cursor`, in seq order — pages
     walked back from the tail until the window reaches the cursor."""
     collected: dict[int, dict[str, JsonValue]] = {}
-    value = client.snapshot(session_id)
+    value = (
+        initial_snapshot
+        if initial_snapshot is not None
+        else client.snapshot(session_id)
+    )
     through_seq = value.get("cursor")
     if not isinstance(through_seq, int):
         raise DshCompatibilityError("dsh snapshot has no cursor")
+    if through_seq < cursor:
+        return []
     while True:
         entries = value.get("records")
         if not isinstance(entries, list):
@@ -412,10 +423,19 @@ async def stream_session(
     cwd: str,
     token: str | None,
     dsh_url: str,
+    *,
+    once: bool = False,
+    history: DshHistoryClient | None = None,
+    on_frame: Callable[[int, int], None] | None = None,
 ) -> bool:
     """One connection's life. True when the session is done (the server said
-    finalize, or it went idle); False to reconnect and resume."""
-    history = await asyncio.to_thread(DshHistoryClient, dsh_url)
+    finalize, it went idle, or a one-shot backfill reached EOF); False to
+    reconnect and resume."""
+    client = (
+        history
+        if history is not None
+        else await asyncio.to_thread(DshHistoryClient, dsh_url)
+    )
     upload_files = cli_settings().attachments.upload_provider_files
     credential = await asyncio.to_thread(bearer, url, token)
     if credential is None:
@@ -423,7 +443,19 @@ async def stream_session(
     async with connect(
         url,
         additional_headers={"Authorization": f"Bearer {credential.get_secret_value()}"},
+        compression=None
+        if urlsplit(url).hostname in {"127.0.0.1", "localhost", "::1"}
+        else "deflate",
     ) as websocket:
+        initial_snapshot: dict[str, JsonValue] | None = None
+        if once:
+            catchup_end = sys.maxsize
+        else:
+            initial_snapshot = await asyncio.to_thread(client.snapshot, session_id)
+            raw_cursor = initial_snapshot.get("cursor")
+            catchup_end = (
+                raw_cursor + 1 if isinstance(raw_cursor, int) and raw_cursor >= 0 else 0
+            )
         await websocket.send(
             StreamHello(
                 protocol=STREAM_PROTOCOL,
@@ -431,6 +463,8 @@ async def stream_session(
                 transcript_path=str(transcript_path),
                 cwd=cwd,
                 client_version=CLIENT_VERSION,
+                catchup_end=catchup_end,
+                once=once,
             ).model_dump_json()
         )
         welcome = server_message_adapter.validate_json(await websocket.recv())
@@ -457,18 +491,29 @@ async def stream_session(
                     return
 
         async def pump() -> bool:
-            nonlocal cursor
-            entries = await asyncio.to_thread(new_entries, history, session_id, cursor)
+            nonlocal cursor, initial_snapshot
+            snapshot, initial_snapshot = initial_snapshot, None
+            entries = await asyncio.to_thread(
+                new_entries, client, session_id, cursor, initial_snapshot=snapshot
+            )
+            ready = shippable(entries)
+            if once:
+                # For one-shot backfill, stop at the last completed turn boundary.
+                while ready and (
+                    (last := event_of(ready[-1])) is None
+                    or last.get("type") != "turn/end"
+                ):
+                    ready.pop()
             sent = False
             with contextlib.ExitStack() as stack:
                 batch = AttachmentBatch(
-                    history,
+                    client,
                     session_id,
                     stack,
                     max_file_size=welcome.max_file_size,
                     max_files_per_message=welcome.max_files_per_message,
                 )
-                for entry in shippable(entries):
+                for entry in ready:
                     seq = seq_of(entry)
                     if seq is None or seq < cursor:
                         continue
@@ -481,7 +526,8 @@ async def stream_session(
                         )
                     files: dict[str, bytes] = {}
                     event = event_of(entry)
-                    if upload_files and event and event.get("type") == "user/message":
+                    event_type = event.get("type") if event else None
+                    if upload_files and event and event_type == "user/message":
                         files = await asyncio.to_thread(
                             batch.resolve, event.get("data")
                         )
@@ -500,7 +546,18 @@ async def stream_session(
                         await websocket.send(chunk)
                     cursor = seq + 1
                     sent = True
+                    if on_frame is not None:
+                        is_message = event_type in {"user/message", "turn/end"}
+                        on_frame(1, 1 if is_message else 0)
             return sent
+
+        if once:
+            await pump()
+            await websocket.send(StreamEof().model_dump_json())
+            with contextlib.suppress(ConnectionClosed, TimeoutError):
+                async with asyncio.timeout(STREAM_ACK_TIMEOUT * 2):
+                    await websocket.recv()
+            return True
 
         receiver = asyncio.create_task(receive_server())
         last_active = monotonic()
@@ -574,7 +631,7 @@ async def run_tail(
         except DshCompatibilityError as error:
             print(f"octomate: {error}", file=sys.stderr)
             return
-        except (OSError, InvalidHandshake, TimeoutError, RuntimeError):
+        except OSError, InvalidHandshake, TimeoutError, RuntimeError:
             attempt += 1
         await asyncio.sleep(min(BACKOFF_CAP, float(2**attempt)))
 

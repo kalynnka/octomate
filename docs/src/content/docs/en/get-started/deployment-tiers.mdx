@@ -1,22 +1,26 @@
 ---
 title: Deployment Tiers
-description: Choose the right Octomate deployment tier today, and understand why multi-node clusters are a future milestone.
+description: Choose the right Octomate deployment tier today — from the macOS Desktop app to self-hosted servers — and understand why multi-node clusters are a future milestone.
 ---
 
 Octomate is architected around one codebase with swappable runtime boundaries, rolling out across three deployment tiers.
 
 :::caution[One instance per database today]
-Focus on **Tier 2** for now and keep `replicas: 1`. Multi-instance cluster deployment (Tier 3) is a future milestone.
+Choose **Tier 1** (Apple Silicon macOS Desktop) for personal local use, or **Tier 2** (`replicas: 1`) for an always-on server. Multi-instance cluster deployment (Tier 3) is a future milestone.
 :::
 
 ## Deployment Matrix
 
 | Tier | Status | Runtime & Trunkline | State & Storage | Default Habitat |
 |---|---|---|---|---|
-| **Tier 1** Local Desktop | *Planned* | Electron desktop app + local user daemon; built-in WebView shared with browser | SQLite (WAL) + local opendal storage | `srt` / `native` |
-| **Tier 2a** Single Host | **Ready** (macOS verified) | Single `octomate` service (LaunchAgent / systemd); embedded Trunkline behind Tailscale / Caddy | SQLite (WAL) + local opendal storage | `srt` / `native` |
+| **Tier 1** Local Desktop | **Ready** (Apple Silicon macOS) | Bundled macOS Electron app + isolated Python service + prebuilt `Trunkline` (or remote via `OCTOMATE_DESKTOP_URL`) | SQLite (WAL) + local opendal storage (`~/.octomate`) | `native` (guided `srt` / `sbx` install) |
+| **Tier 2a** Single Host | **Ready** (macOS verified) | Single `octomate` service (LaunchAgent / systemd); embedded `Trunkline` behind Tailscale / Caddy | SQLite (WAL) + local opendal storage | `srt` / `native` |
 | **Tier 2b** Containerized | **Ready** (Docker Compose) | `replicas: 1` Compose or single-node K3s; separate Nginx / Ingress or embedded | SQLite on host mount or RWO PVC | `sbx` (or `srt`) |
 | **Tier 3** Multi-Pod Cluster | *Future milestone* | Split Core, Bots, Agent Workers, Habitat Plane; static bundle via CDN / Ingress | Postgres + Redis / NATS + opendal S3 | `sbx` microVM fleet |
+
+:::note[Sorry — Tier 1 Desktop is Apple Silicon macOS only for now]
+We apologize to Linux, Windows, and Intel Mac users: the packaged Desktop app currently ships for **macOS on Apple Silicon (`arm64`) only**. Cross-platform Desktop builds are not ready yet — please use Tier 2a ([Linux](/en/get-started/deploy/linux/) / [macOS Server](/en/get-started/deploy/macos/)) or Tier 2b ([Docker Compose](/en/get-started/deploy/docker/), recommended on Windows) in the meantime.
+:::
 
 ## Why one instance today?
 
@@ -29,10 +33,11 @@ Do **not** scale `octomate` past `replicas: 1` yet. Several coordination primiti
 
 Running two replicas against the same database today can admit duplicate reflexes for the same thread or lose live stop signals.
 
-## Choosing between Tier 2a and Tier 2b
+## Choosing between Tier 1, Tier 2a, and Tier 2b
 
-- **Choose Tier 2a (macOS / Linux bare-metal service)** if you run on a Mac mini, desktop Mac, or Linux VPS and want zero-overhead `srt` (Seatbelt / bubblewrap) or `native` habitats plus reuse of your local agent logins.
-- **Choose Tier 2b (Docker Compose)** if you want reproducible container packaging, run on **Windows** (via Docker Desktop Linux containers), or prefer isolating runtime dependencies inside a container image.
+- **Choose Tier 1 ([Desktop App (macOS)](/en/get-started/deploy/desktop/))** if you use an Apple Silicon Mac and want the fastest personal local setup with bundled Python and `Trunkline`, automatic host agent discovery, background history import, and in-app Habitat/Config/Telemetry controls.
+- **Choose Tier 2a ([macOS Server](/en/get-started/deploy/macos/) / [Linux](/en/get-started/deploy/linux/))** if you run an always-on Mac mini, desktop Mac, or Linux VPS for multi-device access, IM channels, or team sharing, with zero-overhead `srt` or `native` habitats and local agent login reuse.
+- **Choose Tier 2b ([Docker Compose](/en/get-started/deploy/docker/))** if you want reproducible container packaging, run on **Windows** (via Docker Desktop Linux containers), or prefer isolating runtime dependencies inside a container image.
 
 :::caution[SRT inside containers]
 Inside Docker or K3s, `srt` (Linux bubblewrap) requires unprivileged user namespaces or `SYS_ADMIN`, which locked-down container runtimes often block. For containerized deployments, prefer `sbx` (out-of-process microVMs) or explicitly grant the required Linux capabilities.

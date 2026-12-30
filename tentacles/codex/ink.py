@@ -163,6 +163,7 @@ DRIVEN_CONFIG_OVERRIDES = (
     "notify=[]",
     'shell_environment_policy.inherit="core"',
     'shell_environment_policy.exclude=["OCTOMATE_*"]',
+    "project_root_markers=[]",
     f"default_permissions={json.dumps(WORKSPACE_PROFILE_NAME)}",
     f"permissions.{WORKSPACE_PROFILE_NAME}="
     + json.dumps(WORKSPACE_PROFILE, separators=(",", ": ")).replace(": ", "="),
@@ -356,6 +357,7 @@ class CodexInk(AgentInk):
             )
         self.pool = CodexClientPool(
             sdk_runtime,
+            host_executable=config.executable,
             provider=provider,
             handler=handler,
             instrument=config.instrument,
@@ -557,27 +559,55 @@ class CodexInk(AgentInk):
     async def models(self, *, discover_provider: bool = False) -> CodexModelCatalog:
         """Read the configured provider and all advertised, visible models."""
         client = await self.pool.acquire()
-        settings = await client._client.request(
-            "config/read",
-            {"includeLayers": False},
-            response_model=ConfigReadResponse,
-        )
-        provider_id = settings.config.model_provider or "openai"
-        endpoint = None
-        if discover_provider:
+
+        async def provider_directory() -> ModelProviderListResponse | None:
+            if not discover_provider:
+                return None
             try:
-                providers = await client._client.request(
+                return await client._client.request(
                     "modelProvider/list", {}, response_model=ModelProviderListResponse
                 )
             except JsonRpcError as exc:
                 logger.warning("Codex modelProvider/list failed (code %s)", exc.code)
-            else:
-                endpoint = next(
-                    (p.base_url for p in providers.data if p.id == provider_id), None
+                return None
+
+        async with asyncio.TaskGroup() as tasks:
+            config = tasks.create_task(
+                client._client.request(
+                    "config/read",
+                    {"includeLayers": False},
+                    response_model=ConfigReadResponse,
                 )
+            )
+            directory = tasks.create_task(provider_directory())
+            catalog = tasks.create_task(self.visible_models(client))
+
+        settings = config.result().config
+        provider_id = settings.model_provider or "openai"
+        endpoint = None
+        if providers := directory.result():
+            endpoint = next(
+                (p.base_url for p in providers.data if p.id == provider_id), None
+            )
         namespace = provider_id
         if client.provider is not None and provider_id == client.provider_id:
             namespace = client.provider.name
+        models = catalog.result()
+        if not models:
+            raise ValueError("Codex advertised no available models")
+        default_model = settings.model or next(
+            (model.model for model in models if model.is_default), None
+        )
+        return CodexModelCatalog(
+            namespace=namespace,
+            models=models,
+            default_model=default_model,
+            configured_effort=settings.model_reasoning_effort,
+            base_url=public_host_url(endpoint),
+        )
+
+    @staticmethod
+    async def visible_models(client: SharedCodex) -> list[Model]:
         models: list[Model] = []
         cursor: str | None = None
         while True:
@@ -589,19 +619,7 @@ class CodexInk(AgentInk):
             models.extend(model for model in page.data if not model.hidden)
             cursor = page.next_cursor
             if cursor is None:
-                break
-        if not models:
-            raise ValueError("Codex advertised no available models")
-        default_model = settings.config.model or next(
-            (model.model for model in models if model.is_default), None
-        )
-        return CodexModelCatalog(
-            namespace=namespace,
-            models=models,
-            default_model=default_model,
-            configured_effort=settings.config.model_reasoning_effort,
-            base_url=public_host_url(endpoint),
-        )
+                return models
 
     async def open_thread(
         self,

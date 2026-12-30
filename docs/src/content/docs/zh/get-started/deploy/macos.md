@@ -1,11 +1,15 @@
 ---
-title: macOS
-description: 使用交互式向导与 GUI LaunchAgent 在 macOS 上部署 Octomate（端到端完整验证路径）。
+title: macOS 服务端
+description: 使用交互式向导与 GUI LaunchAgent 在 macOS 上部署常驻 Tier 2a Octomate 服务（端到端完整验证路径）。
 ---
 
-**macOS 是 Octomate 当前经过完整端到端验证的部署路径。** CLI 会初始化独立安装目录，并在当前桌面账号下通过 GUI `LaunchAgent` 托管服务，使 Server 与本地 Agent 共享同一用户会话及登录态。
+:::tip[想直接体验开箱即用的 Mac 桌面应用？]
+如果在 Apple Silicon Mac 上个人本机使用、不想安装 `uv`、`Python` 或 `pnpm`，请先看 **[桌面应用（macOS）](/zh/get-started/deploy/desktop/)**（Tier 1）。本页适用于需要常驻后台、跨设备访问、接入 IM 渠道或在 Intel Mac 上运行的 **Tier 2a** `LaunchAgent` 服务端部署。
+:::
 
-如果希望直接交给本地 Agent 代为安装，可直接复制 [Quickstart](/zh/get-started/quickstart/#tldr--直接交给你的-agent-部署) 顶部的提示词。
+**macOS 是 Octomate 当前经过完整端到端验证的服务端部署路径。** CLI 会初始化独立安装目录，并在当前桌面账号下通过 GUI `LaunchAgent` 托管服务，使 Server 与本地 Agent 共享同一用户会话及登录态。
+
+如果希望直接交给本地 Agent 代为安装，可直接复制 [Quickstart](/zh/get-started/quickstart/#tldr--直接交给你的-agent-部署) 中的提示词。
 
 ## 1. 使用向导初始化
 

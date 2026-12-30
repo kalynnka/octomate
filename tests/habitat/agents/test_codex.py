@@ -186,7 +186,11 @@ async def test_one_habitat_keeps_workspace_and_hosted_clients_separate(
     exporter = TraceEnvironment("https://example.org/traces", SecretStr("test-token"))
     monkeypatch.setattr(codex_pool, "octomate_trace_environment", lambda: exporter)
     pool = codex_pool.CodexClientPool(
-        CodexConfig(), handler=AsyncMock(), instrument=True, handle_request=AsyncMock()
+        CodexConfig(),
+        host_executable=tmp_path / "codex",
+        handler=AsyncMock(),
+        instrument=True,
+        handle_request=AsyncMock(),
     )
     habitat = SbxHabitat(
         mode="workspace",
@@ -202,6 +206,8 @@ async def test_one_habitat_keeps_workspace_and_hosted_clients_separate(
         hosted = await pool.acquire(guest, home=tmp_path)
         assert workspace.habitat is habitat
         assert hosted.habitat is guest
+        assert workspace.transport.config.codex_bin == str(tmp_path / "codex")
+        assert hosted.transport.config.codex_bin is None
         assert (
             exporter.as_env().items() <= (workspace.transport.config.env or {}).items()
         )

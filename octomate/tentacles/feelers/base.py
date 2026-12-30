@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class Feelers:
+class Feelers[MessageT]:
     """Per-channel human-interaction surface."""
 
     markdown: MarkdownFeeler
@@ -39,7 +39,7 @@ class Feelers:
     segments: SegmentsFeeler
     approvals: ApprovalFeeler
     ask_questions: QuestionFeeler
-    oauth: OAuthFeeler
+    oauth: OAuthFeeler[MessageT]
     # Saved artifacts presented independently of the run's reply.
     artifacts: ArtifactFeeler
     status: StatusFeeler
@@ -51,11 +51,10 @@ class Feelers:
         announcement, or a failure's trace id. A move that leaves no line says
         nothing here."""
         if isinstance(event, RunErrorEvent):
-            return await self.markdown.present(
-                address,
-                "Something went wrong while handling your message. "
-                f"Reference id for tracing the issue: `{event.trace_id}`.",
-            )
+            message = "Something went wrong while handling your message."
+            if event.trace_id:
+                message += f" Reference id for tracing the issue: `{event.trace_id}`."
+            return await self.markdown.present(address, message)
         if event.announcement is None:
             return None
         return await self.markdown.present(address, event.announcement)

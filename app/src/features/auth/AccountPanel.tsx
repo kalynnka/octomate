@@ -472,6 +472,9 @@ const PROFILE_CONNECT_TIMEOUT_MS = 2 * 60_000
 
 export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserProfile[] | undefined; profilesError: boolean }) {
   const user = useAuth((s) => s.user)
+  const signOut = useAuth((s) => s.actions.signOut)
+  const [signingOut, setSigningOut] = useState(false)
+  const [signOutError, setSignOutError] = useState<string | null>(null)
   const authorizations = useProfileAuthorizations()
   const [connecting, setConnecting] = useState<string | null>(null)
   const [awaitingChannel, setAwaitingChannel] = useState<string | null>(null)
@@ -482,6 +485,16 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
   const [disconnecting, setDisconnecting] = useState(false)
   const [disconnectError, setDisconnectError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const leave = async () => {
+    setSigningOut(true)
+    setSignOutError(null)
+    try {
+      await signOut()
+    } catch (error) {
+      setSignOutError(refusalText(error) ?? 'Sign-out failed. Check your connection and try again.')
+      setSigningOut(false)
+    }
+  }
   const pickerRef = useRef<HTMLDivElement>(null)
   const confirmationRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -631,6 +644,10 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
                     <Button onClick={() => setPasswordOpen(true)} style={{ padding: '7px 12px', fontSize: 9 }}>
                       Change password
                     </Button>
+                    <Button variant="ghost" onClick={() => void leave()} disabled={signingOut}>
+                      {signingOut ? 'Signing out…' : 'Sign out'}
+                    </Button>
+                    {signOutError && <div role="alert"><Refusal>{signOutError}</Refusal></div>}
                   </footer>
                 )}
                 {'channel_tentacle_id' in card && (

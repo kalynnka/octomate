@@ -3,11 +3,25 @@ import { useQueryClient } from '@tanstack/react-query'
 import { WorkspaceClient } from '@/lib/api/workspace'
 import { useWorkbench } from '@/state/workbench'
 
-export function ReviewWatch({ threadId }: { threadId: string }) {
+export function ReviewWatch({
+  threadId,
+  onFailureChange,
+}: {
+  threadId: string
+  onFailureChange?: (threadId: string, failed: boolean) => void
+}) {
   const client = useQueryClient()
   const revision = useWorkbench(s => s.workspaceRevision)
   const checked = useRef(revision)
   const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    onFailureChange?.(threadId, failed)
+  }, [threadId, failed, onFailureChange])
+
+  useEffect(() => () => {
+    onFailureChange?.(threadId, false)
+  }, [threadId, onFailureChange])
 
   useEffect(() => {
     const lifetime = new AbortController()
@@ -43,5 +57,6 @@ export function ReviewWatch({ threadId }: { threadId: string }) {
     }
   }, [client, threadId, revision])
 
+  if (onFailureChange) return null
   return failed ? <p role="alert" className="trk-review-warning">Live Git updates stopped. Refresh to check for changes.</p> : null
 }

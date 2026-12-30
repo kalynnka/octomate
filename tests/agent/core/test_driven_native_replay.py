@@ -224,7 +224,11 @@ async def test_only_the_new_turn_in_a_driven_session_wakes_a_native_reflex(
         assert response.usage == RequestUsage(input_tokens=31, output_tokens=9)
 
         [native] = await session.list(ExternalAgentRun, limit=None)
-        assert native.id == new_turn
+        expected_native_id = (
+            f"{key.chat_id}:{new_turn}" if runtime == "codex" else new_turn
+        )
+        assert native.id == expected_native_id
+        assert native.native_turn_id == new_turn
         assert native.conversation_id == welcome.conversation_id
         prompt, reply, *rest = native.messages
         assert [message.message_text for message in rest] == (
@@ -263,7 +267,13 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
     octomate = Octomate()
     agent_tentacle_id = f"custom-{runtime}"
     old_turn = f"{SESSION_ID}:1" if runtime == "deepseek" else "p1"
-    new_turn = f"{SESSION_ID}:2" if runtime == "deepseek" else "p2"
+    match runtime:
+        case "deepseek":
+            new_turn = f"{SESSION_ID}:2"
+        case "codex":
+            new_turn = f"{SESSION_ID}:p2"
+        case "claude":
+            new_turn = "p2"
     driven = await octomate.conversations.ensure(
         await a_thread(), agent_tentacle_id=f"custom-{runtime}"
     )

@@ -20,7 +20,7 @@ from octomate_protocol.deepseek import ImageRef, InlineMedia
 from pydantic import UUID7, ValidationError
 from pydantic_ai.messages import ModelMessage, TextContent
 
-from octomate.events import RunStartedEvent
+from octomate.events import RunActivityChangedEvent, RunStartedEvent
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
 from octomate.managers.thread import ThreadManager
@@ -337,6 +337,27 @@ class DeepseekEventTailer:
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
         """Fold one history entry; the route validates the sequence framing."""
         event = entry.event
+        state.offset = event.seq + 1
+        async with contextlib.aclosing(
+            self.process_entry(state, entry, files=files, over_limit=over_limit)
+        ) as events:
+            async for item in events:
+                yield item
+        if not state.once and state.catchup_end and state.offset >= state.catchup_end:
+            state.catchup_end = 0
+            if state.open_turn is not None and state.open_turn.native is not None:
+                yield RunActivityChangedEvent(activity="working")
+
+    async def process_entry(
+        self,
+        state: TailState,
+        entry: HistoryEntry,
+        *,
+        files: dict[str, bytes] | None = None,
+        over_limit: bool = False,
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
+        """Decode and persist one history entry for the attached session."""
+        event = entry.event
         assert state.compactions is not None
         await state.compactions.consume(event)
         if event.type == "compaction/end" and state.open_turn is None:
@@ -360,7 +381,9 @@ class DeepseekEventTailer:
                 async with self.locks.hold(state.session_id):
                     await self.conversation_manager.set_name(conversation, name)
                     thread = await self.session_thread(state.session_id)
-                    await self.thread_manager.rename(thread, name)
+                    await self.thread_manager.rename(thread, name, replay=state.replay)
+                if state.replay:
+                    state.replay_dirty = True
                 return
             case "permission/preset":
                 preset = permission_preset_of(event)

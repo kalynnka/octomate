@@ -515,7 +515,13 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             thread, ThreadStatusChangedEvent(thread_id=thread.id, status=status)
         )
 
-    async def rename(self, thread: Thread, title: str | None) -> Thread:
+    async def rename(
+        self,
+        thread: Thread,
+        title: str | None,
+        *,
+        replay: bool = False,
+    ) -> Thread:
         """Give the thread the name the runtime running it grabbed for itself.
 
         Unlike the opening line `store_messages` falls back to, this is a name for
@@ -524,6 +530,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         name with nothing in it is not one, and leaves the thread as it was.
         A group's main chat keeps its platform name, and a DM keeps the bot's
         name; only their work sub-threads take generated titles.
+
+        When `replay=True`, the title comes from historical transcript catch-up,
+        so `updated_at` is left untouched and no live `UserTopic` event is sent.
         """
         if thread.kind in {"group", "dm"} and thread.parent_thread_id is None:
             return thread
@@ -535,17 +544,19 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if stored is None:
                 raise ValueError(f"unknown thread {thread.id}")
             stored.title = named
-            stored.updated_at = datetime.now(UTC)
+            if not replay:
+                stored.updated_at = datetime.now(UTC)
             await session.commit()
         thread.title = named
-        await self.publish(
-            thread,
-            ThreadTitleChangedEvent(
-                thread_id=thread.id,
-                title=named,
-                updated_at=stored.updated_at,
-            ),
-        )
+        if not replay:
+            await self.publish(
+                thread,
+                ThreadTitleChangedEvent(
+                    thread_id=thread.id,
+                    title=named,
+                    updated_at=stored.updated_at,
+                ),
+            )
         return thread
 
     async def bind(
@@ -863,8 +874,47 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             )
         self.nerve.deliver(UserTopic(owner_id), Impulse(event))
 
+    async def publish_replay_summary(self, address: ChannelAddress) -> None:
+        """Emit one coalesced UserTopic update after a quiet historical replay."""
+        thread = await self.get(ThreadKey.model_validate(address), with_messages=False)
+        if thread is None:
+            return
+        async with async_session() as session:
+            latest_id = await session.scalar(
+                select(ThreadMessage["id"])
+                .where(ThreadMessage["thread_id"] == thread.id)
+                .order_by(
+                    ThreadMessage["happened_at"].desc(), ThreadMessage["id"].desc()
+                )
+                .limit(1)
+            )
+        events: list[ThreadEvent] = []
+        if latest_id is not None:
+            events.append(
+                ThreadMessageRecordedEvent(
+                    thread_id=thread.id,
+                    message_id=latest_id,
+                    updated_at=thread.updated_at,
+                )
+            )
+        if thread.title is not None:
+            events.append(
+                ThreadTitleChangedEvent(
+                    thread_id=thread.id,
+                    title=thread.title,
+                    updated_at=thread.updated_at,
+                )
+            )
+        if events:
+            await self.publish(thread, *events)
+
     async def store_messages(
-        self, messages: list[ThreadMessage], thread: Thread
+        self,
+        messages: list[ThreadMessage],
+        thread: Thread,
+        *,
+        quiet: bool = False,
+        historical: bool = False,
     ) -> None:
         """Persist an ordered batch of ledger rows in one transaction.
 
@@ -872,6 +922,11 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         of the thread and writing to its ledger is not one, so a session being
         tailed right now would keep the timestamp it was created with and sink, in
         a listing ordered by it, under threads nothing has ever said a word in.
+
+        When `historical=True`, `updated_at` tracks the transcript's own message
+        timestamps rather than wall-clock import time. When `quiet=True`, live
+        `UserTopic` notifications are suppressed so a catch-up stream can emit one
+        summary refresh at the end instead of flooding the sidebar.
 
         A thread nobody has named takes its name from this row when a person wrote
         it. The listing carries no messages, so the first thing said is the only
@@ -887,6 +942,19 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             ):
                 replace_attachments_with_limit_notice(message.segments)
         async with async_session() as session:
+            had_messages = (
+                bool(
+                    await session.scalar(
+                        select(
+                            select(ThreadMessage["id"])
+                            .where(ThreadMessage["thread_id"] == thread.id)
+                            .exists()
+                        )
+                    )
+                )
+                if historical
+                else True
+            )
             session.add_all(messages)
             session.add_all(
                 entry for message in messages if (entry := message.search_entry())
@@ -895,7 +963,11 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if row is None:
                 raise ValueError(f"unknown thread {thread.id}")
             previous_title = row.title
-            row.updated_at = datetime.now(UTC)
+            if historical:
+                latest = max(message.happened_at for message in messages)
+                row.updated_at = max(row.updated_at, latest) if had_messages else latest
+            else:
+                row.updated_at = datetime.now(UTC)
             for message in messages:
                 if (
                     row.title is None
@@ -908,6 +980,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 ):
                     row.title = thread_title(message.message_text)
             await session.commit()
+        if quiet:
+            return
         events: list[ThreadEvent] = [
             ThreadMessageRecordedEvent(
                 thread_id=thread.id,
@@ -931,6 +1005,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         *,
         sender: UserProfile,
         agent_tentacle_id: str,
+        happened_at: datetime | None = None,
+        quiet: bool = False,
+        historical: bool = False,
     ) -> ThreadArtifact:
         """Commit an artifact and its ledger reference together before publication."""
         thread = await self.get(thread_id, with_messages=False)
@@ -943,10 +1020,11 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             actor_kind="agent",
             sender_id=sender.id,
             agent_tentacle_id=agent_tentacle_id,
+            happened_at=happened_at or datetime.now(UTC),
             artifact_id=artifact.id,
             artifact=Relation(artifact),
         )
-        await self.store_messages([message], thread)
+        await self.store_messages([message], thread, quiet=quiet, historical=historical)
         return message
 
     async def record_command_outcome(
@@ -1049,6 +1127,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         actor_kind: ChannelActorKind = "human",
         agent_tentacle_id: str | None = None,
         happened_at: datetime | None = None,
+        quiet: bool = False,
+        historical: bool = False,
     ) -> list[ThreadMessage]:
         """Record one ledger's input batch, returning one row per event in input order.
 
@@ -1144,7 +1224,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 pending.append(message)
                 if event.message_id:
                     recorded[event.message_id] = message
-            await self.store_messages(pending, thread)
+            await self.store_messages(
+                pending, thread, quiet=quiet, historical=historical
+            )
         return messages
 
     async def record_outbound(
@@ -1161,6 +1243,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         actor_kind: ChannelActorKind = "agent",
         message_text: str | None = None,
         raw: str = "",
+        quiet: bool = False,
+        historical: bool = False,
     ) -> ThreadMessage:
         """Write the agent's reply to the thread's ledger.
         Pass `happened_at` only when something knows better than this moment — a
@@ -1188,7 +1272,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             message_text=message_text or message_text_from_segments(segments),
             raw=raw,
         )
-        await self.store_messages([message], thread)
+        await self.store_messages([message], thread, quiet=quiet, historical=historical)
         return message
 
     async def attachment_source(self, message_id: UUID7, index: int) -> HabitatFileData:
@@ -1731,6 +1815,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         timestamp: datetime,
         actor_kind: ChannelActorKind = "human",
         attachments: list[InlineAttachment[bytes]] | None = None,
+        quiet: bool = False,
     ) -> ThreadMessage:
         """Record a transcript input once, before the run commits.
 
@@ -1798,6 +1883,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if actor_kind == "agent"
             else None,
             happened_at=timestamp,
+            quiet=quiet,
+            historical=True,
         )
         return inbound
 
@@ -1846,7 +1933,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 call.call_id != captures[artifact_id]
                 or call.agent_id != agent_id
                 or call.session_id not in (None, run.native_session_id)
-                or call.run_id not in (None, run.id)
+                or call.run_id not in (None, run.native_turn_id or run.id)
             ):
                 continue
             response = calls.get(call.call_id)
@@ -1924,6 +2011,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         prompts: dict[UUID7, UUID7],
         answer: str,
         sender: UserProfile,
+        quiet: bool = False,
     ) -> UUID7 | None:
         """Bind transcript prompts and the final reply after the run commits.
 
@@ -1977,6 +2065,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 sender=sender,
                 platform_message_id=run.id,
                 happened_at=answered.timestamp if answered is not None else None,
+                quiet=quiet,
+                historical=True,
             )
         elif (
             answered is not None

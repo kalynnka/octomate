@@ -53,6 +53,18 @@ test('settings navigation has one Profile section for the account and linked cha
   assert.doesNotMatch(html, />Channels<\/span>/)
 })
 
+test('the status bar displays account status and leaves sign-out to Profiles', async () => {
+  const { StatusBar } = await server.ssrLoadModule('/src/features/shell/StatusBar.tsx')
+  useAuth.getInitialState().user = profile.user
+  const bar = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(StatusBar)))
+  assert.match(bar, /@alice/)
+  assert.doesNotMatch(bar, /<button|<a |role="button"|habitats|sign out/i)
+  useConsole.getInitialState().mgmtSec = 'profile'
+  queryClient.setQueryData(['profile'], profile)
+  const page = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
+  assert.match(page, />Sign out</)
+})
+
 test('habitats have their own settings page and are absent from the dashboard', () => {
   useConsole.getInitialState().mgmtSec = 'habitats'
   const navigation = renderToStaticMarkup(createElement(SettingsRail))
@@ -260,7 +272,7 @@ test('channel selectors are nested and only external profiles offer disconnect',
   assert.match(html, /trk-profile-picker-heading[^>]*><span[^>]*>Channels<\/span><span[^>]*>02<\/span>/)
   assert.match(buttons.find((button) => button.includes('Show Octomate')) ?? '', /data-channel="false"/)
   assert.match(buttons.find((button) => button.includes('Show Octomate')) ?? '', />U01<\/span>/)
-  for (const name of ['Discord', 'Web']) {
+  for (const name of ['Discord', 'Trunkline']) {
     const button = buttons.find((button) => button.includes(`Show ${name}`)) ?? ''
     assert.match(button, /data-channel="true"/)
     assert.match(button, /trk-profile-picker-index/)
@@ -276,7 +288,7 @@ test('channel selectors are nested and only external profiles offer disconnect',
 
 test('channel names blend their brand colors with theme text for a muted palette', () => {
   const channels = [
-    { id: 'trunkline', name: 'Web', color: 'var(--color-accent)' },
+    { id: 'trunkline', name: 'Trunkline', color: 'var(--color-accent)' },
     { id: 'discord', name: 'Discord', color: '#5865F2' },
     { id: 'slack', name: 'Slack', color: '#746576' },
     { id: 'lark', name: 'Lark', color: '#666D82' },

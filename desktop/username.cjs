@@ -1,11 +1,269 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { ipcRenderer } = require('electron')
 
-if (process.isMainFrame) {
-  const username = ipcRenderer.sendSync('suggest-username')
-  if (username) {
-    contextBridge.exposeInMainWorld('octomateSetup', {
-      username,
-      choose: name => ipcRenderer.invoke('choose-username', name),
-    })
+window.addEventListener('DOMContentLoaded', () => {
+  const dark = window.matchMedia('(prefers-color-scheme: dark)')
+  const updateTheme = () => {
+    document.documentElement.dataset.theme = dark.matches ? 'dark' : 'light'
+  }
+  updateTheme()
+  dark.addEventListener('change', updateTheme)
+})
+
+const names = {
+  codex: 'Codex', 'codex-runtime': 'Codex CLI', claude: 'Claude Code', deepseek: 'DeepSeek',
+  acp: 'ACP', acp_agent: 'ACP agents', inkling: 'Inkling', lark: 'Lark', slack: 'Slack', discord: 'Discord',
+  web: 'Web',
+}
+const integrationNames = ids => new Intl.ListFormat('en').format(new Set(ids.map(id => names[id] ?? id)))
+
+function agentBadge(id) {
+  const badge = document.createElement('span')
+  badge.className = 'agent-badge'
+  const icon = document.createElement('i')
+  icon.dataset.agent = id
+  badge.append(icon)
+  return badge
+}
+
+let currentStep = 0
+
+function scene(name) {
+  const main = document.querySelector('main')
+  if (main.dataset.scene === name) return
+  main.dataset.scene = name
+  if (name === '#welcome' && main.classList.contains('opening')) return
+  main.classList.remove('opening')
+  for (const animation of main.getAnimations()) animation.currentTime = 0
+}
+
+function show(page, step = 0) {
+  currentStep = step
+  scene(page)
+  const nav = document.querySelector('.steps')
+  nav.hidden = !step
+  Array.from(nav.children).forEach((dot, i) => {
+    dot.removeAttribute('aria-current')
+    dot.toggleAttribute('data-done', step > 0 && i < step - 1)
+    if (i === step - 1) dot.setAttribute('aria-current', 'step')
+  })
+  for (const panel of document.querySelectorAll('main > :is(section, form, div)')) {
+    panel.hidden = !panel.matches(page)
+  }
+  const footer = document.querySelector('.actions')
+  const back = document.getElementById('back')
+  const skip = document.getElementById('skip')
+  const next = document.getElementById('continue')
+  footer.hidden = !step
+  if (!step) return
+  back.hidden = step <= 1
+  skip.hidden = step !== 3
+  next.textContent = step === 3 ? 'Import' : 'Continue'
+  if (step === 1) {
+    const input = document.querySelector('#welcome').elements.username
+    const tooLong = [...input.value].length > 100
+    next.disabled = tooLong || !input.value.trim()
+  } else {
+    next.disabled = false
   }
 }
+
+function progress(stage, ids, count) {
+  show('section')
+  document.getElementById('installation').hidden = true
+  const steps = {
+    database: 'Preparing your local database.',
+    discovery: 'Checking installed agents and sign-ins.',
+    dependencies: 'Checking dependencies for your selection.',
+    service: 'Starting the local service.',
+    models: `Checking available models for ${integrationNames(ids ?? [])}.`,
+    history: count
+      ? `Importing ${integrationNames(ids)} conversations · ${count[0]} of ${count[1]}`
+      : `Looking for conversations from ${integrationNames(ids ?? [])}.`,
+  }
+  document.getElementById('stage').textContent = 'Preparing Octomate'
+  document.querySelector('section .subtitle').textContent = steps[stage]
+}
+
+ipcRenderer.on('progress', (_, stage, ids, count) => progress(stage, ids, count))
+
+ipcRenderer.on('installing', (_, ids) => {
+  show('section')
+  const installation = document.getElementById('installation')
+  installation.hidden = false
+  const list = installation.querySelector('ul')
+  for (const row of list.children) {
+    row.className = 'done'
+    row.lastElementChild.textContent = 'Installed'
+  }
+  for (const id of ids) {
+    let row = Array.from(list.children).find(item => item.dataset.id === id)
+    if (!row) {
+      row = document.createElement('li')
+      row.dataset.id = id
+      if (['codex', 'claude', 'deepseek'].includes(id)) row.append(agentBadge(id))
+      const status = document.createElement('span')
+      status.className = 'status'
+      row.append(names[id] ?? id, status)
+      list.append(row)
+    }
+    row.className = 'installing'
+    row.lastElementChild.textContent = 'Installing…'
+  }
+  list.scrollTop = list.scrollHeight
+  document.getElementById('stage').textContent = 'Preparing Octomate'
+  document.querySelector('section .subtitle').textContent = `Installing components for ${integrationNames(ids)}.`
+  document.querySelector('.lt-scanbar').hidden = false
+  document.getElementById('retry').hidden = true
+})
+
+ipcRenderer.on('retry-install', (_, ids) => {
+  show('section')
+  for (const row of document.querySelectorAll('#installation .installing')) {
+    row.className = 'failed'
+    row.lastElementChild.textContent = 'Failed'
+  }
+  document.getElementById('stage').textContent = `Couldn’t install ${integrationNames(ids)}`
+  document.querySelector('section .subtitle').textContent = 'Check your connection and try again. Details are in logs/server.log.'
+  document.querySelector('.lt-scanbar').hidden = true
+  const retry = document.getElementById('retry')
+  retry.hidden = false
+  retry.onclick = () => {
+    retry.onclick = null
+    ipcRenderer.send('retry-install')
+  }
+})
+
+let ready = false
+let waiting = false
+let submitAgents = null
+
+function review() {
+  if (!ready) {
+    waiting = true
+    progress('discovery')
+    return
+  }
+  show('#agents', 2)
+}
+
+function welcome() {
+  const form = document.getElementById('welcome')
+  const input = form.elements.username
+  const hint = document.getElementById('hint')
+  const next = document.getElementById('continue')
+  const back = document.getElementById('back')
+  const skip = document.getElementById('skip')
+
+  const validate = () => {
+    const tooLong = [...input.value].length > 100
+    input.setAttribute('aria-invalid', String(tooLong))
+    hint.textContent = tooLong ? 'Use 100 characters or fewer.' : ''
+    if (currentStep === 1) next.disabled = tooLong || !input.value.trim()
+  }
+
+  const advance = () => {
+    if (currentStep === 1) {
+      if (next.disabled) return
+      review()
+    } else if (currentStep === 2) {
+      submitAgents?.('next')
+    } else if (currentStep === 3) {
+      submitAgents?.('import')
+    }
+  }
+
+  const headingTop = document.getElementById('stage').offsetTop
+  show('#welcome', 1)
+  form.style.setProperty('--entry-rise', `${headingTop - form.querySelector('h1').offsetTop}px`)
+  validate()
+  input.focus({ preventScroll: true })
+  input.addEventListener('input', validate)
+  form.addEventListener('submit', event => {
+    event.preventDefault()
+    advance()
+  })
+  next.onclick = advance
+  back.onclick = () => {
+    if (currentStep === 2) {
+      show('#welcome', 1)
+      input.focus({ preventScroll: true })
+    } else if (currentStep === 3) {
+      review()
+    }
+  }
+  skip.onclick = () => submitAgents?.('skip')
+  window.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && currentStep === 1) window.close()
+    if (event.key === 'Enter' && currentStep > 1 && !event.isComposing) {
+      if (document.activeElement?.tagName === 'BUTTON') return
+      event.preventDefault()
+      advance()
+    }
+  })
+}
+
+ipcRenderer.once('prompt-username', welcome)
+
+ipcRenderer.once('review-agents', (_, agents) => {
+  if (!waiting && document.getElementById('welcome').hidden) welcome()
+  const list = document.querySelector('#agents ul')
+  const detected = Object.values(agents).filter(status => status === 'credentials detected').length
+  document.getElementById('summary').textContent = detected
+    ? 'Enable the agents you want to start with.'
+    : 'No sign-ins found yet. You can still explore Octomate.'
+  for (const [id, status] of Object.entries(agents)) {
+    const row = document.createElement('li')
+    const label = document.createElement('label')
+    label.append(agentBadge(id), names[id])
+    const detail = document.createElement('span')
+    detail.className = 'status'
+    const command = id === 'deepseek' ? 'dsh' : id
+    const guidance = {
+      'credentials detected': 'Detected',
+      unavailable: `Install ${command} CLI`,
+      unconfigured: `Run ${command} in Terminal`,
+      'signed out': id === 'codex' ? 'Run codex login' : `Sign in with ${command}`,
+      'check failed': `Check ${command} in Terminal`,
+    }
+    detail.textContent = guidance[status]
+    const toggle = document.createElement('input')
+    toggle.type = 'checkbox'
+    toggle.setAttribute('role', 'switch')
+    toggle.value = id
+    toggle.checked = status === 'credentials detected'
+    toggle.disabled = !toggle.checked
+    label.append(detail, toggle)
+    row.append(label)
+    list.append(row)
+  }
+  document.getElementById('guidance').textContent = detected && detected === list.children.length
+    ? 'Selected agents reuse their existing sign-ins and settings.'
+    : 'After installing or signing in, quit and reopen Octomate to check again.'
+
+  const selected = () => Array.from(list.querySelectorAll('input:checked'), input => input.value)
+  function submit(history) {
+    const username = document.getElementById('welcome').elements.username.value.trim()
+    progress('dependencies')
+    ipcRenderer.send('review-agents', { username, agents: selected(), history })
+  }
+  submitAgents = action => {
+    if (action === 'next') {
+      if (!selected().length) return submit(null)
+      show('#history', 3)
+    } else if (action === 'skip') {
+      submit(null)
+    } else if (action === 'import') {
+      submit(document.querySelector('#history input:checked').value)
+    }
+  }
+  ready = true
+  if (waiting) review()
+})
+
+ipcRenderer.once('finish', async () => {
+  scene('finish')
+  document.querySelector('.actions').hidden = true
+  document.querySelector('.steps').hidden = true
+  await Promise.allSettled(document.querySelector('main').getAnimations().map(animation => animation.finished))
+  ipcRenderer.send('finish')
+})

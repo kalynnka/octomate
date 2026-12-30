@@ -5,6 +5,7 @@ from __future__ import annotations
 import mimetypes
 import os
 import re
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Annotated, Literal, Self
@@ -473,29 +474,99 @@ class SessionMetadata(BaseModel):
     thread_source: str | None = None
 
     @staticmethod
+    def branch_target(
+        first_line: str, session_id: str, stored_size: int
+    ) -> tuple[RolloutLine, SessionMetadata, HistoryBase] | None:
+        """Parse an incoming header and return its edit anchor if it could branch."""
+        child = rollout_line_adapter.validate_json(first_line)
+        if child.type != "session_meta":
+            return None
+        metadata = session_metadata_adapter.validate_python(child.payload)
+        base = metadata.history_base
+        if (
+            base is None
+            or metadata.session_id != session_id
+            or metadata.id != base.thread_id
+            or not (0 < base.end_byte_offset <= stored_size)
+        ):
+            return None
+        return child, metadata, base
+
+    @staticmethod
     def branches_from(first_line: str, stored: bytes, session_id: str) -> bool:
         """Only an explicit edit at a known parent record can start a fresh file."""
         if stored.startswith(first_line.encode() + b"\n"):
             return False
-        child = rollout_line_adapter.validate_json(first_line)
-        if child.type != "session_meta":
-            return False
-        metadata = session_metadata_adapter.validate_python(child.payload)
-        base = metadata.history_base
+        target = SessionMetadata.branch_target(first_line, session_id, len(stored))
         header_end = stored.find(b"\n")
-        if base is None or header_end < 0:
+        if target is None or header_end < 0:
             return False
+        child, _, base = target
         parent = rollout_line_adapter.validate_json(stored[:header_end])
         previous = session_metadata_adapter.validate_python(parent.payload)
         end = base.end_byte_offset
         return (
             parent.type == "session_meta"
-            and previous.session_id == metadata.session_id == session_id
-            and previous.id == metadata.id == base.thread_id
+            and previous.session_id == session_id
+            and previous.id == base.thread_id
             and child.timestamp > parent.timestamp
-            and 0 < end <= len(stored)
             and stored[end - 1 : end] == b"\n"
             and stored.count(b"\n", 0, end) == base.end_ordinal_exclusive
+        )
+
+    @staticmethod
+    async def branches_from_stream(
+        first_line: str,
+        chunks: AsyncIterator[bytes],
+        *,
+        stored_size: int,
+        session_id: str,
+    ) -> bool:
+        """Verify an edit anchor while streaming the stored prefix in bounded memory."""
+        target = SessionMetadata.branch_target(first_line, session_id, stored_size)
+        if target is None:
+            return False
+        child, _, base = target
+        end = base.end_byte_offset
+        encoded_first = first_line.encode()
+        header = bytearray()
+        header_checked = False
+        seen = 0
+        newlines = 0
+        last_byte = b""
+        async for chunk in chunks:
+            if not chunk:
+                continue
+            remaining = end - seen
+            piece = chunk[:remaining]
+            seen += len(piece)
+            newlines += piece.count(b"\n")
+            last_byte = piece[-1:]
+            if not header_checked:
+                nl = piece.find(b"\n")
+                if nl == -1:
+                    header.extend(piece)
+                else:
+                    header.extend(piece[:nl])
+                    header_checked = True
+                    if bytes(header) == encoded_first:
+                        return False
+                    parent = rollout_line_adapter.validate_json(bytes(header))
+                    previous = session_metadata_adapter.validate_python(parent.payload)
+                    if not (
+                        parent.type == "session_meta"
+                        and previous.session_id == session_id
+                        and previous.id == base.thread_id
+                        and child.timestamp > parent.timestamp
+                    ):
+                        return False
+            if seen >= end:
+                break
+        return (
+            header_checked
+            and seen == end
+            and last_byte == b"\n"
+            and newlines == base.end_ordinal_exclusive
         )
 
 

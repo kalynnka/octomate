@@ -254,6 +254,49 @@ export function fetchProfile(): Promise<ApiProfileInfo> {
   return getJson<ApiProfileInfo>('/api/system/profile')
 }
 
+export type TelemetryMode = 'off' | 'logfire' | 'otlp'
+
+export interface ApiTelemetryInstrument {
+  pydantic_ai: boolean
+  httpx: boolean
+  sqlalchemy: boolean
+}
+
+export interface ApiTelemetrySettings {
+  mode: TelemetryMode
+  service_name: string
+  environment: string
+  base_url: string | null
+  otlp_endpoint: string | null
+  has_logfire_token: boolean
+  has_otlp_headers: boolean
+  instrument: ApiTelemetryInstrument
+  restart_required: boolean
+}
+
+export interface ApiTelemetryUpdate {
+  mode: TelemetryMode
+  service_name: string
+  environment: string
+  base_url: string | null
+  otlp_endpoint: string | null
+  logfire_token?: string | null
+  clear_logfire_token?: boolean
+  otlp_headers?: string | null
+  clear_otlp_headers?: boolean
+  instrument: ApiTelemetryInstrument
+}
+
+export function fetchTelemetrySettings(): Promise<ApiTelemetrySettings> {
+  return getJson<ApiTelemetrySettings>('/api/desktop/telemetry')
+}
+
+export async function saveTelemetrySettings(body: ApiTelemetryUpdate): Promise<ApiTelemetrySettings> {
+  const res = await apiFetch('/api/desktop/telemetry', { method: 'PUT', json: body })
+  if (!res.ok) return refuse(res)
+  return (await res.json()) as ApiTelemetrySettings
+}
+
 /** The MCP servers this account installed, enabled and disabled alike. */
 export function fetchMcpServers(): Promise<ApiMcp[]> {
   return getJson<ApiMcp[]>('/api/mcp')

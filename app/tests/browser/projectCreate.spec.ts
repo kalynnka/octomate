@@ -109,9 +109,7 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await expect(worktree).toHaveAttribute('aria-pressed', 'true')
 
   await page.getByRole('button', { name: 'New thread', exact: true }).click()
-  await expect(drafts).toHaveCount(2)
-  await expect(trigger).toContainText('no project')
-  await drafts.first().click()
+  await expect(drafts).toHaveCount(1)
   await expect(trigger).toContainText('Mora')
   await expect(worktree).toHaveAttribute('aria-pressed', 'true')
 
@@ -119,7 +117,7 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await arcanus.click()
   await expect(arcanus).toHaveAttribute('aria-expanded', 'false')
   await page.getByRole('button', { name: 'New thread in arcanus' }).click()
-  await expect(drafts).toHaveCount(3)
+  await expect(drafts).toHaveCount(2)
   await expect(arcanus).toHaveAttribute('aria-expanded', 'true')
   await expect(trigger).toContainText('arcanus')
   await expect(worktree).toHaveAttribute('aria-pressed', 'false')

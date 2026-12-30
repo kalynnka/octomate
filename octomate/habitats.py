@@ -26,12 +26,18 @@ from octomate.schemas.user import User
 
 habitat_router = APIRouter(prefix="/api/habitats", tags=["habitats"])
 
+ALL_HABITAT_TYPES: tuple[HabitatType, ...] = ("native", "srt", "sbx")
+
 
 class HabitatStatus(BaseModel):
     name: str
     type: HabitatType
     event: HabitatEvent | None = Field(
         description="Latest observation for this user; null before the first invocation or workspace connection."
+    )
+    configured: bool = Field(
+        default=True,
+        description="Whether this habitat is configured and enabled on this instance.",
     )
 
 
@@ -42,7 +48,7 @@ async def list_habitats(
     response: Response,
 ) -> list[HabitatStatus]:
     response.headers["Cache-Control"] = "no-store"
-    return [
+    statuses = [
         HabitatStatus(
             name=pool.name,
             type=pool.type,
@@ -51,9 +57,22 @@ async def list_habitats(
                 if (residence := pool.residences.get(user.id)) is not None
                 else None
             ),
+            configured=True,
         )
         for pool in habitats.pools.values()
     ]
+    present_types = {pool.type for pool in habitats.pools.values()}
+    for habitat_type in ALL_HABITAT_TYPES:
+        if habitat_type not in present_types:
+            statuses.append(
+                HabitatStatus(
+                    name=habitat_type,
+                    type=habitat_type,
+                    event=None,
+                    configured=False,
+                )
+            )
+    return statuses
 
 
 @habitat_router.delete("/{name}/runtime")

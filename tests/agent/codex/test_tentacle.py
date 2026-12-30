@@ -3389,7 +3389,7 @@ async def test_driven_isolation_overrides_local_feature_settings(
     ):
         await tentacle.run("fix it", conversation_address=KEY, invocation=invocation)
     assert FakeCodex.last_config is not None
-    assert FakeCodex.last_config.config_overrides[-9:-1] == (
+    assert FakeCodex.last_config.config_overrides[-10:-1] == (
         "tools.update_plan.enabled=true",
         "features.hooks=false",
         "features.plugins=false",
@@ -3397,6 +3397,7 @@ async def test_driven_isolation_overrides_local_feature_settings(
         "notify=[]",
         'shell_environment_policy.inherit="core"',
         'shell_environment_policy.exclude=["OCTOMATE_*"]',
+        "project_root_markers=[]",
         'default_permissions="octomate-workspace"',
     )
     assert tomllib.loads(FakeCodex.last_config.config_overrides[-1]) == {

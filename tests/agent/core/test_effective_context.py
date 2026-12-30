@@ -64,7 +64,7 @@ async def test_context_read_query_count_does_not_grow_with_compactions(
         loaded_members.assert_not_called()
         query_counts.append(queries.call_count)
 
-    assert query_counts == [5, 5]
+    assert query_counts == [3, 3]
 
 
 @pytest.mark.parametrize("count", [10, 1000])
@@ -95,7 +95,7 @@ async def test_record_compaction_validates_ids_without_loading_message_bodies(
         event.remove(ModelMessageModel, "load", loaded_messages)
     assert revision is not None
     loaded_messages.assert_not_called()
-    assert queries.call_count == 10
+    assert queries.call_count == 9
     assert [
         message.id for message in await manager.effective_messages(conversation)
     ] == [message.id for message in after]
@@ -272,3 +272,210 @@ async def test_unlinked_compaction_does_not_restore_the_archive(
         await session.commit()
     with pytest.raises(ValueError, match="every compaction to be linked"):
         await manager.effective_messages(conversation)
+
+
+async def test_partial_prefix_and_growing_rewrites_preserve_surviving_slices(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    manager = a_conversation_manager()
+    conversation = await manager.ensure(await a_thread(), agent_tentacle_id="inkling")
+    run = await manager.record_agent_run(
+        conversation,
+        str(uuid7()),
+        [ModelRequest(parts=[UserPromptPart(f"m{index}")]) for index in range(4)],
+    )
+    assert run is not None
+    original = list(run.messages)
+
+    # First compaction grows the prefix (2 -> 4), introducing negative shift coordinates.
+    g0 = [ModelRequest(parts=[SystemPromptPart(f"g{index}")]) for index in range(3)]
+    revision = await manager.record_context_compaction(
+        conversation,
+        before=original[:2],
+        after=[g0[0], original[1], g0[1], g0[2]],
+        trigger="auto",
+    )
+    assert revision is not None
+    conversation.revision = revision
+
+    # Second compaction consumes only a partial prefix of the first replacement (2 of 4).
+    s1 = ModelRequest(parts=[SystemPromptPart("s1")])
+    revision = await manager.record_context_compaction(
+        conversation,
+        before=[g0[0], original[1]],
+        after=[s1],
+        trigger="auto",
+    )
+    assert revision is not None
+    conversation.revision = revision
+
+    expected = [s1.id, g0[1].id, g0[2].id, original[2].id, original[3].id]
+    assert [
+        message.id for message in await manager.effective_messages(conversation)
+    ] == expected
+    assert await manager.effective_message_ids(conversation) == expected
+
+    # Third compaction crosses the surviving slice boundary into archive messages.
+    s2 = ModelRequest(parts=[SystemPromptPart("s2")])
+    revision = await manager.record_context_compaction(
+        conversation,
+        before=[s1, g0[1], g0[2], original[2]],
+        after=[s2, original[2]],
+        trigger="auto",
+    )
+    assert revision is not None
+    conversation.revision = revision
+
+    final_expected = [s2.id, original[2].id, original[3].id]
+    assert [
+        message.id for message in await manager.effective_messages(conversation)
+    ] == final_expected
+    assert await manager.effective_message_ids(conversation) == final_expected
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    ["empty_before", "out_of_bounds", "gapped_stage"],
+)
+async def test_invalid_compaction_structure_is_refused_without_loading_bodies(
+    in_memory_engine: AsyncEngine, corruption: str
+) -> None:
+    manager = a_conversation_manager()
+    conversation = await manager.ensure(await a_thread(), agent_tentacle_id="inkling")
+    run = await manager.record_agent_run(
+        conversation,
+        str(uuid7()),
+        [ModelRequest(parts=[UserPromptPart(f"m{index}")]) for index in range(3)],
+    )
+    assert run is not None
+    original = list(run.messages)
+
+    match corruption:
+        case "empty_before":
+            compacted = Compaction(
+                conversation_id=conversation.id,
+                membership_complete=True,
+                messages=RelationCollection(),
+            )
+            async with async_session() as session:
+                session.add(compacted)
+                await session.flush()
+                session.add(
+                    ConversationCompaction(
+                        conversation_id=conversation.id,
+                        compaction_id=compacted.id,
+                        position=0,
+                    )
+                )
+                await session.commit()
+        case "out_of_bounds":
+            extra = ModelRequest(parts=[SystemPromptPart("extra")])
+            compacted = Compaction(
+                conversation_id=conversation.id,
+                membership_complete=True,
+                messages=RelationCollection([extra]),
+            )
+            async with async_session() as session:
+                session.add(compacted)
+                await session.flush()
+                session.add_all(
+                    CompactionMembership(
+                        compaction_id=compacted.id,
+                        stage="before",
+                        position=position,
+                        model_message_id=message.id,
+                    )
+                    for position, message in enumerate([*original, extra])
+                )
+                session.add(
+                    ConversationCompaction(
+                        conversation_id=conversation.id,
+                        compaction_id=compacted.id,
+                        position=0,
+                    )
+                )
+                await session.commit()
+        case "gapped_stage":
+            summary = ModelRequest(parts=[SystemPromptPart("summary")])
+            compacted = Compaction(
+                conversation_id=conversation.id,
+                membership_complete=True,
+                messages=RelationCollection([summary]),
+            )
+            async with async_session() as session:
+                session.add(compacted)
+                await session.flush()
+                session.add_all(
+                    [
+                        CompactionMembership(
+                            compaction_id=compacted.id,
+                            stage="before",
+                            position=0,
+                            model_message_id=original[0].id,
+                        ),
+                        CompactionMembership(
+                            compaction_id=compacted.id,
+                            stage="before",
+                            position=2,
+                            model_message_id=original[1].id,
+                        ),
+                        CompactionMembership(
+                            compaction_id=compacted.id,
+                            stage="after",
+                            position=0,
+                            model_message_id=summary.id,
+                        ),
+                        ConversationCompaction(
+                            conversation_id=conversation.id,
+                            compaction_id=compacted.id,
+                            position=0,
+                        ),
+                    ]
+                )
+                await session.commit()
+
+    loaded_messages = Mock()
+    event.listen(ModelMessageModel, "load", loaded_messages, propagate=True)
+    try:
+        with pytest.raises(ValueError, match="does not match"):
+            await manager.effective_messages(conversation)
+        with pytest.raises(ValueError, match="does not match"):
+            await manager.effective_message_ids(conversation)
+    finally:
+        event.remove(ModelMessageModel, "load", loaded_messages)
+    loaded_messages.assert_not_called()
+
+
+async def test_large_effective_context_loads_without_id_batching(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    manager = a_conversation_manager()
+    conversation = await manager.ensure(await a_thread(), agent_tentacle_id="inkling")
+    run = await manager.record_agent_run(
+        conversation,
+        str(uuid7()),
+        [ModelRequest(parts=[UserPromptPart(str(index))]) for index in range(1200)],
+    )
+    assert run is not None
+    summary = ModelRequest(parts=[SystemPromptPart("summary")])
+    revision = await manager.record_context_compaction(
+        conversation,
+        before=list(run.messages[:100]),
+        after=[summary],
+        trigger="auto",
+    )
+    assert revision is not None
+
+    queries = Mock()
+    loaded_messages = Mock()
+    event.listen(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    event.listen(ModelMessageModel, "load", loaded_messages, propagate=True)
+    try:
+        restored = await manager.effective_messages(conversation)
+    finally:
+        event.remove(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+        event.remove(ModelMessageModel, "load", loaded_messages)
+    expected = [summary.id, *(message.id for message in run.messages[100:])]
+    assert [message.id for message in restored] == expected
+    assert loaded_messages.call_count == len(expected)
+    assert queries.call_count == 3

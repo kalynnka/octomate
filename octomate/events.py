@@ -382,7 +382,10 @@ class RunErrorEvent(BaseModel):
 
     event_kind: Literal["run_error"] = "run_error"
     message: str
-    trace_id: str = Field(description="The trace holding the failure's detail.")
+    trace_id: str | None = Field(
+        default=None,
+        description="The trace holding the failure's detail, or None when tracing is inactive.",
+    )
 
 
 class GatewayEvent(BaseModel):
