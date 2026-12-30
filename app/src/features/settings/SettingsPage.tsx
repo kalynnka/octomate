@@ -38,6 +38,8 @@ import { McpNamespaceCell } from './McpNamespaceCell'
 import { settingsHints, settingsOrder } from './sections'
 import { HabitatsPanel } from './HabitatsPanel'
 import { ProjectsPanel } from './ProjectsPanel'
+import { TelemetryPanel } from './TelemetryPanel'
+import { isDesktopApp } from '@/lib/desktop'
 
 const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string }> = {
   projects: {
@@ -66,6 +68,10 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   habitats: { title: 'Habitats', desc: 'Your named execution environments and their current states.' },
   appearance: { title: 'Appearance', desc: 'Choose how Octomate looks on this device.' },
   composer: { title: 'Composer', desc: 'How Octomate sends follow-up messages.' },
+  telemetry: {
+    title: 'Telemetry',
+    desc: 'Configure Logfire or your own OpenTelemetry collector for Octomate Desktop.',
+  },
 }
 
 function DotCell({ color, children }: { color: string; children: ReactNode }) {
@@ -473,7 +479,8 @@ export function SettingsPage() {
         : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
           : mgmtSec === 'skills' ? `${skillsQuery.data?.reduce((total, pack) => total + pack.skills.length, 0) ?? '—'} Installed`
             : mgmtSec === 'profile' && profile ? `@${profile.user.username}`
-              : mgmtSec === 'appearance' || mgmtSec === 'composer' ? 'This browser' : ''
+              : mgmtSec === 'telemetry' ? 'This Mac'
+                : mgmtSec === 'appearance' || mgmtSec === 'composer' ? 'This browser' : ''
 
   return (
     <div className="trk-settings-page">
@@ -641,6 +648,7 @@ export function SettingsPage() {
             </div>
           )}
           {mgmtSec === 'skills' && <SkillsPanel packs={skillsQuery.data} loading={skillsQuery.isFetching} error={skillsQuery.error} packId={skillPackId} onPackChange={setSkillPackId} />}
+          {mgmtSec === 'telemetry' && isDesktopApp() && <TelemetryPanel />}
         </div>
 
         <footer className="trk-settings-footer">

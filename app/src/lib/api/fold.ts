@@ -1011,14 +1011,16 @@ export class TurnFold {
         this.sink.done()
         break
       }
-      case 'run_error':
+      case 'run_error': {
         this.closeThink()
         this.closeStream()
-        this.sink.push({ kind: 'notice', text: `run failed — ${event.message}`, tone: 'error', traceId: event.trace_id })
+        const traceId = event.trace_id && !/^0+$/.test(event.trace_id) ? event.trace_id : undefined
+        this.sink.push({ kind: 'notice', text: `run failed — ${event.message}`, tone: 'error', traceId })
         if (this.ended) break
         this.ended = true
         this.sink.done()
         break
+      }
       // A command's feedback, refusal included, has already streamed as a channel
       // message; its outcome only says the command is done.
       case 'command_outcome':

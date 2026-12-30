@@ -437,7 +437,7 @@ export interface RunResultEvent {
 export interface RunErrorEvent {
   event_kind: 'run_error'
   message: string
-  trace_id: string
+  trace_id?: string | null
 }
 
 /** A batch's actions answered, from whichever surface answered them; every

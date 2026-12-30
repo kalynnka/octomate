@@ -5,6 +5,7 @@ export type ActiveSettingsSection = Exclude<SettingsSection, ''>
 export interface SettingsSectionDef {
   id: ActiveSettingsSection
   label: string
+  desktopOnly?: boolean
 }
 
 export interface SettingsCategory {
@@ -59,6 +60,7 @@ export const settingsCategories: SettingsCategory[] = [
     sections: [
       { id: 'appearance', label: 'Appearance' },
       { id: 'composer', label: 'Composer' },
+      { id: 'telemetry', label: 'Telemetry', desktopOnly: true },
     ],
   },
 ]
@@ -79,4 +81,5 @@ export const settingsHints: Record<ActiveSettingsSection, string> = {
   keys: 'access',
   appearance: 'this browser',
   composer: 'follow-ups',
+  telemetry: 'tracing',
 }

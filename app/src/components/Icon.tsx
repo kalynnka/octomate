@@ -251,6 +251,13 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M2 12h20" />
     </>
   ),
+  layers: (
+    <>
+      <path d="m12 2 9 4.5-9 4.5-9-4.5Z" />
+      <path d="m3 12 9 4.5 9-4.5" />
+      <path d="m3 17.5 9 4.5 9-4.5" />
+    </>
+  ),
   user: (
     <>
       <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />

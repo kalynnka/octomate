@@ -1,4 +1,5 @@
 import { useConsole } from '@/state/console'
+import { isDesktopApp } from '@/lib/desktop'
 import { useRailDrag } from '@/lib/useRailDrag'
 import { ellipsis, label, microSection, mono } from '@/components/text'
 import { settingsCategories, settingsHints, settingsOrder } from './sections'
@@ -98,6 +99,7 @@ export function SettingsRail() {
               {categoryIndex === 0 && <div className="trk-settings-stripe" />}
               {category.sections.map((section) => {
                 if (section.id === 'channels') return null
+                if (section.desktopOnly && !isDesktopApp()) return null
                 const on = mgmtSec === section.id
                 const index = settingsOrder.indexOf(section.id) + 1
                 return (

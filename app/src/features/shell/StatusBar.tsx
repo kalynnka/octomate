@@ -130,7 +130,8 @@ export function StatusBar() {
       </Chip>
       <LocalTime />
       {user && <button className="trk-habitat-chip hov-wash" onClick={() => openSettings('habitats')} title="View your habitat states">
-        habitats
+        <Icon name="layers" size={11} style={{ opacity: 0.78 }} />
+        <span>habitats</span>
       </button>}
       {user && <span className="trk-sbar-meta">
         {/* The signed-in account, opening its menu: Profile, and sign out. The
