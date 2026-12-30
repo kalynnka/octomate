@@ -147,6 +147,7 @@ async def test_inkling_native_model_spans_keep_the_driving_trace(
 def test_native_exporter_uses_the_configured_logfire_destination(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
     config = octomate_logfire.config
     monkeypatch.setattr(config, "send_to_logfire", True)
     monkeypatch.setattr(config, "token", "test-token")

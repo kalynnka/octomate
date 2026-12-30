@@ -26,8 +26,10 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from fastapi import Response
+from fastmcp import Skill
 from octomate_cli.config import CLISettings
 from octomate_protocol.config import config_home, data_root
+from packaging.version import Version
 from pydantic import UUID7, BaseModel, Field
 from sqlalchemy.engine import make_url
 from starlette.datastructures import URL
@@ -47,6 +49,7 @@ from octomate.config.trunkline import TrunklineConfig
 from octomate.managers.auth import AuthManager
 from octomate.providers import probe_host_agents
 from octomate.schemas.base import sqlalchemy_materia
+from octomate.schemas.skills import PreparedSkillSource
 from octomate.server import ReplicaAlreadyRunning, Server, single_replica
 from octomate.types.json import JsonObject
 from octomate.types.providers import AgentProbeResult
@@ -55,6 +58,10 @@ DESKTOP_UI = Path("@desktop")
 ALEMBIC_INI = files("octomate").joinpath("migrations", "alembic.ini")
 PACKAGED_HEAD = Path(__file__).with_name("schema-head")
 REQUIREMENTS = Path(__file__).with_name("requirements")
+APP_VERSION: str = json.loads(Path(__file__).with_name("package.json").read_text())[
+    "version"
+]
+BUNDLED_SKILLS = Path(__file__).with_name("skills") / "octomate"
 MINIMUM_REH_VERSION = (1, 143, 17232)
 
 
@@ -651,12 +658,54 @@ class DesktopServer(Server):
                 await self.import_task
         await super().shutdown(sockets)
 
+    async def upgrade_bundle(self, owner_id: UUID7, *, first_setup: bool) -> None:
+        """Apply bundled skill updates independently of database schema upgrades."""
+        marker = data_root() / "app-version"
+        if (
+            not first_setup
+            and marker.is_file()
+            and Version(marker.read_text()) >= Version(APP_VERSION)
+        ):
+            return
+
+        bundled = [
+            Skill.from_directory(path.parent)
+            for path in sorted(BUNDLED_SKILLS.glob("*/SKILL.md"))
+        ]
+        expected = {skill.name: skill.manifest for skill in bundled}
+        manager = self.octomate.skills
+        current = False
+        stale: list[UUID7] = []
+        for pack in await manager.list_packs(owner_id):
+            if pack.name != "Octomate" or not isinstance(
+                pack.source, PreparedSkillSource
+            ):
+                continue
+            installed = {s.manifest.frontmatter.name: s.manifest for s in pack.skills}
+            if not current and installed == expected:
+                current = True
+            else:
+                stale.append(pack.id)
+
+        if not current and (first_setup or stale):
+            await manager.install_pack(
+                owner_id,
+                "Octomate",
+                bundled,
+                source=PreparedSkillSource(),
+                description="Set up habitats, connect agents and providers, and diagnose host issues.",
+            )
+        for pack_id in stale:
+            await manager.delete_pack(owner_id, pack_id)
+        marker.write_text(APP_VERSION)
+
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         url = str(URL(scheme="http", hostname=self.config.host, port=self.config.port))
         await super().startup(sockets)
         if self.should_exit:
             return
 
+        first_setup = self.setup is not None and await self.auth.local_owner() is None
         if self.setup is not None:
             await self.auth.local_owner(create_as=self.setup.username)
         profiles = {
@@ -667,6 +716,7 @@ class DesktopServer(Server):
             and (path := agent.config.profile_path) is not None
         }
         tokens = await self.auth.login(local=True)
+        await self.upgrade_bundle(tokens.user_id, first_setup=first_setup)
         self.octomate.habitats.grant_host_profiles(tokens.user_id, profiles)
 
         response = Response()

@@ -1933,7 +1933,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 call.call_id != captures[artifact_id]
                 or call.agent_id != agent_id
                 or call.session_id not in (None, run.native_session_id)
-                or call.run_id not in (None, run.id)
+                or call.run_id not in (None, run.native_turn_id or run.id)
             ):
                 continue
             response = calls.get(call.call_id)

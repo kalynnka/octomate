@@ -10,6 +10,7 @@ from octomate_protocol.deepseek import (
     RpcError,
 )
 from pydantic import ValidationError
+from pydantic_ai.exceptions import AgentRunError
 
 from octomate import Octomate
 from octomate.config.agents import CodexConfig, DeepseekConfig
@@ -95,7 +96,9 @@ async def test_permission_discovery_failure_is_not_replaced_with_a_fixed_catalog
     )
     host = Octomate()
     tentacle = DeepseekTentacle(host, config=DeepseekConfig(), deps=host.managers)
-    with pytest.raises(RuntimeError, match="No permission service"):
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(AgentRunError, match="No permission service")
+    ):
         async with tentacle:
             pytest.fail("Discovery errors must fail startup")
 

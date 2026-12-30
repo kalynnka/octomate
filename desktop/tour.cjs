@@ -17,7 +17,7 @@ const AGENT_NAMES = {
   deepseek: 'DeepSeek',
 }
 
-const GUIDE_ICON_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`
+const GUIDE_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`
 
 const TOUR_STEPS = [
   {
@@ -55,10 +55,9 @@ const TOUR_STEPS = [
   {
     id: 'guides',
     selector: '#desktop-guide-trigger',
-    fallback: '.trk-habitat-chip',
-    side: 'bottom-right',
+    side: 'top-right',
     title: 'Settings & Feature Guides',
-    text: 'Manage Habitats, Agents, Providers, MCP servers, and Skills in Settings — or open Guide here anytime for deeper walkthroughs.',
+    text: 'Manage Habitats, Agents, Providers, MCP servers, and Skills in Settings — or open Guides here anytime for deeper walkthroughs.',
   },
 ]
 
@@ -114,8 +113,8 @@ const FEATURE_GUIDES = [
       {
         id: 'habitats',
         title: 'Habitats',
-        summary: 'Compare Native, SRT sandbox, and SBX hosted environments.',
-        detail: 'Native runs directly on this Mac; SRT isolates workspace commands with macOS sandboxing; SBX runs inside a dedicated persistent VM. Agents using the same habitat name share an environment.',
+        summary: 'Set up a habitat and connect your first agent.',
+        detail: 'Start with Native to use this Mac directly. For isolated workspace commands choose SRT. For a persistent virtual machine choose SBX. Open Habitats and click Install for the setup steps. No agent yet? Read configure-provider in Settings → Skills → Octomate to set up Inkling, or sign in to a supported CLI and restart the app.',
         action: { type: 'settings', label: 'Habitats' },
       },
       {
@@ -167,10 +166,10 @@ const LAZY_TIPS = [
     title: 'Habitats & Isolation',
     bullets: [
       ['Native', 'Runs directly on this Mac using your local tools and signed-in CLI profiles.'],
-      ['SRT', 'Confines workspace shell commands inside a macOS OS sandbox while keeping harnesses lightweight.'],
+      ['SRT', 'Isolates workspace commands with the macOS sandbox.'],
       ['SBX', 'Runs the full agent inside a persistent isolated VM with dedicated filesystem and network policies.'],
     ],
-    text: 'Agents assigned the same habitat name share an environment while keeping profiles isolated. Click Install on SRT or SBX to add stronger isolation.',
+    text: 'Agents assigned the same habitat name share an environment while keeping profiles isolated. Click Install on SRT or SBX for a guided setup.',
   },
   {
     id: 'settings-providers',
@@ -204,7 +203,7 @@ const LAZY_TIPS = [
     id: 'settings-skills',
     match: () => isSettingsSection('Skills'),
     title: 'Skills',
-    text: 'Package reusable instructions and reference files into skill packs so every agent follows the same playbook across threads.',
+    text: 'The Octomate pack installed during setup covers habitats, agents and providers. Select a skill and open SKILL.md to read the steps yourself.',
   },
   {
     id: 'settings-telemetry',
@@ -267,7 +266,7 @@ function ensurePanel(side, openedSet) {
 
 function openSettingsSection(label) {
   if (!document.querySelector('.trk-settings-page')) {
-    document.querySelector('.trk-habitat-chip')?.click()
+    document.querySelector('.trk-rail-settings[aria-pressed="false"]')?.click()
   }
   const selectSection = () => {
     const span = Array.from(document.querySelectorAll('#trk-mgmt-panel button span'))
@@ -288,12 +287,11 @@ function installMacTitlebarAndThemeSync() {
   const mountChrome = () => {
     if (process.platform === 'darwin') {
       document.documentElement.classList.add('octomate-desktop-mac')
-      if (!document.getElementById('desktop-titlebar') && document.body) {
-        const bar = document.createElement('div')
-        bar.id = 'desktop-titlebar'
-        bar.setAttribute('aria-hidden', 'true')
-        document.body.prepend(bar)
-      }
+    }
+    if (!document.getElementById('desktop-titlebar')) {
+      const bar = document.createElement('div')
+      bar.id = 'desktop-titlebar'
+      document.body.prepend(bar)
     }
     syncTheme()
     const themeObserver = new MutationObserver(syncTheme)
@@ -327,11 +325,11 @@ function setupGuideShell(options) {
   const trigger = document.createElement('button')
   trigger.type = 'button'
   trigger.id = 'desktop-guide-trigger'
-  trigger.hidden = true
   trigger.title = 'Feature Guides & Quick Tour'
   trigger.setAttribute('aria-haspopup', 'dialog')
+  trigger.setAttribute('aria-controls', 'desktop-guides-popover')
   trigger.setAttribute('aria-expanded', 'false')
-  trigger.innerHTML = `${GUIDE_ICON_SVG}<span>guide</span>`
+  trigger.innerHTML = `${GUIDE_ICON_SVG}<span>Guides</span>`
 
   const bell = document.createElement('button')
   bell.id = 'desktop-notification-toggle'
@@ -497,7 +495,7 @@ function setupGuideShell(options) {
   pulse.hidden = true
 
   notifications.append(importWidget, lazyTip)
-  layer.append(trigger, notifications, popover, tour, pulse)
+  layer.append(notifications, popover, tour, pulse)
 
   let activeTour = false
   let tourIndex = 0
@@ -669,7 +667,7 @@ function setupGuideShell(options) {
     updateFloatingOffsets()
   }
 
-  function positionTrigger() {
+  function syncLayout() {
     const history = document.querySelector('.trk-chat-history')
     if (chatHistory !== history) {
       historyObserver.disconnect()
@@ -677,25 +675,16 @@ function setupGuideShell(options) {
       if (chatHistory) historyObserver.observe(chatHistory)
       updateFloatingOffsets()
     }
-    const statusBar = document.querySelector('.trk-sbar')
-    if (statusBar && bell.parentElement !== statusBar) {
-      statusBar.append(bell)
+    const bar = document.getElementById('desktop-titlebar')
+    if (bar && trigger.parentElement !== bar) {
+      bar.append(trigger, bell)
       updateFloatingOffsets()
     }
-    const habitatChip = document.querySelector('.trk-habitat-chip')
-    if (!isVisible(habitatChip)) {
-      trigger.hidden = true
-      return
-    }
-    const rect = habitatChip.getBoundingClientRect()
-    trigger.hidden = false
-    trigger.style.right = `${Math.round(window.innerWidth - rect.left)}px`
-    trigger.style.top = `${Math.round(rect.top)}px`
-    trigger.style.height = `${Math.round(rect.height)}px`
   }
 
   function closeGuides() {
     if (popover.hidden) return
+    if (popover.contains(document.activeElement)) trigger.focus()
     popover.hidden = true
     trigger.setAttribute('aria-expanded', 'false')
   }
@@ -827,9 +816,6 @@ function setupGuideShell(options) {
       const rightEdge = panelRect && panelRect.width > 0 ? panelRect.left : sx
       cx = rightEdge - cw - gap
       cy = sy + 12
-    } else if (step.side === 'bottom-right') {
-      cx = sx + sw - cw
-      cy = sy - ch - gap
     }
 
     card.style.left = `${clamp(cx, margin, window.innerWidth - cw - margin)}px`
@@ -867,7 +853,7 @@ function setupGuideShell(options) {
     nextBtn.textContent = tourIndex === TOUR_STEPS.length - 1 ? 'Done' : 'Next'
     for (const anim of card.getAnimations()) anim.currentTime = 0
     requestAnimationFrame(() => {
-      positionTrigger()
+      syncLayout()
       positionTour()
     })
   }
@@ -954,7 +940,7 @@ function setupGuideShell(options) {
   })
 
   window.addEventListener('resize', () => {
-    positionTrigger()
+    syncLayout()
     if (activeTour) positionTour()
     updateFloatingOffsets()
   })
@@ -968,7 +954,7 @@ function setupGuideShell(options) {
     requestAnimationFrame(() => {
       rafScheduled = false
       if (!layer.isConnected && document.body) document.body.append(layer)
-      positionTrigger()
+      syncLayout()
       if (pendingImportProgress && !importRendered) renderImportProgress(pendingImportProgress)
       if (pendingAutoTour && document.querySelector('.trk-composer-input')) {
         pendingAutoTour = false

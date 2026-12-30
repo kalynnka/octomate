@@ -170,7 +170,7 @@ class ConcurrentCodexClient(TracedCodexClient):
             raise TransportClosedError(
                 f"Codex closed stdout. stderr_tail={self._stderr_tail()[:2000]}"
             ) from None
-        except (anyio.ClosedResourceError, anyio.BrokenResourceError):
+        except anyio.ClosedResourceError, anyio.BrokenResourceError:
             raise TransportClosedError("Codex habitat stream closed") from None
         try:
             return json_object_adapter.validate_json(frame)
@@ -285,7 +285,7 @@ class ConcurrentCodexClient(TracedCodexClient):
                     from_thread.run(
                         self.stream.send, frame + b"\n", token=self.thread_token
                     )
-                except (anyio.ClosedResourceError, anyio.BrokenResourceError):
+                except anyio.ClosedResourceError, anyio.BrokenResourceError:
                     raise TransportClosedError("Codex habitat stream closed") from None
             return
         if self.instrument:

@@ -41,6 +41,7 @@ else
   cp desktop/{main.cjs,local.cjs,username.cjs,setup.html,setup.css,tour.cjs,tour.css,package.json,host.py} desktop/Octomate*.svg "$resources/app/"
   cp app/src/styles/{lonetrail,motion}.css "$resources/app/src/styles/"
   cp desktop/config/auth.yaml "$resources/app/config/"
+  cp -R desktop/skills "$resources/app/"
   cp -R app/dist "$resources/app/"
   cp "$python" "$interpreter"
   rsync -a --exclude=site-packages --exclude=__pycache__ --exclude=ensurepip "$prefix/lib/" "$runtime/lib/"
@@ -68,6 +69,7 @@ for key in CFBundleExecutable CFBundleName CFBundleDisplayName; do
 done
 plutil -replace CFBundleIconFile -string "$icon" "$plist"
 version=$(node -p 'require("./desktop/package.json").version')
+version=${version%%-*}
 plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 plutil -replace CFBundleVersion -string "$version" "$plist"
 

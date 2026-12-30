@@ -10,6 +10,11 @@ html.octomate-desktop-mac body {
   position: fixed;
   inset: 0 0 auto 0;
   height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding-inline: 10px;
   zoom: calc(1 / var(--trk-zoom, 1));
   z-index: 2147483635;
   background: var(--page-bg);
@@ -18,14 +23,14 @@ html.octomate-desktop-mac body {
   pointer-events: auto;
 }
 
-html.octomate-desktop-mac #root {
+#desktop-titlebar ~ #root {
   box-sizing: border-box;
   padding-top: calc(28px / var(--trk-zoom, 1));
   height: calc(100dvh / var(--trk-zoom, 1));
   overflow: hidden;
 }
 
-html.octomate-desktop-mac #root > * {
+#desktop-titlebar ~ #root > * {
   height: 100% !important;
   min-height: 0;
 }
@@ -75,65 +80,45 @@ html.octomate-desktop-mac #root > * {
 #desktop-guide-layer * { box-sizing: border-box; }
 #desktop-guide-layer [hidden] { display: none !important; }
 
-/* Status-bar self-check trigger, aligned flush left of the habitats chip */
-#desktop-guide-trigger {
-  position: fixed;
-  pointer-events: auto;
+#desktop-titlebar button {
+  -webkit-app-region: no-drag;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 0 9px;
+  height: 22px;
+  padding: 0;
   border: 0;
-  border-left: 1px solid var(--line-color);
+  border-radius: var(--radius-small);
   background: transparent;
-  color: var(--on-panel);
-  font: 500 9px/1 var(--font-mono);
-  letter-spacing: .04em;
+  color: var(--fg-2);
+  font: 500 11px/1 var(--font-sans);
   cursor: pointer;
 }
 
-#desktop-guide-trigger svg {
-  opacity: .78;
-  flex-shrink: 0;
-}
-
-#desktop-guide-trigger:hover,
-#desktop-guide-trigger[aria-expanded="true"] {
+#desktop-titlebar button:enabled:hover,
+#desktop-titlebar button[aria-expanded="true"] {
   background: var(--hover);
   color: var(--color-accent);
 }
 
-#desktop-guide-trigger:hover svg,
-#desktop-guide-trigger[aria-expanded="true"] svg {
-  opacity: 1;
-}
-
+#desktop-titlebar #desktop-guide-trigger { padding-inline: 8px; }
 #desktop-notification-toggle {
-  order: 1;
   position: relative;
-  display: grid;
-  place-items: center;
-  flex: 0 0 32px;
-  padding: 0;
-  border: 0;
-  border-left: 1px solid var(--line-color);
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
+  width: 26px;
 }
 
 #desktop-notification-toggle:disabled { opacity: .55; cursor: default; }
-#desktop-notification-toggle:enabled:hover { background: var(--hover); }
 #desktop-notification-toggle:enabled::after {
   content: '';
   position: absolute;
   top: 4px;
-  right: 8px;
+  right: 4px;
   width: 5px;
   height: 5px;
   border-radius: 50%;
   background: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--panel);
+  box-shadow: 0 0 0 1px var(--page-bg);
 }
 
 #desktop-notification-toggle:focus-visible,
@@ -156,8 +141,7 @@ html.octomate-desktop-mac #root > * {
   --dg-controls: max(var(--dg-footer), anchor(--dg-composer top, 0px));
 }
 
-#desktop-lazy-tip,
-#desktop-guides-popover {
+#desktop-lazy-tip {
   bottom: calc(anchor(--dg-import top, var(--dg-controls)) + 10px);
 }
 
@@ -463,10 +447,9 @@ html.octomate-desktop-mac #root > * {
    ========================================================================== */
 #desktop-guides-popover {
   top: 38px;
-  margin-top: auto;
   z-index: 15;
   width: min(368px, calc(100vw - 28px));
-  max-height: 520px;
+  max-height: min(520px, calc(100dvh - 52px));
   display: flex;
   flex-direction: column;
   border-radius: 16px;

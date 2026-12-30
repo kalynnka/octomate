@@ -53,6 +53,18 @@ test('settings navigation has one Profile section for the account and linked cha
   assert.doesNotMatch(html, />Channels<\/span>/)
 })
 
+test('the status bar displays account status and leaves sign-out to Profiles', async () => {
+  const { StatusBar } = await server.ssrLoadModule('/src/features/shell/StatusBar.tsx')
+  useAuth.getInitialState().user = profile.user
+  const bar = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(StatusBar)))
+  assert.match(bar, /@alice/)
+  assert.doesNotMatch(bar, /<button|<a |role="button"|habitats|sign out/i)
+  useConsole.getInitialState().mgmtSec = 'profile'
+  queryClient.setQueryData(['profile'], profile)
+  const page = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
+  assert.match(page, />Sign out</)
+})
+
 test('habitats have their own settings page and are absent from the dashboard', () => {
   useConsole.getInitialState().mgmtSec = 'habitats'
   const navigation = renderToStaticMarkup(createElement(SettingsRail))

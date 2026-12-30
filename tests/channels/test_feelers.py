@@ -338,7 +338,7 @@ class HiccupTimeline(NoopTimeline):
         raise RuntimeError("render hiccup")
 
 
-def plain_feelers() -> Feelers:
+def plain_feelers() -> Feelers[str]:
     return Feelers(
         status=FakeChannelTentacle().feelers.status,
         markdown=RecordingMarkdownFeeler(),

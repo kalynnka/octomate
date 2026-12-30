@@ -338,7 +338,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
     # The platform account this tentacle is logged in as (the bot's own
     # identity on the channel) — probe() fills it from ink.inspect().
     self_profile: UserProfile
-    feelers: Feelers
+    feelers: Feelers[MessageT]
     # Where what the nerve carries to this channel leaves for the platform.
     siphon: Siphon
     ink: ChannelInk[MessageT]

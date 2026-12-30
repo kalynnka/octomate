@@ -28,7 +28,7 @@ async function main() {
   for (const release of releases) {
     const prefix = release.path === "." ? "" : `${release.path}--`;
     output.push(`${prefix}tag_name=${release.tagName}`);
-    if (release.path === "desktop") output.push(`app_version=${release.version}`);
+    output.push(`${prefix}version=${release.version}`);
   }
   const prManifest = await Manifest.fromManifest(github, branch);
   const prs = (await prManifest.createPullRequests()).filter(

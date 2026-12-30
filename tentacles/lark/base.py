@@ -110,7 +110,6 @@ class LarkTentacle(
         "enabled by the deployment. Use the gateway's send tool to speak as the bot."
     )
     config: LarkChannelConfig  # ty: ignore[incompatible-mutable-override]
-    feelers: Feelers
     ink: LarkInk  # type: ignore  # noqa: PGH003
     chromo: LarkChromo  # type: ignore  # noqa: PGH003
 

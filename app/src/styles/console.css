@@ -16,7 +16,7 @@ body {
 :where(button), .trk-action, .trk-badge, .trk-oauth-code {
   border-radius: var(--radius-small);
 }
-.trk-nav-button:not(.trk-action), .trk-bracket-tabs button, .trk-habitat-chip,
+.trk-nav-button:not(.trk-action), .trk-bracket-tabs button,
 .trk-profile-picker button, .trk-skill-tree button, .trk-skill-manifest-link,
 .trk-project-option, .trk-project-more {
   border-radius: 0;
@@ -2550,17 +2550,31 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
   border-color: color-mix(in srgb, var(--color-teal) 50%, transparent);
   color: var(--color-teal);
 }
-.trk-habitat-install-body ol { margin: 0 0 12px; padding-left: 18px; color: var(--fg-2); font-size: 12.5px; line-height: 1.6; }
+.trk-habitat-install-body { color: var(--fg-2); font-size: 12.5px; line-height: 1.6; user-select: text; overflow-wrap: anywhere; }
+.trk-habitat-install-body ol { margin: 0 0 12px; padding-left: 18px; }
+.trk-habitat-install-body p { margin: 12px 0; }
+.trk-habitat-install-body li code { color: var(--fg-1); font: 12px var(--font-mono); }
 .trk-habitat-install-body li + li { margin-top: 6px; }
 .trk-habitat-install-cmd {
-  margin: 0;
-  padding: 10px 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 6px 7px 12px;
   background: var(--page-bg);
   border: 1px solid var(--line-divider);
   font: 400 11px/1.5 var(--font-mono);
-  overflow-x: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
+}
+.trk-habitat-install-cmd code { flex: 1; padding-block: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.trk-habitat-install-cmd .trk-copy-button { border: 0; color: var(--fg-1); }
+.trk-habitat-install-cmd .trk-copy-button > svg { width: 15px; height: 15px; }
+.trk-habitat-install-cmd .trk-copy-button[data-state='copied'] { color: var(--color-sage); }
+.trk-habitat-install-cmd .trk-copy-button[data-state='failed'] { color: var(--color-red); }
+@media (prefers-reduced-motion: no-preference) {
+  .trk-habitat-install-cmd [data-state='copied'] svg { animation: trk-command-copied 240ms var(--ease-out); }
+}
+@keyframes trk-command-copied {
+  from { opacity: 0; transform: scale(.65) rotate(-12deg); }
+  65% { transform: scale(1.12); }
 }
 .trk-habitat-phase { margin-top: 14px; font-size: 14px; font-weight: 600; }
 .trk-habitat .lt-skeleton { height: 10px; border-radius: var(--radius-small); }
@@ -2609,10 +2623,11 @@ html:not([data-theme='dark']) .trk-telemetry-form .trk-setting-option[data-selec
 .trk-sbar { letter-spacing: .06em; }
 .trk-sbar-time { display: flex; align-items: center; gap: 7px; padding-inline: var(--sbar-pad, 9px); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .trk-sbar-time > span { display: inline-flex; align-items: center; gap: inherit; opacity: .8; }
-.trk-sbar-time::before, .trk-sbar-time > span::after, .trk-sbar-meta::before { content: ''; width: 1px; height: 10px; align-self: center; background: color-mix(in srgb, var(--on-panel) 30%, transparent); }
-.trk-sbar-meta { display: flex; min-width: 0; }
-.trk-sbar-meta .lt-text-swap { text-overflow: ellipsis; }
-.trk-habitat-chip { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; flex-shrink: 0; border: 0; border-left: 1px solid var(--line-color); padding: 0 var(--sbar-pad, 9px); background: none; color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; }
+.trk-sbar-time::before, .trk-sbar-time > span::after { content: ''; width: 1px; height: 10px; align-self: center; background: color-mix(in srgb, var(--on-panel) 30%, transparent); }
+.trk-sbar-api, .trk-sbar-meta { display: inline-flex; align-items: center; gap: 5px; padding-inline: var(--sbar-pad, 9px); white-space: nowrap; }
+.trk-sbar-api, .trk-sbar-meta i { flex-shrink: 0; }
+.trk-sbar-meta { margin-left: auto; min-width: 0; }
+.trk-sbar-meta .lt-text-swap { overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 470px) {
   .trk-sbar { --sbar-pad: 4px; letter-spacing: normal; }
   .trk-sbar-time { gap: 4px; }

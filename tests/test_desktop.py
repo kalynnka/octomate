@@ -939,10 +939,117 @@ async def test_desktop_selects_agents_before_installation(
         assert path.read_text() == original
 
 
+async def test_desktop_installs_the_octomate_pack_only_once(
+    in_memory_engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr("desktop.host.APP_VERSION", "0.1.0")
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(auth=auth)
+    setup = Setup(username="alice")
+    app = Octomate(config=config)
+    parent, child = socket.socketpair()
+    with parent, child, patch.object(Server, "startup"):
+        server = DesktopServer(app, child, setup)
+        await server.startup()
+    owner = await server.auth.local_owner()
+    assert owner is not None
+
+    reopened = Octomate(config=config)
+    [pack] = await reopened.skills.list_packs(owner.id)
+    assert pack.name == "Octomate"
+    directory = Path(__file__).parents[1] / "desktop/skills/octomate"
+    members = {skill.manifest.frontmatter.name: skill.id for skill in pack.skills}
+    assert members.keys() == {
+        "setup-habitat",
+        "connect-agent",
+        "configure-provider",
+        "diagnose-environment",
+    }
+    for name, skill_id in members.items():
+        content = await reopened.skills.read(owner.id, skill_id, "SKILL.md")
+        assert content == (directory / name / "SKILL.md").read_bytes()
+
+    monkeypatch.setattr("desktop.host.APP_VERSION", "0.2.0")
+    parent, child = socket.socketpair()
+    with parent, child, patch.object(Server, "startup"):
+        await DesktopServer(reopened, child, None).startup()
+    [current] = await reopened.skills.list_packs(owner.id)
+    assert current.id == pack.id
+    assert {skill.id for skill in current.skills} == set(members.values())
+
+    await reopened.skills.delete_pack(owner.id, pack.id)
+    for version in ("0.2.0", "0.3.0"):
+        monkeypatch.setattr("desktop.host.APP_VERSION", version)
+        parent, child = socket.socketpair()
+        with parent, child, patch.object(Server, "startup"):
+            await DesktopServer(reopened, child, setup).startup()
+        assert await reopened.skills.list_packs(owner.id) == []
+
+
+async def test_desktop_updates_changed_skill_files_on_bundle_upgrade(
+    in_memory_engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr("desktop.host.APP_VERSION", "0.2.0-rc.1")
+    auth = auth_config()
+    auth.local.enabled = True
+    app = Octomate(config=OctomateConfig(auth=auth))
+    assert app.auth is not None
+    owner = await app.auth.local_owner(create_as="alice")
+    assert owner is not None
+    directory = tmp_path / "skills"
+    monkeypatch.setattr("desktop.host.BUNDLED_SKILLS", directory)
+    skill = directory / "setup-habitat"
+    skill.mkdir(parents=True)
+    entry = b"---\nname: setup-habitat\ndescription: Choose a habitat.\n---\n"
+    (skill / "SKILL.md").write_bytes(entry)
+    guide = skill / "guide.md"
+    guide.write_bytes(b"old")
+    personal = await app.skills.install_files(
+        owner.id, {"SKILL.md": entry.decode()}, "utf-8"
+    )
+
+    parent, child = socket.socketpair()
+    with parent, child, patch.object(Server, "startup"):
+        server = DesktopServer(app, child, None)
+        await server.upgrade_bundle(owner.id, first_setup=True)
+        [_, original] = await app.skills.list_packs(owner.id)
+        guide.write_bytes(b"new")
+        with patch.object(app.skills, "list_packs") as listing:
+            await server.upgrade_bundle(owner.id, first_setup=False)
+            monkeypatch.setattr("desktop.host.APP_VERSION", "0.1.0")
+            await server.upgrade_bundle(owner.id, first_setup=False)
+            listing.assert_not_called()
+
+        monkeypatch.setattr("desktop.host.APP_VERSION", "0.2.0-rc.2")
+        with patch.object(
+            app.skills, "install_pack", side_effect=OSError("upload failed")
+        ):
+            with pytest.raises(OSError, match="upload failed"):
+                await server.upgrade_bundle(owner.id, first_setup=False)
+        assert (tmp_path / "app-version").read_text() == "0.2.0-rc.1"
+        assert (
+            await app.skills.read(owner.id, original.skills[0].id, "guide.md") == b"old"
+        )
+        await server.startup()
+
+    assert (tmp_path / "app-version").read_text() == "0.2.0-rc.2"
+    [untouched, updated] = await app.skills.list_packs(owner.id)
+    assert untouched.id == personal.id
+    assert updated.id != original.id
+    assert await app.skills.read(owner.id, updated.skills[0].id, "guide.md") == b"new"
+
+
 @pytest.mark.parametrize("setup", ["prompt", "cancel", "reopen", "explicit"])
 async def test_desktop_hands_session_only_to_parent(
-    in_memory_engine: AsyncEngine, setup: str
+    in_memory_engine: AsyncEngine,
+    setup: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
     auth = auth_config()
     auth.local.enabled = True
     parent, child = socket.socketpair()
@@ -1005,6 +1112,10 @@ async def test_desktop_hands_session_only_to_parent(
                 client.cookies.update(jar)
                 assert (await client.get("/api/auth/me")).json()["username"] == "alice"
                 assert (await client.get("/api/agents/routes")).json() == []
+                packs = (await client.get("/api/skills/packs")).json()
+                assert [pack["name"] for pack in packs] == (
+                    [] if setup == "reopen" else ["Octomate"]
+                )
                 sent = await client.post(
                     "/api/threads/test/messages",
                     json={"text": "hello"},

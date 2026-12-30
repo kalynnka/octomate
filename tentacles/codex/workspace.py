@@ -84,7 +84,7 @@ async def execution(
                         while True:
                             data = await reader.receive_until(b"\n", sys.maxsize)
                             await connection.send(data.decode())
-                    except (anyio.EndOfStream, ConnectionClosed):
+                    except anyio.EndOfStream, ConnectionClosed:
                         return
 
                 tasks = [

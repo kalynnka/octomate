@@ -47,9 +47,13 @@ jobs:
         run: |
           number='(0|[1-9][0-9]*)'
           pattern="^$number[.]$number[.]$number"
-          if [ -z "$RELEASE_REF" ]; then pattern+='-rc\.[1-9][0-9]*'; fi
+          if [ -n "$RELEASE_REF" ]; then
+            pattern+='(-(beta|rc)\.[1-9][0-9]*)?'
+          else
+            pattern+='-rc\.[1-9][0-9]*'
+          fi
           if ! [[ "$VERSION" =~ ${pattern}$ ]]; then
-            echo "::error::Expected a release version or a manual candidate such as 0.1.0-rc.1"
+            echo "::error::Expected a stable, beta or RC version from Release Please. Manual builds require an RC such as 0.1.0-rc.1."
             exit 1
           fi
           test "$(uname -m)" = arm64
@@ -82,7 +86,7 @@ jobs:
           if [ -n "$RELEASE_REF" ]; then
             test "$(node -p 'require("./desktop/package.json").version')" = "$VERSION"
           else
-            npm --prefix desktop pkg set version="${VERSION%%-*}"
+            npm --prefix desktop pkg set version="$VERSION"
           fi
           bash desktop/package-macos.sh dist/image/Octomate.app
       - name: Package and verify the disk image
@@ -90,6 +94,7 @@ jobs:
           contents=dist/image/Octomate.app/Contents
           lipo "$contents/MacOS/Octomate" -verify_arch arm64
           test "$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")" = "${VERSION%%-*}"
+          test "$(plutil -extract version raw "$contents/Resources/app/package.json")" = "$VERSION"
           test -s "$contents/Resources/app/dist/index.html"
           "$contents/Resources/python/bin/python3" -I -B -c \
             'import runpy, sys; runpy.run_path(sys.argv[1])' "$contents/Resources/app/host.py"

@@ -229,11 +229,17 @@ async def test_inbound_commits_follow_message_ids_within_each_thread(
     release = asyncio.Event()
     committed: list[str | None] = []
 
-    async def pause_first(messages: list[ThreadMessage], thread: Thread) -> None:
+    async def pause_first(
+        messages: list[ThreadMessage],
+        thread: Thread,
+        *,
+        quiet: bool = False,
+        historical: bool = False,
+    ) -> None:
         if messages[0].platform_message_id == "first":
             allocated.set()
             await release.wait()
-        await store(messages, thread)
+        await store(messages, thread, quiet=quiet, historical=historical)
         committed.extend(message.platform_message_id for message in messages)
 
     monkeypatch.setattr(manager, "store_messages", pause_first)

@@ -2,32 +2,37 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { releaseHabitat, useHabitats, watchHabitats, type HabitatStatus } from '@/state/habitats'
 import { Button } from '@/components/Button'
+import { CopyButton } from '@/components/CopyButton'
 import { Skeleton } from '@/components/Skeleton'
 import { mono } from '@/components/text'
 import { isDesktopApp } from '@/lib/desktop'
 import { closeDialog } from '@/lib/dialog'
 import { useDialogDrag } from '@/lib/useDialogDrag'
 
-const INSTALL_GUIDES: Record<'srt' | 'sbx', { title: string; summary: string; steps: string[]; command: string }> = {
+const APP_CLI = '/Applications/Octomate.app/Contents/Resources/python/bin/python3 -I -B -m octomate_cli.main'
+const INSTALL_GUIDES = {
   srt: {
-    title: 'Install SRT habitat',
-    summary: 'Confines workspace shell commands with macOS sandboxing while keeping agent harnesses fast on your Mac.',
-    steps: [
-      'Install @anthropic-ai/sandbox-runtime with npm so `srt` is on your PATH.',
-      'Ensure VSCodium REH (1.143.17232+) is installed (for example under ~/.local/share/octomate/reh/).',
-      'Run the check below and add an `srt` entry under `habitats:` in your Octomate config.',
-    ],
-    command: 'npm install -g @anthropic-ai/sandbox-runtime && octomate habitat setup srt --reh-dir ~/.local/share/octomate/reh/1.143.17232',
+    title: 'Set up SRT',
+    summary: 'Keep your agent on this Mac and isolate workspace commands with the macOS sandbox.',
+    steps: <>
+      <li>Install Node.js with npm, then run <code>npm install -g @anthropic-ai/sandbox-runtime</code> in Terminal.</li>
+      <li>Get <a href="https://github.com/VSCodium/vscodium/releases" target="_blank" rel="noreferrer">VSCodium REH</a> 1.143.17232 or newer for this Mac. Its folder must contain node and product.json. Replace the example path below with that folder.</li>
+    </>,
+    command: `${APP_CLI} habitat setup srt --check --reh-dir "$HOME/.local/share/octomate/reh/1.143.17232"`,
+    entry: '  srt:\n    type: srt\n    reh_dir: /absolute/path/to/reh',
+    replace: 'Use the absolute REH path from the check.',
   },
   sbx: {
-    title: 'Install SBX habitat',
-    summary: 'Runs each agent inside a dedicated, persistent isolated VM with its own filesystem and network policy.',
-    steps: [
-      'Install the `sbx` CLI and sign in with Docker.',
-      'Disable SSH agent forwarding so host identities stay isolated from sandboxes.',
-      'Run `octomate habitat setup sbx` and add an `sbx` entry under `habitats:` in your Octomate config.',
-    ],
-    command: 'sbx settings set ssh.agentForwardingEnabled false && sbx daemon restart && octomate habitat setup sbx',
+    title: 'Set up SBX',
+    summary: 'Run agents in a persistent virtual machine. Agents using the same habitat share that machine.',
+    steps: <>
+      <li>On Apple Silicon with macOS 14 or newer, install <a href="https://github.com/docker/sbx-releases/releases/tag/v0.51.0" target="_blank" rel="noreferrer">Docker Sandboxes CLI 0.51.0</a>. Run <code>sbx login</code> as your Mac user.</li>
+      <li>Check <code>sbx settings get ssh.agentForwardingEnabled</code>. If enabled, wait for active work to finish, then run <code>sbx settings set ssh.agentForwardingEnabled false</code> and <code>sbx daemon restart</code>.</li>
+      <li>Get a trusted ARM64 agent image and its SHA-256 digest. Docker sign-in is separate from your model provider.</li>
+    </>,
+    command: `${APP_CLI} habitat setup sbx --check`,
+    entry: '  sbx:\n    type: sbx\n    image: "registry/repository@sha256:<digest>"',
+    replace: 'Replace the image with its full name and 64-digit SHA-256 digest.',
   },
 }
 
@@ -51,8 +56,8 @@ function habitatStatusText(habitat: HabitatStatus, desktop: boolean): string {
 function InstallHabitatDialog({ type, onClose }: { type: 'srt' | 'sbx'; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const drag = useDialogDrag(dialog)
-  const [copied, setCopied] = useState(false)
   const guide = INSTALL_GUIDES[type]
+  const example = `habitats:\n  native: {type: native}\n${guide.entry}`
   const close = () => void closeDialog(dialog.current, onClose)
 
   useEffect(() => {
@@ -60,16 +65,6 @@ function InstallHabitatDialog({ type, onClose }: { type: 'srt' | 'sbx'; onClose:
     element.showModal()
     return () => element.close()
   }, [])
-
-  const copyCommand = async () => {
-    try {
-      await navigator.clipboard.writeText(guide.command)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
-    } catch {
-      setCopied(false)
-    }
-  }
 
   return (
     <dialog ref={dialog} className="trk-dialog" aria-labelledby="install-habitat-title"
@@ -79,6 +74,7 @@ function InstallHabitatDialog({ type, onClose }: { type: 'srt' | 'sbx'; onClose:
           <span className="trk-dialog-index" aria-hidden="true">{type.toUpperCase()}</span>
           <h2 id="install-habitat-title">{guide.title}</h2>
           <p>{guide.summary}</p>
+          <p>Need help? Open Settings → Skills → Octomate. You can read the setup skills even without an agent.</p>
         </aside>
         <div className="trk-dialog-main">
           <header className="trk-dialog-header">
@@ -87,13 +83,19 @@ function InstallHabitatDialog({ type, onClose }: { type: 'srt' | 'sbx'; onClose:
           </header>
           <div className="trk-habitat-install-body">
             <ol>
-              {guide.steps.map(step => <li key={step}>{step}</li>)}
+              {guide.steps}
+              <li>Run this check in Terminal. Adjust the app path if you moved Octomate.</li>
             </ol>
-            <pre className="trk-habitat-install-cmd"><code>{guide.command}</code></pre>
-          </div>
-          <div className="trk-dialog-actions">
-            <Button variant="ghost" onClick={() => void copyCommand()}>{copied ? 'Copied' : 'Copy command'}</Button>
-            <Button onClick={close}>Done</Button>
+            <div className="trk-habitat-install-cmd">
+              <code>{guide.command}</code>
+              <CopyButton text={guide.command} label="Copy command" className="trk-dialog-close" />
+            </div>
+            <p>After the check passes, open the folder in Settings → Config. Merge the example into octomate.yaml, keeping Native and existing habitats. {guide.replace}</p>
+            <div className="trk-habitat-install-cmd">
+              <code>{example}</code>
+              <CopyButton text={example} label="Copy YAML example" className="trk-dialog-close" />
+            </div>
+            <p>Confirm the restart in Config. Under Settings → Agents, choose a compatible provider and {type.toUpperCase()} for one agent. Start a new thread and check for Ready in Habitats.</p>
           </div>
         </div>
       </div>

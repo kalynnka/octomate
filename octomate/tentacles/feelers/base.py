@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class Feelers:
+class Feelers[MessageT]:
     """Per-channel human-interaction surface."""
 
     markdown: MarkdownFeeler
@@ -39,7 +39,7 @@ class Feelers:
     segments: SegmentsFeeler
     approvals: ApprovalFeeler
     ask_questions: QuestionFeeler
-    oauth: OAuthFeeler
+    oauth: OAuthFeeler[MessageT]
     # Saved artifacts presented independently of the run's reply.
     artifacts: ArtifactFeeler
     status: StatusFeeler

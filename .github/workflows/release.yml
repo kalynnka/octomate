@@ -42,7 +42,7 @@ jobs:
     outputs:
       created: ${{ steps.release.outputs.releases_created }}
       packages: ${{ steps.packages.outputs.matrix }}
-      app_version: ${{ steps.release.outputs.app_version }}
+      app_version: ${{ steps.release.outputs['desktop--version'] }}
       web_tag: ${{ steps.release.outputs['app--tag_name'] }}
       sha: ${{ steps.release.outputs.sha }}
     steps:
@@ -51,6 +51,10 @@ jobs:
         with:
           node-version: "24"
       - run: npm install --prefix "$RUNNER_TEMP/release-please" --ignore-scripts --no-audit --no-fund release-please@17.3.0
+      - name: Check web and app release versions
+        env:
+          NODE_PATH: ${{ runner.temp }}/release-please/node_modules
+        run: node --test --test-reporter=dot .github/release/bundled-web.test.cjs
       - name: Update package releases
         id: release
         env:
