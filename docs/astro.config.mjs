@@ -368,11 +368,20 @@ export default defineConfig({
                 translations: { 'zh-CN': '部署指南' },
                 items: [
                   {
+                    label: 'Desktop App (macOS)',
+                    translations: { 'zh-CN': '桌面应用（macOS）' },
+                    slug: 'get-started/deploy/desktop',
+                  },
+                  {
                     label: 'Requirements',
                     translations: { 'zh-CN': '环境要求' },
                     slug: 'get-started/deploy/requirements',
                   },
-                  { label: 'macOS', slug: 'get-started/deploy/macos' },
+                  {
+                    label: 'macOS Server',
+                    translations: { 'zh-CN': 'macOS 服务端' },
+                    slug: 'get-started/deploy/macos',
+                  },
                   { label: 'Linux', slug: 'get-started/deploy/linux' },
                   { label: 'Docker', slug: 'get-started/deploy/docker' },
                   {

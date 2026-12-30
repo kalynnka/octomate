@@ -241,7 +241,7 @@ tailer's idle reclaim makes), or when the server refuses it outright (close code
 | `REFUSED` | — | `1008` | — |
 | `LOCK_GRACE` | — | `15.0` | — |
 | `LOCK_POLL` | — | `0.2` | — |
-| `SNAPSHOT_CHUNK_SIZE` | — | `64 * 1024` | — |
+| `SNAPSHOT_CHUNK_SIZE` | — | `512 * 1024` | — |
 | `STREAM_ACK_TIMEOUT` | — | `60.0` | — |
 | `CLIENT_VERSION` | — | `version('octomate-cli')` | — |
 
@@ -281,6 +281,7 @@ across two reads is never half-shipped.
 |---|---|---|---|
 | `path` | `Path` | — | — |
 | `offset` | `int` | `0` | — |
+| `max_offset` | `int \| None` | `None` | — |
 
 #### `size`
 
@@ -308,6 +309,14 @@ def meta(path: Path) -> SubagentMeta
 What Claude says of a child: the parent's call it answers and what that
 call named the task. Claude writes it to a meta file before the child's
 transcript; older versions and other harnesses do not.
+
+#### `iter_lines`
+
+```python
+def iter_lines(self) -> Generator[tuple[int, int, bytes]]
+```
+
+Yield new complete lines as `(start, end, raw)` without buffering whole files.
 
 #### `read_lines`
 
@@ -350,6 +359,9 @@ sibling rollouts through its spool and registers their opening metadata.
 | `spooled` | `dict[str, Path]` | `field(default_factory=dict)` | — |
 | `cwd` | `str` | `''` | — |
 | `upload_html_snapshots` | `bool` | `False` | — |
+| `max_offset` | `int \| None` | `None` | — |
+| `count_message` | `Callable[[bytes], int] \| None` | `None` | — |
+| `on_frame` | `Callable[[int, int], None] \| None` | `None` | — |
 
 #### `discover`
 
@@ -432,11 +444,16 @@ async def stream_session(
     token: str | None,
     spool: Path | None = None,
     tail_type: type[SessionTail] = SessionTail,
+    once: bool = False,
+    max_offset: int | None = None,
+    count_message: Callable[[bytes], int] | None = None,
+    on_frame: Callable[[int, int], None] | None = None,
 ) -> bool
 ```
 
 One connection's life. True when the session is done (the server said finalize,
-or it went idle and drained out); False to reconnect and resume.
+it went idle and drained out, or a one-shot backfill reached EOF); False to
+reconnect and resume.
 
 ### `run_tail`
 
@@ -657,6 +674,7 @@ def new_entries(
     client: DshHistoryClient,
     session_id: str,
     cursor: int,
+    initial_snapshot: dict[str, JsonValue] | None = None,
 ) -> list[dict[str, JsonValue]]
 ```
 
@@ -696,11 +714,15 @@ async def stream_session(
     cwd: str,
     token: str | None,
     dsh_url: str,
+    once: bool = False,
+    history: DshHistoryClient | None = None,
+    on_frame: Callable[[int, int], None] | None = None,
 ) -> bool
 ```
 
 One connection's life. True when the session is done (the server said
-finalize, or it went idle); False to reconnect and resume.
+finalize, it went idle, or a one-shot backfill reached EOF); False to
+reconnect and resume.
 
 ### `run_tail`
 

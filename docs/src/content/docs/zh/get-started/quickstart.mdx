@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: 5 分钟在 macOS、Linux 或 Docker Compose 上启动一个 Octomate 服务。
+description: 通过 Apple Silicon macOS 桌面应用快速上手，或在 macOS、Linux、Docker Compose 上部署自托管 Octomate 服务。
 ---
 
 import { Steps } from '@astrojs/starlight/components';
@@ -18,6 +18,7 @@ export const setupPrompt = `请帮我部署并配置一套 Octomate 自托管服
   - https://kalynnka.github.io/octomate/zh/get-started/core-concepts/
   - https://kalynnka.github.io/octomate/zh/get-started/deployment-tiers/
 - 环境要求与各平台部署：
+  - https://kalynnka.github.io/octomate/zh/get-started/deploy/desktop/
   - https://kalynnka.github.io/octomate/zh/get-started/deploy/requirements/
   - https://kalynnka.github.io/octomate/zh/get-started/deploy/macos/
   - https://kalynnka.github.io/octomate/zh/get-started/deploy/linux/
@@ -101,7 +102,7 @@ export const setupPrompt = `请帮我部署并配置一套 Octomate 自托管服
      （\`max_file_size\`、\`max_message_size\`、\`max_http_body_size\`、
      \`max_files_per_message\`）。
    - 可观测性（\`observability.yaml\`）：\`logging.level\`
-     与可选 \`logfire\` 导出。
+     与可选 \`telemetry\`（\`logfire\` / \`otlp\`）导出及 Instrumentation 开关。
 
 7. 本机 Native Client 与沙箱 IDE 接入（可选）
    - 运行 \`octomate login\`（推荐 OAuth；加 \`--ssh\` 启用
@@ -131,13 +132,23 @@ export const setupPrompt = `请帮我部署并配置一套 Octomate 自托管服
   实测 \`Trunkline\`（及已启用渠道 / Habitat / 本地 Hook 与 MCP）
   端到端回复无误后，再注册并启用后台服务。`;
 
-快速启动 Octomate 服务，开启 `Trunkline`（Web 控制台）并接入你的第一个 Agent（`Claude Code` 或 `Codex`）。跑通第一次对话后，再按需接入 `Slack`、`Lark`、`Discord`、`NapCat` 和 `MCP` Connector。
+在 Apple Silicon macOS 上可直接使用 **Octomate Desktop** 本地启动，也可部署常驻自托管 **Octomate Server**，开启 `Trunkline` 工作台并接入你的第一个 Agent（`Claude Code` 或 `Codex`）。跑通第一次对话后，再按需接入 `Slack`、`Lark`、`Discord`、`NapCat` 和 `MCP` Connector。
+
+## 最快上手：桌面应用（macOS）
+
+前往 [GitHub Releases](https://github.com/kalynnka/octomate/releases) 的 `octomate-app-vX.Y.Z` 发布页下载 `Octomate-<version>-macos-arm64.dmg`，将 **Octomate.app** 拖入 `/Applications` 后打开即可。桌面应用内置 Python 与 `Trunkline`，自动探测本机已登录的 `Codex`、`Claude Code` 与 `DeepSeek` CLI，并支持在后台导入近期对话历史。
+
+:::note[非常抱歉 —— 目前仅支持 Apple Silicon macOS]
+向 Linux、Windows 与 Intel Mac 用户致歉：桌面应用目前**仅提供 Apple Silicon（`arm64`）macOS 版本**，且当前构建为 Ad-hoc 签名（尚未经 Apple 公证）。首次打开步骤见 [桌面应用（macOS）](/zh/get-started/deploy/desktop/)；Linux、Windows 或 Intel Mac 用户请使用下方的服务端部署流程。
+:::
+
+## 自托管服务端（Tier 2）
 
 :::caution[当前仅支持单实例部署]
 Octomate 目前按单实例模式运行（`replicas: 1`）。**macOS** 已通过真实 Agent 端到端验证；**Linux**（`systemd --user`）和 **Docker Compose**（**Windows** 推荐路径）遵循同一套 CLI 流程。详情见 [部署分层](/zh/get-started/deployment-tiers/)。
 :::
 
-## TL;DR — 直接交给你的 Agent 部署
+### TL;DR — 直接交给你的 Agent 部署
 
 把下面这段提示词直接发给 `Claude Code`、`Codex` 或你常用的本地 Agent。提示词附带了完整的官方文档链接与配置清单，Agent 会先与你逐项确认 `Habitat`、`Tentacles`、核心配置与本地客户端接入方式，再分步完成初始化与验收：
 
@@ -149,7 +160,7 @@ Octomate 目前按单实例模式运行（`replicas: 1`）。**macOS** 已通过
   prompt={setupPrompt}
 />
 
-## 手动部署（4 步）
+### 手动部署服务端（4 步）
 
 <Steps>
 
@@ -209,6 +220,6 @@ Octomate 目前按单实例模式运行（`replicas: 1`）。**macOS** 已通过
 
 ## 下一步
 
-- 查看对应平台的完整指南：[macOS](/zh/get-started/deploy/macos/)、[Linux](/zh/get-started/deploy/linux/) 或 [Docker](/zh/get-started/deploy/docker/)。
-- 接入本机 CLI 的 Native Session（`hooks` + `MCP`）：[接入本地 Agent](/zh/get-started/clients/)。
+- 查看对应形态的完整部署指南：[桌面应用（macOS）](/zh/get-started/deploy/desktop/)、[macOS 服务端](/zh/get-started/deploy/macos/)、[Linux](/zh/get-started/deploy/linux/) 或 [Docker](/zh/get-started/deploy/docker/)。
+- 接入本机 CLI 的 Native Session（`hooks` + `MCP`）或批量导入历史：[接入本地 Agent](/zh/get-started/clients/)。
 - 跨设备私有网络访问：[网络配置（Tailscale / Caddy）](/zh/get-started/operations/networking/)。

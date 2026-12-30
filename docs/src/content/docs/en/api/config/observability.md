@@ -7,7 +7,7 @@ description: "Logging and Logfire telemetry configuration models."
 
 ## `octomate.config.observability`
 
-Logging levels and Logfire export settings.
+Logging levels and OpenTelemetry/Logfire export settings.
 
 **Module Constants & Attributes**
 
@@ -32,12 +32,12 @@ Console log levels: the root level and per-logger overrides.
 | `level` | `LogLevel` | `'INFO'` | — |
 | `loggers` | `dict[str, LogLevel]` | — | Per-logger level overrides applied on top of `level` — e.g. `{httpx: WARNING}` to quiet a chatty library. |
 
-### `LogfireInstrumentConfig`
+### `TelemetryInstrumentConfig`
 
 `pydantic-model`
 
 ```python
-class LogfireInstrumentConfig(BaseModel)
+class TelemetryInstrumentConfig(BaseModel)
 ```
 
 Library auto-instrumentation toggles, all off by default: each one traces a
@@ -54,15 +54,49 @@ behind these: they always emit whenever tracing itself is on.
 | `httpx` | `bool` | `False` | Trace every outbound httpx request (LLM providers, Slack, Lark, NapCat — all of them). |
 | `sqlalchemy` | `bool` | `False` | Trace every SQL statement the engine executes. |
 
-### `LogfireConfig`
+### `LogfireExporterConfig`
 
 `pydantic-model`
 
 ```python
-class LogfireConfig(BaseModel)
+class LogfireExporterConfig(BaseModel)
 ```
 
-Logfire export: service identity, where spans go, and per-library
+Export traces to Pydantic Logfire when `LOGFIRE_TOKEN` is set in the environment.
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `type` | `Literal['logfire']` | `'logfire'` | — |
+| `base_url` | `str \| None` | `None` | Ingest base URL override: a reverse proxy that forwards to the Logfire region host. Native harness OTLP exporters use the same destination. None uses the token's region. |
+
+### `OtlpExporterConfig`
+
+`pydantic-model`
+
+```python
+class OtlpExporterConfig(BaseModel)
+```
+
+Export traces to an OpenTelemetry OTLP/HTTP collector.
+
+**Fields**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `type` | `Literal['otlp']` | `'otlp'` | — |
+| `endpoint` | `str` | — | OTLP/HTTP trace endpoint (for example, http://127.0.0.1:4318/v1/traces). Optional auth headers are read from `OTEL_EXPORTER_OTLP_HEADERS`. |
+
+### `TelemetryConfig`
+
+`pydantic-model`
+
+```python
+class TelemetryConfig(BaseModel)
+```
+
+Telemetry export: service identity, exporter backend, and per-library
 instrumentation.
 
 **Fields**
@@ -71,9 +105,8 @@ instrumentation.
 |---|---|---|---|
 | `service_name` | `str` | `'octomate'` | — |
 | `environment` | `str` | `'development'` | — |
-| `send_to_logfire` | `bool` | `False` | — |
 | `distributed_tracing` | `bool` | `True` | Accept incoming trace context so core, habitat, and MCP spans share a trace. Disable to start new traces at this service boundary. |
-| `base_url` | `str \| None` | `None` | Ingest base URL override: a reverse proxy that forwards to the Logfire region host. Native harness OTLP exporters use the same destination. None uses the token's region. |
+| `exporter` | `TelemetryExporterConfig \| None` | `None` | Trace export destination (`logfire` or `otlp`). None disables remote export. |
 | `console` | `bool` | `False` | — |
 | `scrub` | `bool` | `True` | — |
-| `instrument` | `LogfireInstrumentConfig` | — | Per-library auto-instrumentation; see LogfireInstrumentConfig. |
+| `instrument` | `TelemetryInstrumentConfig` | — | Per-library auto-instrumentation; see TelemetryInstrumentConfig. |

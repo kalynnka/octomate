@@ -1,22 +1,26 @@
 ---
 title: 部署分层
-description: 了解 Octomate 的三个部署层级，以及为什么多节点集群属于后续里程碑。
+description: 了解 Octomate 的三个部署层级 —— 从 macOS 桌面应用到自托管服务端 —— 以及为什么多节点集群属于后续里程碑。
 ---
 
 Octomate 采用同一套代码库与可替换的运行时边界，按复杂度分为三个部署层级。
 
 :::caution[当前仅支持单实例部署]
-现阶段请直接使用 **Tier 2** 并保持单实例运行（`replicas: 1`）。多节点集群（Tier 3）属于后续里程碑。
+个人本机开箱即用可选择 **Tier 1**（Apple Silicon macOS 桌面应用），常驻服务端请使用 **Tier 2** 并保持单实例运行（`replicas: 1`）。多节点集群（Tier 3）属于后续里程碑。
 :::
 
 ## 部署矩阵
 
 | 层级 | 状态 | 运行形态与 Trunkline | 状态与存储 | 默认 Habitat |
 |---|---|---|---|---|
-| **Tier 1** 本地桌面 | *规划中* | Electron 桌面应用 + 本地后台 Daemon；内置 WebView 与浏览器共用 | SQLite (WAL) + 本地 opendal 文件存储 | `srt` / `native` |
-| **Tier 2a** 单机服务 | **可用**（macOS 已验证） | 单进程 `octomate`（LaunchAgent / systemd）；内嵌 Trunkline，可配 Tailscale / Caddy | SQLite (WAL) + 本地 opendal 文件存储 | `srt` / `native` |
+| **Tier 1** 本地桌面 | **可用**（Apple Silicon macOS） | 独立 macOS Electron 应用 + 内置隔离 Python 服务与预构建 `Trunkline`（亦可通过 `OCTOMATE_DESKTOP_URL` 连远端） | SQLite (WAL) + 本地 opendal 文件存储（`~/.octomate`） | `native`（内置 `srt` / `sbx` 引导安装） |
+| **Tier 2a** 单机服务 | **可用**（macOS 已验证） | 单进程 `octomate`（LaunchAgent / systemd）；内嵌 `Trunkline`，可配 Tailscale / Caddy | SQLite (WAL) + 本地 opendal 文件存储 | `srt` / `native` |
 | **Tier 2b** 容器部署 | **可用**（Docker Compose） | `replicas: 1` Compose 或单节点 K3s；独立 Nginx / Ingress 或内嵌 | 宿主机卷 / RWO PVC 上的 SQLite | `sbx`（或 `srt`） |
 | **Tier 3** 多节点集群 | *远期里程碑* | 拆分 Core、Bots、Agent Workers、Habitat Plane；静态资源经 CDN / Ingress 分发 | Postgres + Redis / NATS + opendal S3 | `sbx` microVM 集群 |
+
+:::note[非常抱歉 —— Tier 1 桌面应用目前仅支持 Apple Silicon macOS]
+向 Linux、Windows 与 Intel Mac 用户致歉：独立打包的桌面应用目前**仅提供 Apple Silicon（`arm64`）macOS 版本**，跨平台桌面端仍在规划中。在此之前，请使用 Tier 2a（[Linux](/zh/get-started/deploy/linux/) / [macOS 服务端](/zh/get-started/deploy/macos/)）或 Tier 2b（[Docker Compose](/zh/get-started/deploy/docker/)，Windows 推荐路径）。
+:::
 
 ## 为什么当前仅支持单实例？
 
@@ -29,10 +33,11 @@ Octomate 采用同一套代码库与可替换的运行时边界，按复杂度�
 
 同时运行两个实例连接同一个数据库，可能导致同一个 `Thread` 被重复唤醒，或中断信号无法送达实际持有运行的进程。
 
-## 如何选择 Tier 2a 与 Tier 2b
+## 如何选择 Tier 1、Tier 2a 与 Tier 2b
 
-- **选择 Tier 2a（macOS / Linux 原生系统服务）**：如果你部署在 Mac mini、主力 Mac 或 Linux VPS 上，希望获得低开销的 `srt`（Seatbelt / bubblewrap）或 `native` Habitat，并直接复用宿主账号的 Agent 登录态。
-- **选择 Tier 2b（Docker Compose）**：如果你需要容器化交付、运行在 **Windows**（通过 Docker Desktop Linux 容器）上，或者希望将 Python / Node / Agent 运行时依赖全部隔离在镜像内。
+- **选择 Tier 1（[桌面应用（macOS）](/zh/get-started/deploy/desktop/)）**：如果你使用 Apple Silicon Mac，希望零环境配置立即上手 —— 内置 Python 与 `Trunkline`、自动探测本机 Agent 登录态、后台导入历史对话，并在应用内直接管理 Habitat、Config 与 Telemetry。
+- **选择 Tier 2a（[macOS 服务端](/zh/get-started/deploy/macos/) / [Linux](/zh/get-started/deploy/linux/)）**：如果你在 Mac mini、主力 Mac 或 Linux VPS 上运行常驻服务，用于跨设备访问、接入 IM 渠道或小团队共用，希望获得低开销的 `srt` 或 `native` Habitat 并直接复用宿主账号的 Agent 登录态。
+- **选择 Tier 2b（[Docker Compose](/zh/get-started/deploy/docker/)）**：如果你需要容器化交付、运行在 **Windows**（通过 Docker Desktop Linux 容器）上，或者希望将 Python / Node / Agent 运行时依赖全部隔离在镜像内。
 
 :::caution[容器内的 SRT 限制]
 在 Docker 或 K3s 容器内运行 `srt`（Linux bubblewrap）通常需要开启 unprivileged user namespaces 或 `SYS_ADMIN`，受限容器运行时往往会拦截该能力。容器部署建议优先使用 `sbx`（进程外 microVM），或显式配置所需 Linux Capabilities。

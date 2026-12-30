@@ -119,8 +119,18 @@ The authenticated upload and its position in the root transcript.
 | `recorded` | `set[str]` | `field(default_factory=set)` | — |
 | `catchup_end` | `int` | `0` | — |
 | `offset` | `int` | `0` | — |
+| `once` | `bool` | `False` | — |
+| `replay_dirty` | `bool` | `False` | — |
 | `replay` | `bool` | — | — |
 | `awake_signal` | `NativeAwakeSignal` | — | — |
+
+#### `flush_replay`
+
+```python
+async def flush_replay(self, threads: ThreadManager) -> None
+```
+
+Publish one summary refresh if quiet catch-up persisted new rows.
 
 #### `next_turn`
 
@@ -128,6 +138,7 @@ The authenticated upload and its position in the root transcript.
 async def next_turn(
     self,
     source: AsyncGenerator[ReactStreamEvent[str]],
+    threads: ThreadManager | None = None,
 ) -> AsyncGenerator[ReactStreamEvent[str]] | None
 ```
 
@@ -154,6 +165,7 @@ commits the run. Subagent transcripts do not publish on this surface.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `run_id` | `str` | — | — |
+| `state` | `TranscriptState` | — | — |
 | `files` | `FileManager` | — | — |
 | `threads` | `ThreadManager` | — | — |
 | `locks` | `SessionLocks` | — | — |
@@ -179,6 +191,7 @@ Untrusted result metadata can name a capture, never authorize its use.
 async def open(
     cls,
     run_id: str,
+    native_turn_id: str | None = None,
     state: TranscriptState,
     conversations: ConversationManager,
     files: FileManager,

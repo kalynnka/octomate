@@ -1,9 +1,9 @@
 ---
 title: Workflow & Releases
-description: Planning conventions, Conventional Commit PR titles, squash merges, three-package Release Please releases, and wire-protocol compatibility.
+description: Plan changes, write Conventional Commits, release the Python packages and apps, and promote a Mac beta to a release candidate.
 ---
 
-Octomate follows a lightweight written-plan workflow and releases its three Python packages independently through Release Please.
+Octomate uses one Release Please pull request to review the next versions of three Python packages, the web app, and the Mac app. Each component has its own version and changelog.
 
 ## 1. Planning & reviewable units
 
@@ -15,7 +15,7 @@ Larger changes are written up before implementation as a project plan (covering 
 
 ## 2. Pull requests & Conventional Commits
 
-All pull requests merge with **Squash and merge** (merge commits and rebase merges are disabled). Keep the default squash title (matching the PR title) and empty squash body so each PR produces exactly one clean changelog entry.
+Use **Squash and merge**. Keep the PR title as the squash commit title and normally leave the body empty. When requesting a specific version, keep the `Release-As` footer in the final commit on `main`.
 
 The [PR title check](https://github.com/kalynnka/octomate/blob/main/.github/workflows/pr-title.yml) enforces:
 
@@ -26,23 +26,45 @@ The [PR title check](https://github.com/kalynnka/octomate/blob/main/.github/work
 ```
 
 - **Allowed kinds:** `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `perf`.
-- **Breaking changes (`!`):** place `!` immediately before `:`. Because the squash commit body stays empty, the title must carry `!` and name which package breaks via scope (`core`, `cli`, `protocol`, or comma-separated `core,cli`). Feature scopes like `gateway` or `inkling` (or no scope) apply to `octomate` core.
+- **Breaking changes** use `!` immediately before `:`. For Python packages, identify the affected components with `core`, `cli`, `protocol`, or a combination such as `core,cli`. Feature scopes like `gateway` or `inkling` and an omitted scope default to `octomate` core.
 - **Consumer ranges:** when a breaking change in `protocol` or `cli` affects downstream consumers, update their compatible version ranges in the same PR.
 
-## 3. Independent three-package releases
+## 3. Review and publish a release
 
-Three Python distributions release independently from one consolidated Release Please pull request:
+The [Release workflow](https://github.com/kalynnka/octomate/blob/main/.github/workflows/release.yml) collects releasable changes on `main` into a release PR. Review each proposed version and changelog. **Merge the release PR when you want to publish** the listed components. You can let several changes accumulate first.
 
-| Package | Source path | Git tag |
+| Component | Source paths | Example Git tag |
 |---|---|---|
-| `octomate` | `octomate/` and root project metadata | `octomate-vX.Y.Z` |
-| `octomate-cli` | `cli/` | `octomate-cli-vX.Y.Z` |
-| `octomate-protocol` | `protocol/` | `octomate-protocol-vX.Y.Z` |
+| Server | `octomate/`, `tentacles/`, root project metadata | `octomate-v0.2.0` |
+| CLI | `cli/` | `octomate-cli-v0.0.8` |
+| Protocol | `protocol/` | `octomate-protocol-v0.0.6` |
+| Web app | `app/` | `octomate-web-v0.1.0` |
+| Mac app | `desktop/` and bundled changes from `app/` | `octomate-app-v0.1.0-beta.1` |
 
-- Release Please assigns commits by changed path (excluding `tests/`, `docs/`, `app/`, CI, and editor config from triggering server releases — see `release-please-config.json`).
-- Before `1.0.0`, breaking changes bump the minor version; features and fixes bump the patch.
-- On release PR updates, the workflow runs `uv lock` and commits any lockfile change so full checks run cleanly.
-- After merging the release PR, Release Please tags each changed package, CI verifies Python 3.12 and 3.13 plus throwaway server/client wheel installs, and one trusted-publisher job per package publishes to PyPI.
+Before `1.0.0`, the Python packages and web app increment the minor version for breaking changes and the patch version for features and fixes.
+
+The Mac app bundles the web UI. A web fix therefore goes into both changelogs, while a Mac-only fix leaves the web version unchanged. A commit touching both paths appears once per changelog. A web-only `Release-As` affects just the web version.
+
+The workflow runs `uv lock` on the release PR. After merge, Release Please creates the tags and GitHub releases. Once checks pass, CI publishes the selected Python distributions to PyPI and attaches the web `.tar.gz` and Apple silicon `.dmg` to their respective [GitHub releases](https://github.com/kalynnka/octomate/releases), each with a `.sha256` checksum.
+
+### Move the Mac app from beta to RC
+
+The [app configuration](https://github.com/kalynnka/octomate/blob/main/release-please-config.json) starts at `0.1.0-beta.1`. Each subsequent app release increments the suffix automatically. GitHub marks these releases as prereleases.
+
+1. Choose a PR that changes only `desktop/`. In the squash dialog, put the version in the commit body. Keep the blank line shown here.
+
+   ```text
+   chore(app): prepare the first release candidate
+
+   Release-As: 0.1.0-rc.1
+   ```
+
+2. Check that the **next release PR** proposes `0.1.0-rc.1` for the Mac app. Merge it to publish `octomate-app-v0.1.0-rc.1`. Later app releases advance to `rc.2`, `rc.3`, and so on without another footer.
+3. When ready for `0.1.0`, set `packages.desktop.prerelease` to `false` while keeping `versioning` set to `prerelease`. Update the [release tests](https://github.com/kalynnka/octomate/blob/main/.github/release/bundled-web.test.cjs) for the new policy. With a releasable app change pending, verify that the release PR drops the suffix before merging.
+
+:::tip[Build a draft for testing]
+Run **Actions → Release app → Run workflow** with an unused RC version to build a DMG for review. The [manual workflow](https://github.com/kalynnka/octomate/blob/main/.github/workflows/release-app.yml) creates an unpublished draft. It leaves the Release Please manifest unchanged. Reserve a different version for the automated release.
+:::
 
 ## 4. Wire-protocol compatibility
 

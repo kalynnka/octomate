@@ -1,11 +1,15 @@
 ---
-title: macOS
-description: End-to-end tested macOS deployment using the interactive wizard and a GUI LaunchAgent.
+title: macOS Server
+description: End-to-end tested macOS Tier 2a server deployment using the interactive wizard and a GUI LaunchAgent.
 ---
 
-**macOS is Octomate's primary end-to-end tested deployment flow.** The CLI prepares an isolated installation directory and runs Octomate as a GUI `LaunchAgent` under your desktop account, keeping the server in the same user context as your agent harnesses and their logins.
+:::tip[Looking for the bundled Mac app?]
+For personal local use on an Apple Silicon Mac without installing `uv`, `Python`, or `pnpm`, start with **[Desktop App (macOS)](/en/get-started/deploy/desktop/)** (Tier 1). Follow this page when you want an always-on **Tier 2a** `LaunchAgent` server for multi-device access, IM channels, or Intel Macs.
+:::
 
-Prefer to hand installation to your agent? Copy the prompt in [Quickstart](/en/get-started/quickstart/#tldr--let-your-agent-set-it-up).
+**macOS is Octomate's primary end-to-end tested server deployment flow.** The CLI prepares an isolated installation directory and runs Octomate as a GUI `LaunchAgent` under your desktop account, keeping the server in the same user context as your agent harnesses and their logins.
+
+Prefer to hand installation to your agent? Copy the prompt in [Quickstart](/en/get-started/quickstart/#tldr--let-your-agent-set-up-a-server).
 
 ## 1. Prepare with the wizard
 

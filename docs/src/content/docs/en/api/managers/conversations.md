@@ -184,7 +184,12 @@ Change the thread's status without touching its ledger or bindings.
 #### `rename`
 
 ```python
-async def rename(self, thread: Thread, title: str | None) -> Thread
+async def rename(
+    self,
+    thread: Thread,
+    title: str | None,
+    replay: bool = False,
+) -> Thread
 ```
 
 Give the thread the name the runtime running it grabbed for itself.
@@ -195,6 +200,9 @@ on overwriting, because the runtime revises it as the session goes on. A
 name with nothing in it is not one, and leaves the thread as it was.
 A group's main chat keeps its platform name, and a DM keeps the bot's
 name; only their work sub-threads take generated titles.
+
+When `replay=True`, the title comes from historical transcript catch-up,
+so `updated_at` is left untouched and no live `UserTopic` event is sent.
 
 #### `bind`
 
@@ -334,6 +342,14 @@ def publish_subagent(
 
 Only the owner can read conversations. Keep replies on the thread stream.
 
+#### `publish_replay_summary`
+
+```python
+async def publish_replay_summary(self, address: ChannelAddress) -> None
+```
+
+Emit one coalesced UserTopic update after a quiet historical replay.
+
 #### `store_messages`
 
 ```python
@@ -341,6 +357,8 @@ async def store_messages(
     self,
     messages: list[ThreadMessage],
     thread: Thread,
+    quiet: bool = False,
+    historical: bool = False,
 ) -> None
 ```
 
@@ -350,6 +368,11 @@ The row is touched, not only appended to. `updated_at` fires on an update
 of the thread and writing to its ledger is not one, so a session being
 tailed right now would keep the timestamp it was created with and sink, in
 a listing ordered by it, under threads nothing has ever said a word in.
+
+When `historical=True`, `updated_at` tracks the transcript's own message
+timestamps rather than wall-clock import time. When `quiet=True`, live
+`UserTopic` notifications are suppressed so a catch-up stream can emit one
+summary refresh at the end instead of flooding the sidebar.
 
 A thread nobody has named takes its name from this row when a person wrote
 it. The listing carries no messages, so the first thing said is the only
@@ -364,6 +387,9 @@ async def record_artifact(
     artifact: Artifact,
     sender: UserProfile,
     agent_tentacle_id: str,
+    happened_at: datetime | None = None,
+    quiet: bool = False,
+    historical: bool = False,
 ) -> ThreadArtifact
 ```
 
@@ -417,6 +443,8 @@ async def record_inbounds(
     actor_kind: ChannelActorKind = 'human',
     agent_tentacle_id: str | None = None,
     happened_at: datetime | None = None,
+    quiet: bool = False,
+    historical: bool = False,
 ) -> list[ThreadMessage]
 ```
 
@@ -447,6 +475,8 @@ async def record_outbound(
     actor_kind: ChannelActorKind = 'agent',
     message_text: str | None = None,
     raw: str = '',
+    quiet: bool = False,
+    historical: bool = False,
 ) -> ThreadMessage
 ```
 
@@ -673,6 +703,7 @@ async def record_native_prompt(
     timestamp: datetime,
     actor_kind: ChannelActorKind = 'human',
     attachments: list[InlineAttachment[bytes]] | None = None,
+    quiet: bool = False,
 ) -> ThreadMessage
 ```
 
@@ -720,6 +751,7 @@ async def bind_native_run(
     prompts: dict[UUID7, UUID7],
     answer: str,
     sender: UserProfile,
+    quiet: bool = False,
 ) -> UUID7 | None
 ```
 
@@ -960,6 +992,7 @@ Agent conversations and their model message history.
 | `RunT` | — | `TypeVar('RunT', bound=AgentRun)` | — |
 | `request_usage_adapter` | `TypeAdapter[RequestUsage]` | `TypeAdapter(RequestUsage)` | — |
 | `RUN_BRIEF_MAX` | — | `600` | — |
+| `MESSAGE_ID_BATCH_SIZE` | — | `500` | — |
 
 ### `ConversationNotFound`
 
@@ -976,6 +1009,43 @@ class IncompleteCompactionContext(ValueError)
 ```
 
 Native provenance cannot yet establish the effective context.
+
+### `SurvivingAfterSlice`
+
+`dataclass`
+
+```python
+@dataclass(frozen=True)
+class SurvivingAfterSlice
+```
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `compaction_id` | `UUID7` | — | — |
+| `min_position` | `int` | — | — |
+| `order_offset` | `int` | — | — |
+
+### `EffectiveContextPlan`
+
+`dataclass`
+
+```python
+@dataclass(frozen=True)
+class EffectiveContextPlan
+```
+
+**Attributes**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `after_slices` | `tuple[SurvivingAfterSlice, ...]` | — | — |
+| `archive_skip` | `int` | — | — |
+| `archive_len` | `int \| None` | — | — |
+| `uncompacted` | `bool` | — | — |
+| `has_surviving_archive` | `bool` | — | — |
+| `empty` | `bool` | — | — |
 
 ### `ConversationManager`
 
@@ -1042,6 +1112,22 @@ async def has_history(self, conversation_id: UUID7) -> bool
 
 Whether the conversation has any archived run messages.
 
+#### `plan_effective_context`
+
+```python
+async def plan_effective_context(
+    self,
+    session: AsyncSession,
+    conversation_id: UUID7,
+    pending: tuple[UUID7, ...] = (),
+) -> EffectiveContextPlan
+```
+
+Validate compaction links and compute surviving slices from stage counts.
+
+Only the `K` linked compaction summaries are loaded into Python; exact
+prefix equality is enforced when compactions are recorded.
+
 #### `effective_messages`
 
 ```python
@@ -1064,15 +1150,12 @@ async def effective_message_ids(
 ) -> list[UUID7]
 ```
 
-Replay complete, ordered rewrites over the run archive.
+Resolve surviving message ids in effective order in the database.
 
-Each input must match the effective prefix at that boundary. Later run
-messages follow its replacement; unknown membership or order cannot be
-replayed safely and is refused rather than reviving the archive. Only
-message ids are replayed; bodies are loaded for the final context.
-
-Native adapters may exclude their pending boundaries while proving the
-next rewrite. Agent context reads never exclude a boundary.
+Unknown membership or order cannot be replayed safely and is refused
+rather than reviving the archive. Native adapters may exclude their
+pending boundaries while proving the next rewrite; agent context reads
+never exclude a boundary.
 
 #### `record_context_compaction`
 
@@ -1452,6 +1535,7 @@ async def record_external_run(
     permission_mode: AgentPermissionMode | None = None,
     cwd: Path | None = None,
     native_session_id: str,
+    native_turn_id: str | None = None,
     source: str | None = None,
     start_offset: int | None = None,
     end_offset: int | None = None,
@@ -1810,6 +1894,14 @@ The runs in the history of the thread's own conversations — its agents', not
 the subagents' those agents spawned. A fork's history holds the runs it was
 forked with, so those are its own too. A selected conversation scopes the
 read to that conversation, including a subagent.
+
+### `effective_ids_cte`
+
+```python
+def effective_ids_cte(conversation_id: UUID7, plan: EffectiveContextPlan) -> CTE
+```
+
+Build a small CTE yielding surviving `(model_message_id, ord)` rows.
 
 ## `octomate.managers.deferred`
 
