@@ -443,6 +443,9 @@ async def stream_session(
     async with connect(
         url,
         additional_headers={"Authorization": f"Bearer {credential.get_secret_value()}"},
+        compression=None
+        if urlsplit(url).hostname in {"127.0.0.1", "localhost", "::1"}
+        else "deflate",
     ) as websocket:
         initial_snapshot: dict[str, JsonValue] | None = None
         if once:

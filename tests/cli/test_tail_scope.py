@@ -86,6 +86,7 @@ async def test_extra_uploads_require_user_opt_in(
     received: list[str | bytes] = []
 
     async def server(websocket: ServerConnection) -> None:
+        assert not websocket.protocol.extensions
         await websocket.recv()
         await websocket.send(welcome.model_dump_json())
         await websocket.send(StreamFinalize().model_dump_json())

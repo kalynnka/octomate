@@ -122,15 +122,21 @@ def test_history_ignores_children_links_and_open_turns_and_reports_damage(
 def test_message_counting_for_codex_and_claude() -> None:
     assert (
         codex_history.count_message(
-            b'{"type":"event_msg","payload":{"type":"user_message"}}'
+            b'{"type":"response_item","payload":{"type":"message","role":"user"}}'
         )
         == 1
     )
     assert (
         codex_history.count_message(
-            b'{"type":"event_msg","payload":{"type":"agent_message"}}'
+            b'{"type":"response_item","payload":{"type":"message","role":"assistant"}}'
         )
         == 1
+    )
+    assert (
+        codex_history.count_message(
+            b'{"type":"response_item","payload":{"type":"message","role":"developer"}}'
+        )
+        == 0
     )
     assert (
         codex_history.count_message(

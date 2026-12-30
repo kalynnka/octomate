@@ -34,21 +34,24 @@ def default_profile_dir() -> Path:
 
 def count_message(raw: bytes) -> int:
     """Count human prompts and assistant replies in one raw Codex rollout line."""
-    if b'"event_msg"' not in raw or (
-        b'"user_message"' not in raw and b'"agent_message"' not in raw
+    if (
+        b'"response_item"' not in raw
+        or b'"message"' not in raw
+        or (b'"user"' not in raw and b'"assistant"' not in raw)
     ):
         return 0
     try:
         record = json.loads(raw)
     except ValueError:
         return 0
-    if not isinstance(record, dict) or record.get("type") != "event_msg":
+    if not isinstance(record, dict) or record.get("type") != "response_item":
         return 0
     payload = record.get("payload")
-    if isinstance(payload, dict) and payload.get("type") in {
-        "user_message",
-        "agent_message",
-    }:
+    if (
+        isinstance(payload, dict)
+        and payload.get("type") == "message"
+        and payload.get("role") in {"user", "assistant"}
+    ):
         return 1
     return 0
 

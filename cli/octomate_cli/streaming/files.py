@@ -40,6 +40,7 @@ from itertools import zip_longest
 from pathlib import Path
 from time import monotonic
 from typing import Literal
+from urllib.parse import urlsplit
 
 from httpx2 import HTTPError
 from octomate_protocol.stream import (
@@ -90,7 +91,7 @@ REFUSED = 1008
 LOCK_GRACE = 15.0
 LOCK_POLL = 0.2
 
-SNAPSHOT_CHUNK_SIZE = 64 * 1024
+SNAPSHOT_CHUNK_SIZE = 512 * 1024
 STREAM_ACK_TIMEOUT = 60.0
 
 try:
@@ -425,6 +426,9 @@ async def stream_session(
     async with connect(
         url,
         additional_headers={"Authorization": f"Bearer {credential.get_secret_value()}"},
+        compression=None
+        if urlsplit(url).hostname in {"127.0.0.1", "localhost", "::1"}
+        else "deflate",
     ) as websocket:
         await websocket.send(
             StreamHello(

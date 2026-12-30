@@ -550,7 +550,7 @@ function setupGuideShell(options) {
   importWidget.addEventListener('mouseleave', () => {
     importHovering = false
     if (importAutoHideScheduled && !importDismissed && !importWidget.hidden) {
-      scheduleImportAutoHide(1800)
+      scheduleImportAutoHide(900)
     }
   })
 
@@ -622,7 +622,7 @@ function setupGuideShell(options) {
       if (failed) subEl.textContent = `${failed} item${failed === 1 ? '' : 's'} failed (see logs/server.log)`
       if (!importAutoHideScheduled) {
         importAutoHideScheduled = true
-        scheduleImportAutoHide(failed ? 8500 : 4500)
+        scheduleImportAutoHide(failed ? 4500 : 1800)
       }
     }
     requestAnimationFrame(updateFloatingOffsets)
