@@ -16,7 +16,7 @@
         <span aria-label="History"></span>
       </nav>
     </header>
-    <main>
+    <main data-scene="section">
       <section role="status">
         <img class="brand" src="Octomate.svg" width="88" height="88" alt="">
         <h1 id="stage">Preparing Octomate</h1>
@@ -32,11 +32,11 @@
         <button class="primary" id="retry" hidden>Try Again</button>
       </section>
       <form id="welcome" hidden>
-        <img class="brand" src="Octomate.svg" width="92" height="92" alt="">
+        <img class="brand" src="Octomate.svg" width="88" height="88" alt="">
         <h1>Welcome to Octomate</h1>
-        <p class="subtitle">Work with your coding agents in one local workspace.</p>
-        <label class="field">Your name
-          <input name="username" placeholder="Enter your name" autocomplete="off" spellcheck="false" required aria-describedby="hint">
+        <p class="subtitle">Your agents and workspaces, wherever they run.</p>
+        <label class="field">How should Octomate greet you?
+          <input name="username" placeholder="Name or nickname" autocomplete="off" spellcheck="false" required aria-describedby="hint">
         </label>
         <small id="hint" aria-live="polite"></small>
       </form>

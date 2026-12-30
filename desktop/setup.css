@@ -63,7 +63,12 @@ body {
   -webkit-app-region: no-drag;
 }
 
-.steps[hidden] { display: none; }
+.steps[hidden] {
+  display: inline-flex;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
 
 .steps span {
   width: 6px;
@@ -95,6 +100,8 @@ main > :is(section, form, div) {
 }
 
 main > [hidden] { display: none; }
+
+main > section { min-height: 280px; }
 
 .brand {
   display: block;
@@ -135,7 +142,8 @@ h1 {
   color: var(--color-ink);
 }
 
-#welcome h1 { font-size: 28px; }
+#welcome h1,
+section:not(:has(#installation:not([hidden]))) h1 { font-size: 28px; }
 
 .subtitle {
   margin: 8px auto 0;
@@ -425,7 +433,13 @@ fieldset input {
   border-top: 1px solid var(--card-divider);
 }
 
-.actions[hidden] { display: none; }
+.actions[hidden] {
+  display: flex;
+  visibility: hidden;
+  opacity: 0;
+  border-top-color: transparent;
+  pointer-events: none;
+}
 
 .actions-right {
   display: flex;
@@ -488,8 +502,10 @@ button:focus-visible {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  main { animation: lt-fade-up var(--motion-base) var(--ease-out) both; }
+  main { animation: lt-fade-in var(--motion-fast) var(--ease-out) both; }
   main[data-scene="finish"] { animation: lt-fade-out var(--motion-fast) var(--ease-out) both; pointer-events: none; }
+  .steps { transition: opacity var(--motion-fast) var(--ease-out); }
+  .actions { transition: opacity var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out); }
   .steps span { transition: width var(--motion-base) var(--ease-out), background var(--motion-fast); }
   fieldset label { transition: color var(--motion-fast); }
   fieldset::before { transition: translate var(--motion-base) var(--ease-out); }

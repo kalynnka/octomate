@@ -36,7 +36,7 @@ function scene(name) {
 
 function show(page, step = 0) {
   currentStep = step
-  if (step) scene(page)
+  scene(page)
   const nav = document.querySelector('.steps')
   nav.hidden = !step
   Array.from(nav.children).forEach((dot, i) => {
@@ -66,7 +66,6 @@ function show(page, step = 0) {
 }
 
 function progress(stage, ids, count) {
-  scene(stage)
   show('section')
   document.getElementById('installation').hidden = true
   const steps = {
@@ -86,7 +85,6 @@ function progress(stage, ids, count) {
 ipcRenderer.on('progress', (_, stage, ids, count) => progress(stage, ids, count))
 
 ipcRenderer.on('installing', (_, ids) => {
-  scene('installing')
   show('section')
   const installation = document.getElementById('installation')
   installation.hidden = false
@@ -117,7 +115,7 @@ ipcRenderer.on('installing', (_, ids) => {
 })
 
 ipcRenderer.on('retry-install', (_, ids) => {
-  scene('retry')
+  show('section')
   for (const row of document.querySelectorAll('#installation .installing')) {
     row.className = 'failed'
     row.lastElementChild.textContent = 'Failed'
@@ -174,7 +172,7 @@ function welcome() {
 
   show('#welcome', 1)
   validate()
-  input.focus()
+  input.focus({ preventScroll: true })
   input.addEventListener('input', validate)
   form.addEventListener('submit', event => {
     event.preventDefault()
@@ -184,7 +182,7 @@ function welcome() {
   back.onclick = () => {
     if (currentStep === 2) {
       show('#welcome', 1)
-      input.focus()
+      input.focus({ preventScroll: true })
     } else if (currentStep === 3) {
       review()
     }
@@ -207,7 +205,7 @@ ipcRenderer.once('review-agents', (_, agents) => {
   const list = document.querySelector('#agents ul')
   const detected = Object.values(agents).filter(status => status === 'credentials detected').length
   document.getElementById('summary').textContent = detected
-    ? 'Enable the agents you want to use on this Mac.'
+    ? 'Enable the agents you want to start with.'
     : 'No sign-ins found yet. You can still explore Octomate.'
   for (const [id, status] of Object.entries(agents)) {
     const row = document.createElement('li')
