@@ -337,6 +337,7 @@ class DeepseekEventTailer:
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
         """Fold one history entry; the route validates the sequence framing."""
         event = entry.event
+        state.offset = event.seq + 1
         assert state.compactions is not None
         await state.compactions.consume(event)
         if event.type == "compaction/end" and state.open_turn is None:

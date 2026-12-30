@@ -4,8 +4,12 @@ Logfire and logging, and registers the tentacles the config declares."""
 from __future__ import annotations
 
 import logging
+import os
+from typing import Literal
 
 import logfire
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanProcessor
 
 from octomate import Octomate
 from octomate.config import (
@@ -15,6 +19,7 @@ from octomate.config import (
     ClaudeCodeConfig,
     CodexConfig,
     DeepseekConfig,
+    DesktopConfig,
     DiscoveredOAuthMcpConfig,
     InklingConfig,
     OAuthMcpConfig,
@@ -28,9 +33,14 @@ from octomate.config.channels import (
     NapcatChannelConfig,
     SlackChannelConfig,
 )
+from octomate.config.observability import (
+    LogfireExporterConfig,
+    OtlpExporterConfig,
+)
 from octomate.config.tentacles import TentacleConfigVariant
 from octomate.database import engine as db_engine
 from octomate.providers import ProviderHttpLogFilter
+from octomate.telemetry import parse_otlp_headers
 from octomate.tentacles.base import Tentacle, TentacleLogFormatter, TentacleLogHandler
 from octomate.tentacles.mcp import build_mcp
 from octomate.utils import require_extra_deps
@@ -144,6 +154,10 @@ def build_tentacle(
             from octomate.tentacles.trunkline import TrunklineTentacle
 
             return TrunklineTentacle(id, octomate, config=tentacle_config)
+        case DesktopConfig():
+            from octomate.tentacles.desktop import DesktopTentacle
+
+            return DesktopTentacle(id, octomate, config=tentacle_config)
         case BareMcpConfig() | OAuthMcpConfig() | DiscoveredOAuthMcpConfig():
             return build_mcp(id, tentacle_config, octomate)
 
@@ -157,17 +171,40 @@ def create_app() -> Octomate:
     serves calls the factory (`octomate service serve --reload`). The Octomate
     server runner enters tentacles after Uvicorn opens its HTTP listener.
     """
+    telemetry = config.telemetry
+    additional_processors: list[SpanProcessor] = []
+    send_to_logfire: Literal["if-token-present", False] = False
+    advanced: logfire.AdvancedOptions | None = None
+    match telemetry.exporter:
+        case LogfireExporterConfig(base_url=base_url):
+            send_to_logfire = "if-token-present"
+            advanced = logfire.AdvancedOptions(base_url=base_url) if base_url else None
+        case OtlpExporterConfig(endpoint=raw_endpoint):
+            endpoint = raw_endpoint.rstrip("/")
+            if not endpoint.endswith("/v1/traces"):
+                endpoint += "/v1/traces"
+            os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = endpoint
+            additional_processors.append(
+                BatchSpanProcessor(
+                    OTLPSpanExporter(
+                        endpoint=endpoint,
+                        headers=parse_otlp_headers(
+                            os.environ.get("OTEL_EXPORTER_OTLP_HEADERS")
+                        )
+                        or None,
+                    )
+                )
+            )
+        case None:
+            pass
     logfire.configure(
-        service_name=config.logfire.service_name,
-        environment=config.logfire.environment,
-        distributed_tracing=config.logfire.distributed_tracing,
-        send_to_logfire="if-token-present" if config.logfire.send_to_logfire else False,
-        advanced=(
-            logfire.AdvancedOptions(base_url=config.logfire.base_url)
-            if config.logfire.base_url
-            else None
-        ),
-        console=logfire.ConsoleOptions() if config.logfire.console else False,
+        service_name=telemetry.service_name,
+        environment=telemetry.environment,
+        distributed_tracing=telemetry.distributed_tracing,
+        send_to_logfire=send_to_logfire,
+        additional_span_processors=additional_processors or None,
+        advanced=advanced,
+        console=logfire.ConsoleOptions() if telemetry.console else False,
         scrubbing=logfire.ScrubbingOptions(
             extra_patterns=[
                 "conversation_address",
@@ -179,16 +216,16 @@ def create_app() -> Octomate:
                 "message_id",
             ]
         )
-        if config.logfire.scrub
+        if telemetry.scrub
         else False,
     )
     # Library auto-instrumentation is opt-in per library (diagnostic-session volume);
     # Octomate's own octomate.*-scoped spans are not behind these flags.
-    if config.logfire.instrument.pydantic_ai:
+    if telemetry.instrument.pydantic_ai:
         logfire.instrument_pydantic_ai()
-    if config.logfire.instrument.httpx:
+    if telemetry.instrument.httpx:
         logfire.instrument_httpx()
-    if config.logfire.instrument.sqlalchemy:
+    if telemetry.instrument.sqlalchemy:
         logfire.instrument_sqlalchemy(engine=db_engine())
 
     octomate = Octomate(

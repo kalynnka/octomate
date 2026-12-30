@@ -1,0 +1,761 @@
+/* ============================================================================
+   macOS Integrated Titlebar Strip (matches Trunkline Light & Dark background)
+   ========================================================================== */
+html.octomate-desktop-mac,
+html.octomate-desktop-mac body {
+  background: var(--page-bg);
+}
+
+#desktop-titlebar {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 28px;
+  zoom: calc(1 / var(--trk-zoom, 1));
+  z-index: 2147483635;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--page-bg);
+  border-bottom: 1px solid var(--line-divider);
+  -webkit-app-region: drag;
+  user-select: none;
+  pointer-events: auto;
+}
+
+#desktop-titlebar .dtb-title {
+  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  letter-spacing: -.01em;
+  color: var(--fg-3);
+}
+
+html.octomate-desktop-mac #root {
+  box-sizing: border-box;
+  padding-top: calc(28px / var(--trk-zoom, 1));
+  height: calc(100dvh / var(--trk-zoom, 1));
+  overflow: hidden;
+}
+
+html.octomate-desktop-mac #root > * {
+  height: 100% !important;
+  min-height: 0;
+}
+
+/* ============================================================================
+   Desktop Guide Layer — Apple Frosted Chrome
+   ========================================================================== */
+#desktop-guide-layer {
+  position: fixed;
+  inset: 0;
+  zoom: calc(1 / var(--trk-zoom, 1));
+  z-index: 2147483640;
+  pointer-events: none;
+  font: 13.5px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+
+  --dg-glass: rgb(250 246 238 / 90%);
+  --dg-border: rgb(26 24 20 / 13%);
+  --dg-divider: rgb(26 24 20 / 8%);
+  --dg-item-bg: rgb(255 252 246 / 68%);
+  --dg-shadow: 0 18px 48px rgb(20 18 14 / 20%), 0 4px 12px rgb(20 18 14 / 8%), inset 0 0 0 1px var(--dg-border);
+  --dg-primary-fill: color-mix(in srgb, var(--primary) 86%, var(--color-ink));
+  --dg-primary-ink: #fdf9f2;
+  --dg-secondary-bg: rgb(26 24 20 / 6%);
+  --dg-secondary-hover: rgb(26 24 20 / 10%);
+  --dg-focus: color-mix(in srgb, var(--primary) 30%, transparent);
+  --dg-scrim: rgb(18 16 12 / 36%);
+}
+
+[data-theme="dark"] #desktop-guide-layer {
+  --dg-glass: rgb(48 45 40 / 90%);
+  --dg-border: rgb(255 248 236 / 13%);
+  --dg-divider: rgb(255 248 236 / 8%);
+  --dg-item-bg: rgb(255 248 236 / 5%);
+  --dg-shadow: 0 22px 56px rgb(0 0 0 / 52%), 0 4px 14px rgb(0 0 0 / 30%), inset 0 0 0 1px var(--dg-border);
+  --dg-primary-fill: color-mix(in srgb, var(--primary) 88%, #9b3f0e);
+  --dg-primary-ink: #fffdf9;
+  --dg-secondary-bg: rgb(255 248 236 / 8%);
+  --dg-secondary-hover: rgb(255 248 236 / 14%);
+  --dg-scrim: rgb(10 9 7 / 48%);
+}
+
+#desktop-guide-layer * { box-sizing: border-box; }
+#desktop-guide-layer [hidden] { display: none !important; }
+
+/* Status-bar self-check trigger, aligned flush left of the habitats chip */
+#desktop-guide-trigger {
+  position: fixed;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 0;
+  border-left: 1px solid var(--line-color);
+  background: transparent;
+  color: var(--on-panel);
+  font: 500 9px/1 var(--font-mono);
+  letter-spacing: .04em;
+  cursor: pointer;
+}
+
+#desktop-guide-trigger svg {
+  opacity: .78;
+  flex-shrink: 0;
+}
+
+#desktop-guide-trigger:hover,
+#desktop-guide-trigger[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--color-accent);
+}
+
+#desktop-guide-trigger:hover svg,
+#desktop-guide-trigger[aria-expanded="true"] svg {
+  opacity: 1;
+}
+
+#desktop-guide-trigger:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--primary);
+}
+
+/* ============================================================================
+   Background History Import Corner Progress Widget
+   ========================================================================== */
+#desktop-import-widget {
+  position: fixed;
+  right: 12px;
+  bottom: 34px;
+  z-index: 14;
+  width: 280px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: var(--dg-glass);
+  backdrop-filter: blur(26px) saturate(1.35);
+  -webkit-backdrop-filter: blur(26px) saturate(1.35);
+  box-shadow: var(--dg-shadow);
+  color: var(--color-ink);
+  pointer-events: auto;
+}
+
+#desktop-import-widget[data-collapsed="true"] {
+  width: auto;
+  max-width: 312px;
+  padding: 8px 11px;
+}
+
+#desktop-import-widget[data-collapsed="true"] .diw-body {
+  display: none;
+}
+
+.diw-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.diw-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+#desktop-import-widget[data-state="done"] .diw-dot {
+  background: var(--color-sage);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-sage) 22%, transparent);
+}
+
+#desktop-import-widget[data-state="error"] .diw-dot {
+  background: var(--color-red);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-red) 22%, transparent);
+}
+
+.diw-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  color: var(--color-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diw-agent {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--fg-2);
+  background: var(--dg-secondary-bg);
+  flex-shrink: 0;
+}
+
+.diw-toggle,
+.diw-close {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-3);
+  font-size: 13px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.diw-toggle { margin-left: auto; }
+.diw-toggle:hover,
+.diw-close:hover {
+  background: var(--dg-secondary-bg);
+  color: var(--color-ink);
+}
+
+.diw-body {
+  margin-top: 8px;
+}
+
+.diw-counts {
+  font: 500 11.5px/1.35 var(--font-mono);
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.diw-bar {
+  position: relative;
+  height: 4px;
+  margin-top: 7px;
+  border-radius: 999px;
+  background: var(--dg-secondary-bg);
+  overflow: hidden;
+}
+
+.diw-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  width: 0%;
+  transition: width 200ms var(--ease-out);
+}
+
+#desktop-import-widget[data-state="done"] .diw-fill {
+  background: var(--color-sage);
+}
+
+#desktop-import-widget[data-state="error"] .diw-fill {
+  background: var(--color-red);
+}
+
+.diw-sub {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--color-red);
+}
+
+/* ============================================================================
+   5-Step Apple Quick Tour Overlay
+   ========================================================================== */
+#desktop-tour {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+
+#desktop-tour .dt-spot {
+  position: fixed;
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--primary) 65%, transparent),
+    0 0 0 4px color-mix(in srgb, var(--primary) 16%, transparent),
+    0 0 0 200vmax var(--dg-scrim);
+  pointer-events: none;
+}
+
+#desktop-tour .dt-card {
+  position: fixed;
+  width: 344px;
+  padding: 16px 18px 16px;
+  border-radius: 16px;
+  background: var(--dg-glass);
+  backdrop-filter: blur(26px) saturate(1.3);
+  -webkit-backdrop-filter: blur(26px) saturate(1.3);
+  box-shadow: var(--dg-shadow);
+  color: var(--color-ink);
+  pointer-events: auto;
+}
+
+#desktop-tour .dt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#desktop-tour .dt-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#desktop-tour .dt-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--dg-border);
+}
+
+#desktop-tour .dt-dots span[data-done] {
+  background: color-mix(in srgb, var(--primary) 42%, transparent);
+}
+
+#desktop-tour .dt-dots span[data-active] {
+  width: 18px;
+  background: var(--primary);
+}
+
+#desktop-tour .dt-skip {
+  border: 0;
+  border-radius: 980px;
+  padding: 3px 9px;
+  background: transparent;
+  color: var(--fg-2);
+  font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+#desktop-tour .dt-skip:hover {
+  background: var(--dg-secondary-bg);
+  color: var(--color-ink);
+}
+
+#desktop-tour h2 {
+  margin: 12px 0 5px;
+  font: 650 17px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+  letter-spacing: -.02em;
+  color: var(--color-ink);
+}
+
+#desktop-tour p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+
+#desktop-tour .dt-note {
+  margin-top: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--color-sage) 80%, var(--color-ink));
+  background: color-mix(in srgb, var(--color-sage) 12%, transparent);
+}
+
+#desktop-tour .dt-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 16px;
+  gap: 8px;
+}
+
+#desktop-tour .dt-back,
+#desktop-tour .dt-next {
+  height: 30px;
+  border: 0;
+  border-radius: 980px;
+  font: 550 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+#desktop-tour .dt-back {
+  padding: 0 14px;
+  background: var(--dg-secondary-bg);
+  color: var(--color-ink);
+}
+
+#desktop-tour .dt-back:hover { background: var(--dg-secondary-hover); }
+
+#desktop-tour .dt-next {
+  margin-left: auto;
+  padding: 0 18px;
+  background: var(--dg-primary-fill);
+  color: var(--dg-primary-ink);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 1px 2px rgb(0 0 0 / 12%);
+}
+
+#desktop-tour .dt-next:hover { filter: brightness(1.06); }
+
+/* ============================================================================
+   Self-Check Feature Guides Popover (Apple frosted sheet)
+   ========================================================================== */
+#desktop-guides-popover {
+  position: fixed;
+  right: 14px;
+  bottom: 34px;
+  z-index: 15;
+  width: min(368px, calc(100vw - 28px));
+  max-height: min(520px, calc(100vh - 96px));
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--dg-glass);
+  backdrop-filter: blur(28px) saturate(1.35);
+  -webkit-backdrop-filter: blur(28px) saturate(1.35);
+  box-shadow: var(--dg-shadow);
+  color: var(--color-ink);
+  pointer-events: auto;
+  overflow: hidden;
+}
+
+.dg-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 16px 12px 18px;
+  border-bottom: 1px solid var(--dg-divider);
+}
+
+.dg-head h2 {
+  margin: 0;
+  font: 650 16px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+  letter-spacing: -.015em;
+}
+
+.dg-head p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--fg-2);
+}
+
+.dg-close {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--dg-secondary-bg);
+  color: var(--fg-2);
+  font-size: 16px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.dg-close:hover {
+  background: var(--dg-secondary-hover);
+  color: var(--color-ink);
+}
+
+.dg-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 14px 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dg-border) transparent;
+}
+
+.dg-group {
+  margin: 10px 4px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+
+.dg-group:first-child { margin-top: 2px; }
+
+.dg-list {
+  border-radius: 12px;
+  background: var(--dg-item-bg);
+  box-shadow: inset 0 0 0 1px var(--dg-border);
+  overflow: hidden;
+}
+
+.dg-item + .dg-item {
+  border-top: 1px solid var(--dg-divider);
+}
+
+.dg-item summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.dg-item summary::-webkit-details-marker { display: none; }
+.dg-item summary:hover { background: var(--dg-secondary-bg); }
+
+.dg-item-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dg-item-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.dg-item-head span {
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.dg-chevron {
+  flex-shrink: 0;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--fg-3);
+}
+
+.dg-item[open] .dg-chevron { transform: rotate(90deg); color: var(--fg-2); }
+
+.dg-item-body {
+  padding: 2px 12px 12px;
+}
+
+.dg-item-body p {
+  margin: 0 0 9px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+
+.dg-show {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 980px;
+  background: var(--dg-secondary-bg);
+  color: var(--color-ink);
+  font: 550 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.dg-show:hover { background: var(--dg-secondary-hover); }
+
+.dg-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-top: 1px solid var(--dg-divider);
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+.dg-replay {
+  height: 28px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 980px;
+  background: var(--dg-primary-fill);
+  color: var(--dg-primary-ink);
+  font: 550 12.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.dg-replay:hover { filter: brightness(1.06); }
+
+/* ============================================================================
+   Non-blocking Click-Proximate Contextual First-Visit Tip
+   ========================================================================== */
+#desktop-lazy-tip {
+  position: fixed;
+  z-index: 16;
+  width: 312px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--dg-glass);
+  backdrop-filter: blur(26px) saturate(1.35);
+  -webkit-backdrop-filter: blur(26px) saturate(1.35);
+  box-shadow:
+    0 18px 46px rgb(20 18 14 / 22%),
+    0 4px 14px rgb(20 18 14 / 10%),
+    inset 0 0 0 1.5px color-mix(in srgb, var(--primary) 34%, var(--dg-border));
+  color: var(--color-ink);
+  pointer-events: auto;
+}
+
+#desktop-lazy-tip[data-wide="true"] {
+  width: min(364px, calc(100vw - 28px));
+}
+
+.dlt-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dlt-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+.dlt-head h3 {
+  margin: 0;
+  font: 650 14.5px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+}
+
+.dlt-dismiss {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-3);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dlt-dismiss:hover {
+  background: var(--dg-secondary-bg);
+  color: var(--color-ink);
+}
+
+.dlt-bullets {
+  margin: 9px 0 6px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-2);
+}
+
+.dlt-bullets li {
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--dg-item-bg);
+  box-shadow: inset 0 0 0 1px var(--dg-divider);
+}
+
+.dlt-bullets strong {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+#desktop-lazy-tip p {
+  margin: 7px 0 12px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--fg-2);
+}
+
+.dlt-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.dlt-more {
+  border: 0;
+  padding: 4px 8px;
+  border-radius: 980px;
+  background: transparent;
+  color: var(--fg-2);
+  font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.dlt-more:hover {
+  background: var(--dg-secondary-bg);
+  color: var(--color-ink);
+}
+
+.dlt-ok {
+  height: 26px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 980px;
+  background: var(--dg-primary-fill);
+  color: var(--dg-primary-ink);
+  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.dlt-ok:hover { filter: brightness(1.06); }
+
+/* Temporary focus pulse when clicking "Show in app" from Feature Guides */
+#desktop-guide-pulse {
+  position: fixed;
+  z-index: 18;
+  border-radius: 10px;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px var(--primary),
+    0 0 0 6px color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+#desktop-guide-layer button:focus-visible,
+#desktop-guide-layer summary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--dg-focus);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes dg-pop {
+    from { opacity: 0; transform: translateY(6px) scale(.98); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes dg-pulse {
+    0% { opacity: 0; transform: scale(.96); }
+    18%, 70% { opacity: 1; transform: none; }
+    100% { opacity: 0; transform: scale(1.02); }
+  }
+  @keyframes diw-slide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+  }
+  @keyframes diw-breathe {
+    0%, 100% { opacity: 1; }
+    50% { opacity: .45; }
+  }
+  #desktop-import-widget[data-state="running"] .diw-dot {
+    animation: diw-breathe 1.6s ease-in-out infinite;
+  }
+  .diw-fill.diw-indeterminate {
+    animation: diw-slide 1.2s ease-in-out infinite;
+  }
+  #desktop-tour .dt-spot {
+    transition: left 280ms var(--ease-out), top 280ms var(--ease-out), width 280ms var(--ease-out), height 280ms var(--ease-out), border-radius 280ms var(--ease-out);
+  }
+  #desktop-tour .dt-card {
+    animation: dg-pop 220ms var(--ease-out) both;
+    transition: left 280ms var(--ease-out), top 280ms var(--ease-out);
+  }
+  #desktop-tour[inert] { animation: lt-fade-out 150ms var(--ease-out) both; }
+  #desktop-tour .dt-dots span { transition: width 220ms var(--ease-out), background 160ms; }
+  #desktop-guides-popover,
+  #desktop-lazy-tip,
+  #desktop-import-widget { animation: dg-pop 200ms var(--ease-out) both; }
+  #desktop-guide-pulse { animation: dg-pulse 1550ms var(--ease-out) both; }
+  .dg-chevron { transition: transform 180ms var(--ease-out); }
+  #desktop-guide-layer button { transition: scale 120ms var(--ease-out), background 140ms, filter 140ms; }
+  #desktop-guide-layer button:active { scale: .97; }
+}

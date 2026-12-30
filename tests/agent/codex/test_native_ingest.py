@@ -413,7 +413,8 @@ async def test_hooks_bind_session_and_only_rollout_writes_runs_and_messages(
     )
     [run] = conversation.runs
     assert isinstance(run, ExternalAgentRun)
-    assert run.id == TURN_ID
+    assert run.id == f"{SESSION_ID}:{TURN_ID}"
+    assert run.native_turn_id == TURN_ID
     assert run.end_offset == path.stat().st_size
     assert run.model_name == "gpt-6-luna"
     assert run.permission_mode == "auto_review"
@@ -760,7 +761,10 @@ async def test_an_aborted_turn_closes_and_the_next_turn_still_records(
             event(6, "task_complete", turn_id="turn-b"),
         ],
     )
-    assert [run.id for run in runs] == ["turn-a", "turn-b"]
+    assert [run.id for run in runs] == [
+        f"{SESSION_ID}:turn-a",
+        f"{SESSION_ID}:turn-b",
+    ]
     aborted, completed = runs
     assert [message.message_text for message in aborted.messages] == ["first ask"]
     assert [message.message_text for message in completed.messages] == [
@@ -783,7 +787,10 @@ async def test_a_second_task_started_interrupts_and_replaces_the_open_turn(
             event(5, "task_complete", turn_id="replacement"),
         ],
     )
-    assert [run.id for run in runs] == [TURN_ID, "replacement"]
+    assert [run.id for run in runs] == [
+        f"{SESSION_ID}:{TURN_ID}",
+        f"{SESSION_ID}:replacement",
+    ]
     interrupted, replacement = runs
     assert [message.message_text for message in interrupted.messages] == [
         "parent prompt",
@@ -951,10 +958,13 @@ async def test_thread_spawn_rollout_tree_records_resumed_child_runs(
     assert child.parent_conversation_id == parent.id
     assert child.name == "audit"
     assert child.external_id == CHILD_THREAD_ID
-    assert [run.id for run in child.runs] == [CHILD_TURN_ONE, CHILD_TURN_TWO]
+    assert [run.id for run in child.runs] == [
+        f"{CHILD_THREAD_ID}:{CHILD_TURN_ONE}",
+        f"{CHILD_THREAD_ID}:{CHILD_TURN_TWO}",
+    ]
     assert [run.parent_run_id for run in child.runs] == [
-        PARENT_TURN_ID,
-        PARENT_TURN_ID,
+        f"{SESSION_ID}:{PARENT_TURN_ID}",
+        f"{SESSION_ID}:{PARENT_TURN_ID}",
     ]
     assert [run.parent_tool_call_id for run in child.runs] == [
         "call-spawn",
@@ -967,7 +977,7 @@ async def test_thread_spawn_rollout_tree_records_resumed_child_runs(
         "first finding",
         "second finding",
     ]
-    assert [run.id for run in parent.runs] == [PARENT_TURN_ID]
+    assert [run.id for run in parent.runs] == [f"{SESSION_ID}:{PARENT_TURN_ID}"]
     assert [message.message_text for message in thread.messages] == [
         "delegate the audit",
         "parent done",
@@ -1185,7 +1195,9 @@ async def test_compactions_survive_turn_replay_and_use_the_runtime_owner(
     if owner is not None:
         assert rows[0].conversation_id == owner.id
     conversation = await octomate.conversations.get(rows[0].conversation_id)
-    assert [run.id for run in conversation.runs] == [TURN_ID]
+    assert [run.id for run in conversation.runs] == [
+        TURN_ID if driven else f"{SESSION_ID}:{TURN_ID}"
+    ]
     assert [
         message.message_text
         for message in (await a_conversation_manager().history(conversation.id))

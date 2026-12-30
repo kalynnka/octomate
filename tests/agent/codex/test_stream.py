@@ -77,6 +77,7 @@ from octomate.schemas.thread import (
     ThreadKey,
 )
 from octomate.schemas.user import User, UserProfile
+from octomate.streaming import files as streaming_files
 from tentacles.codex import CodexTentacle
 from tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from tentacles.codex.transcript import SessionMetadata
@@ -200,7 +201,10 @@ async def test_remote_feed_assembles_the_same_runs_as_a_local_pump(
     tailer.detach_remote(state)
 
     runs = await runs_of(octomate)
-    assert [run.id for run in runs] == ["turn-a", "turn-b"]
+    assert [run.id for run in runs] == [
+        f"{SESSION_ID}:turn-a",
+        f"{SESSION_ID}:turn-b",
+    ]
     a, b = runs
     # The client's offsets land as the runs' byte ranges: contiguous and gapless.
     assert a.start_offset == len(line_bytes(parent_metadata()))
@@ -234,7 +238,10 @@ async def test_a_reconnect_restreams_from_zero_and_committed_turns_dedup(
     await feed(tailer, state, frames([*head, *TURN_B]))
     tailer.detach_remote(state)
 
-    assert [run.id for run in await runs_of(octomate)] == ["turn-a", "turn-b"]
+    assert [run.id for run in await runs_of(octomate)] == [
+        f"{SESSION_ID}:turn-a",
+        f"{SESSION_ID}:turn-b",
+    ]
 
 
 async def test_an_open_turn_never_commits_at_a_connection_boundary(
@@ -259,7 +266,7 @@ async def test_an_open_turn_never_commits_at_a_connection_boundary(
     await feed(tailer, state, frames([parent_metadata(), *TURN_A]))
     tailer.detach_remote(state)
     [run] = await runs_of(octomate)
-    assert run.id == "turn-a"
+    assert run.id == f"{SESSION_ID}:turn-a"
     assert run.end_offset == sum(
         len(line_bytes(record)) for record in [parent_metadata(), *TURN_A]
     )
@@ -314,8 +321,8 @@ async def test_sibling_child_rollouts_stream_into_child_runs(
         parent_conversation_id=parent.id,
     )
     [run] = child.runs
-    assert run.id == CHILD_TURN_ONE
-    assert run.parent_run_id == PARENT_TURN_ID
+    assert run.id == f"{CHILD_THREAD_ID}:{CHILD_TURN_ONE}"
+    assert run.parent_run_id == f"{SESSION_ID}:{PARENT_TURN_ID}"
     assert run.parent_tool_call_id == "call-spawn"
 
 
@@ -400,7 +407,7 @@ async def test_a_stop_returns_before_the_late_reply_and_completion(
         events = held(live)
 
     [run] = await runs_of(octomate)
-    assert run.id == "turn-a"
+    assert run.id == f"{SESSION_ID}:turn-a"
     assert [message.message_text for message in run.messages] == [
         "first ask",
         "first answer",
@@ -604,7 +611,7 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
             response = await session.get(ModelResponse, binding.model_message_id)
             assert response is not None
             assert response.message_text == (caption or None)
-            assert binding.run_id == turn_id
+            assert binding.run_id == f"{SESSION_ID}:{turn_id}"
             owner = await session.get(User, artifact.owner_id)
         assert owner is not None
         stored = await host.files.get(artifact.file_id, owner_id=owner.id)
@@ -839,7 +846,10 @@ def test_edited_rollout_resumes_in_its_own_file_after_an_interruption(
         conversation = client.portal.call(
             tentacle.session_tailer.ensure_session, SESSION_ID
         )
-        assert [run.id for run in conversation.runs] == ["turn-a", "turn-b"]
+        assert [run.id for run in conversation.runs] == [
+            f"{SESSION_ID}:turn-a",
+            f"{SESSION_ID}:turn-b",
+        ]
         assert {
             zstd.decompress(path.read_bytes()) for path in tmp_path.glob("users/*/*")
         } == {
@@ -1434,3 +1444,66 @@ def test_peer_disconnect_settles_observation_without_committing_run(
         assert not tentacle.siphon.reflexes
         assert not host.gateway.sessions
         assert not tentacle.session_tailer.sessions
+
+
+def test_snapshot_upload_spools_to_disk_and_fast_skips_once_backfill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(streaming_files, "SNAPSHOT_SPOOL_MAX_SIZE", 32)
+    client, tentacle = stream_client(storage=tmp_path)
+    records = [parent_metadata(), *TURN_A]
+    data = b"".join(map(line_bytes, records))
+    assert len(data) > 32
+
+    with client:
+        with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(
+                StreamHello(
+                    protocol=STREAM_PROTOCOL,
+                    session_id=SESSION_ID,
+                    transcript_path=str(CLIENT_PATH),
+                    first_line=json.dumps(records[0]),
+                    catchup_end=len(data),
+                    once=True,
+                ).model_dump_json()
+            )
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            for _, start, end, line in frames(records):
+                websocket.send_text(
+                    StreamLine(
+                        conversation_id=welcome.conversation_id,
+                        start=start,
+                        end=end,
+                        line=line,
+                    ).model_dump_json()
+                )
+            upload_transcript(websocket, welcome.conversation_id, data)
+            websocket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect):
+                websocket.receive_text()
+
+        # Re-connecting with once=True must skip reading/decompressing the stored snapshot.
+        monkeypatch.setattr(
+            tentacle.deps.files,
+            "content",
+            Mock(
+                side_effect=AssertionError("fast-skip should not read stored content")
+            ),
+        )
+        with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(
+                StreamHello(
+                    protocol=STREAM_PROTOCOL,
+                    session_id=SESSION_ID,
+                    transcript_path=str(CLIENT_PATH),
+                    first_line=json.dumps(records[0]),
+                    catchup_end=len(data),
+                    once=True,
+                ).model_dump_json()
+            )
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            assert welcome.offsets == {welcome.conversation_id: len(data)}
+            assert welcome.transcript is None
+            websocket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect):
+                websocket.receive_text()

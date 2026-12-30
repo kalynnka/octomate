@@ -209,7 +209,8 @@ async def test_prompts_keep_order_identity_and_sender_on_replay(
         thread.id, agent_tentacle_id="codex"
     )
     [run] = conversation.runs
-    assert run.id == TURN_ID
+    assert run.id == f"{SESSION_ID}:{TURN_ID}"
+    assert run.native_turn_id == TURN_ID
     assert [message.message_text for message in run.messages] == [
         "ask again",
         "answer 1",
@@ -597,7 +598,8 @@ async def test_subagent_prompts_use_the_same_provenance_and_deduplication(
     assert child is not None
     child = await octomate.conversations.get(child.id)
     [run] = child.runs
-    assert run.id == CHILD_TURN_ONE
+    assert run.id == f"{CHILD_THREAD_ID}:{CHILD_TURN_ONE}"
+    assert run.native_turn_id == CHILD_TURN_ONE
     assert [message.message_text for message in run.messages] == [
         "child prompt",
         "child answer",
@@ -671,7 +673,7 @@ async def test_explicit_reimport_repairs_a_committed_turn_without_duplicating_re
     for replay, repair in enumerate((False, True, False)):
         if repair:
             async with async_session() as session:
-                run = await session.get(ExternalAgentRun, TURN_ID)
+                run = await session.get(ExternalAgentRun, f"{SESSION_ID}:{TURN_ID}")
                 assert run is not None
                 run.end_offset = None
                 await session.commit()

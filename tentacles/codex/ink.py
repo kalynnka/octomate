@@ -163,6 +163,7 @@ DRIVEN_CONFIG_OVERRIDES = (
     "notify=[]",
     'shell_environment_policy.inherit="core"',
     'shell_environment_policy.exclude=["OCTOMATE_*"]',
+    "project_root_markers=[]",
     f"default_permissions={json.dumps(WORKSPACE_PROFILE_NAME)}",
     f"permissions.{WORKSPACE_PROFILE_NAME}="
     + json.dumps(WORKSPACE_PROFILE, separators=(",", ": ")).replace(": ", "="),

@@ -293,6 +293,7 @@ class DeepseekTentacle(AgentTentacle[str, AgentDeps], DrivingTrait, NativeTrait)
             address,
             impulses,
         )
+        state.catchup_end = hello.catchup_end
         logger.info(
             "session %s: remote tail connected (octomate-cli %s)",
             hello.session_id,

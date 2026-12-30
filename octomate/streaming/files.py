@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from io import BytesIO
+from tempfile import SpooledTemporaryFile
 
 from fastapi import UploadFile, WebSocket, WebSocketDisconnect
 from octomate_protocol.stream import (
@@ -21,6 +21,8 @@ from pydantic import UUID7
 from starlette.datastructures import Headers
 
 from octomate.schemas.files import FileVariant
+
+SNAPSHOT_SPOOL_MAX_SIZE = 10 * 1024 * 1024
 
 
 class FileTransferError(ValueError):
@@ -52,7 +54,6 @@ class FileTransferSlot:
     upload: SnapshotUpload | None = field(default=None, init=False)
     offset: int = 0
     stored_offset: int = 0  # End of the durably persisted transcript.
-    prefix: bytes = b""  # The owner's durable prefix, fixed for this connection.
 
     async def finalize(self) -> None:
         """Ask the client to drain, upload its transcript, then send EOF."""
@@ -101,7 +102,7 @@ class FileTransferSlot:
                 self.upload = SnapshotUpload(
                     request=message,
                     file=UploadFile(
-                        BytesIO(),
+                        SpooledTemporaryFile(max_size=SNAPSHOT_SPOOL_MAX_SIZE),  # type: ignore[ty:invalid-argument-type]
                         filename=self.filename,
                         headers=Headers({"content-type": self.content_type}),
                     ),
@@ -145,4 +146,5 @@ class FileTransferSlot:
         upload = self.upload
         if upload is None:
             return
+        self.upload = None
         await upload.file.close()

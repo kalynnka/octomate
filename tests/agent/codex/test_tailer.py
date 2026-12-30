@@ -927,7 +927,7 @@ async def test_compaction_does_not_discard_interrupted_model_activity(
         tailer.detach_remote(state)
     assert state.conversation is not None
     stored = await octomate.conversations.get(state.conversation.id)
-    assert [run.id for run in stored.runs] == [TURN_ID]
+    assert [run.id for run in stored.runs] == [f"{SESSION_ID}:{TURN_ID}"]
     assert not (await a_conversation_manager().history(stored.id))
 
 
@@ -954,7 +954,8 @@ async def test_empty_reserved_turn_commits_its_checkpoint_and_settles(
             assert state.conversation is not None
             await octomate.conversations.record_external_run(
                 state.conversation,
-                run_id=TURN_ID,
+                run_id=f"{SESSION_ID}:{TURN_ID}",
+                native_turn_id=TURN_ID,
                 native_session_id=SESSION_ID,
             )
             await feed_records(
@@ -974,7 +975,7 @@ async def test_empty_reserved_turn_commits_its_checkpoint_and_settles(
                 ],
             )
             stored = await octomate.conversations.get(state.conversation.id)
-            assert stored.native_run_ids == {TURN_ID}
+            assert stored.native_run_ids == {f"{SESSION_ID}:{TURN_ID}"}
             assert not (await a_conversation_manager().history(stored.id))
             tailer.detach_remote(state)
         assert [impulse.event.event_kind for impulse in held(live)] == [
@@ -1047,6 +1048,35 @@ async def test_catchup_offset_preserves_history_without_replaying_activity(
             assert all(not impulse.replay for impulse in held(live))
         assert state.conversation is not None
         stored = await app.conversations.get(state.conversation.id)
-        assert stored.native_run_ids == {TURN_ID}
+        assert stored.native_run_ids == {f"{SESSION_ID}:{TURN_ID}"}
         assert await app.conversations.history(stored.id)
         tailer.detach_remote(state)
+
+
+@pytest.mark.usefixtures("db")
+async def test_legacy_unscoped_codex_run_is_not_duplicated_on_replay() -> None:
+    app = Octomate()
+    _, tailer = wired(app)
+    conversation = await tailer.ensure_session(SESSION_ID)
+    await app.conversations.record_external_run(
+        conversation,
+        run_id=TURN_ID,
+        native_session_id=SESSION_ID,
+        end_offset=128,
+    )
+    async with app.nerves.events.publish(SESSION_ADDRESS) as publisher:
+        state, _ = await tailer.attach_remote(
+            SESSION_ID, ROLLOUT_LABEL, SENDER, SESSION_ADDRESS, publisher
+        )
+        await feed_records(
+            tailer,
+            state,
+            [
+                rollout_event(0, "task_started", turn_id=TURN_ID),
+                rollout_event(1, "user_message", message="hello"),
+                rollout_event(2, "task_complete", turn_id=TURN_ID),
+            ],
+        )
+        tailer.detach_remote(state)
+    stored = await app.conversations.get(conversation.id)
+    assert [run.id for run in stored.runs] == [TURN_ID]

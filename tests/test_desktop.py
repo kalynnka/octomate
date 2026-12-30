@@ -26,6 +26,7 @@ from desktop.host import (
     DesktopDependencyError,
     DesktopServer,
     DesktopUpgradeError,
+    Setup,
     apply_desktop_defaults,
     install_dependencies,
     prepare_installation,
@@ -39,6 +40,7 @@ from octomate.config import (
     ClaudeCodeConfig,
     CodexConfig,
     DeepseekConfig,
+    DesktopConfig,
     OctomateConfig,
 )
 from octomate.config.acp import AcpChannelConfig, AcpProvider
@@ -152,6 +154,7 @@ def test_prepare_fresh_installation_once(
         **({"deepseek": deepseek} if "deepseek" in agents else {}),
         "trunkline": FastapiChannelConfig(agents=[]),
         "ui": TrunklineConfig(static_dir=static_dir),
+        "desktop": DesktopConfig(),
     }
     assert database.stat().st_size > 0
     assert (root / ".env").stat().st_mode & 0o077 == 0
@@ -671,7 +674,7 @@ def test_desktop_requires_local_auth() -> None:
     app = Octomate(config=OctomateConfig(auth=auth_config()))
     parent, child = socket.socketpair()
     with parent, child, pytest.raises(ValueError, match=r"auth\.local\.enabled"):
-        DesktopServer(app, child, "alice")
+        DesktopServer(app, child, Setup(username="alice"))
 
 
 @pytest.mark.parametrize("claude_detected", [False, True])
@@ -708,7 +711,7 @@ async def test_desktop_grants_only_the_local_owner_native_host_profiles(
         await app.providers.discover_host_providers(app.agents)
     parent, child = socket.socketpair()
     with parent, child, patch.object(Server, "startup"):
-        server = DesktopServer(app, child, "alice")
+        server = DesktopServer(app, child, Setup(username="alice"))
         owner = await server.auth.local_owner(create_as="alice")
         assert owner is not None
         habitat = (
@@ -827,7 +830,7 @@ async def test_acp_only_uses_the_granted_agent_profile_for_native_turns(
         assert discovery["custom_home"] == (str(profile) if dedicated else None)
         parent, child = socket.socketpair()
         with parent, child, patch.object(Server, "startup"):
-            server = DesktopServer(app, child, "alice")
+            server = DesktopServer(app, child, Setup(username="alice"))
             await server.startup()
         owner = await server.auth.local_owner()
         assert owner is not None
@@ -893,7 +896,12 @@ async def test_desktop_selects_agents_before_installation(
     async def discover(agents: dict[str, AgentConfig]) -> dict[str, AgentProbeResult]:
         parent.setblocking(False)
         assert json.loads(parent.recv(1024)) == {"chooseUsername": True}
-        parent.sendall(b'"alice"\n' + json.dumps(selected).encode() + b"\n")
+        parent.sendall(
+            json.dumps(
+                {"username": "alice", "agents": selected, "history": "7"}
+            ).encode()
+            + b"\n"
+        )
         return {
             name: AgentProbeResult("signed out")
             if name == "deepseek"
@@ -907,8 +915,8 @@ async def test_desktop_selects_agents_before_installation(
                 await prepare_launch(config, tmp_path, child, None)
             assert path.read_text() == original
             return
-        username, probes = await prepare_launch(config, tmp_path, child, None)
-        assert username == "alice"
+        setup, probes = await prepare_launch(config, tmp_path, child, None)
+        assert setup == Setup(username="alice", agents=set(selected), history="7")
         assert json.loads(parent.recv(1024)) == {
             "agents": {
                 "codex": "credentials detected",
@@ -916,7 +924,7 @@ async def test_desktop_selects_agents_before_installation(
                 "deepseek": "signed out",
             }
         }
-    assert set(config.tentacles) == {"ui", *selected}
+    assert set(config.tentacles) == {"ui", "desktop", *selected}
     assert set(probes) == {"deepseek", *selected}
     reopened = OctomateConfig(auth=auth)
     assert reopened.tentacles["ui"] == TrunklineConfig(static_dir=Path("@desktop"))
@@ -955,20 +963,21 @@ async def test_desktop_hands_session_only_to_parent(
             await app.auth.local_owner(create_as="alice")
         parent.settimeout(10)
         if setup == "prompt":
-            parent.sendall(b'"alice"\n')
+            parent.sendall(b'{"username":"alice"}\n')
         if setup == "cancel":
             parent.shutdown(socket.SHUT_WR)
             with pytest.raises(SystemExit):
                 await prepare_launch(app.config, Path("web"), child, None)
             assert await app.auth.local_owner() is None
             return
-        username, _ = await prepare_launch(
+        setup_data, _ = await prepare_launch(
             app.config, Path("web"), child, "alice" if setup == "explicit" else None
         )
         if setup == "prompt":
             assert json.loads(stream.readline()) == {"chooseUsername": True}
+            assert json.loads(stream.readline()) == {"agents": {}}
             assert await app.auth.local_owner() is None
-        server = DesktopServer(app, child, username)
+        server = DesktopServer(app, child, setup_data)
         # The real host starts outside the fixture's active SQLAlchemy materia.
         serving = asyncio.create_task(
             server.serve(sockets=[listener]), context=Context()

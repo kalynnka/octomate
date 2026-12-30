@@ -5,7 +5,9 @@ const { homedir } = require('node:os')
 const { isAbsolute, join } = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { createInterface } = require('node:readline')
-const { app, BrowserWindow, dialog, session } = require('electron')
+const { app, BrowserWindow, dialog, nativeTheme, session } = require('electron')
+
+const themeBackground = () => (nativeTheme.shouldUseDarkColors ? '#2B2925' : '#EDE6D6')
 
 async function launchLocal(username) {
   const root = process.env.OCTOMATE_DATA_ROOT ?? join(homedir(), '.octomate')
@@ -48,7 +50,7 @@ async function launchLocal(username) {
     while (true) {
       const message = JSON.parse((await messages.next()).value)
       if (!message.stage) return message
-      contents?.send('progress', message.stage, message.ids)
+      contents?.send('progress', message.stage, message.ids, message.count)
     }
   }
   let reply = firstLaunch ? null : await nextReply()
@@ -56,10 +58,13 @@ async function launchLocal(username) {
   if (!reply || reply.installing || reply.chooseUsername) {
     const page = pathToFileURL(join(__dirname, 'setup.html')).href
     const setup = new BrowserWindow({
-      width: 740, height: 520, useContentSize: true, resizable: false, show: false,
+      width: 680, height: 520, useContentSize: true, resizable: false, show: false,
+      backgroundColor: themeBackground(),
+      titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+      trafficLightPosition: process.platform === 'darwin' ? { x: 18, y: 18 } : undefined,
       webPreferences: {
         sandbox: true, contextIsolation: true, nodeIntegration: false,
-        preload: join(__dirname, 'username.cjs'),
+        preload: join(__dirname, 'username.cjs'), backgroundThrottling: false,
       },
     })
     const contents = setup.webContents
@@ -88,16 +93,11 @@ async function launchLocal(username) {
       reply ??= await nextReply(contents)
       if (reply.chooseUsername) {
         prompted = true
-        const name = await ask('prompt-username')
-        if (typeof name !== 'string' || !name.trim() || [...name].length > 100) {
-          throw new Error('Invalid local username')
-        }
-        pipe.write(JSON.stringify(name.trim()) + '\n')
-        contents.send('progress', 'discovery')
+        contents.send('prompt-username')
         reply = await nextReply(contents)
         if (reply.agents) {
-          const selected = await ask('review-agents', reply.agents)
-          pipe.write(JSON.stringify(selected) + '\n')
+          const choices = await ask('review-agents', reply.agents)
+          pipe.write(JSON.stringify(choices) + '\n')
           contents.send('progress', 'dependencies')
           reply = await nextReply(contents)
         }
@@ -112,6 +112,7 @@ async function launchLocal(username) {
           reply = await nextReply(contents)
         }
       }
+      if (prompted && reply.url) await ask('finish')
     } catch (error) {
       if (setup.isDestroyed()) return null
       throw error
@@ -142,7 +143,49 @@ async function launchLocal(username) {
   await Promise.all(cookies.map(cookie => local.cookies.set(cookie)))
   if (child.exitCode !== null || child.signalCode !== null) throw new Error('Local service stopped')
   child.once('exit', () => app.quit())
-  return { origin, local }
+
+  let latestImport = reply.importing
+    ? {
+        type: 'discovering',
+        agent: null,
+        conversationsDone: 0,
+        conversationsTotal: 0,
+        imported: 0,
+        messages: 0,
+        failed: 0,
+        done: false,
+      }
+    : null
+  const importListeners = new Set()
+  const onImportProgress = listener => {
+    importListeners.add(listener)
+    if (latestImport) listener(latestImport)
+    return () => importListeners.delete(listener)
+  }
+
+  if (reply.importing) {
+    ;(async () => {
+      try {
+        while (true) {
+          const next = await messages.next()
+          if (next.done) break
+          const parsed = JSON.parse(next.value)
+          if (!parsed.importProgress) continue
+          latestImport = parsed.importProgress
+          for (const listener of importListeners) listener(latestImport)
+        }
+      } catch {
+        // Pipe closed on exit or service shutdown.
+      }
+    })()
+  }
+
+  return {
+    origin,
+    local,
+    tour: prompted ? { importing: Boolean(reply.importing) } : null,
+    onImportProgress,
+  }
 }
 
-module.exports = { launchLocal }
+module.exports = { launchLocal, themeBackground }

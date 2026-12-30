@@ -55,6 +55,7 @@ from octomate.config.channels import (
     LarkChannelConfig,
     SlackChannelConfig,
 )
+from octomate.config.desktop import DesktopConfig
 from octomate.config.file import FileConfig
 from octomate.config.habitat import HabitatConfig, HabitatName, NativeHabitatConfig
 from octomate.config.mcp import (
@@ -64,7 +65,7 @@ from octomate.config.mcp import (
 from octomate.config.mcp.base import AuthorizationCodeFlowConfig
 from octomate.config.models import supported_providers
 from octomate.config.oauth import OAuthConfig
-from octomate.config.observability import LogfireConfig, LoggingConfig
+from octomate.config.observability import LoggingConfig, TelemetryConfig
 from octomate.config.providers import ProvidersConfig
 from octomate.config.tentacles import TentacleConfigVariant
 
@@ -113,7 +114,7 @@ class OctomateConfig(BaseSettings):
         "Built-in agent tentacles must use their type as the ID.",
     )
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
-    logfire: LogfireConfig = Field(default_factory=LogfireConfig)
+    telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig, repr=False)
     oauth: OAuthConfig = Field(default_factory=OAuthConfig)
     auth: AuthConfig | None = Field(
@@ -162,9 +163,9 @@ class OctomateConfig(BaseSettings):
                 raise ValueError(
                     f"{tentacle.type!r} tentacle must use ID {tentacle.type!r}"
                 )
-            if isinstance(tentacle, AcpChannelConfig) and tentacle.type in runtimes:
-                raise ValueError(f"duplicate tentacle runtime {tentacle.type!r}")
-            if isinstance(tentacle, AcpChannelConfig):
+            if isinstance(tentacle, (AcpChannelConfig, DesktopConfig)):
+                if tentacle.type in runtimes:
+                    raise ValueError(f"duplicate tentacle runtime {tentacle.type!r}")
                 runtimes.add(tentacle.type)
         return tentacles
 
@@ -194,6 +195,11 @@ class OctomateConfig(BaseSettings):
             and not self.host.is_loopback
         ):
             raise ValueError("auth.local.enabled requires a loopback host")
+        if any(
+            isinstance(tentacle, DesktopConfig) and tentacle.enabled
+            for tentacle in self.tentacles.values()
+        ) and (self.auth is None or not self.auth.local.enabled):
+            raise ValueError("desktop tentacle requires auth.local.enabled")
         return self
 
     @model_validator(mode="after")

@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 
 from anyio.abc import ObjectSendStream
-from opentelemetry import trace
 from pydantic import UUID7, AwareDatetime
 from pydantic_ai import AgentCapability, AgentRunResult, AgentRunResultEvent
 from pydantic_ai.tools import DeferredToolRequests
@@ -58,7 +57,7 @@ from octomate.schemas.triage import (
 )
 from octomate.schemas.user import UserProfile
 from octomate.signals import ContinueSignal, NativeGatewaySignal
-from octomate.telemetry import reflex_logfire
+from octomate.telemetry import current_trace_id, reflex_logfire
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.base import Tentacle
@@ -547,8 +546,7 @@ class ReflexDeps:
         source = state.source_target.address if state.source_target else None
         if source is None:
             return
-        trace_id = format(trace.get_current_span().get_span_context().trace_id, "032x")
-        failure = RunErrorEvent(message=str(error), trace_id=trace_id)
+        failure = RunErrorEvent(message=str(error), trace_id=current_trace_id())
         await self.impulses.send(Impulse(failure, source))
 
     async def record_move(

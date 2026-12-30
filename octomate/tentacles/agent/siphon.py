@@ -15,7 +15,6 @@ from contextlib import AsyncExitStack
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self
 
-from opentelemetry import trace
 from pydantic_ai._utils import now_utc
 
 from octomate.events import RunErrorEvent
@@ -40,6 +39,7 @@ from octomate.signals import (
     StillAwake,
     SummonSignal,
 )
+from octomate.telemetry import current_trace_id
 from octomate.tentacles.agent.traits import DrivingTrait
 from octomate.tentacles.stream import ReactStreamEvent
 
@@ -150,11 +150,10 @@ class AgentSiphon:
                     )
                     if pending is None:
                         thread = ThreadKey.model_validate(origin)
-                        span = trace.get_current_span().get_span_context()
                         impulse = Impulse(
                             RunErrorEvent(
                                 message="This live request is no longer awaiting a response",
-                                trace_id=format(span.trace_id, "032x"),
+                                trace_id=current_trace_id(),
                             ),
                             origin,
                             origin=thread,

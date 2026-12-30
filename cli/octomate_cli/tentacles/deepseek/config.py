@@ -14,6 +14,9 @@ MARK_BEGIN = "# >>> octomate deepseek hooks >>>"
 
 MARK_END = "# <<< octomate deepseek hooks <<<"
 
+DSH_URL_ENV = "DSH_API_URL"
+DEFAULT_DSH_URL = "http://127.0.0.1:3080"
+
 
 class DshProfileManifest(BaseModel):
     """Native package registration used to detect an installed connector."""

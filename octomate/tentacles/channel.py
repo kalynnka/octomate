@@ -26,7 +26,6 @@ from typing import (
 
 import httpx2
 from fastapi import UploadFile
-from opentelemetry import trace
 from pydantic import UUID7
 from pydantic_ai.tools import DeferredToolRequests
 from starlette.datastructures import Headers
@@ -47,7 +46,7 @@ from octomate.schemas.segments import (
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.signals import DrivenAwakeSignal
-from octomate.telemetry import channel_logfire
+from octomate.telemetry import channel_logfire, current_trace_id
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.feelers.artifacts import PlainTextArtifactFeeler
 from octomate.tentacles.feelers.base import Feelers
@@ -565,12 +564,12 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         except Exception:
             # The active `ingest` span carries the full error: one from before the turn
             # ran, which only this log reports.
-            trace_id = format(
-                trace.get_current_span().get_span_context().trace_id, "032x"
-            )
-            logger.exception(
-                "Channel %s: error in ingest [trace_id=%s]", self.id, trace_id
-            )
+            if (trace_id := current_trace_id()) is not None:
+                logger.exception(
+                    "Channel %s: error in ingest [trace_id=%s]", self.id, trace_id
+                )
+            else:
+                logger.exception("Channel %s: error in ingest", self.id)
 
     async def awake_signal(
         self, event: MessageEvent, trigger: ThreadMessage

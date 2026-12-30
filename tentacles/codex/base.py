@@ -368,6 +368,7 @@ class CodexTentacle(
             ):
                 while not self.closing and (turn := await state.next_turn(source)):
                     await self.siphon.sense(state.awake_signal, source=turn)
+            await self.session_tailer.flush_compactions(state)
         finally:
             self.session_tailer.detach_remote(state)
         with contextlib.suppress(Exception):
@@ -428,42 +429,91 @@ class CodexTentacle(
 
         relay: asyncio.Task[None] | None = None
         try:
+            stored_file = None
             if conversation.transcript_file_id is not None:
                 if sender.user_id is None:
                     raise FileTransferError("Stored transcripts require an owner")
-                slot.prefix = await self.deps.files.read(
+                stored_file = await self.deps.files.verified(
                     conversation.transcript_file_id, owner_id=sender.user_id
                 )
-                if hello.first_line and SessionMetadata.branches_from(
-                    hello.first_line, slot.prefix, hello.session_id
+                if (
+                    hello.first_line
+                    and (
+                        branch := SessionMetadata.branch_target(
+                            hello.first_line, hello.session_id, stored_file.size
+                        )
+                    )
+                    is not None
                 ):
-                    replacement = hello.first_line.encode() + b"\n"
-                    slot.prefix = b""
-            state.catchup_end = max(state.catchup_end, len(slot.prefix))
-            for raw in slot.prefix.split(b"\n")[:-1]:
-                end = slot.offset + len(raw) + 1
-                yield (
-                    None,
-                    StreamLine(
-                        conversation_id=conversation.id,
-                        line=raw.decode("utf-8", errors="replace"),
-                        start=slot.offset,
-                        end=end,
-                    ),
+                    async with self.deps.files.content(
+                        stored_file, end=branch[2].end_byte_offset
+                    ) as chunks:
+                        if await SessionMetadata.branches_from_stream(
+                            hello.first_line,
+                            chunks,
+                            stored_size=stored_file.size,
+                            session_id=hello.session_id,
+                        ):
+                            replacement = hello.first_line.encode() + b"\n"
+                            stored_file = None
+
+            committed_end = max(
+                (
+                    run.end_offset or 0
+                    for run in conversation.runs
+                    if isinstance(run, ExternalAgentRun)
+                ),
+                default=0,
+            )
+            fast_skip = (
+                hello.once
+                and stored_file is not None
+                and hello.catchup_end <= stored_file.size
+                and hello.catchup_end <= committed_end
+            )
+            if fast_skip and stored_file is not None:
+                state.catchup_end = max(state.catchup_end, stored_file.size)
+                slot.offset = stored_file.size
+                slot.stored_offset = stored_file.size
+                offsets[conversation.id] = slot.offset
+                welcome_transcript = None
+            else:
+                digest = hashlib.sha256()
+                if stored_file is not None:
+                    state.catchup_end = max(state.catchup_end, stored_file.size)
+                    remainder = b""
+                    async with self.deps.files.content(stored_file) as chunks:
+                        async for chunk in chunks:
+                            digest.update(chunk)
+                            lines = (remainder + chunk).split(b"\n")
+                            remainder = lines.pop()
+                            for raw in lines:
+                                end = slot.offset + len(raw) + 1
+                                yield (
+                                    None,
+                                    StreamLine(
+                                        conversation_id=conversation.id,
+                                        line=raw.decode("utf-8", errors="replace"),
+                                        start=slot.offset,
+                                        end=end,
+                                    ),
+                                )
+                                slot.offset = end
+                    slot.stored_offset = stored_file.size
+                offsets[conversation.id] = slot.offset
+                welcome_transcript = (
+                    StreamSnapshotCursor(
+                        offset=slot.stored_offset,
+                        sha256=digest.hexdigest(),
+                    )
+                    if slot.persist is not None
+                    else None
                 )
-                slot.offset = end
-            slot.stored_offset = len(slot.prefix)
-            offsets[conversation.id] = slot.offset
             await websocket.send_text(
                 StreamWelcome(
                     conversation_id=conversation.id,
                     offsets=offsets,
-                    transcript=StreamSnapshotCursor(
-                        offset=len(slot.prefix),
-                        sha256=hashlib.sha256(slot.prefix).hexdigest(),
-                    )
-                    if slot.persist is not None
-                    else None,
+                    transcript=welcome_transcript,
                 ).model_dump_json()
             )
             relay = asyncio.create_task(relay_finalize())
@@ -474,6 +524,10 @@ class CodexTentacle(
                 message = await slot.receive()
                 if isinstance(message, StreamEof):
                     return
+                if fast_skip:
+                    raise FileTransferError(
+                        "One-shot backfill cannot send lines past an already-complete transcript"
+                    )
                 if isinstance(message, StreamHello):
                     raise WebSocketException(code=1008, reason="hello already received")
                 if isinstance(message, StreamOpenSubagent):
@@ -560,7 +614,7 @@ class CodexTentacle(
             if (
                 closing.type == "event_msg"
                 and closing.payload.get("type") in {"task_complete", "turn_aborted"}
-                and closing.payload.get("turn_id") == run.id
+                and closing.payload.get("turn_id") == (run.native_turn_id or run.id)
             ):
                 completed_run = run
                 break
@@ -639,7 +693,7 @@ class CodexTentacle(
                     habitat=invocation.habitat,
                     home=invocation.home,
                     env=invocation.environment,
-                    last_turn_id=completed_run.id,
+                    last_turn_id=completed_run.native_turn_id or completed_run.id,
                 )
                 await conversations.fork(
                     source,

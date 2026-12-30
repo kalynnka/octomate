@@ -1,4 +1,4 @@
-"""Logging levels and Logfire export settings."""
+"""Logging levels and OpenTelemetry/Logfire export settings."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class LoggingConfig(BaseModel):
     )
 
 
-class LogfireInstrumentConfig(BaseModel):
+class TelemetryInstrumentConfig(BaseModel):
     """Library auto-instrumentation toggles, all off by default: each one traces a
     whole library's internals (every HTTP request, every SQL statement, every model
     round-trip), which is diagnostic-session volume rather than always-on volume.
@@ -46,27 +46,54 @@ class LogfireInstrumentConfig(BaseModel):
     )
 
 
-class LogfireConfig(BaseModel):
-    """Logfire export: service identity, where spans go, and per-library
-    instrumentation."""
+class LogfireExporterConfig(BaseModel, extra="forbid"):
+    """Export traces to Pydantic Logfire when `LOGFIRE_TOKEN` is set in the environment."""
 
-    service_name: str = "octomate"
-    environment: str = "development"
-    send_to_logfire: bool = False
-    distributed_tracing: bool = Field(
-        default=True,
-        description="Accept incoming trace context so core, habitat, and MCP spans "
-        "share a trace. Disable to start new traces at this service boundary.",
-    )
+    type: Literal["logfire"] = "logfire"
     base_url: str | None = Field(
         default=None,
         description="Ingest base URL override: a reverse proxy that forwards to "
         "the Logfire region host. Native harness OTLP exporters use the same "
         "destination. None uses the token's region.",
     )
+
+
+class OtlpExporterConfig(BaseModel, extra="forbid"):
+    """Export traces to an OpenTelemetry OTLP/HTTP collector."""
+
+    type: Literal["otlp"] = "otlp"
+    endpoint: str = Field(
+        min_length=1,
+        description="OTLP/HTTP trace endpoint (for example, "
+        "http://127.0.0.1:4318/v1/traces). Optional auth headers are read from "
+        "`OTEL_EXPORTER_OTLP_HEADERS`.",
+    )
+
+
+type TelemetryExporterConfig = Annotated[
+    LogfireExporterConfig | OtlpExporterConfig,
+    Field(discriminator="type"),
+]
+
+
+class TelemetryConfig(BaseModel):
+    """Telemetry export: service identity, exporter backend, and per-library
+    instrumentation."""
+
+    service_name: str = "octomate"
+    environment: str = "development"
+    distributed_tracing: bool = Field(
+        default=True,
+        description="Accept incoming trace context so core, habitat, and MCP spans "
+        "share a trace. Disable to start new traces at this service boundary.",
+    )
+    exporter: TelemetryExporterConfig | None = Field(
+        default=None,
+        description="Trace export destination (`logfire` or `otlp`). None disables remote export.",
+    )
     console: bool = False
     scrub: bool = True
-    instrument: LogfireInstrumentConfig = Field(
-        default_factory=LogfireInstrumentConfig,
-        description="Per-library auto-instrumentation; see LogfireInstrumentConfig.",
+    instrument: TelemetryInstrumentConfig = Field(
+        default_factory=TelemetryInstrumentConfig,
+        description="Per-library auto-instrumentation; see TelemetryInstrumentConfig.",
     )

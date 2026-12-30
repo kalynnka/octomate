@@ -9,11 +9,18 @@
     <link rel="stylesheet" href="setup.css">
   </head>
   <body>
+    <header class="chrome">
+      <nav class="steps" hidden aria-label="Setup progress">
+        <span aria-label="Welcome"></span>
+        <span aria-label="Agents"></span>
+        <span aria-label="History"></span>
+      </nav>
+    </header>
     <main>
-      <img src="Octomate.svg" width="144" height="144" alt="">
       <section role="status">
+        <img class="brand" src="Octomate.svg" width="88" height="88" alt="">
         <h1 id="stage">Preparing Octomate</h1>
-        <p>Loading the local service.</p>
+        <p class="subtitle">Loading the local service.</p>
         <div class="lt-scanbar" role="progressbar" aria-labelledby="stage"></div>
         <div id="installation" hidden>
           <ul aria-label="Installation progress"></ul>
@@ -22,24 +29,48 @@
             Octomate installs missing components in its data folder using bundled Python. Your existing tools and profiles stay in place.
           </details>
         </div>
-        <button id="retry" hidden>Try Again</button>
+        <button class="primary" id="retry" hidden>Try Again</button>
       </section>
-      <form hidden>
+      <form id="welcome" hidden>
+        <img class="brand" src="Octomate.svg" width="92" height="92" alt="">
         <h1>Welcome to Octomate</h1>
-        <p>Work with your coding agents on this habitat.</p>
-        <label>Your name
-          <input name="username" autocomplete="off" spellcheck="false" required aria-describedby="hint">
+        <p class="subtitle">Work with your coding agents in one local workspace.</p>
+        <label class="field">Your name
+          <input name="username" placeholder="Enter your name" autocomplete="off" spellcheck="false" required aria-describedby="hint">
         </label>
         <small id="hint" aria-live="polite"></small>
-        <button type="submit">Continue</button>
       </form>
       <div id="agents" hidden>
+        <img class="brand compact" src="Octomate.svg" width="56" height="56" alt="">
         <h1>Choose your coding agents</h1>
-        <p id="summary"></p>
+        <p class="subtitle" id="summary"></p>
         <ul aria-label="Agent discovery"></ul>
-        <p id="guidance"></p>
-        <button id="open">Open Octomate</button>
+        <p class="footnote" id="guidance"></p>
+      </div>
+      <div id="history" hidden>
+        <div class="hero-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M12 7v5l3 2"/>
+          </svg>
+        </div>
+        <h1>Import past conversations</h1>
+        <p class="subtitle">Choose how far back to copy threads from your selected agents.</p>
+        <fieldset aria-label="Last active">
+          <label><input type="radio" name="range" value="7" checked>Last 7 days</label>
+          <label><input type="radio" name="range" value="30">Last 30 days</label>
+          <label><input type="radio" name="range" value="all">All time</label>
+        </fieldset>
+        <p class="footnote">Runs in the background while you work. Originals stay untouched.</p>
       </div>
     </main>
+    <footer class="actions" hidden>
+      <button type="button" class="secondary" id="back" hidden>Back</button>
+      <div class="actions-right">
+        <button type="button" class="ghost" id="skip" hidden>Skip</button>
+        <button type="button" class="primary" id="continue">Continue</button>
+      </div>
+    </footer>
   </body>
 </html>

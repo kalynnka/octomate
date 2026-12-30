@@ -63,6 +63,7 @@ def write_requirements(destination: Path) -> None:
 if __name__ == "__main__":
     app = Path(sys.argv[1])
     write_requirements(app / "requirements")
-    migrations = Path(sysconfig.get_path("purelib")) / "octomate" / "migrations"
+    packages = Path(sysconfig.get_path("purelib"))
+    migrations = packages / "octomate" / "migrations"
     (head,) = ScriptDirectory(migrations).get_heads()
     (app / "schema-head").write_text(head)

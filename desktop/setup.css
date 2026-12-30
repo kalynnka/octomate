@@ -2,124 +2,499 @@
   color-scheme: light dark;
   color: var(--fg-1);
   background: var(--page-bg);
-  font: 15px/1.4 -apple-system, system-ui, sans-serif;
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+
+  --card-elevated: rgb(255 252 246 / 72%);
+  --card-border: rgb(26 24 20 / 10%);
+  --card-divider: rgb(26 24 20 / 8%);
+  --input-bg: rgb(255 252 246 / 84%);
+  --seg-track: rgb(26 24 20 / 6.5%);
+  --seg-thumb: #faf6ee;
+  --switch-off: rgb(26 24 20 / 18%);
+  --switch-thumb: #fffdf9;
+  --focus-ring: color-mix(in srgb, var(--primary) 28%, transparent);
+  --primary-fill: color-mix(in srgb, var(--primary) 86%, var(--color-ink));
+  --primary-ink: #fdf9f2;
+  --btn-secondary-bg: rgb(26 24 20 / 6.5%);
+  --btn-secondary-hover: rgb(26 24 20 / 10%);
 }
+
+[data-theme="dark"] {
+  --card-elevated: rgb(255 248 236 / 5.5%);
+  --card-border: rgb(255 248 236 / 10%);
+  --card-divider: rgb(255 248 236 / 7.5%);
+  --input-bg: rgb(255 248 236 / 6.5%);
+  --seg-track: rgb(0 0 0 / 26%);
+  --seg-thumb: #46423a;
+  --switch-off: rgb(255 248 236 / 18%);
+  --switch-thumb: #f4eee2;
+  --focus-ring: color-mix(in srgb, var(--primary) 34%, transparent);
+  --primary-fill: color-mix(in srgb, var(--primary) 88%, #9b3f0e);
+  --primary-ink: #fffdf9;
+  --btn-secondary-bg: rgb(255 248 236 / 8%);
+  --btn-secondary-hover: rgb(255 248 236 / 13%);
+}
+
+* { box-sizing: border-box; }
 
 body {
   margin: 0;
-  display: grid;
-  min-height: 100vh;
-  place-items: center;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
   text-align: center;
+  overflow: hidden;
 }
 
-main { padding: 24px; }
-img { display: block; margin: 0 auto; }
-h1 { margin: 10px 0 6px; font-size: 36px; letter-spacing: -.035em; }
-p { margin: 0; font-size: 18px; letter-spacing: -.015em; }
+.chrome {
+  flex: 0 0 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-app-region: drag;
+}
+
+.steps {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  -webkit-app-region: no-drag;
+}
+
+.steps[hidden] { display: none; }
+
+.steps span {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--card-border);
+}
+
+.steps span[data-done] {
+  background: color-mix(in srgb, var(--primary) 42%, transparent);
+}
+
+.steps span[aria-current="step"] {
+  width: 22px;
+  background: var(--primary);
+}
+
+main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 0 48px 16px;
+}
+
+main > :is(section, form, div) {
+  width: 100%;
+  max-width: 496px;
+}
+
+main > [hidden] { display: none; }
+
+.brand {
+  display: block;
+  margin: 0 auto 14px;
+}
+
+.brand.compact { margin-bottom: 12px; }
+
+section:has(#installation:not([hidden])) .brand {
+  width: 58px;
+  height: 58px;
+  margin-bottom: 10px;
+}
+
+.hero-badge {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 14px;
+  border-radius: 15px;
+  display: grid;
+  place-items: center;
+  color: var(--primary);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--primary) 15%, var(--card-elevated)),
+    color-mix(in srgb, var(--primary) 7%, var(--card-elevated))
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 22%, var(--card-border)), 0 2px 8px rgb(0 0 0 / 5%);
+}
+
+h1 {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -.025em;
+  color: var(--color-ink);
+}
+
+#welcome h1 { font-size: 28px; }
+
+.subtitle {
+  margin: 8px auto 0;
+  max-width: 40ch;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--fg-2);
+  text-wrap: balance;
+}
+
+.footnote {
+  margin: 12px auto 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--fg-2);
+}
 
 .lt-scanbar {
-  width: 180px;
-  margin: 28px auto 0;
+  width: 172px;
+  height: 3px;
+  border-radius: 999px;
+  margin: 22px auto 0;
+  background: var(--seg-track);
 }
 
+.lt-scanbar::after { border-radius: 999px; }
 .lt-scanbar[hidden] { display: none; }
-main:has(:is(#agents, #installation):not([hidden])) > img { width: 82px; height: 82px; }
-#agents, #installation { width: 540px; }
-#agents h1, section:has(#installation:not([hidden])) h1 { font-size: 30px; }
-#agents p, section:has(#installation:not([hidden])) p { font-size: 16px; }
-ul {
-  padding: 0;
-  margin: 22px auto 14px;
+
+/* Welcome text field */
+.field {
+  display: block;
+  max-width: 304px;
+  margin: 26px auto 0;
   text-align: left;
-  max-height: 172px;
-  overflow: auto;
-  border-radius: 13px;
-  background: var(--color-surface);
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--fg-2);
 }
+
+.field input {
+  display: block;
+  width: 100%;
+  height: 40px;
+  margin-top: 7px;
+  padding: 0 13px;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  color: var(--color-ink);
+  background: var(--input-bg);
+  font: 15px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  user-select: text;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
+}
+
+.field input::placeholder { color: var(--fg-3); }
+
+.field input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--primary) 72%, transparent);
+  box-shadow: 0 0 0 3.5px var(--focus-ring);
+}
+
+.field input[aria-invalid="true"] {
+  border-color: var(--color-red);
+  box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--color-red) 24%, transparent);
+}
+
+small {
+  display: block;
+  min-height: 18px;
+  margin-top: 7px;
+  font-size: 12px;
+  color: var(--color-red);
+}
+
+/* macOS System Settings inset grouped list */
+ul {
+  list-style: none;
+  padding: 0;
+  margin: 20px auto 0;
+  text-align: left;
+  max-height: 188px;
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--card-elevated);
+  box-shadow: inset 0 0 0 1px var(--card-border), 0 1px 2px rgb(0 0 0 / 4%);
+}
+
+li { position: relative; }
+
+li + li::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 56px;
+  height: 1px;
+  background: var(--card-divider);
+}
+
 #agents label, #installation li {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 18px;
+  padding: 0 16px;
   min-height: 54px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--color-ink);
   overflow-wrap: anywhere;
 }
-li + li { border-top: 1px solid var(--line-divider); }
+
 #agents label:has(:enabled) { cursor: pointer; }
 #agents label:has(:enabled):hover { background: var(--hover); }
-#agents input { width: 17px; height: 17px; margin: 0; accent-color: var(--primary); }
-i[data-agent] { width: 24px; height: 24px; mask-repeat: no-repeat; mask-position: center; mask-size: contain; }
+
+.agent-badge {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--seg-track);
+}
+
+.agent-badge i[data-agent] {
+  width: 18px;
+  height: 18px;
+  display: block;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+}
+
 [data-agent=codex] {
   mask-image: url(../app/dist/agent-icons/openai.svg);
   background: var(--color-teal);
 }
+
 [data-agent=claude] {
   mask-image: url(../app/dist/agent-icons/claude.svg);
   background: var(--color-accent);
 }
+
 [data-agent=deepseek] {
   mask-image: url(../app/dist/agent-icons/deepseek.svg);
   background: var(--info);
 }
-li span, #agents #guidance, details {
-  font-size: 14px;
-  font-weight: 400;
-  color: var(--fg-2);
-}
-li span {
+
+li .status {
   margin-left: auto;
   text-align: right;
-  color: color-mix(in srgb, var(--fg-2) 90%, var(--color-ink));
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--fg-2);
 }
-#agents label:has(:enabled) span { font-weight: 600; }
-#agents label:has(:checked) span, .done span { color: color-mix(in srgb, var(--color-sage) 65%, var(--color-ink)); }
-#installation li { min-height: 44px; }
-#installation ul { max-height: 134px; }
-.failed span { color: var(--color-red); }
-summary { cursor: pointer; width: fit-content; margin: 0 auto 6px; }
 
-form label {
-  display: block;
-  max-width: 322px;
-  margin: 28px auto 8px;
-  text-align: left;
-  font-size: 13px;
+#agents label:has(:checked) .status, .done .status {
+  color: color-mix(in srgb, var(--color-sage) 75%, var(--color-ink));
+  font-weight: 550;
+}
+
+.failed .status { color: var(--color-red); font-weight: 550; }
+
+/* Apple macOS Toggle Switch */
+#agents input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 36px;
+  height: 21px;
+  margin: 0 0 0 2px;
+  border-radius: 999px;
+  background: var(--switch-off);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 10%);
+  cursor: pointer;
+}
+
+#agents input[type="checkbox"]::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--switch-thumb);
+  box-shadow: 0 1px 2.5px rgb(0 0 0 / 22%), 0 0.5px 1px rgb(0 0 0 / 12%);
+}
+
+#agents input[type="checkbox"]:checked {
+  background: var(--primary-fill);
+}
+
+#agents input[type="checkbox"]:checked::after {
+  translate: 15px 0;
+}
+
+#agents input[type="checkbox"]:disabled {
+  opacity: .38;
+  cursor: default;
+}
+
+#agents input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+#installation li { min-height: 44px; }
+#installation ul { max-height: 136px; }
+#installation li + li::before { left: 16px; }
+#installation li:has(.agent-badge) + li::before { left: 56px; }
+
+details {
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--fg-2);
+}
+
+summary {
+  cursor: pointer;
+  width: fit-content;
+  margin: 0 auto 6px;
+  font-weight: 500;
+}
+
+#retry { margin-top: 20px; }
+
+/* Apple Segmented Control */
+fieldset {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 0;
+  padding: 3px;
+  width: 344px;
+  margin: 24px auto 14px;
+  background: var(--seg-track);
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--card-border);
+  font-size: 13.5px;
+}
+
+fieldset::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 7.5px;
+  background: var(--seg-thumb);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%), 0 0.5px 1px rgb(0 0 0 / 8%);
+}
+
+fieldset:has([value="30"]:checked)::before { translate: 100%; }
+fieldset:has([value="all"]:checked)::before { translate: 200%; }
+
+fieldset label {
+  position: relative;
+  padding: 7px 0;
+  border-radius: 7.5px;
+  cursor: pointer;
+  color: var(--fg-2);
+  font-weight: 500;
+}
+
+fieldset label:has(:checked) {
+  color: var(--color-ink);
   font-weight: 600;
 }
 
-form input {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-  margin-top: 5px;
-  padding: 7px 11px;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  color: inherit;
-  background: var(--surface-sunken);
-  font: 15px/1.4 -apple-system, system-ui, sans-serif;
+fieldset:has(:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--card-border), 0 0 0 3px var(--focus-ring);
 }
 
-small { display: block; color: var(--color-red); }
+fieldset input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+/* Anchored macOS Setup Assistant footer */
+.actions {
+  flex: 0 0 68px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 28px;
+  border-top: 1px solid var(--card-divider);
+}
+
+.actions[hidden] { display: none; }
+
+.actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
 
 button {
-  margin-top: 26px;
-  padding: 9px 26px;
-  min-width: 156px;
+  height: 34px;
+  padding: 0 20px;
   border: 0;
-  border-radius: 9px;
-  background: light-dark(
-    color-mix(in srgb, var(--primary) 75%, var(--color-ink)),
-    color-mix(in srgb, var(--primary) 60%, var(--surface-sunken))
-  );
-  color: light-dark(var(--color-raised), var(--color-ink));
-  font: inherit;
-  font-weight: 600;
+  border-radius: 980px;
+  font: 550 13.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
 }
 
-button:enabled:hover { filter: brightness(.96); }
-button:enabled:active { filter: brightness(.9); }
-button:disabled { opacity: .5; }
-:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+button[hidden] { display: none; }
+
+button.primary {
+  min-width: 108px;
+  background: var(--primary-fill);
+  color: var(--primary-ink);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 1px 2px rgb(0 0 0 / 12%);
+}
+
+button.primary:enabled:hover { filter: brightness(1.05); }
+button.primary:enabled:active { filter: brightness(.95); }
+
+button.primary:disabled {
+  background: var(--btn-secondary-bg);
+  color: var(--fg-3);
+  box-shadow: none;
+  cursor: default;
+}
+
+button.secondary {
+  min-width: 80px;
+  background: var(--btn-secondary-bg);
+  color: var(--color-ink);
+  box-shadow: inset 0 0 0 1px var(--card-border);
+}
+
+button.secondary:enabled:hover { background: var(--btn-secondary-hover); }
+
+button.ghost {
+  background: transparent;
+  color: var(--fg-2);
+  padding: 0 14px;
+}
+
+button.ghost:enabled:hover {
+  background: var(--btn-secondary-bg);
+  color: var(--color-ink);
+}
+
+button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  main { animation: lt-fade-up var(--motion-base) var(--ease-out) both; }
+  main[data-scene="finish"] { animation: lt-fade-out var(--motion-fast) var(--ease-out) both; pointer-events: none; }
+  .steps span { transition: width var(--motion-base) var(--ease-out), background var(--motion-fast); }
+  fieldset label { transition: color var(--motion-fast); }
+  fieldset::before { transition: translate var(--motion-base) var(--ease-out); }
+  #agents input[type="checkbox"] { transition: background var(--motion-fast) var(--ease-out); }
+  #agents input[type="checkbox"]::after { transition: translate var(--motion-fast) var(--ease-out); }
+  button { transition: scale var(--motion-fast) var(--ease-out), filter var(--motion-fast), background var(--motion-fast); }
+  button:enabled:active { scale: .97; transition-duration: 65ms; }
+}

@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import socket
@@ -10,12 +11,14 @@ import sqlite3
 import subprocess
 import sys
 import sysconfig
-from contextlib import closing
+from contextlib import closing, suppress
+from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from http.cookies import SimpleCookie
 from importlib.resources import files
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from typing import Literal
 
 import uvicorn
 import yaml
@@ -23,7 +26,9 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from fastapi import Response
+from octomate_cli.config import CLISettings
 from octomate_protocol.config import config_home, data_root
+from pydantic import UUID7, BaseModel, Field
 from sqlalchemy.engine import make_url
 from starlette.datastructures import URL
 
@@ -33,6 +38,7 @@ from octomate.config import (
     ClaudeCodeConfig,
     CodexConfig,
     DeepseekConfig,
+    DesktopConfig,
     OctomateConfig,
 )
 from octomate.config.database import database_settings
@@ -42,12 +48,77 @@ from octomate.managers.auth import AuthManager
 from octomate.providers import probe_host_agents
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.server import ReplicaAlreadyRunning, Server, single_replica
+from octomate.types.json import JsonObject
 from octomate.types.providers import AgentProbeResult
 
 DESKTOP_UI = Path("@desktop")
 ALEMBIC_INI = files("octomate").joinpath("migrations", "alembic.ini")
 PACKAGED_HEAD = Path(__file__).with_name("schema-head")
 REQUIREMENTS = Path(__file__).with_name("requirements")
+MINIMUM_REH_VERSION = (1, 143, 17232)
+
+
+class Setup(BaseModel):
+    """Owner choices collected during Desktop first-run setup."""
+
+    username: str
+    agents: set[str] = Field(default_factory=set)
+    history: Literal["7", "30", "all"] | None = None
+
+
+@dataclass
+class AgentImportState:
+    """Latest progress counters emitted by one `octomate <agent> import` child."""
+
+    done_count: int = 0
+    total: int = 0
+    imported: int = 0
+    messages: int = 0
+    failed: int = 0
+    finished: bool = False
+
+
+def parse_reh_version(directory: Path) -> tuple[int, ...] | None:
+    """Return the parsed VSCodium REH version tuple if `directory` is runnable."""
+    node = directory / "node"
+    product = directory / "product.json"
+    if not node.is_file() or not os.access(node, os.X_OK) or not product.is_file():
+        return None
+    try:
+        data = json.loads(product.read_text(encoding="utf-8"))
+        raw = data.get("version") if isinstance(data, dict) else None
+        if not isinstance(raw, str):
+            return None
+        parts = tuple(int(piece) for piece in raw.split("-")[0].split("."))
+    except OSError, ValueError:
+        return None
+    return parts if parts >= MINIMUM_REH_VERSION else None
+
+
+def discover_reh_dir() -> Path | None:
+    """Locate the newest installed VSCodium REH runtime on this machine."""
+    roots = (
+        data_root() / "reh",
+        Path.home() / ".local/share/octomate/reh",
+        Path("/opt/vscodium-reh"),
+    )
+    candidates: list[tuple[tuple[int, ...], Path]] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        if (ver := parse_reh_version(root)) is not None:
+            candidates.append((ver, root))
+        try:
+            children = sorted(root.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.is_dir() and (ver := parse_reh_version(child)) is not None:
+                candidates.append((ver, child))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
 
 
 class DesktopUpgradeError(RuntimeError):
@@ -66,6 +137,30 @@ def uses_desktop_database(database: Path) -> bool:
         and not url.query
         and not database.is_symlink()
     )
+
+
+def load_desktop_env() -> None:
+    """Populate process environment from the local Desktop `.env` file."""
+    root = data_root()
+    dotenv = root / ".env"
+    if config_home() != root / "config" or not dotenv.is_file():
+        return
+    try:
+        lines = dotenv.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key in {
+            "LOGFIRE_TOKEN",
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        }:
+            os.environ.setdefault(key, value.strip())
 
 
 def prepare_installation(static_dir: Path) -> None:
@@ -100,6 +195,7 @@ def prepare_installation(static_dir: Path) -> None:
                 "tentacles": {
                     "trunkline": {"type": "fastapi", "agents": []},
                     "ui": {"type": "web", "static_dir": str(DESKTOP_UI)},
+                    "desktop": {"type": "desktop"},
                 }
             },
             sort_keys=False,
@@ -174,9 +270,15 @@ async def apply_desktop_defaults(
         ui != TrunklineConfig(static_dir=static_dir)
         or config.auth is None
         or not config.auth.local.enabled
-        or not isinstance(config.habitats.get("native"), NativeHabitatConfig)
+        or not isinstance(native := config.habitats.get("native"), NativeHabitatConfig)
     ):
         return {}
+    if native.reh_dir is None and (reh := discover_reh_dir()) is not None:
+        config.habitats["native"] = native.model_copy(update={"reh_dir": reh})
+    if "desktop" not in config.tentacles and not any(
+        isinstance(tentacle, DesktopConfig) for tentacle in config.tentacles.values()
+    ):
+        config.tentacles["desktop"] = DesktopConfig()
     candidates = [
         agent
         for agent in (
@@ -200,11 +302,14 @@ async def apply_desktop_defaults(
             config.tentacles[agent.type] = agent
         print(f"Desktop discovery [{agent.type}] {result.status}", file=sys.stderr)
     deepseek = config.tentacles.get("deepseek")
-    if (
-        isinstance(deepseek, DeepseekConfig)
-        and "port" not in deepseek.native.model_fields_set
-    ):
-        deepseek.native.port = 0
+    if isinstance(deepseek, DeepseekConfig):
+        if "port" not in deepseek.native.model_fields_set:
+            deepseek.native.port = 0
+        if (
+            "/" not in deepseek.native.executable
+            and (binary := shutil.which(deepseek.native.executable)) is not None
+        ):
+            deepseek.native.executable = binary
     return results
 
 
@@ -225,7 +330,7 @@ def disable_agents(disabled: set[str]) -> None:
 
 async def prepare_launch(
     config: OctomateConfig, static_dir: Path, pipe: socket.socket, username: str | None
-) -> tuple[str | None, dict[str, AgentProbeResult]]:
+) -> tuple[Setup | None, dict[str, AgentProbeResult]]:
     """Choose automatic host integrations before installing or starting their SDKs."""
     if config.auth is None or not config.auth.local.enabled:
         raise ValueError("Desktop requires auth.local.enabled")
@@ -237,38 +342,26 @@ async def prepare_launch(
         pipe.sendall(b'{"chooseUsername":true}\n')
     probes = await apply_desktop_defaults(config, static_dir)
     if not prompt:
-        return username, probes
+        return Setup(username=username) if username else None, probes
 
+    statuses = {name: result.status for name, result in probes.items()}
+    pipe.sendall(json.dumps({"agents": statuses}).encode() + b"\n")
     with pipe.makefile("rb") as stream:
         reply = await asyncio.to_thread(stream.readline)
-        if not reply:
-            raise SystemExit(0)
-        username = json.loads(reply)
-        if not isinstance(username, str):
-            raise ValueError("Expected a local username")
-        AuthManager.validate_username(username)
-        if not probes:
-            return username, probes
-
-        statuses = {name: result.status for name, result in probes.items()}
-        pipe.sendall(json.dumps({"agents": statuses}).encode() + b"\n")
-        reply = await asyncio.to_thread(stream.readline)
-        if not reply:
-            raise SystemExit(0)
-        selected = json.loads(reply)
-
+    if not reply:
+        raise SystemExit(0)
+    setup = Setup.model_validate_json(reply)
+    AuthManager.validate_username(setup.username)
     detected = {name for name, result in probes.items() if result.provider is not None}
-    if not isinstance(selected, list) or not all(
-        isinstance(name, str) and name in detected for name in selected
-    ):
+    if not setup.agents <= detected:
         raise ValueError("Expected a selection of detected agents")
-    disabled = detected.difference(selected)
+    disabled = detected - setup.agents
     if disabled:
         await asyncio.to_thread(disable_agents, disabled)
         for name in disabled:
             del config.tentacles[name]
             del probes[name]
-    return username, probes
+    return setup, probes
 
 
 def install_dependencies(
@@ -369,9 +462,7 @@ def install_wheels(requirements: Path, target: Path, host_claude: bool) -> None:
 
 
 class DesktopServer(Server):
-    def __init__(
-        self, app: Octomate, pipe: socket.socket, username: str | None
-    ) -> None:
+    def __init__(self, app: Octomate, pipe: socket.socket, setup: Setup | None) -> None:
         if app.auth is None or not app.auth.config.local.enabled:
             raise ValueError("Desktop requires auth.local.enabled")
         super().__init__(
@@ -387,7 +478,178 @@ class DesktopServer(Server):
         self.octomate: Octomate = app
         self.auth: AuthManager = app.auth
         self.pipe: socket.socket = pipe
-        self.username: str | None = username
+        self.setup: Setup | None = setup
+        self.import_task: asyncio.Task[None] | None = None
+
+    def send_pipe(self, payload: JsonObject) -> None:
+        with suppress(OSError):
+            self.pipe.sendall(json.dumps(payload).encode() + b"\n")
+
+    async def dsh_import_target(self) -> tuple[str | None, str | None]:
+        """Return the managed local DSH gateway URL and launch token if running."""
+        agent = self.octomate.agents.get("deepseek")
+        if agent is None:
+            return None, None
+        from tentacles.deepseek import DeepseekTentacle  # optional harness import
+
+        if not isinstance(agent, DeepseekTentacle):
+            return None, None
+        connection = await agent.ink.acquire()
+        process = agent.ink.processes.get("core")
+        token = (
+            process.launch_token.get_secret_value()
+            if process is not None and process.launch_token is not None
+            else None
+        )
+        return str(connection.client.base_url), token
+
+    async def run_history_import(
+        self,
+        url: str,
+        user_id: UUID7,
+        agents: list[str],
+        window: Literal["7", "30", "all"],
+        profiles: dict[str, Path],
+    ) -> None:
+        """Stream local history in the background via `octomate <agent> import --json`."""
+        since = "all" if window == "all" else f"{window}d"
+        per_agent_concurrency = max(2, 8 // max(len(agents), 1))
+        base_env = dict(os.environ)
+        dsh_args: list[str] = []
+        if "deepseek" in agents:
+            try:
+                dsh_url, dsh_token = await self.dsh_import_target()
+                if dsh_url:
+                    dsh_args = ["--dsh-url", dsh_url]
+                if dsh_token:
+                    base_env["DSH_LAUNCH_TOKEN"] = dsh_token
+            except Exception as error:
+                print(
+                    f"Desktop history [deepseek] unavailable: {type(error).__name__}",
+                    file=sys.stderr,
+                )
+
+        per_agent: dict[str, AgentImportState] = {
+            agent_id: AgentImportState() for agent_id in agents
+        }
+        processes: list[asyncio.subprocess.Process] = []
+        last_sent_done = False
+
+        def merged_progress(
+            active_agent: str | None, *, complete: bool = False
+        ) -> JsonObject:
+            return {
+                "type": "complete" if complete else "progress",
+                "agent": None if complete else active_agent,
+                "conversationsDone": sum(
+                    item.done_count for item in per_agent.values()
+                ),
+                "conversationsTotal": sum(item.total for item in per_agent.values()),
+                "imported": sum(item.imported for item in per_agent.values()),
+                "messages": sum(item.messages for item in per_agent.values()),
+                "failed": sum(item.failed for item in per_agent.values()),
+                "done": complete,
+            }
+
+        async def run_agent_import(agent_id: str, env: dict[str, str]) -> None:
+            cmd: list[str] = [
+                sys.executable,
+                *(["-I", "-B"] if sys.flags.isolated else []),
+                "-m",
+                "octomate_cli.main",
+                agent_id,
+                "import",
+                "--url",
+                url,
+                "--since",
+                since,
+                "--concurrency",
+                str(per_agent_concurrency),
+                "--json",
+            ]
+            if path := profiles.get(agent_id):
+                cmd.extend(["--dir", str(path)])
+            if agent_id == "deepseek":
+                cmd.extend(dsh_args)
+
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=sys.stderr,
+                env=env,
+            )
+            processes.append(process)
+            stdout = process.stdout
+            if stdout is None:
+                raise RuntimeError("History import subprocess has no stdout pipe")
+            slot = per_agent[agent_id]
+            while line := await stdout.readline():
+                try:
+                    parsed = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                slot.done_count = int(parsed.get("conversationsDone", 0))
+                slot.total = int(parsed.get("conversationsTotal", 0))
+                slot.imported = int(parsed.get("imported", 0))
+                slot.messages = int(parsed.get("messages", 0))
+                slot.failed = int(parsed.get("failed", 0))
+                slot.finished = bool(parsed.get("done"))
+                self.send_pipe({"importProgress": merged_progress(agent_id)})
+            returncode = await process.wait()
+            if returncode != 0 and slot.failed == 0:
+                slot.failed = 1
+            slot.finished = True
+
+        try:
+            runtime_key = await self.auth.runtime_api_key(
+                user_id, agent_id="desktop", scopes=["hooks"]
+            )
+            if runtime_key.bearer is None:
+                raise RuntimeError("Desktop runtime API key is missing its bearer")
+            env = {
+                **base_env,
+                CLISettings.env("token"): runtime_key.bearer.get_secret_value(),
+            }
+            async with asyncio.TaskGroup() as group:
+                for agent_id in agents:
+                    group.create_task(run_agent_import(agent_id, env))
+            last_sent_done = True
+            self.send_pipe({"importProgress": merged_progress(None, complete=True)})
+        except asyncio.CancelledError:
+            for process in processes:
+                if process.returncode is None:
+                    process.terminate()
+            for process in processes:
+                if process.returncode is None:
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(process.wait(), timeout=5)
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+            raise
+        except Exception as error:
+            print(
+                f"Desktop history import failed: {type(error).__name__}: {error}",
+                file=sys.stderr,
+            )
+            if agents and all(item.failed == 0 for item in per_agent.values()):
+                per_agent[agents[0]].failed = 1
+            last_sent_done = True
+            self.send_pipe({"importProgress": merged_progress(None, complete=True)})
+        finally:
+            if not last_sent_done:
+                self.send_pipe({"importProgress": merged_progress(None, complete=True)})
+            with suppress(OSError):
+                self.pipe.close()
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        if self.import_task is not None and not self.import_task.done():
+            self.import_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.import_task
+        await super().shutdown(sockets)
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         url = str(URL(scheme="http", hostname=self.config.host, port=self.config.port))
@@ -395,19 +657,17 @@ class DesktopServer(Server):
         if self.should_exit:
             return
 
-        if self.username is not None:
-            await self.auth.local_owner(create_as=self.username)
+        if self.setup is not None:
+            await self.auth.local_owner(create_as=self.setup.username)
+        profiles = {
+            agent.id: path
+            for agent in self.octomate.agents.values()
+            if agent.config.host_provider
+            and self.octomate.providers.host_provider(agent.id) is not None
+            and (path := agent.config.profile_path) is not None
+        }
         tokens = await self.auth.login(local=True)
-        self.octomate.habitats.grant_host_profiles(
-            tokens.user_id,
-            {
-                agent.id: path
-                for agent in self.octomate.agents.values()
-                if agent.config.host_provider
-                and self.octomate.providers.host_provider(agent.id) is not None
-                and (path := agent.config.profile_path) is not None
-            },
-        )
+        self.octomate.habitats.grant_host_profiles(tokens.user_id, profiles)
 
         response = Response()
         session_cookies(response, tokens, self.auth)
@@ -428,9 +688,32 @@ class DesktopServer(Server):
                     ).timestamp(),
                 }
             )
-        handoff = {"url": url, "cookies": cookies}
-        with self.pipe:
-            self.pipe.sendall(json.dumps(handoff).encode())
+        import_agents = (
+            [
+                name
+                for name in ("claude", "codex", "deepseek")
+                if name in self.setup.agents and name in self.octomate.agents
+            ]
+            if self.setup and self.setup.history and self.setup.agents
+            else []
+        )
+        will_import = bool(import_agents and self.setup and self.setup.history)
+        handoff = {
+            "url": url,
+            "cookies": cookies,
+            "importing": will_import,
+        }
+        if not will_import or self.setup is None or self.setup.history is None:
+            with self.pipe:
+                self.pipe.sendall(json.dumps(handoff).encode())
+            return
+
+        self.pipe.sendall(json.dumps(handoff).encode() + b"\n")
+        self.import_task = asyncio.create_task(
+            self.run_history_import(
+                url, tokens.user_id, import_agents, self.setup.history, profiles
+            )
+        )
 
 
 if __name__ == "__main__":
@@ -441,13 +724,14 @@ if __name__ == "__main__":
             static_dir = Path(__file__).resolve().parents[1] / "app" / "dist"
             pipe.sendall(b'{"stage":"database"}\n')
             prepare_installation(static_dir)
+            load_desktop_env()
             # Importing the factory reads the configuration created during setup.
             from octomate.app import config, create_app
 
             upgrade_installation(config)
             username = sys.argv[1] if len(sys.argv) > 1 else None
             with asyncio.Runner() as runner:
-                username, probes = runner.run(
+                setup, probes = runner.run(
                     prepare_launch(config, static_dir, pipe, username)
                 )
                 install_dependencies(config, pipe)
@@ -457,7 +741,7 @@ if __name__ == "__main__":
                 if app.agents:
                     stage = {"stage": "models", "ids": list(app.agents)}
                     pipe.sendall(json.dumps(stage).encode() + b"\n")
-                runner.run(DesktopServer(app, pipe, username).serve())
+                runner.run(DesktopServer(app, pipe, setup).serve())
     except (
         ReplicaAlreadyRunning,
         DesktopUpgradeError,

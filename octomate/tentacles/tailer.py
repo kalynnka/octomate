@@ -140,6 +140,7 @@ class NativeRun:
         cls,
         *,
         run_id: str,
+        native_turn_id: str | None = None,
         state: TranscriptState,
         conversations: ConversationManager,
         files: FileManager,
@@ -153,7 +154,7 @@ class NativeRun:
             return None
         address = state.address
         driven = await conversations.driven_run(
-            address.channel_tentacle_id, address.chat_id, run_id
+            address.channel_tentacle_id, address.chat_id, native_turn_id or run_id
         )
         if driven is not None:
             state.recorded.add(run_id)

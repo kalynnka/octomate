@@ -12,6 +12,7 @@ from octomate.config.agents import (
     InklingConfig,
 )
 from octomate.config.channels import ChannelConfigVariant
+from octomate.config.desktop import DesktopConfig
 from octomate.config.github import GithubConfig
 from octomate.config.mcp import McpConfigVariant
 from octomate.config.trunkline import TrunklineConfig
@@ -23,6 +24,7 @@ type TentacleConfigVariant = Annotated[
     | CodexConfig
     | DeepseekConfig
     | InklingConfig
+    | DesktopConfig
     | GithubConfig
     | TrunklineConfig
     | ChannelConfigVariant

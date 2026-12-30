@@ -142,6 +142,7 @@ class OpenTurn:
     end_offset: int
     timestamp: datetime
     source: str | None
+    run_id: str = ""
     model_name: str | None = None
     permission_mode: str | None = None
     messages: list[ModelMessage] = field(default_factory=list)
@@ -174,7 +175,7 @@ class OpenTurn:
             _state=GraphAgentState(
                 message_history=self.messages,
                 usage=usage,
-                run_id=self.turn_id,
+                run_id=self.run_id or self.turn_id,
                 conversation_id=conversation_id,
             ),
         )
@@ -296,6 +297,7 @@ class SubagentTail:
     offset: int = 0
     conversation: Conversation | None = None
     recorded: set[str] = field(default_factory=set)
+    existing_run_ids: set[str] = field(default_factory=set)
     open_turn: OpenTurn | None = None
     own_turns_started: bool = False
     last_item_id: str | None = None
@@ -317,6 +319,7 @@ class TailState(TranscriptState):
     thread_id: str | None = None
     cwd: str = ""  # from the rollout's session metadata
     source: str | None = None
+    existing_run_ids: set[str] = field(default_factory=set)
     open_turn: OpenTurn | None = None
     last_item_id: str | None = None
     compactions_pending: bool = False
@@ -387,10 +390,18 @@ class CodexTranscriptTailer:
         if state is None or turn_id is None:
             return
         state.drain_turn = turn_id
-        if turn_id in state.recorded and (
+        run_id = self.turn_run_id(session_id, turn_id, state.existing_run_ids)
+        if run_id in state.recorded and (
             state.open_turn is None or state.open_turn.turn_id != turn_id
         ):
             state.stop_event.set()
+
+    @staticmethod
+    def turn_run_id(session_id: str, turn_id: str, existing_ids: set[str]) -> str:
+        """Scope new Codex runs by session so forked rollouts never collide on PK."""
+        if turn_id in existing_ids:
+            return turn_id
+        return f"{session_id}:{turn_id}"
 
     async def shutdown(self) -> None:
         self.sessions.clear()
@@ -423,6 +434,11 @@ class CodexTranscriptTailer:
         )
         state.conversation = await self.ensure_session(session_id)
         state.recorded = state.conversation.native_run_ids
+        state.existing_run_ids = {
+            run.id
+            for run in state.conversation.runs
+            if isinstance(run, ExternalAgentRun)
+        }
         self.sessions[session_id] = state
         logger.info("session %s: remote tail attached", session_id)
         return state, {state.conversation.id: 0}
@@ -583,8 +599,12 @@ class CodexTranscriptTailer:
                 if state.open_turn is not None:
                     for event in await self.close_turn(state):
                         yield event
+                run_id = self.turn_run_id(
+                    state.session_id, turn_id, state.existing_run_ids
+                )
                 state.open_turn = OpenTurn(
                     turn_id=turn_id,
+                    run_id=run_id,
                     start_offset=start,
                     end_offset=end,
                     timestamp=line.timestamp,
@@ -594,7 +614,8 @@ class CodexTranscriptTailer:
                     else None,
                 )
                 state.open_turn.native = await NativeRun.open(
-                    run_id=turn_id,
+                    run_id=run_id,
+                    native_turn_id=turn_id,
                     state=state,
                     conversations=self.conversation_manager,
                     files=self.files,
@@ -712,7 +733,9 @@ class CodexTranscriptTailer:
                     and activity_kind in {"started", "interacted"}
                 ):
                     state.subagent_calls.setdefault(child_thread_id, []).append(
-                        SubagentCall(turn.turn_id, tool_call_id, occurred_at_ms)
+                        SubagentCall(
+                            turn.run_id or turn.turn_id, tool_call_id, occurred_at_ms
+                        )
                     )
             case "task_complete" | "turn_aborted":
                 ended_id = line.payload.get("turn_id")
@@ -785,6 +808,11 @@ class CodexTranscriptTailer:
             parent_conversation_id=parent.id,
         )
         tail.recorded = tail.conversation.native_run_ids
+        tail.existing_run_ids = {
+            run.id
+            for run in tail.conversation.runs
+            if isinstance(run, ExternalAgentRun)
+        }
         tail.linked_call_ids = {
             run.parent_tool_call_id
             for run in tail.conversation.runs
@@ -816,12 +844,16 @@ class CodexTranscriptTailer:
                         return
                     tail.own_turns_started = True
                 await self.close_subagent_turn(state, tail)
-                if tail.conversation is not None and turn_id not in tail.recorded:
+                run_id = self.turn_run_id(
+                    tail.thread_id, turn_id, tail.existing_run_ids
+                )
+                if tail.conversation is not None and run_id not in tail.recorded:
                     self.thread_manager.publish_subagent(
                         state.sender.user_id, tail.conversation
                     )
                 tail.open_turn = OpenTurn(
                     turn_id=turn_id,
+                    run_id=run_id,
                     start_offset=start,
                     end_offset=end,
                     timestamp=line.timestamp,
@@ -835,7 +867,7 @@ class CodexTranscriptTailer:
         turn = tail.open_turn
         if turn is not None and line.type == "event_msg" and kind == "item_completed":
             await self.identify_compaction(state, turn, line, tail=tail)
-        if turn is None or turn.turn_id in tail.recorded:
+        if turn is None or (turn.run_id or turn.turn_id) in tail.recorded:
             return
         turn.end_offset = end
         if line.type == "turn_context":
@@ -937,7 +969,8 @@ class CodexTranscriptTailer:
                 else None
             )
         turn = tail.open_turn if tail is not None else state.open_turn
-        if turn is None:
+        replaying = state.offset < state.catchup_end
+        if turn is None and not replaying:
             await self.conversation_manager.record_native_memberships(
                 conversation,
                 tail.thread_id if tail else state.session_id,
@@ -983,7 +1016,10 @@ class CodexTranscriptTailer:
     ) -> None:
         turn = tail.open_turn
         tail.open_turn = None
-        if turn is None or turn.turn_id in tail.recorded:
+        if turn is None:
+            return
+        run_id = turn.run_id or turn.turn_id
+        if run_id in tail.recorded:
             return
         conversation = tail.conversation
         if conversation is None:
@@ -1024,7 +1060,8 @@ class CodexTranscriptTailer:
                 )
                 run = await self.conversation_manager.record_external_run(
                     conversation,
-                    run_id=turn.turn_id,
+                    run_id=run_id,
+                    native_turn_id=turn.turn_id,
                     messages=turn.messages,
                     name=self.agent_tentacle_id,
                     model_name=turn.model_name,
@@ -1048,13 +1085,13 @@ class CodexTranscriptTailer:
                 span.set_attribute("committed", run is not None)
                 if run is None:
                     return
-                tail.recorded.add(turn.turn_id)
+                tail.recorded.add(run_id)
                 self.thread_manager.publish_subagent(
                     state.sender.user_id,
                     conversation,
                     status="cancelled" if aborted else "completed",
                 )
-                if tail.compactions_pending:
+                if tail.compactions_pending and state.offset >= state.catchup_end:
                     await self.conversation_manager.record_native_memberships(
                         conversation, tail.thread_id
                     )
@@ -1071,13 +1108,32 @@ class CodexTranscriptTailer:
                     turn.end_offset,
                 )
 
+    async def flush_compactions(self, state: TailState) -> None:
+        """Resolve any pending native compactions once catch-up streaming ends."""
+        if state.compactions_pending and state.conversation is not None:
+            await self.conversation_manager.record_native_memberships(
+                state.conversation, state.session_id
+            )
+            state.compactions_pending = False
+        for tail in state.subagents.values():
+            if tail.compactions_pending and tail.conversation is not None:
+                await self.conversation_manager.record_native_memberships(
+                    tail.conversation, tail.thread_id
+                )
+                tail.compactions_pending = False
+
     async def close_turn(
         self, state: TailState, *, interrupted: bool = False
     ) -> list[ReactStreamEvent[str]]:
         turn = state.open_turn
         state.open_turn = None
+        replaying = state.offset < state.catchup_end
         if turn is None or turn.native is None:
-            if state.compactions_pending and state.conversation is not None:
+            if (
+                state.compactions_pending
+                and state.conversation is not None
+                and not replaying
+            ):
                 await self.conversation_manager.record_native_memberships(
                     state.conversation, state.session_id
                 )
@@ -1096,12 +1152,12 @@ class CodexTranscriptTailer:
             and not turn.answer
             and not turn.has_response_items
         ):
-            if state.compactions_pending:
+            if state.compactions_pending and not replaying:
                 await self.conversation_manager.record_native_memberships(
                     conversation, state.session_id
                 )
                 state.compactions_pending = False
-            state.recorded.add(turn.turn_id)
+            state.recorded.add(turn.run_id or turn.turn_id)
             return [
                 RunEndedEvent(
                     external=True,
@@ -1109,6 +1165,7 @@ class CodexTranscriptTailer:
                 )
             ]
         events: list[ReactStreamEvent[str]] = []
+        run_id = turn.run_id or turn.turn_id
         with codex_logfire.span(
             "codex.tailer.commit_turn {turn_id} [{session_id}]",
             turn_id=turn.turn_id,
@@ -1122,7 +1179,8 @@ class CodexTranscriptTailer:
             ):
                 run = await self.conversation_manager.record_external_run(
                     conversation,
-                    run_id=turn.turn_id,
+                    run_id=run_id,
+                    native_turn_id=turn.turn_id,
                     messages=turn.messages,
                     name=self.agent_tentacle_id,
                     model_name=turn.model_name,
@@ -1142,7 +1200,7 @@ class CodexTranscriptTailer:
                 span.set_attribute("committed", run is not None)
                 if run is not None:
                     events.extend(await self.capture_html(state, turn, run))
-                if state.compactions_pending:
+                if state.compactions_pending and not replaying:
                     await self.conversation_manager.record_native_memberships(
                         conversation, state.session_id
                     )

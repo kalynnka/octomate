@@ -16,23 +16,78 @@ const names = {
 }
 const integrationNames = ids => new Intl.ListFormat('en').format(new Set(ids.map(id => names[id] ?? id)))
 
-ipcRenderer.on('progress', (_, stage, ids) => {
-  document.querySelector('form').hidden = true
-  document.getElementById('agents').hidden = true
+function agentBadge(id) {
+  const badge = document.createElement('span')
+  badge.className = 'agent-badge'
+  const icon = document.createElement('i')
+  icon.dataset.agent = id
+  badge.append(icon)
+  return badge
+}
+
+let currentStep = 0
+
+function scene(name) {
+  const main = document.querySelector('main')
+  if (main.dataset.scene === name) return
+  main.dataset.scene = name
+  for (const animation of main.getAnimations()) animation.currentTime = 0
+}
+
+function show(page, step = 0) {
+  currentStep = step
+  if (step) scene(page)
+  const nav = document.querySelector('.steps')
+  nav.hidden = !step
+  Array.from(nav.children).forEach((dot, i) => {
+    dot.removeAttribute('aria-current')
+    dot.toggleAttribute('data-done', step > 0 && i < step - 1)
+    if (i === step - 1) dot.setAttribute('aria-current', 'step')
+  })
+  for (const panel of document.querySelectorAll('main > :is(section, form, div)')) {
+    panel.hidden = !panel.matches(page)
+  }
+  const footer = document.querySelector('.actions')
+  const back = document.getElementById('back')
+  const skip = document.getElementById('skip')
+  const next = document.getElementById('continue')
+  footer.hidden = !step
+  if (!step) return
+  back.hidden = step <= 1
+  skip.hidden = step !== 3
+  next.textContent = step === 3 ? 'Import' : 'Continue'
+  if (step === 1) {
+    const input = document.querySelector('#welcome').elements.username
+    const tooLong = [...input.value].length > 100
+    next.disabled = tooLong || !input.value.trim()
+  } else {
+    next.disabled = false
+  }
+}
+
+function progress(stage, ids, count) {
+  scene(stage)
+  show('section')
   document.getElementById('installation').hidden = true
-  document.querySelector('section').hidden = false
   const steps = {
     database: 'Preparing your local database.',
     discovery: 'Checking installed agents and sign-ins.',
     dependencies: 'Checking dependencies for your selection.',
     service: 'Starting the local service.',
     models: `Checking available models for ${integrationNames(ids ?? [])}.`,
+    history: count
+      ? `Importing ${integrationNames(ids)} conversations · ${count[0]} of ${count[1]}`
+      : `Looking for conversations from ${integrationNames(ids ?? [])}.`,
   }
   document.getElementById('stage').textContent = 'Preparing Octomate'
-  document.querySelector('section p').textContent = steps[stage]
-})
+  document.querySelector('section .subtitle').textContent = steps[stage]
+}
+
+ipcRenderer.on('progress', (_, stage, ids, count) => progress(stage, ids, count))
 
 ipcRenderer.on('installing', (_, ids) => {
+  scene('installing')
+  show('section')
   const installation = document.getElementById('installation')
   installation.hidden = false
   const list = installation.querySelector('ul')
@@ -45,12 +100,10 @@ ipcRenderer.on('installing', (_, ids) => {
     if (!row) {
       row = document.createElement('li')
       row.dataset.id = id
-      if (['codex', 'claude', 'deepseek'].includes(id)) {
-        const icon = document.createElement('i')
-        icon.dataset.agent = id
-        row.append(icon)
-      }
-      row.append(names[id] ?? id, document.createElement('span'))
+      if (['codex', 'claude', 'deepseek'].includes(id)) row.append(agentBadge(id))
+      const status = document.createElement('span')
+      status.className = 'status'
+      row.append(names[id] ?? id, status)
       list.append(row)
     }
     row.className = 'installing'
@@ -58,97 +111,157 @@ ipcRenderer.on('installing', (_, ids) => {
   }
   list.scrollTop = list.scrollHeight
   document.getElementById('stage').textContent = 'Preparing Octomate'
-  document.querySelector('section p').textContent = `Installing components for ${integrationNames(ids)}.`
+  document.querySelector('section .subtitle').textContent = `Installing components for ${integrationNames(ids)}.`
   document.querySelector('.lt-scanbar').hidden = false
   document.getElementById('retry').hidden = true
 })
 
 ipcRenderer.on('retry-install', (_, ids) => {
+  scene('retry')
   for (const row of document.querySelectorAll('#installation .installing')) {
     row.className = 'failed'
     row.lastElementChild.textContent = 'Failed'
   }
   document.getElementById('stage').textContent = `Couldn’t install ${integrationNames(ids)}`
-  document.querySelector('section p').textContent = 'Check your connection and try again. Details are in logs/server.log.'
+  document.querySelector('section .subtitle').textContent = 'Check your connection and try again. Details are in logs/server.log.'
   document.querySelector('.lt-scanbar').hidden = true
   const retry = document.getElementById('retry')
   retry.hidden = false
-  retry.focus()
   retry.onclick = () => {
     retry.onclick = null
     ipcRenderer.send('retry-install')
   }
 })
 
-ipcRenderer.once('prompt-username', () => {
-  const form = document.querySelector('form')
+let ready = false
+let waiting = false
+let submitAgents = null
+
+function review() {
+  if (!ready) {
+    waiting = true
+    progress('discovery')
+    return
+  }
+  show('#agents', 2)
+}
+
+function welcome() {
+  const form = document.getElementById('welcome')
   const input = form.elements.username
-  const button = form.querySelector('button')
   const hint = document.getElementById('hint')
+  const next = document.getElementById('continue')
+  const back = document.getElementById('back')
+  const skip = document.getElementById('skip')
+
   const validate = () => {
     const tooLong = [...input.value].length > 100
     input.setAttribute('aria-invalid', String(tooLong))
     hint.textContent = tooLong ? 'Use 100 characters or fewer.' : ''
-    button.disabled = tooLong || !input.value.trim()
+    if (currentStep === 1) next.disabled = tooLong || !input.value.trim()
   }
 
-  document.querySelector('section').hidden = true
-  form.hidden = false
+  const advance = () => {
+    if (currentStep === 1) {
+      if (next.disabled) return
+      review()
+    } else if (currentStep === 2) {
+      submitAgents?.('next')
+    } else if (currentStep === 3) {
+      submitAgents?.('import')
+    }
+  }
+
+  show('#welcome', 1)
   validate()
   input.focus()
   input.addEventListener('input', validate)
   form.addEventListener('submit', event => {
     event.preventDefault()
-    if (button.disabled) return
-    input.disabled = button.disabled = true
-    ipcRenderer.send('prompt-username', input.value.trim())
+    advance()
   })
+  next.onclick = advance
+  back.onclick = () => {
+    if (currentStep === 2) {
+      show('#welcome', 1)
+      input.focus()
+    } else if (currentStep === 3) {
+      review()
+    }
+  }
+  skip.onclick = () => submitAgents?.('skip')
   window.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !input.disabled) window.close()
+    if (event.key === 'Escape' && currentStep === 1) window.close()
+    if (event.key === 'Enter' && currentStep > 1 && !event.isComposing) {
+      if (document.activeElement?.tagName === 'BUTTON') return
+      event.preventDefault()
+      advance()
+    }
   })
-})
+}
+
+ipcRenderer.once('prompt-username', welcome)
 
 ipcRenderer.once('review-agents', (_, agents) => {
-  document.querySelector('section').hidden = true
-  document.getElementById('agents').hidden = false
+  if (!waiting && document.getElementById('welcome').hidden) welcome()
   const list = document.querySelector('#agents ul')
   const detected = Object.values(agents).filter(status => status === 'credentials detected').length
   document.getElementById('summary').textContent = detected
-    ? 'Select the agents to enable on this habitat.'
-    : 'No sign-ins found. You can still explore Octomate.'
+    ? 'Enable the agents you want to use on this Mac.'
+    : 'No sign-ins found yet. You can still explore Octomate.'
   for (const [id, status] of Object.entries(agents)) {
     const row = document.createElement('li')
     const label = document.createElement('label')
-    const icon = document.createElement('i')
-    icon.dataset.agent = id
-    label.append(icon, names[id])
+    label.append(agentBadge(id), names[id])
     const detail = document.createElement('span')
+    detail.className = 'status'
     const command = id === 'deepseek' ? 'dsh' : id
     const guidance = {
       'credentials detected': 'Detected',
-      unavailable: `Install the ${command} CLI`,
-      unconfigured: `Run ${command} in Terminal to get started`,
-      'signed out': id === 'codex' ? 'Run codex login in Terminal' : `Sign in with ${command} in Terminal`,
+      unavailable: `Install ${command} CLI`,
+      unconfigured: `Run ${command} in Terminal`,
+      'signed out': id === 'codex' ? 'Run codex login' : `Sign in with ${command}`,
       'check failed': `Check ${command} in Terminal`,
     }
     detail.textContent = guidance[status]
-    const checkbox = document.createElement('input')
-    checkbox.type = 'checkbox'
-    checkbox.value = id
-    checkbox.checked = status === 'credentials detected'
-    checkbox.disabled = !checkbox.checked
-    label.append(detail, checkbox)
+    const toggle = document.createElement('input')
+    toggle.type = 'checkbox'
+    toggle.setAttribute('role', 'switch')
+    toggle.value = id
+    toggle.checked = status === 'credentials detected'
+    toggle.disabled = !toggle.checked
+    label.append(detail, toggle)
     row.append(label)
     list.append(row)
   }
-  document.getElementById('guidance').textContent = detected === list.children.length
-    ? 'Selected agents use their existing sign-ins and settings.'
+  document.getElementById('guidance').textContent = detected && detected === list.children.length
+    ? 'Selected agents reuse their existing sign-ins and settings.'
     : 'After installing or signing in, quit and reopen Octomate to check again.'
-  const open = document.getElementById('open')
-  open.onclick = () => {
-    open.disabled = true
-    const selected = Array.from(list.querySelectorAll('input:checked'), input => input.value)
-    ipcRenderer.send('review-agents', selected)
+
+  const selected = () => Array.from(list.querySelectorAll('input:checked'), input => input.value)
+  function submit(history) {
+    const username = document.getElementById('welcome').elements.username.value.trim()
+    progress('dependencies')
+    ipcRenderer.send('review-agents', { username, agents: selected(), history })
   }
-  open.focus()
+  submitAgents = action => {
+    if (action === 'next') {
+      if (!selected().length) return submit(null)
+      show('#history', 3)
+    } else if (action === 'skip') {
+      submit(null)
+    } else if (action === 'import') {
+      submit(document.querySelector('#history input:checked').value)
+    }
+  }
+  ready = true
+  if (waiting) review()
+})
+
+ipcRenderer.once('finish', async () => {
+  scene('finish')
+  document.querySelector('.actions').hidden = true
+  document.querySelector('.steps').hidden = true
+  await Promise.allSettled(document.querySelector('main').getAnimations().map(animation => animation.finished))
+  ipcRenderer.send('finish')
 })

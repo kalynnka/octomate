@@ -55,6 +55,7 @@ acp = ["agent-client-protocol>=0.11,<0.12"]
 acp_agent = ["octomate[acp]"]
 # These tentacles currently use only shared core dependencies.
 bare = []
+desktop = []
 fastapi = []
 github = []
 napcat = []
@@ -88,7 +89,7 @@ slack = [
     "slack-bolt>=1.18",
 ]
 all = [
-    "octomate[acp,acp_agent,bare,claude,codex,deepseek,discord,fastapi,github,inkling,lark,napcat,oauth,oauth_discovery,slack,web]",
+    "octomate[acp,acp_agent,bare,claude,codex,deepseek,desktop,discord,fastapi,github,inkling,lark,napcat,oauth,oauth_discovery,slack,web]",
 ]
 
 [project.urls]

@@ -42,7 +42,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -87,6 +87,7 @@ from octomate_cli.streaming.files import (
     LOCK_POLL,
     REFUSED,
     SNAPSHOT_CHUNK_SIZE,
+    STREAM_ACK_TIMEOUT,
     tail_path,
 )
 
@@ -130,7 +131,7 @@ class DshHistoryClient:
             try:
                 with self.opener.open(f"{self.url}/?{query}", timeout=RPC_TIMEOUT):
                     pass
-            except (urllib.error.URLError, OSError):
+            except urllib.error.URLError, OSError:
                 raise DshCompatibilityError(
                     "Could not authenticate to dsh; save its current launch URL "
                     "with octomate configure --dsh-url, or check DSH_API_URL and DSH_LAUNCH_TOKEN"
@@ -265,6 +266,8 @@ def new_entries(
     through_seq = value.get("cursor")
     if not isinstance(through_seq, int):
         raise DshCompatibilityError("dsh snapshot has no cursor")
+    if through_seq < cursor:
+        return []
     while True:
         entries = value.get("records")
         if not isinstance(entries, list):
@@ -412,10 +415,19 @@ async def stream_session(
     cwd: str,
     token: str | None,
     dsh_url: str,
+    *,
+    once: bool = False,
+    history: DshHistoryClient | None = None,
+    on_frame: Callable[[int, int], None] | None = None,
 ) -> bool:
     """One connection's life. True when the session is done (the server said
-    finalize, or it went idle); False to reconnect and resume."""
-    history = await asyncio.to_thread(DshHistoryClient, dsh_url)
+    finalize, it went idle, or a one-shot backfill reached EOF); False to
+    reconnect and resume."""
+    client = (
+        history
+        if history is not None
+        else await asyncio.to_thread(DshHistoryClient, dsh_url)
+    )
     upload_files = cli_settings().attachments.upload_provider_files
     credential = await asyncio.to_thread(bearer, url, token)
     if credential is None:
@@ -431,6 +443,8 @@ async def stream_session(
                 transcript_path=str(transcript_path),
                 cwd=cwd,
                 client_version=CLIENT_VERSION,
+                catchup_end=sys.maxsize if once else 0,
+                once=once,
             ).model_dump_json()
         )
         welcome = server_message_adapter.validate_json(await websocket.recv())
@@ -458,17 +472,25 @@ async def stream_session(
 
         async def pump() -> bool:
             nonlocal cursor
-            entries = await asyncio.to_thread(new_entries, history, session_id, cursor)
+            entries = await asyncio.to_thread(new_entries, client, session_id, cursor)
+            ready = shippable(entries)
+            if once:
+                # For one-shot backfill, stop at the last completed turn boundary.
+                while ready and (
+                    (last := event_of(ready[-1])) is None
+                    or last.get("type") != "turn/end"
+                ):
+                    ready.pop()
             sent = False
             with contextlib.ExitStack() as stack:
                 batch = AttachmentBatch(
-                    history,
+                    client,
                     session_id,
                     stack,
                     max_file_size=welcome.max_file_size,
                     max_files_per_message=welcome.max_files_per_message,
                 )
-                for entry in shippable(entries):
+                for entry in ready:
                     seq = seq_of(entry)
                     if seq is None or seq < cursor:
                         continue
@@ -481,7 +503,8 @@ async def stream_session(
                         )
                     files: dict[str, bytes] = {}
                     event = event_of(entry)
-                    if upload_files and event and event.get("type") == "user/message":
+                    event_type = event.get("type") if event else None
+                    if upload_files and event and event_type == "user/message":
                         files = await asyncio.to_thread(
                             batch.resolve, event.get("data")
                         )
@@ -500,7 +523,18 @@ async def stream_session(
                         await websocket.send(chunk)
                     cursor = seq + 1
                     sent = True
+                    if on_frame is not None:
+                        is_message = event_type in {"user/message", "turn/end"}
+                        on_frame(1, 1 if is_message else 0)
             return sent
+
+        if once:
+            await pump()
+            await websocket.send(StreamEof().model_dump_json())
+            with contextlib.suppress(ConnectionClosed, TimeoutError):
+                async with asyncio.timeout(STREAM_ACK_TIMEOUT * 2):
+                    await websocket.recv()
+            return True
 
         receiver = asyncio.create_task(receive_server())
         last_active = monotonic()
@@ -574,7 +608,7 @@ async def run_tail(
         except DshCompatibilityError as error:
             print(f"octomate: {error}", file=sys.stderr)
             return
-        except (OSError, InvalidHandshake, TimeoutError, RuntimeError):
+        except OSError, InvalidHandshake, TimeoutError, RuntimeError:
             attempt += 1
         await asyncio.sleep(min(BACKOFF_CAP, float(2**attempt)))
 

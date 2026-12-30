@@ -3,12 +3,14 @@ exporters, and the span attributes agent input messages are recorded with."""
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TypedDict
 from urllib.parse import quote
 
 import logfire
+from opentelemetry import trace
 from pydantic import SecretStr
 from pydantic_ai import InstrumentationSettings
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserContent, UserPromptPart
@@ -46,36 +48,70 @@ deepseek_logfire = logfire.with_settings(custom_scope_suffix="deepseek")
 inkling_logfire = logfire.with_settings(custom_scope_suffix="inkling")
 
 
+def current_trace_id() -> str | None:
+    """Return the active 32-hex trace identifier, or None when tracing is inactive."""
+    span_context = trace.get_current_span().get_span_context()
+    if not span_context.is_valid:
+        return None
+    return format(span_context.trace_id, "032x")
+
+
+def parse_otlp_headers(raw: str | None) -> dict[str, str]:
+    """Parse `key=value,key2=value2` OTLP header strings into a dict."""
+    if not raw:
+        return {}
+    headers: dict[str, str] = {}
+    for pair in raw.split(","):
+        key, sep, value = pair.partition("=")
+        if sep and (clean_key := key.strip()):
+            headers[clean_key] = value.strip()
+    return headers
+
+
 @dataclass(frozen=True)
 class TraceEnvironment:
     endpoint: str  # Full OTLP/HTTP trace endpoint.
-    token: SecretStr  # Logfire write token for native exporters.
+    token: SecretStr | None = None  # Logfire write token for native exporters.
+    headers: SecretStr | None = None  # Raw OTLP header string for custom collectors.
 
     def as_env(self) -> dict[str, str]:
-        return {
+        env = {
             "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": self.endpoint,
-            "OTEL_EXPORTER_OTLP_TRACES_HEADERS": "Authorization="
-            + quote(self.token.get_secret_value(), safe=""),
             "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
             "OTEL_TRACES_EXPORTER": "otlp",
         }
+        if self.token is not None:
+            env["OTEL_EXPORTER_OTLP_TRACES_HEADERS"] = "Authorization=" + quote(
+                self.token.get_secret_value(), safe=""
+            )
+        elif self.headers is not None and self.headers.get_secret_value():
+            env["OTEL_EXPORTER_OTLP_TRACES_HEADERS"] = self.headers.get_secret_value()
+        return env
 
 
 def octomate_trace_environment() -> TraceEnvironment | None:
-    """Give native exporters the same destination as the configured Logfire SDK."""
+    """Give native exporters the same destination as the configured Logfire/OTLP SDK."""
     config = octomate_logfire.config
-    if not config.send_to_logfire or not config.token:
-        return None
-    if not isinstance(config.token, str):
-        raise ValueError(
-            "Native harness tracing requires a single Logfire project token"
+    if config.send_to_logfire and config.token:
+        if not isinstance(config.token, str):
+            raise ValueError(
+                "Native harness tracing requires a single Logfire project token"
+            )
+        return TraceEnvironment(
+            endpoint=(
+                config.advanced.generate_base_url(config.token).rstrip("/")
+                + "/v1/traces"
+            ),
+            token=SecretStr(config.token),
         )
-    return TraceEnvironment(
-        endpoint=(
-            config.advanced.generate_base_url(config.token).rstrip("/") + "/v1/traces"
-        ),
-        token=SecretStr(config.token),
-    )
+    otlp_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "").strip()
+    if otlp_endpoint:
+        raw_headers = os.environ.get("OTEL_EXPORTER_OTLP_HEADERS", "").strip()
+        return TraceEnvironment(
+            endpoint=otlp_endpoint,
+            headers=SecretStr(raw_headers) if raw_headers else None,
+        )
+    return None
 
 
 AgentInputMessageAttributes = TypedDict(
