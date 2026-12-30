@@ -103,6 +103,19 @@ main > [hidden] { display: none; }
 
 main > section { min-height: 280px; }
 
+.opening section:has(#installation[hidden]) {
+  min-height: 0;
+  margin-top: 32px; /* Balance the 52px header against the 68px footer and 16px bottom padding. */
+
+  .brand {
+    width: 104px;
+    height: 104px;
+  }
+
+  h1 { font-size: 30px; }
+  .subtitle { font-size: 15px; }
+}
+
 .brand {
   display: block;
   margin: 0 auto 14px;
@@ -116,20 +129,24 @@ section:has(#installation:not([hidden])) .brand {
   margin-bottom: 10px;
 }
 
-.hero-badge {
-  width: 56px;
-  height: 56px;
-  margin: 0 auto 14px;
-  border-radius: 15px;
+.book-runner {
   display: grid;
-  place-items: center;
-  color: var(--primary);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--primary) 15%, var(--card-elevated)),
-    color-mix(in srgb, var(--primary) 7%, var(--card-elevated))
-  );
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 22%, var(--card-border)), 0 2px 8px rgb(0 0 0 / 5%);
+  justify-content: center;
+}
+
+.book-runner img {
+  grid-area: 1 / 1;
+  width: 88px;
+  height: 88px;
+  opacity: 0;
+  transform: translateY(5px) rotate(-5deg);
+}
+
+#history:has([value="7"]:checked) [data-range="7"],
+#history:has([value="30"]:checked) [data-range="30"],
+#history:has([value="all"]:checked) [data-range="all"] {
+  opacity: 1;
+  transform: none;
 }
 
 h1 {
@@ -501,12 +518,29 @@ button:focus-visible {
   box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
+@keyframes welcome-brand {
+  from { transform: translateY(var(--entry-rise)) scale(1.18); }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   main { animation: lt-fade-in var(--motion-fast) var(--ease-out) both; }
   main[data-scene="finish"] { animation: lt-fade-out var(--motion-fast) var(--ease-out) both; pointer-events: none; }
+  .opening #welcome .brand {
+    transform-origin: bottom;
+    animation: welcome-brand var(--motion-entry) var(--ease-out) both;
+  }
+  .opening #welcome :is(h1, .subtitle) {
+    animation: lt-fade-up var(--motion-entry) var(--ease-out) both;
+  }
+  .opening #welcome :is(.field, #hint),
+  .opening:has(#welcome:not([hidden])) + .actions {
+    --entry-rise: 12px;
+    animation: lt-fade-up var(--motion-base) var(--ease-out) var(--motion-fast) both;
+  }
   .steps { transition: opacity var(--motion-fast) var(--ease-out); }
   .actions { transition: opacity var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out); }
   .steps span { transition: width var(--motion-base) var(--ease-out), background var(--motion-fast); }
+  .book-runner img { transition: opacity var(--motion-fast) var(--ease-in-out), transform var(--motion-base) var(--ease-out); }
   fieldset label { transition: color var(--motion-fast); }
   fieldset::before { transition: translate var(--motion-base) var(--ease-out); }
   #agents input[type="checkbox"] { transition: background var(--motion-fast) var(--ease-out); }

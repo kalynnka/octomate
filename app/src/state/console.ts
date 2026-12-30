@@ -48,7 +48,7 @@ import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/le
 import { moveLedgerEdge } from '@/features/chat/trace'
 import { withArtifact } from '@/features/artifacts/ledger'
 
-export type SettingsSection = '' | 'projects' | 'agents' | 'channels' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance' | 'composer' | 'telemetry'
+export type SettingsSection = '' | 'projects' | 'agents' | 'channels' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance' | 'composer' | 'telemetry' | 'config'
 export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'

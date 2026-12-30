@@ -184,7 +184,7 @@ export function Table<R>({
                 className={loading ? 'lt-scanbar' : undefined}
                 role={loading ? 'progressbar' : undefined}
                 aria-label={loading ? 'Loading table' : undefined}
-                style={{ height: 2, background: 'var(--color-ink)' }}
+                style={{ height: 2, background: 'var(--trk-bracket)' }}
               />
             </td>
           </tr>

@@ -52,7 +52,7 @@ export function NewThreadStrip() {
         alignItems: 'center',
         gap: 9,
         padding: '0 16px 0 8px',
-        height: 30,
+        height: 26,
         boxSizing: 'border-box',
         borderBottom: '1px solid var(--line-divider)',
         flexShrink: 0,

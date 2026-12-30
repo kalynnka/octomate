@@ -3,6 +3,10 @@ declare global {
     octomateDesktop?: {
       isDesktop: boolean
       platform: string
+      config?: {
+        openFolder(): Promise<void>
+        restart(): Promise<void>
+      }
     }
   }
 }

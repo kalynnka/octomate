@@ -8,7 +8,7 @@ import { TextSwap } from '@/components/TextSwap'
 import { ellipsis, label } from '@/components/text'
 import { refusalText } from '@/lib/api/auth'
 import { updateThreadStatus } from '@/lib/api/client'
-import type { ApiProjectInfo } from '@/lib/api/events'
+import type { ApiProjectInfo, ApiThread } from '@/lib/api/events'
 import { useManagedProjects, useNestedSessions, useThreads, useThreadSummary } from '@/lib/api/hooks'
 import type { NestedSession, ThreadSummary } from '@/lib/api/types'
 import { queryClient } from '@/lib/queryClient'
@@ -202,7 +202,8 @@ interface ThreadListProps {
   pending: boolean
   pendingGroups: Set<string>
   projectCount: number
-  threadCount: number
+  threads: ThreadSummary[]
+  recentThreads?: ApiThread[]
   filters: ThreadFilters
   query: string
   order: string
@@ -238,7 +239,7 @@ class ThreadList extends Component<ThreadListProps> {
     }
     const list = this.list.current!
     const settled = [...previous.pendingGroups].filter(id => !this.props.pendingGroups.has(id))
-    const countChanged = previous.threadCount !== this.props.threadCount || previous.projectCount !== this.props.projectCount
+    const countChanged = previous.threads.length !== this.props.threads.length || previous.projectCount !== this.props.projectCount
     if (!settled.length && previous.order === this.props.order) return null
     // Older threads may fill a project above the reader. Keep the first visible section in place.
     if (list.scrollTop && (settled.length || countChanged)) {
@@ -247,6 +248,15 @@ class ThreadList extends Component<ThreadListProps> {
       return anchor ? { anchor, top: anchor.getBoundingClientRect().top } : null
     }
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return null
+    // Only the live page receives newly tracked threads. Project pages also load older rows.
+    const { recentThreads } = this.props
+    if (previous.recentThreads && recentThreads && previous.recentThreads !== recentThreads) {
+      const known = new Set(previous.threads.map(thread => thread.id))
+      const draft = previous.threads.find(thread => thread.id === 'THR-NEW')
+      const arrivals = recentThreads.filter(thread => !known.has(thread.id) &&
+        !(draft && thread.channel_tentacle_id === 'trunkline' && thread.channel_thread_id === draft.key))
+      if (arrivals.length) return { arrivals }
+    }
     if (settled.length) {
       const heights = settled.flatMap(id => {
         const node = document.getElementById(`trk-project-${id}`)
@@ -271,6 +281,13 @@ class ThreadList extends Component<ThreadListProps> {
         id: 'thread-results', duration: parseFloat(style.getPropertyValue('--motion-base')),
         easing: style.getPropertyValue('--ease-out').trim(),
       })
+      return
+    }
+    if (before.arrivals) {
+      for (const { id } of before.arrivals) {
+        const row = list.querySelector<HTMLElement>(`[data-move-key="thread:${CSS.escape(id)}"]:not([inert] *)`)
+        if (row) row.classList.add('trk-thread-enter')
+      }
       return
     }
     if (before.heights) {
@@ -361,7 +378,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   const projectGroups = catalog.filter(p => p.enabled && nearby.has(p.id)).map(p => ({
     id: p.id, open: watchProjects && !collapsed.includes(p.id) && !!nearby.get(p.id),
   }))
-  const { threads, hits, rows: threadRows, total, isPending: pending, isRefetching, isError, hasMore, loadingMore, loadMore, projectPaging } =
+  const { threads, recentThreads, hits, rows: threadRows, total, isPending: pending, isRefetching, isError, hasMore, loadingMore, loadMore, projectPaging } =
     useThreads({ query, archived: mode === 'Archived', agents, channels, projectIds, searchProjectIds }, projectGroups)
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = projects
   useEffect(() => {
@@ -569,7 +586,17 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
     reset()
     const group = project?.id ?? 'recent'
     if (collapsed.includes(group)) toggleSidebarItem('collapsed', group)
-    startNewThread(project)
+    const workbench = useWorkbench.getState()
+    const existing = workbench.tabs.find(tab => tab.kind === 'thread' && tab.draft &&
+      (ntOn && !ntStarted ? tab.id === selThreadId : tab.id !== selThreadId && !tab.draft.ntStarted))
+    if (project || existing?.kind !== 'thread') {
+      startNewThread(project)
+    } else if (existing.id === selThreadId) {
+      useConsole.getState().actions.goChat()
+      workbench.open(existing)
+    } else {
+      void selectThread(existing.channelId, existing.threadId)
+    }
     if (matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) closeOverlays()
   }
 
@@ -631,7 +658,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
           <ThreadList pending={isPending} filters={filters} query={query}
             pendingGroups={pendingGroups}
             loadMore={loadOlder} loadingMore={!recentOnly && loadingMore}
-            projectCount={catalog.length} threadCount={listing.length}
+            projectCount={catalog.length} threads={rows} recentThreads={recentThreads}
             order={ordered.map(([id, group]) => `${id}:${group.map(t => t.id).join(',')}`).join('|')}>
             {isPending && [58, 39, 50].map((width, index) => (
               <div key={width} className="trk-channel-placeholder" aria-hidden="true">
@@ -728,10 +755,11 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
                       }
                       return <div key={t.id} data-move-key={`thread:${t.id}`} className={isDraft ? 'trk-thread-enter' : undefined}
                         data-exiting={exiting ? '' : undefined} inert={exiting}
-                        onAnimationEnd={exiting ? event => {
+                        onAnimationEnd={event => {
                           if (event.target !== event.currentTarget) return
-                          setShown(previous => ({ ...previous, rows: previous.rows.filter(row => row.id !== t.id) }))
-                        } : undefined}>
+                          if (exiting) setShown(previous => ({ ...previous, rows: previous.rows.filter(row => row.id !== t.id) }))
+                          else if (!isDraft) event.currentTarget.classList.remove('trk-thread-enter')
+                        }}>
                         <ThreadNest threadId={t.id} nestedCount={t.nestedCount} enabled={open && !isDraft}
                           on={t.on} running={t.running} selectedId={selConversationId}
                           pick={session => pick(session.id)}>

@@ -61,6 +61,7 @@ export const settingsCategories: SettingsCategory[] = [
       { id: 'appearance', label: 'Appearance' },
       { id: 'composer', label: 'Composer' },
       { id: 'telemetry', label: 'Telemetry', desktopOnly: true },
+      { id: 'config', label: 'Config', desktopOnly: true },
     ],
   },
 ]
@@ -82,4 +83,5 @@ export const settingsHints: Record<ActiveSettingsSection, string> = {
   appearance: 'this browser',
   composer: 'follow-ups',
   telemetry: 'tracing',
+  config: 'local files',
 }

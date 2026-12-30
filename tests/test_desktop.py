@@ -985,6 +985,7 @@ async def test_desktop_hands_session_only_to_parent(
         try:
             handoff = json.loads(await asyncio.to_thread(stream.read))
             assert handoff["url"] == f"http://127.0.0.1:{port}"
+            assert handoff["configHome"] == str(config_home().resolve())
             cookies = handoff["cookies"]
             assert {(c["name"], c["path"]) for c in cookies} == {
                 ("octomate_access", "/api"),

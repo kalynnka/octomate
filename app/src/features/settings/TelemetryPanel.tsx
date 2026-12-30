@@ -98,7 +98,7 @@ export function TelemetryPanel() {
   if (query.isError) {
     return (
       <div className="trk-settings-scroll">
-        <Refusal>{refusalText(query.error) ?? 'Could not load Desktop telemetry settings.'}</Refusal>
+        <Refusal>{refusalText(query.error) ?? 'Could not load app telemetry settings.'}</Refusal>
       </div>
     )
   }
@@ -114,10 +114,25 @@ export function TelemetryPanel() {
         save.mutate()
       }}
     >
-      <fieldset className="trk-setting">
-        <legend style={label(11)}>Exporter</legend>
+      <fieldset className="trk-setting" aria-labelledby="telemetry-exporter">
+        <legend className="trk-telemetry-actions">
+          <span id="telemetry-exporter" style={label(11)}>Exporter</span>
+          <Button type="submit" variant="accent" disabled={save.isPending} style={{ padding: '6px 14px', color: 'var(--trk-on-fill)' }}>
+            {save.isPending ? 'Saving…' : 'Save'}
+          </Button>
+        </legend>
+        {savedBanner && (
+          <p role="status" className="trk-telemetry-saved">
+            Saved to local config. Restart the app to apply tracing changes.
+          </p>
+        )}
+        {save.error && (
+          <div role="alert" style={{ marginBottom: 10 }}>
+            <Refusal>{refusalText(save.error) ?? 'Could not save telemetry settings.'}</Refusal>
+          </div>
+        )}
         <p className="trk-settings-note">
-          Send traces from Octomate Desktop to Pydantic Logfire or your own OpenTelemetry collector.
+          Send traces from the app to Pydantic Logfire or your own OpenTelemetry collector.
           Secrets are stored locally in your Octomate <code>.env</code> file.
         </p>
         <div className="trk-setting-options">
@@ -138,7 +153,7 @@ export function TelemetryPanel() {
                 }}
               />
               <span style={mono(12, 700)}>{option.name}</span>
-              <span style={{ ...mono(10), color: 'var(--fg-3)' }}>{option.note}</span>
+              <span style={{ ...mono(10), color: 'var(--fg-2)' }}>{option.note}</span>
             </label>
           ))}
         </div>
@@ -296,22 +311,6 @@ export function TelemetryPanel() {
             </div>
           </fieldset>
         </>
-      )}
-
-      <div className="trk-telemetry-actions">
-        <Button type="submit" disabled={save.isPending}>
-          {save.isPending ? 'Saving…' : 'Save telemetry settings'}
-        </Button>
-        {savedBanner && (
-          <span role="status" className="trk-telemetry-saved">
-            Saved to local config. Restart Octomate Desktop to apply tracing changes.
-          </span>
-        )}
-      </div>
-      {save.error && (
-        <div role="alert" style={{ marginTop: 10 }}>
-          <Refusal>{refusalText(save.error) ?? 'Could not save telemetry settings.'}</Refusal>
-        </div>
       )}
     </form>
   )

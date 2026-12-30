@@ -68,9 +68,10 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   habitats: { title: 'Habitats', desc: 'Your named execution environments and their current states.' },
   appearance: { title: 'Appearance', desc: 'Choose how Octomate looks on this device.' },
   composer: { title: 'Composer', desc: 'How Octomate sends follow-up messages.' },
+  config: { title: 'Config', desc: 'Manage the files that configure your local Octomate service.' },
   telemetry: {
     title: 'Telemetry',
-    desc: 'Configure Logfire or your own OpenTelemetry collector for Octomate Desktop.',
+    desc: 'Configure Logfire or your own OpenTelemetry collector for the app.',
   },
 }
 
@@ -343,7 +344,7 @@ function Masthead({
         </div>
       </div>
       <div style={{ margin: '1px 0 7px' }}>
-        <i style={{ display: 'block', height: 2, width: '100%', background: 'var(--color-ink)' }} />
+        <i style={{ display: 'block', height: 2, width: '100%', background: 'var(--trk-bracket)' }} />
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 9.5, color: 'var(--fg-3)' }}>{desc}</span>
@@ -366,6 +367,7 @@ type McpView = 'installed' | 'tentacles'
 
 /** Full-column Settings page shown in the main column when a section is picked. */
 export function SettingsPage() {
+  const desktop = isDesktopApp() ? window.octomateDesktop : undefined
   const mgmtSec = useConsole((s) => s.mgmtSec)
   const { goChat, openSettings } = useConsole((s) => s.actions)
   const [agentView, setAgentView] = useState<'agents' | 'providers'>('agents')
@@ -479,7 +481,7 @@ export function SettingsPage() {
         : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
           : mgmtSec === 'skills' ? `${skillsQuery.data?.reduce((total, pack) => total + pack.skills.length, 0) ?? '—'} Installed`
             : mgmtSec === 'profile' && profile ? `@${profile.user.username}`
-              : mgmtSec === 'telemetry' ? 'This Mac'
+              : mgmtSec === 'telemetry' || mgmtSec === 'config' ? 'This Mac'
                 : mgmtSec === 'appearance' || mgmtSec === 'composer' ? 'This browser' : ''
 
   return (
@@ -648,7 +650,23 @@ export function SettingsPage() {
             </div>
           )}
           {mgmtSec === 'skills' && <SkillsPanel packs={skillsQuery.data} loading={skillsQuery.isFetching} error={skillsQuery.error} packId={skillPackId} onPackChange={setSkillPackId} />}
-          {mgmtSec === 'telemetry' && isDesktopApp() && <TelemetryPanel />}
+          {mgmtSec === 'telemetry' && desktop && <TelemetryPanel />}
+          {mgmtSec === 'config' && desktop?.config && (
+            <div className="trk-settings-scroll">
+              <section className="trk-setting">
+                <h3 style={label(11)}>Configuration files</h3>
+                <p className="trk-settings-note">Open the active config folder and edit the YAML files in your preferred editor.</p>
+                <Button onClick={() => desktop.config?.openFolder()}>
+                  {desktop.platform === 'darwin' ? 'Open in Finder' : 'Open folder'}
+                </Button>
+              </section>
+              <section className="trk-setting">
+                <h3 style={label(11)}>Apply changes</h3>
+                <p className="trk-settings-note">Restart the app to reload saved changes. Active runs and imports will be interrupted.</p>
+                <Button onClick={() => desktop.config?.restart()}>Restart app…</Button>
+              </section>
+            </div>
+          )}
         </div>
 
         <footer className="trk-settings-footer">

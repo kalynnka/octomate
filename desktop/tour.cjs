@@ -1,10 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
-// Expose a minimal, read-only desktop flag so Trunkline shows Desktop-only
-// controls (such as Telemetry settings and Habitat install dialogs).
 contextBridge.exposeInMainWorld('octomateDesktop', Object.freeze({
   isDesktop: true,
   platform: process.platform,
+  config: process.argv.includes('--octomate-local') ? {
+    openFolder: () => ipcRenderer.invoke('desktop-config', 'open'),
+    restart: () => ipcRenderer.invoke('desktop-config', 'restart'),
+  } : undefined,
 }))
 
 const TIPS_STORAGE_KEY = 'octomate.desktop.tips.v2'
@@ -125,9 +127,9 @@ const FEATURE_GUIDES = [
       },
       {
         id: 'telemetry',
-        title: 'Telemetry (Desktop)',
+        title: 'Telemetry',
         summary: 'Export traces to Logfire or your own OpenTelemetry collector.',
-        detail: 'Under Settings → Telemetry, point Octomate Desktop at Pydantic Logfire or any OTLP/HTTP collector URL while keeping tokens local in `.env`.',
+        detail: 'Under Settings → Telemetry, point the app at Pydantic Logfire or any OTLP/HTTP collector URL while keeping tokens local in `.env`.',
         action: { type: 'settings', label: 'Telemetry' },
       },
     ],
@@ -162,7 +164,6 @@ const LAZY_TIPS = [
   {
     id: 'settings-habitats',
     match: () => isSettingsSection('Habitats'),
-    wide: true,
     title: 'Habitats & Isolation',
     bullets: [
       ['Native', 'Runs directly on this Mac using your local tools and signed-in CLI profiles.'],
@@ -174,7 +175,6 @@ const LAZY_TIPS = [
   {
     id: 'settings-providers',
     match: () => isAgentsTab('Providers'),
-    wide: true,
     title: 'Model Providers',
     bullets: [
       ['Host', 'Auto-detected local CLI logins (Codex OAuth, Claude Code, DeepSeek) reused without copying credentials.'],
@@ -186,7 +186,6 @@ const LAZY_TIPS = [
   {
     id: 'settings-agents',
     match: () => isAgentsTab('Agents'),
-    wide: true,
     title: 'Agents Configuration',
     bullets: [
       ['Defaults', 'Pick your default agent for new threads, plus per-agent model and reasoning effort.'],
@@ -210,8 +209,8 @@ const LAZY_TIPS = [
   {
     id: 'settings-telemetry',
     match: () => isSettingsSection('Telemetry'),
-    title: 'Telemetry (Desktop)',
-    text: 'Connect Octomate Desktop to Pydantic Logfire or your own OpenTelemetry OTLP/HTTP endpoint. Tokens stay local in `.env` and apply on restart.',
+    title: 'Telemetry',
+    text: 'Connect the app to Pydantic Logfire or your own OpenTelemetry OTLP/HTTP endpoint. Tokens stay local in `.env` and apply on restart.',
   },
 ]
 
@@ -293,7 +292,6 @@ function installMacTitlebarAndThemeSync() {
         const bar = document.createElement('div')
         bar.id = 'desktop-titlebar'
         bar.setAttribute('aria-hidden', 'true')
-        bar.innerHTML = `<span class="dtb-title">Octomate</span>`
         document.body.prepend(bar)
       }
     }
@@ -335,6 +333,17 @@ function setupGuideShell(options) {
   trigger.setAttribute('aria-expanded', 'false')
   trigger.innerHTML = `${GUIDE_ICON_SVG}<span>guide</span>`
 
+  const bell = document.createElement('button')
+  bell.id = 'desktop-notification-toggle'
+  bell.type = 'button'
+  bell.setAttribute('aria-label', 'Notifications')
+  bell.setAttribute('aria-controls', 'desktop-notifications')
+  bell.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21q2 2 4 0"/>
+  </svg>`
+  const notifications = document.createElement('div')
+  notifications.id = 'desktop-notifications'
+
   // --- Background History Import Corner Widget ---
   const importWidget = document.createElement('aside')
   importWidget.id = 'desktop-import-widget'
@@ -346,11 +355,15 @@ function setupGuideShell(options) {
       <span class="diw-dot" aria-hidden="true"></span>
       <strong class="diw-title">Importing history</strong>
       <span class="diw-agent" hidden></span>
-      <button type="button" class="diw-toggle" aria-label="Collapse import status" title="Collapse">▾</button>
+      <button type="button" class="diw-toggle">
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M2.5 4.25 6 7.75 9.5 4.25" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
       <button type="button" class="diw-close" aria-label="Dismiss import status" hidden>×</button>
     </div>
     <div class="diw-body">
-      <div class="diw-counts">Discovering local conversations…</div>
+      <div class="diw-counts"><span class="diw-conversations"></span><span class="diw-messages"></span></div>
       <div class="diw-bar"><div class="diw-fill"></div></div>
       <div class="diw-sub" hidden></div>
     </div>`
@@ -438,7 +451,8 @@ function setupGuideShell(options) {
     <div class="dlt-actions">
       <button type="button" class="dlt-more">All guides</button>
       <button type="button" class="dlt-ok">Got it</button>
-    </div>`
+    </div>
+    <div class="dlt-countdown" aria-hidden="true"></div>`
 
   // --- First-run 5-step Quick Tour Overlay ---
   const tour = document.createElement('aside')
@@ -482,7 +496,8 @@ function setupGuideShell(options) {
   pulse.id = 'desktop-guide-pulse'
   pulse.hidden = true
 
-  layer.append(trigger, importWidget, popover, lazyTip, tour, pulse)
+  notifications.append(importWidget, lazyTip)
+  layer.append(trigger, notifications, popover, tour, pulse)
 
   let activeTour = false
   let tourIndex = 0
@@ -504,9 +519,13 @@ function setupGuideShell(options) {
   }
 
   function updateFloatingOffsets() {
-    const widgetVisible = !importWidget.hidden
+    const widgetVisible = !notifications.hidden && !importWidget.hidden
+    const expanded = widgetVisible || (!notifications.hidden && !lazyTip.hidden)
+    bell.disabled = !pendingImportProgress && lazyTip.hidden
+    bell.title = bell.disabled ? 'No notifications' : expanded ? 'Hide notifications' : 'Show notifications'
+    if (bell.ariaExpanded !== String(expanded)) bell.ariaExpanded = String(expanded)
     const extra = widgetVisible ? importWidget.offsetHeight + 10 : 0
-    const bottom = `${34 + extra}px`
+    const bottom = `calc(var(--dg-bottom) + ${extra}px)`
     popover.style.bottom = bottom
     lazyTip.style.bottom = bottom
   }
@@ -578,14 +597,15 @@ function setupGuideShell(options) {
 
     const titleEl = importWidget.querySelector('.diw-title')
     const agentEl = importWidget.querySelector('.diw-agent')
-    const countsEl = importWidget.querySelector('.diw-counts')
-    const fillEl = importWidget.querySelector('.diw-fill')
+    const conversationsEl = importWidget.querySelector('.diw-conversations')
+    const messagesEl = importWidget.querySelector('.diw-messages')
     const subEl = importWidget.querySelector('.diw-sub')
     const closeBtn = importWidget.querySelector('.diw-close')
     const toggleBtn = importWidget.querySelector('.diw-toggle')
 
     closeBtn.hidden = !done
-    toggleBtn.textContent = importCollapsed ? '▴' : '▾'
+    toggleBtn.title = importCollapsed ? 'Expand' : 'Collapse'
+    toggleBtn.setAttribute('aria-expanded', String(!importCollapsed))
     toggleBtn.setAttribute('aria-label', importCollapsed ? 'Expand import status' : 'Collapse import status')
     agentEl.textContent = agentLabel
     agentEl.hidden = !agentLabel || done
@@ -593,31 +613,31 @@ function setupGuideShell(options) {
     const convWord = n => `${n} conversation${n === 1 ? '' : 's'}`
     const msgWord = n => `${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'}`
 
-    if (progress.type === 'discovering') {
+    const discovering = progress.type === 'discovering'
+    const pct = done ? 100 : convTotal > 0 ? Math.min(100, convDone / convTotal * 100) : 0
+    importWidget.classList.toggle('diw-indeterminate', discovering)
+    importWidget.style.setProperty('--diw-progress', discovering ? '35%' : `${pct}%`)
+    messagesEl.hidden = discovering || (done && !imported)
+    messagesEl.textContent = msgWord(msgs)
+
+    if (discovering) {
       titleEl.textContent = 'Importing history'
-      countsEl.textContent = 'Scanning local conversations…'
-      fillEl.classList.add('diw-indeterminate')
-      fillEl.style.width = '35%'
+      conversationsEl.textContent = 'Scanning local conversations…'
       subEl.hidden = true
     } else if (!done) {
       titleEl.textContent = importCollapsed
         ? `Importing · ${convDone}/${convTotal} · ${msgs.toLocaleString('en-US')} msgs`
         : 'Importing history'
-      countsEl.textContent = `${convDone} / ${convTotal} conversations · ${msgWord(msgs)}`
-      fillEl.classList.remove('diw-indeterminate')
-      const pct = convTotal > 0 ? Math.max(4, Math.min(100, Math.round((convDone / convTotal) * 100))) : 100
-      fillEl.style.width = `${pct}%`
+      conversationsEl.textContent = `${convDone} / ${convWord(convTotal)}`
       subEl.hidden = !failed
       if (failed) subEl.textContent = `${failed} skipped or failed (see logs/server.log)`
     } else {
       titleEl.textContent = imported > 0
         ? (importCollapsed ? `Imported ${imported} · ${msgs.toLocaleString('en-US')} msgs` : 'History imported')
         : 'History up to date'
-      countsEl.textContent = imported > 0
-        ? `${convWord(imported)} · ${msgWord(msgs)}`
+      conversationsEl.textContent = imported > 0
+        ? convWord(imported)
         : (convTotal > 0 ? `${convWord(convTotal)} already synced` : 'No recent conversations found')
-      fillEl.classList.remove('diw-indeterminate')
-      fillEl.style.width = '100%'
       subEl.hidden = !failed
       if (failed) subEl.textContent = `${failed} item${failed === 1 ? '' : 's'} failed (see logs/server.log)`
       if (!importAutoHideScheduled) {
@@ -632,9 +652,28 @@ function setupGuideShell(options) {
     importCollapsed = !importCollapsed
     if (pendingImportProgress) renderImportProgress(pendingImportProgress)
   }
-  importWidget.querySelector('.diw-close').onclick = () => dismissImportWidget()
+  importWidget.querySelector('.diw-close').onclick = () => {
+    pendingImportProgress = null
+    dismissImportWidget()
+  }
+
+  bell.onclick = () => {
+    notifications.hidden = bell.ariaExpanded === 'true'
+    if (!notifications.hidden && pendingImportProgress) {
+      clearImportTimers()
+      importDismissed = false
+      delete importWidget.dataset.closing
+      renderImportProgress(pendingImportProgress)
+    }
+    updateFloatingOffsets()
+  }
 
   function positionTrigger() {
+    const statusBar = document.querySelector('.trk-sbar')
+    if (statusBar && bell.parentElement !== statusBar) {
+      statusBar.append(bell)
+      updateFloatingOffsets()
+    }
     const habitatChip = document.querySelector('.trk-habitat-chip')
     if (!isVisible(habitatChip)) {
       trigger.hidden = true
@@ -665,6 +704,7 @@ function setupGuideShell(options) {
   function hideLazyTip() {
     lazyTip.hidden = true
     activeLazyTip = null
+    updateFloatingOffsets()
   }
 
   function showPulse(selector) {
@@ -717,7 +757,6 @@ function setupGuideShell(options) {
       return
     }
     activeLazyTip = matched
-    lazyTip.dataset.wide = matched.wide ? 'true' : 'false'
     lazyTip.querySelector('h3').textContent = matched.title
     lazyTip.querySelector('p').textContent = matched.text
     const list = lazyTip.querySelector('.dlt-bullets')
@@ -734,9 +773,9 @@ function setupGuideShell(options) {
     } else {
       list.hidden = true
     }
-    updateFloatingOffsets()
     lazyTip.hidden = false
-    for (const anim of lazyTip.getAnimations()) anim.currentTime = 0
+    updateFloatingOffsets()
+    for (const anim of lazyTip.getAnimations({ subtree: true })) anim.currentTime = 0
   }
 
   function positionTour() {
@@ -857,16 +896,15 @@ function setupGuideShell(options) {
   }
   popover.querySelector('.dg-close').onclick = closeGuides
   popover.querySelector('.dg-replay').onclick = () => startTour()
-  lazyTip.querySelector('.dlt-dismiss').onclick = () => {
+  function dismissTip() {
     if (activeLazyTip) markTipSeen(activeLazyTip.id)
     hideLazyTip()
   }
-  lazyTip.querySelector('.dlt-ok').onclick = () => {
-    if (activeLazyTip) markTipSeen(activeLazyTip.id)
-    hideLazyTip()
-  }
+  lazyTip.querySelector('.dlt-dismiss').onclick = dismissTip
+  lazyTip.querySelector('.dlt-ok').onclick = dismissTip
+  lazyTip.querySelector('.dlt-countdown').onanimationend = dismissTip
   lazyTip.querySelector('.dlt-more').onclick = () => {
-    if (activeLazyTip) markTipSeen(activeLazyTip.id)
+    dismissTip()
     openGuides()
   }
 

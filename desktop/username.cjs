@@ -31,6 +31,8 @@ function scene(name) {
   const main = document.querySelector('main')
   if (main.dataset.scene === name) return
   main.dataset.scene = name
+  if (name === '#welcome' && main.classList.contains('opening')) return
+  main.classList.remove('opening')
   for (const animation of main.getAnimations()) animation.currentTime = 0
 }
 
@@ -170,7 +172,9 @@ function welcome() {
     }
   }
 
+  const headingTop = document.getElementById('stage').offsetTop
   show('#welcome', 1)
+  form.style.setProperty('--entry-rise', `${headingTop - form.querySelector('h1').offsetTop}px`)
   validate()
   input.focus({ preventScroll: true })
   input.addEventListener('input', validate)

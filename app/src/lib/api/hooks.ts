@@ -87,6 +87,7 @@ export function useThreads(filters: ThreadPageFilters, projects: { id: string; o
   }, [recent.data, pages.data, filtered, projectPages.items])
   return {
     ...listing,
+    recentThreads: recent.data?.items,
     projectPaging,
     total: pages.data?.pages.at(-1)?.total ?? (filtered ? 0 : recent.data?.total ?? 0),
     isPending: filtered ? pages.isPending : recent.isPending,

@@ -220,7 +220,7 @@ def upgrade_installation(config: OctomateConfig) -> None:
     ):
         return
 
-    failure = "Could not check the Desktop database version."
+    failure = "Could not check the app database version."
     try:
         with closing(
             sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
@@ -246,7 +246,7 @@ def upgrade_installation(config: OctomateConfig) -> None:
                 "Open it with a compatible version. The database was not changed."
             )
 
-        failure = "Desktop database upgrade failed."
+        failure = "App database upgrade failed."
         command.upgrade(alembic, head)
     except DesktopUpgradeError:
         raise
@@ -701,6 +701,7 @@ class DesktopServer(Server):
         handoff = {
             "url": url,
             "cookies": cookies,
+            "configHome": str(config_home().resolve()),
             "importing": will_import,
         }
         if not will_import or self.setup is None or self.setup.history is None:

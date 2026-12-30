@@ -127,7 +127,7 @@ async function launchLocal(username) {
     return null
   }
   if (app.commandLine.hasSwitch('playground') && !prompted) {
-    dialog.showErrorBox('Could not reset Desktop', 'The temporary service skipped onboarding. No workspace was opened.')
+    dialog.showErrorBox('Could not reset the app', 'The temporary service skipped onboarding. No workspace was opened.')
     return null
   }
   const origin = new URL(url)
@@ -183,6 +183,12 @@ async function launchLocal(username) {
   return {
     origin,
     local,
+    configHome: reply.configHome,
+    restart() {
+      if (child.killed) return
+      app.relaunch()
+      child.kill() // The exit listener quits Desktop once the service releases its lock.
+    },
     tour: prompted ? { importing: Boolean(reply.importing) } : null,
     onImportProgress,
   }

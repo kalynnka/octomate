@@ -1,6 +1,6 @@
 const { readFile } = require('node:fs/promises')
 const { join } = require('node:path')
-const { app, BrowserWindow, dialog, ipcMain, Menu, session } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } = require('electron')
 const { launchLocal, themeBackground } = require('./local.cjs')
 
 const remoteUrl = process.env.OCTOMATE_DESKTOP_URL
@@ -60,6 +60,30 @@ function sendGuideCommand(action) {
   mainWindow.show()
   mainWindow.focus()
   mainWindow.webContents.send('tour', { action })
+}
+
+function installConfigControls(service) {
+  webPreferences.additionalArguments = ['--octomate-local']
+  ipcMain.handle('desktop-config', async (event, action) => {
+    const frame = event.senderFrame
+    if (!mainWindow || event.sender !== mainWindow.webContents ||
+        frame !== event.sender.mainFrame || frame.origin !== startUrl.origin) {
+      throw new Error('Expected the local Octomate workbench')
+    }
+    if (action === 'open') {
+      const error = await shell.openPath(service.configHome)
+      if (error) dialog.showErrorBox('Could not open the config folder', error)
+    } else if (action === 'restart') {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'question',
+        message: 'Restart the app?',
+        detail: 'This restarts the local service and interrupts active runs and imports. Save your work first.',
+        buttons: ['Cancel', 'Restart app'],
+        defaultId: 0, cancelId: 0,
+      })
+      if (response === 1) service.restart()
+    }
+  })
 }
 
 function installMenu() {
@@ -128,6 +152,7 @@ async function start() {
       tour = service.tour
       subscribeImportProgress = service.onImportProgress
       webPreferences.session = service.local
+      if (!app.commandLine.hasSwitch('playground')) installConfigControls(service)
       app.on('second-instance', () => {
         if (!mainWindow) return openWorkbench()
         if (mainWindow.isMinimized()) mainWindow.restore()

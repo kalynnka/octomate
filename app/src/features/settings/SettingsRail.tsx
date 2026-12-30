@@ -100,6 +100,7 @@ export function SettingsRail() {
               {category.sections.map((section) => {
                 if (section.id === 'channels') return null
                 if (section.desktopOnly && !isDesktopApp()) return null
+                if (section.id === 'config' && !window.octomateDesktop?.config) return null
                 const on = mgmtSec === section.id
                 const index = settingsOrder.indexOf(section.id) + 1
                 return (

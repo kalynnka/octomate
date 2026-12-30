@@ -19,7 +19,8 @@ import { threadTabId, useWorkbench, type WorkbenchTab } from '@/state/workbench'
 type ConsoleState = ReturnType<typeof useConsole.getState>
 
 const isSection = (name: string): name is Exclude<SettingsSection, ''> =>
-  Object.hasOwn(settingsHints, name) && (name !== 'telemetry' || isDesktopApp())
+  Object.hasOwn(settingsHints, name) && (name !== 'telemetry' || isDesktopApp()) &&
+  (name !== 'config' || Boolean(globalThis.window?.octomateDesktop?.config))
 
 /** The address of what the store has open; null while nothing is — signed out,
  *  or still opening — and the address is then left as it stands. */

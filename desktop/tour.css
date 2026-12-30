@@ -12,20 +12,10 @@ html.octomate-desktop-mac body {
   height: 28px;
   zoom: calc(1 / var(--trk-zoom, 1));
   z-index: 2147483635;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   background: var(--page-bg);
-  border-bottom: 1px solid var(--line-divider);
   -webkit-app-region: drag;
   user-select: none;
   pointer-events: auto;
-}
-
-#desktop-titlebar .dtb-title {
-  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-  letter-spacing: -.01em;
-  color: var(--fg-3);
 }
 
 html.octomate-desktop-mac #root {
@@ -44,6 +34,7 @@ html.octomate-desktop-mac #root > * {
    Desktop Guide Layer — Apple Frosted Chrome
    ========================================================================== */
 #desktop-guide-layer {
+  --dg-bottom: calc((24px + var(--trk-footer-h)) * var(--trk-zoom) + 10px);
   position: fixed;
   inset: 0;
   zoom: calc(1 / var(--trk-zoom, 1));
@@ -58,7 +49,7 @@ html.octomate-desktop-mac #root > * {
   --dg-item-bg: rgb(255 252 246 / 68%);
   --dg-shadow: 0 18px 48px rgb(20 18 14 / 20%), 0 4px 12px rgb(20 18 14 / 8%), inset 0 0 0 1px var(--dg-border);
   --dg-primary-fill: color-mix(in srgb, var(--primary) 86%, var(--color-ink));
-  --dg-primary-ink: #fdf9f2;
+  --dg-primary-ink: var(--trk-on-fill);
   --dg-secondary-bg: rgb(26 24 20 / 6%);
   --dg-secondary-hover: rgb(26 24 20 / 10%);
   --dg-focus: color-mix(in srgb, var(--primary) 30%, transparent);
@@ -72,7 +63,6 @@ html.octomate-desktop-mac #root > * {
   --dg-item-bg: rgb(255 248 236 / 5%);
   --dg-shadow: 0 22px 56px rgb(0 0 0 / 52%), 0 4px 14px rgb(0 0 0 / 30%), inset 0 0 0 1px var(--dg-border);
   --dg-primary-fill: color-mix(in srgb, var(--primary) 88%, #9b3f0e);
-  --dg-primary-ink: #fffdf9;
   --dg-secondary-bg: rgb(255 248 236 / 8%);
   --dg-secondary-hover: rgb(255 248 236 / 14%);
   --dg-scrim: rgb(10 9 7 / 48%);
@@ -114,6 +104,35 @@ html.octomate-desktop-mac #root > * {
   opacity: 1;
 }
 
+#desktop-notification-toggle {
+  order: 1;
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--line-color);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+#desktop-notification-toggle:disabled { opacity: .55; cursor: default; }
+#desktop-notification-toggle:enabled:hover { background: var(--hover); }
+#desktop-notification-toggle:enabled::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--panel);
+}
+
+#desktop-notification-toggle:focus-visible,
 #desktop-guide-trigger:focus-visible {
   outline: none;
   box-shadow: inset 0 0 0 1.5px var(--primary);
@@ -122,20 +141,25 @@ html.octomate-desktop-mac #root > * {
 /* ============================================================================
    Background History Import Corner Progress Widget
    ========================================================================== */
-#desktop-import-widget {
+#desktop-import-widget,
+#desktop-lazy-tip {
   position: fixed;
-  right: 12px;
-  bottom: 34px;
+  right: 14px;
+  bottom: var(--dg-bottom);
+  width: min(340px, calc(100vw - 28px));
+  color: var(--fg-1);
+  pointer-events: auto;
+}
+
+#desktop-import-widget {
+  --diw-color: var(--primary);
   z-index: 14;
-  width: 280px;
   padding: 11px 13px;
   border-radius: 14px;
   background: var(--dg-glass);
   backdrop-filter: blur(26px) saturate(1.35);
   -webkit-backdrop-filter: blur(26px) saturate(1.35);
   box-shadow: var(--dg-shadow);
-  color: var(--color-ink);
-  pointer-events: auto;
 }
 
 #desktop-import-widget[data-closing="true"] {
@@ -146,8 +170,6 @@ html.octomate-desktop-mac #root > * {
 }
 
 #desktop-import-widget[data-collapsed="true"] {
-  width: auto;
-  max-width: 312px;
   padding: 8px 11px;
 }
 
@@ -166,25 +188,15 @@ html.octomate-desktop-mac #root > * {
   height: 7px;
   border-radius: 999px;
   flex-shrink: 0;
-  background: var(--primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent);
-}
-
-#desktop-import-widget[data-state="done"] .diw-dot {
-  background: var(--color-sage);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-sage) 22%, transparent);
-}
-
-#desktop-import-widget[data-state="error"] .diw-dot {
-  background: var(--color-red);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-red) 22%, transparent);
+  background: var(--diw-color);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--diw-color) 22%, transparent);
 }
 
 .diw-title {
   font-size: 12.5px;
   font-weight: 600;
   letter-spacing: -.01em;
-  color: var(--color-ink);
+  color: var(--fg-1);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -216,11 +228,33 @@ html.octomate-desktop-mac #root > * {
   flex-shrink: 0;
 }
 
-.diw-toggle { margin-left: auto; }
+.diw-toggle {
+  position: relative;
+  margin-left: auto;
+  padding: 0;
+}
+
+.diw-toggle[aria-expanded="false"] {
+  width: 24px;
+  height: 24px;
+  color: var(--fg-1);
+}
+
+.diw-toggle[aria-expanded="false"] svg { transform: rotate(180deg); }
+
+.diw-toggle[aria-expanded="false"]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(var(--diw-color) var(--diw-progress), var(--dg-divider) 0);
+  mask: radial-gradient(circle, transparent 9px, currentColor 10px);
+}
+
 .diw-toggle:hover,
 .diw-close:hover {
   background: var(--dg-secondary-bg);
-  color: var(--color-ink);
+  color: var(--fg-1);
 }
 
 .diw-body {
@@ -228,7 +262,11 @@ html.octomate-desktop-mac #root > * {
 }
 
 .diw-counts {
-  font: 500 11.5px/1.35 var(--font-mono);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 10px;
+  font-size: 12px;
   color: var(--fg-2);
   font-variant-numeric: tabular-nums;
 }
@@ -245,17 +283,17 @@ html.octomate-desktop-mac #root > * {
 .diw-fill {
   height: 100%;
   border-radius: inherit;
-  background: var(--primary);
-  width: 0%;
+  background: var(--diw-color);
+  width: var(--diw-progress);
   transition: width 200ms var(--ease-out);
 }
 
-#desktop-import-widget[data-state="done"] .diw-fill {
-  background: var(--color-sage);
+#desktop-import-widget[data-state="done"] {
+  --diw-color: var(--color-sage);
 }
 
-#desktop-import-widget[data-state="error"] .diw-fill {
-  background: var(--color-red);
+#desktop-import-widget[data-state="error"] {
+  --diw-color: var(--color-red);
 }
 
 .diw-sub {
@@ -407,7 +445,7 @@ html.octomate-desktop-mac #root > * {
 #desktop-guides-popover {
   position: fixed;
   right: 14px;
-  bottom: 34px;
+  bottom: var(--dg-bottom);
   z-index: 15;
   width: min(368px, calc(100vw - 28px));
   max-height: min(520px, calc(100vh - 96px));
@@ -585,11 +623,7 @@ html.octomate-desktop-mac #root > * {
    Non-blocking Bottom-Right Contextual First-Visit Tip
    ========================================================================== */
 #desktop-lazy-tip {
-  position: fixed;
-  right: 14px;
-  bottom: 34px;
   z-index: 16;
-  width: min(320px, calc(100vw - 28px));
   padding: 14px 16px;
   border-radius: 14px;
   background: var(--dg-glass);
@@ -599,12 +633,6 @@ html.octomate-desktop-mac #root > * {
     0 18px 46px rgb(20 18 14 / 22%),
     0 4px 14px rgb(20 18 14 / 10%),
     inset 0 0 0 1.5px color-mix(in srgb, var(--primary) 34%, var(--dg-border));
-  color: var(--color-ink);
-  pointer-events: auto;
-}
-
-#desktop-lazy-tip[data-wide="true"] {
-  width: min(364px, calc(100vw - 28px));
 }
 
 .dlt-head {
@@ -643,7 +671,7 @@ html.octomate-desktop-mac #root > * {
 
 .dlt-dismiss:hover {
   background: var(--dg-secondary-bg);
-  color: var(--color-ink);
+  color: var(--fg-1);
 }
 
 .dlt-bullets {
@@ -666,7 +694,7 @@ html.octomate-desktop-mac #root > * {
 }
 
 .dlt-bullets strong {
-  color: var(--color-ink);
+  color: var(--fg-1);
   font-weight: 600;
 }
 
@@ -695,7 +723,7 @@ html.octomate-desktop-mac #root > * {
 
 .dlt-more:hover {
   background: var(--dg-secondary-bg);
-  color: var(--color-ink);
+  color: var(--fg-1);
 }
 
 .dlt-ok {
@@ -710,6 +738,27 @@ html.octomate-desktop-mac #root > * {
 }
 
 .dlt-ok:hover { filter: brightness(1.06); }
+
+.dlt-countdown {
+  height: 3px;
+  margin: 10px 0 -5px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+}
+.dlt-countdown::before {
+  content: "";
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transform-origin: left;
+  animation: dlt-countdown 10s linear forwards;
+}
+#desktop-lazy-tip:is(:hover, :focus-within) .dlt-countdown::before { animation-play-state: paused; }
+@keyframes dlt-countdown { to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .dlt-countdown::before { animation-timing-function: steps(10); }
+}
 
 /* Temporary focus pulse when clicking "Show in app" from Feature Guides */
 #desktop-guide-pulse {
@@ -749,8 +798,11 @@ html.octomate-desktop-mac #root > * {
   #desktop-import-widget[data-state="running"] .diw-dot {
     animation: diw-breathe 1.6s ease-in-out infinite;
   }
-  .diw-fill.diw-indeterminate {
+  .diw-indeterminate .diw-fill {
     animation: diw-slide 1.2s ease-in-out infinite;
+  }
+  .diw-indeterminate .diw-toggle::before {
+    animation: lt-spin 1.2s linear infinite;
   }
   #desktop-tour .dt-spot {
     transition: left 280ms var(--ease-out), top 280ms var(--ease-out), width 280ms var(--ease-out), height 280ms var(--ease-out), border-radius 280ms var(--ease-out);

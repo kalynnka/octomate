@@ -14,10 +14,10 @@ export function AppearancePanel() {
         <div className="trk-setting-options">
           {([
             { value: 'light', name: 'Light', note: 'Warm paper', color: '#ede6d6' },
-            { value: 'dark', name: 'Dark', note: 'Warm charcoal', color: '#34312c' },
+            { value: 'dark', name: 'Dark', note: 'Warm charcoal', color: '#5a5349' },
             {
               value: 'auto', name: 'System', note: 'Follow device',
-              color: 'linear-gradient(135deg, #ede6d6 50%, #34312c 50%)',
+              color: 'linear-gradient(to bottom right, #ede6d6 49%, #5a5349 51%)',
             },
           ] as const).map((option) => (
             <label
@@ -33,7 +33,7 @@ export function AppearancePanel() {
                 checked={theme === option.value}
                 onChange={() => setTheme(option.value)}
               />
-              <span className="trk-theme-swatch" style={{ background: option.color }} />
+              <span className="trk-theme-swatch" style={{ background: option.color, backgroundOrigin: 'border-box' }} />
               <span style={mono(12, 700)}>{option.name}</span>
             </label>
           ))}
@@ -63,7 +63,7 @@ export function AppearancePanel() {
                 onChange={() => setInterfaceSize(option.value)}
               />
               <span style={mono(12, 700)}>{option.name}</span>
-              <span style={{ ...mono(10), color: 'var(--fg-3)' }}>{option.note}</span>
+              <span style={{ ...mono(10), color: 'var(--fg-2)' }}>{option.note}</span>
             </label>
           ))}
         </div>
