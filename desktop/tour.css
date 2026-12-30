@@ -33,8 +33,12 @@ html.octomate-desktop-mac #root > * {
 /* ============================================================================
    Desktop Guide Layer — Apple Frosted Chrome
    ========================================================================== */
+.trk-composer-frame { anchor-name: --dg-composer; }
+.trk-composer-toolbar { anchor-name: --dg-toolbar; }
+
 #desktop-guide-layer {
-  --dg-bottom: calc((24px + var(--trk-footer-h)) * var(--trk-zoom) + 10px);
+  --dg-footer: calc((24px + var(--trk-footer-h)) * var(--trk-zoom));
+  --dg-controls: max(var(--dg-footer), anchor(--dg-toolbar top, 0px));
   position: fixed;
   inset: 0;
   zoom: calc(1 / var(--trk-zoom, 1));
@@ -123,10 +127,10 @@ html.octomate-desktop-mac #root > * {
 #desktop-notification-toggle:enabled::after {
   content: '';
   position: absolute;
-  top: 3px;
-  right: 7px;
-  width: 6px;
-  height: 6px;
+  top: 4px;
+  right: 8px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--color-accent);
   box-shadow: 0 0 0 1px var(--panel);
@@ -142,10 +146,23 @@ html.octomate-desktop-mac #root > * {
    Background History Import Corner Progress Widget
    ========================================================================== */
 #desktop-import-widget,
-#desktop-lazy-tip {
+#desktop-lazy-tip,
+#desktop-guides-popover {
   position: fixed;
   right: 14px;
-  bottom: var(--dg-bottom);
+}
+
+#desktop-guide-layer[data-above-composer] {
+  --dg-controls: max(var(--dg-footer), anchor(--dg-composer top, 0px));
+}
+
+#desktop-lazy-tip,
+#desktop-guides-popover {
+  bottom: calc(anchor(--dg-import top, var(--dg-controls)) + 10px);
+}
+
+#desktop-import-widget,
+#desktop-lazy-tip {
   width: min(340px, calc(100vw - 28px));
   color: var(--fg-1);
   pointer-events: auto;
@@ -153,6 +170,8 @@ html.octomate-desktop-mac #root > * {
 
 #desktop-import-widget {
   --diw-color: var(--primary);
+  anchor-name: --dg-import;
+  bottom: calc(var(--dg-controls) + 10px);
   z-index: 14;
   padding: 11px 13px;
   border-radius: 14px;
@@ -443,12 +462,11 @@ html.octomate-desktop-mac #root > * {
    Self-Check Feature Guides Popover (Apple frosted sheet)
    ========================================================================== */
 #desktop-guides-popover {
-  position: fixed;
-  right: 14px;
-  bottom: var(--dg-bottom);
+  top: 38px;
+  margin-top: auto;
   z-index: 15;
   width: min(368px, calc(100vw - 28px));
-  max-height: min(520px, calc(100vh - 96px));
+  max-height: 520px;
   display: flex;
   flex-direction: column;
   border-radius: 16px;
@@ -752,12 +770,12 @@ html.octomate-desktop-mac #root > * {
   border-radius: inherit;
   background: var(--primary);
   transform-origin: left;
-  animation: dlt-countdown 10s linear forwards;
+  animation: dlt-countdown 5s linear forwards;
 }
 #desktop-lazy-tip:is(:hover, :focus-within) .dlt-countdown::before { animation-play-state: paused; }
 @keyframes dlt-countdown { to { transform: scaleX(0); } }
 @media (prefers-reduced-motion: reduce) {
-  .dlt-countdown::before { animation-timing-function: steps(10); }
+  .dlt-countdown::before { animation-timing-function: steps(5); }
 }
 
 /* Temporary focus pulse when clicking "Show in app" from Feature Guides */

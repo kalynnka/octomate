@@ -338,7 +338,7 @@ function setupGuideShell(options) {
   bell.type = 'button'
   bell.setAttribute('aria-label', 'Notifications')
   bell.setAttribute('aria-controls', 'desktop-notifications')
-  bell.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  bell.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21q2 2 4 0"/>
   </svg>`
   const notifications = document.createElement('div')
@@ -518,16 +518,17 @@ function setupGuideShell(options) {
     return process.platform === 'darwin' ? 38 : 14
   }
 
+  let chatHistory = null
+  const historyObserver = new ResizeObserver(updateFloatingOffsets)
+
   function updateFloatingOffsets() {
     const widgetVisible = !notifications.hidden && !importWidget.hidden
     const expanded = widgetVisible || (!notifications.hidden && !lazyTip.hidden)
     bell.disabled = !pendingImportProgress && lazyTip.hidden
     bell.title = bell.disabled ? 'No notifications' : expanded ? 'Hide notifications' : 'Show notifications'
     if (bell.ariaExpanded !== String(expanded)) bell.ariaExpanded = String(expanded)
-    const extra = widgetVisible ? importWidget.offsetHeight + 10 : 0
-    const bottom = `calc(var(--dg-bottom) + ${extra}px)`
-    popover.style.bottom = bottom
-    lazyTip.style.bottom = bottom
+    const room = chatHistory?.getBoundingClientRect().height ?? 0
+    layer.toggleAttribute('data-above-composer', room >= importWidget.offsetHeight + 10)
   }
 
   function clearImportTimers() {
@@ -669,6 +670,13 @@ function setupGuideShell(options) {
   }
 
   function positionTrigger() {
+    const history = document.querySelector('.trk-chat-history')
+    if (chatHistory !== history) {
+      historyObserver.disconnect()
+      chatHistory = history
+      if (chatHistory) historyObserver.observe(chatHistory)
+      updateFloatingOffsets()
+    }
     const statusBar = document.querySelector('.trk-sbar')
     if (statusBar && bell.parentElement !== statusBar) {
       statusBar.append(bell)
