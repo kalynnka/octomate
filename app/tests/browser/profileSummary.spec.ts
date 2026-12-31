@@ -1,5 +1,49 @@
 import { test, expect } from '@playwright/test'
 
+test('the status bar account menu opens Profiles and supports retrying sign-out', async ({ page }) => {
+  const user = { id: 'owner', username: 'test', name: 'Test User', nickname: null }
+  let attempts = 0
+  await page.routeWebSocket(/\/api\/live/, () => {})
+  await page.route(url => url.pathname.startsWith('/api/'), route => {
+    switch (new URL(route.request().url()).pathname) {
+      case '/api/auth/me': return route.fulfill({ json: user })
+      case '/api/auth/logout':
+        expect(route.request().method()).toBe('POST')
+        return ++attempts === 1 ? route.fulfill({ status: 500, json: {} }) : route.fulfill({ status: 204 })
+      case '/api/system/profile': return route.fulfill({ json: { user, profiles: [], mcps: [] } })
+      case '/api/artifacts/config': return route.fulfill({ json: { path: '/artifacts' } })
+      case '/api/threads': return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+      default: return route.fulfill({ json: [] })
+    }
+  })
+  await page.goto('/settings/channels')
+  const account = page.getByRole('button', { name: '@test', exact: true })
+  const menu = page.getByRole('menu', { name: 'Account' })
+  const profile = menu.getByRole('menuitem', { name: 'Profile' })
+  const logout = menu.getByRole('menuitem', { name: 'Sign out' })
+  await account.press('Enter')
+  await expect(profile).toBeFocused()
+  const trigger = (await account.boundingBox())!
+  const popup = (await menu.boundingBox())!
+  expect(popup.x + popup.width).toBeGreaterThan(trigger.x)
+  expect(popup.y + popup.height).toBeLessThan(trigger.y)
+  await page.keyboard.press('ArrowDown')
+  await expect(logout).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+  await expect(account).toBeFocused()
+  await account.click()
+  await profile.click()
+  await expect(menu).toBeHidden()
+  await expect(page).toHaveURL(/\/settings\/profile$/)
+  await account.click()
+  await logout.click()
+  await expect(menu.getByRole('alert')).toContainText('Sign-out failed')
+  await logout.click()
+  await expect(page.getByRole('button', { name: /Sign in/ })).toBeVisible()
+  await expect(account).toHaveCount(0)
+})
+
 test('profile page places the dossier stack on the left and channel profiles on the right', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 })
   await page.addInitScript(() => {

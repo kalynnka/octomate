@@ -43,6 +43,14 @@ After your selections, Desktop installs only the locked Python SDK wheels requir
 
 Repeat launches skip setup completely and open directly into `Trunkline`.
 
+### Add or change agents later
+
+After installing and signing in to a supported CLI, choose **Settings → Agents → Rescan** in the local app. This repeats startup discovery and installs missing dependencies while you work. If the app finds a new agent, choose **Restart app** when you're ready to interrupt active runs and imports.
+
+Rescan leaves disabled agents and manual entries unchanged. Configure [ACP agents](/en/usage/agents/acp/) in `tentacles.yaml`.
+
+If you use GLM or CC Switch, follow the [Claude Code provider instructions](/en/usage/agents/claude-code/#use-glm-through-claude-code).
+
 ## 3. Built-in tour, guides, and bundled skills
 
 - **Quick Tour & Feature Guides:** Your first visit runs a brief 5-step Quick Tour (`Threads & History`, `Ask Any Agent`, `Teleport & Summon`, `Files, Diffs & Timeline`, `Settings & Feature Guides`). Reopen **Feature Guides** anytime from the title bar (**Guides**, `⌘⇧/`) or **Help → Feature Guides**, or select **Help → Replay Quick Tour**. Brief first-visit tips also appear for Octomate-specific Settings sections (`Projects`, `Habitats`, `Agents`, `Providers`, `MCP Servers`, `Skills`, `Telemetry`).

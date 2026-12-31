@@ -206,6 +206,8 @@ for (const width of [1440, 390]) {
       const gear = page.locator('#trk-sb-panel button[aria-label="Settings"]')
       const footer = (await panel.locator('.trk-workbench-sidebar-footer').boundingBox())!
       const row = { y: footer.y, height: footer.height }
+      await expect(panel.locator('.trk-workbench-sidebar-footer')).toHaveCSS('font-weight',
+        await page.locator('[title="owning route"]').evaluate(el => getComputedStyle(el).fontWeight))
       expect(await gear.boundingBox()).toMatchObject(row)
       expect(await page.locator('#trk-thread-pane > :has([title="owning route"])').boundingBox()).toMatchObject(row)
       await gear.click()
@@ -214,10 +216,11 @@ for (const width of [1440, 390]) {
       await expect(page.locator('#trk-sb-panel')).not.toHaveAttribute('data-rail-expanded')
       const count = (await page.locator('.trk-sidebar-count').boundingBox())!
       expect(await page.locator('#trk-settings-cat-overview').boundingBox()).toMatchObject({ y: count.y, height: count.height })
-      const settingsResize = page.locator('#trk-mgmt-panel > .hov-resize')
-      const shadow = await settingsResize.evaluate(el => getComputedStyle(el).boxShadow)
-      await settingsResize.hover()
-      await expect(settingsResize).not.toHaveCSS('box-shadow', shadow)
+      const settings = page.locator('#trk-mgmt-panel')
+      const divider = await page.locator('#trk-sb-panel').evaluate(el => getComputedStyle(el).borderRight)
+      await expect(settings).toHaveCSS('border-right', divider)
+      await settings.locator('.hov-resize').hover()
+      await expect(settings).not.toHaveCSS('border-right', divider)
       const docs = page.getByRole('link', { name: 'Documentation (opens in a new tab)' })
       await expect(docs).toBeVisible()
       expect(await docs.boundingBox()).toMatchObject(row)

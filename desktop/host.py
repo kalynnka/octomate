@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import sysconfig
-from contextlib import closing, suppress
+from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from http.cookies import SimpleCookie
@@ -66,9 +66,9 @@ MINIMUM_REH_VERSION = (1, 143, 17232)
 
 
 class Setup(BaseModel):
-    """Owner choices collected during Desktop first-run setup."""
+    """Local agent and import choices. Only first-run setup supplies a username."""
 
-    username: str
+    username: str | None = None
     agents: set[str] = Field(default_factory=set)
     history: Literal["7", "30", "all"] | None = None
 
@@ -320,10 +320,12 @@ async def apply_desktop_defaults(
     return results
 
 
-def disable_agents(disabled: set[str]) -> None:
+def save_agent_selection(disabled: set[str], enabled: set[str]) -> None:
     """Persist only opt-outs so later sign-ins still participate in discovery."""
     path = config_home() / "tentacles.yaml"
     settings = yaml.safe_load(path.read_text())
+    for name in enabled:
+        del settings["tentacles"][name]
     for name in sorted(disabled):
         settings["tentacles"][name] = {
             "type": name,
@@ -336,38 +338,73 @@ def disable_agents(disabled: set[str]) -> None:
 
 
 async def prepare_launch(
-    config: OctomateConfig, static_dir: Path, pipe: socket.socket, username: str | None
+    config: OctomateConfig,
+    static_dir: Path,
+    pipe: socket.socket,
+    username: str | None,
+    *,
+    rediscover: bool = False,
 ) -> tuple[Setup | None, dict[str, AgentProbeResult]]:
     """Choose automatic host integrations before installing or starting their SDKs."""
     if config.auth is None or not config.auth.local.enabled:
         raise ValueError("Desktop requires auth.local.enabled")
-    with sqlalchemy_materia():
-        prompt = (
-            username is None and await AuthManager(config.auth).local_owner() is None
-        )
+    prompt = False
+    opted_out: set[str] = set()
+    if rediscover:
+        # Only offer to reverse the exact opt-out written by onboarding.
+        path = config_home() / "tentacles.yaml"
+        if path.is_file() and config_home() == data_root() / "config":
+            entries = yaml.safe_load(path.read_text())["tentacles"]
+            opted_out = {
+                name
+                for name in ("codex", "claude", "deepseek")
+                if entries.get(name)
+                == {"type": name, "host_provider": True, "enabled": False}
+            }
+            for name in opted_out:
+                del config.tentacles[name]
+    elif username is None:
+        with sqlalchemy_materia():
+            prompt = await AuthManager(config.auth).local_owner() is None
     if prompt:
         pipe.sendall(b'{"chooseUsername":true}\n')
     probes = await apply_desktop_defaults(config, static_dir)
-    if not prompt:
+    if not prompt and not rediscover:
         return Setup(username=username) if username else None, probes
 
     statuses = {name: result.status for name, result in probes.items()}
-    pipe.sendall(json.dumps({"agents": statuses}).encode() + b"\n")
+    review = (
+        {"agents": statuses, "disabled": sorted(opted_out)}
+        if rediscover
+        else {"agents": statuses}
+    )
+    pipe.sendall(json.dumps(review).encode() + b"\n")
     with pipe.makefile("rb") as stream:
         reply = await asyncio.to_thread(stream.readline)
     if not reply:
         raise SystemExit(0)
     setup = Setup.model_validate_json(reply)
-    AuthManager.validate_username(setup.username)
+    if prompt:
+        AuthManager.validate_username(setup.username or "")
+    elif setup.username is not None:
+        raise ValueError("Rediscovery cannot change the local owner")
     detected = {name for name, result in probes.items() if result.provider is not None}
     if not setup.agents <= detected:
         raise ValueError("Expected a selection of detected agents")
     disabled = detected - setup.agents
-    if disabled:
-        await asyncio.to_thread(disable_agents, disabled)
-        for name in disabled:
-            del config.tentacles[name]
-            del probes[name]
+    for name in disabled:
+        del config.tentacles[name]
+        del probes[name]
+    if rediscover:
+        await asyncio.to_thread(install_dependencies, config, pipe)
+        pipe.sendall(b'{"readyToRestart":true}\n')
+        with pipe.makefile("rb") as stream:
+            if await asyncio.to_thread(stream.readline) != b"restart\n":
+                raise SystemExit(0)
+    if disabled - opted_out or setup.agents & opted_out:
+        await asyncio.to_thread(
+            save_agent_selection, disabled - opted_out, setup.agents & opted_out
+        )
     return setup, probes
 
 
@@ -705,8 +742,9 @@ class DesktopServer(Server):
         if self.should_exit:
             return
 
-        first_setup = self.setup is not None and await self.auth.local_owner() is None
-        if self.setup is not None:
+        first_setup = False
+        if self.setup is not None and self.setup.username is not None:
+            first_setup = await self.auth.local_owner() is None
             await self.auth.local_owner(create_as=self.setup.username)
         profiles = {
             agent.id: path
@@ -770,22 +808,31 @@ class DesktopServer(Server):
 if __name__ == "__main__":
     pipe = socket.socket(fileno=3)
     pipe.set_inheritable(False)
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "dist"
     try:
-        with single_replica():
-            static_dir = Path(__file__).resolve().parents[1] / "app" / "dist"
-            pipe.sendall(b'{"stage":"database"}\n')
-            prepare_installation(static_dir)
+        rediscover = sys.argv[1:] == ["--rediscover-agents"]
+        with ExitStack() as stack:
+            if not rediscover:
+                stack.enter_context(single_replica())
+                pipe.sendall(b'{"stage":"database"}\n')
+                prepare_installation(static_dir)
             load_desktop_env()
             # Importing the factory reads the configuration created during setup.
             from octomate.app import config, create_app
 
-            upgrade_installation(config)
-            username = sys.argv[1] if len(sys.argv) > 1 else None
+            if not rediscover:
+                upgrade_installation(config)
+            username = sys.argv[1] if len(sys.argv) > 1 and not rediscover else None
             with asyncio.Runner() as runner:
                 setup, probes = runner.run(
-                    prepare_launch(config, static_dir, pipe, username)
+                    prepare_launch(
+                        config, static_dir, pipe, username, rediscover=rediscover
+                    )
                 )
-                install_dependencies(config, pipe)
+                if rediscover:
+                    stack.enter_context(single_replica())
+                else:
+                    install_dependencies(config, pipe)
                 pipe.sendall(b'{"stage":"service"}\n')
                 app = create_app()
                 app.providers.startup_probes = probes

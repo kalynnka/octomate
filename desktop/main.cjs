@@ -19,8 +19,12 @@ function isWebPage(url) {
 app.enableSandbox()
 
 app.on('web-contents-created', (_, contents) => {
-  // Trunkline opens a blank tab during the click, then supplies the authorization URL.
   contents.setWindowOpenHandler(({ url }) => {
+    if (contents === mainWindow?.webContents && url === 'https://kalynnka.github.io/octomate/en/') {
+      shell.openExternal(url).catch(error => dialog.showErrorBox('Could not open documentation', error.message))
+      return { action: 'deny' }
+    }
+    // Trunkline opens a blank tab during the click, then supplies the authorization URL.
     if (url !== 'about:blank' && !isWebPage(URL.parse(url))) return { action: 'deny' }
     return { action: 'allow', overrideBrowserWindowOptions: { webPreferences } }
   })
@@ -75,6 +79,11 @@ async function appCommand(...args) {
 }
 
 function installConfigControls(service) {
+  let rediscovering = false
+  if (process.defaultApp && app.commandLine.hasSwitch('reload')) {
+    const { watchSources } = require('./reload.cjs')
+    watchSources(() => service.restart())
+  }
   webPreferences.additionalArguments = ['--octomate-local']
   if (supportsUpdates) webPreferences.additionalArguments.push('--octomate-updates')
   ipcMain.handle('desktop-config', async (event, action, value) => {
@@ -87,6 +96,21 @@ function installConfigControls(service) {
       if (value === undefined) return appCommand('channel')
       if (!['stable', 'rc', 'beta'].includes(value)) throw new Error('Invalid update channel')
       return appCommand('channel', value)
+    }
+    if (action === 'rediscover-agents') {
+      if (rediscovering) return
+      rediscovering = true
+      try {
+        const next = await launchLocal({ previous: service })
+        if (!next) return
+        service = next
+        startUrl = next.origin
+        subscribeImportProgress = next.onImportProgress
+        if (mainWindow) await loadWorkbench(mainWindow)
+      } finally {
+        rediscovering = false
+      }
+      return
     }
     if (action === 'open') {
       const error = await shell.openPath(service.configHome)
@@ -169,6 +193,10 @@ async function openWorkbench(tour) {
     mainWindow = null
     if (app.commandLine.hasSwitch('playground')) app.quit()
   })
+  await loadWorkbench(window, tour)
+}
+
+async function loadWorkbench(window, tour) {
   try {
     await window.loadURL(startUrl.href)
     if (new URL(window.webContents.getURL()).origin === startUrl.origin) {
@@ -195,13 +223,13 @@ async function start() {
   let tour
   if (remoteUrl === undefined) {
     try {
-      const service = await launchLocal(app.commandLine.getSwitchValue('username'))
+      const service = await launchLocal({ username: app.commandLine.getSwitchValue('username') })
       if (!service) return app.quit()
       startUrl = service.origin
       tour = service.tour
       subscribeImportProgress = service.onImportProgress
       webPreferences.session = service.local
-      if (!app.commandLine.hasSwitch('playground')) installConfigControls(service)
+      installConfigControls(service)
       app.on('second-instance', () => {
         if (!mainWindow) return openWorkbench()
         if (mainWindow.isMinimized()) mainWindow.restore()

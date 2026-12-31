@@ -43,7 +43,13 @@ if __name__ == "__main__":
             listener.bind(("127.0.0.1", 0))
             env["OCTOMATE__PORT"] = str(listener.getsockname()[1])
         print(f"Desktop playground profile: {profile}", flush=True)
-        result = subprocess.run(
-            ["pnpm", "start", "--playground"], cwd=root / "desktop", env=env
-        )
-        raise SystemExit(result.returncode)
+        mode = "--playground"
+        while True:
+            result = subprocess.run(
+                ["pnpm", "--silent", "start", mode, "--reload"],
+                cwd=root / "desktop",
+                env=env,
+            )
+            if result.returncode != os.EX_TEMPFAIL:
+                raise SystemExit(result.returncode)
+            mode = "--playground=resume"

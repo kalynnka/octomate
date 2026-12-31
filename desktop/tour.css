@@ -80,34 +80,31 @@ html.octomate-desktop-mac body {
 #desktop-guide-layer * { box-sizing: border-box; }
 #desktop-guide-layer [hidden] { display: none !important; }
 
-#desktop-titlebar button {
-  -webkit-app-region: no-drag;
+#desktop-notification-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 22px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-small);
   background: transparent;
   color: var(--fg-2);
-  font: 500 11px/1 var(--font-sans);
   cursor: pointer;
 }
 
-#desktop-titlebar button:enabled:hover,
-#desktop-titlebar button[aria-expanded="true"] {
+#desktop-notification-toggle:is(:enabled:hover, [aria-expanded="true"]) {
   background: var(--hover);
   color: var(--color-accent);
 }
 
-#desktop-titlebar #desktop-guide-trigger { padding-inline: 8px; }
 #desktop-notification-toggle {
   position: relative;
-  width: 26px;
+  flex: 0 0 28px;
+  color: inherit;
 }
 
+.octomate-desktop-mac #desktop-notification-toggle { margin-right: calc(10px / var(--trk-zoom, 1)); }
+.trk-sbar:not(:has(.trk-sbar-meta)) #desktop-notification-toggle { margin-left: auto; }
 #desktop-notification-toggle:disabled { opacity: .55; cursor: default; }
 #desktop-notification-toggle:enabled::after {
   content: '';
@@ -118,11 +115,10 @@ html.octomate-desktop-mac body {
   height: 5px;
   border-radius: 50%;
   background: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--page-bg);
+  box-shadow: 0 0 0 1px var(--panel);
 }
 
-#desktop-notification-toggle:focus-visible,
-#desktop-guide-trigger:focus-visible {
+#desktop-notification-toggle:focus-visible {
   outline: none;
   box-shadow: inset 0 0 0 1.5px var(--primary);
 }
@@ -131,8 +127,7 @@ html.octomate-desktop-mac body {
    Background History Import Corner Progress Widget
    ========================================================================== */
 #desktop-import-widget,
-#desktop-lazy-tip,
-#desktop-guides-popover {
+#desktop-lazy-tip {
   position: fixed;
   right: 14px;
 }
@@ -442,22 +437,35 @@ html.octomate-desktop-mac body {
 
 #desktop-tour .dt-next:hover { filter: brightness(1.06); }
 
+#trk-mgmt-panel:not([data-folded]) { anchor-name: --dg-settings; }
+#trk-mgmt-panel:not([data-folded]) #desktop-guide-trigger { anchor-name: --dg-guide; }
+
 /* ============================================================================
-   Self-Check Feature Guides Popover (Apple frosted sheet)
+   Self-Check Feature Guides Popover
    ========================================================================== */
 #desktop-guides-popover {
-  top: 38px;
+  position: fixed;
+  left: calc(anchor(--dg-settings right, 0px) + 14px);
+  right: 14px;
+  top: 42px;
+  bottom: max(calc(var(--dg-footer) + 10px), anchor(--dg-guide bottom, 0px));
+  margin-top: auto;
   z-index: 15;
-  width: min(368px, calc(100vw - 28px));
-  max-height: min(520px, calc(100dvh - 52px));
+  max-width: 368px;
+  max-height: 520px;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   border-radius: 16px;
-  background: var(--dg-glass);
-  backdrop-filter: blur(28px) saturate(1.35);
-  -webkit-backdrop-filter: blur(28px) saturate(1.35);
-  box-shadow: var(--dg-shadow);
-  color: var(--color-ink);
+  background: var(--card-bg);
+  border: 1px solid var(--line-divider);
+  box-shadow: var(--shadow-card);
+  color: var(--fg-1);
+  --dg-item-bg: var(--surface-raised);
+  --dg-border: var(--color-border);
+  --dg-divider: var(--line-divider);
+  --dg-secondary-bg: var(--hover);
+  --dg-secondary-hover: var(--trk-wash-strong);
   pointer-events: auto;
   overflow: hidden;
 }
@@ -619,6 +627,14 @@ html.octomate-desktop-mac body {
 }
 
 .dg-replay:hover { filter: brightness(1.06); }
+
+@container (max-width: 240px) {
+  .dg-head, .dg-body, .dg-foot, .dg-item summary { padding: 8px; gap: 4px; }
+  .dg-head p, .dg-item-head span, .dg-foot span { display: none; }
+  .dg-head, .dg-body { overflow-wrap: anywhere; }
+  .dg-close { flex-shrink: 0; }
+  .dg-show, .dg-replay { height: auto; padding: 7px 8px; }
+}
 
 /* ============================================================================
    Non-blocking Bottom-Right Contextual First-Visit Tip

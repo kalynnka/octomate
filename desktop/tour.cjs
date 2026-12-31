@@ -3,7 +3,9 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('octomateDesktop', Object.freeze({
   isDesktop: true,
   platform: process.platform,
+  toggleGuides: () => tourApi?.toggleGuides(),
   config: process.argv.includes('--octomate-local') ? {
+    rediscoverAgents: () => ipcRenderer.invoke('desktop-config', 'rediscover-agents'),
     updateChannel: process.argv.includes('--octomate-updates')
       ? (value) => ipcRenderer.invoke('desktop-config', 'update-channel', value)
       : undefined,
@@ -19,8 +21,6 @@ const AGENT_NAMES = {
   codex: 'Codex',
   deepseek: 'DeepSeek',
 }
-
-const GUIDE_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`
 
 const TOUR_STEPS = [
   {
@@ -58,9 +58,9 @@ const TOUR_STEPS = [
   {
     id: 'guides',
     selector: '#desktop-guide-trigger',
-    side: 'top-right',
-    title: 'Settings & Feature Guides',
-    text: 'Manage Habitats, Agents, Providers, MCP servers, and Skills in Settings — or open Guides here anytime for deeper walkthroughs.',
+    side: 'bottom',
+    title: 'Feature Guides',
+    text: 'In Settings, select Guide under Help to browse feature guides or replay this tour.',
   },
 ]
 
@@ -181,7 +181,6 @@ const LAZY_TIPS = [
     bullets: [
       ['Host', 'Auto-detected local CLI logins (Codex OAuth, Claude Code, DeepSeek) reused without copying credentials.'],
       ['Config', 'Deployment-level providers defined in your config files with custom base URLs or proxies.'],
-      ['Personal', 'Your own API keys scoped to your account, matched to agents by compatible API format.'],
     ],
     text: 'Check API format and Base URL here when binding a custom provider to an agent.',
   },
@@ -194,7 +193,7 @@ const LAZY_TIPS = [
       ['Provider & Habitat', 'Pair each agent with a compatible provider and execution mode (Host, Workspace, or Hosted).'],
       ['Approval posture', 'Tune whether commands ask for review, auto-review, or run with full access — and reset anytime.'],
     ],
-    text: 'Switch to the Providers tab above to inspect detected Host logins, API formats, and endpoints.',
+    text: 'Choose Rediscover to review local agents and import conversations. Use Providers to inspect API formats and endpoints.',
   },
   {
     id: 'settings-mcp',
@@ -276,6 +275,7 @@ function openSettingsSection(label) {
       .find(node => node.textContent === label)
     const button = span?.closest('button')
     if (button && !button.hasAttribute('aria-current')) button.click()
+    if (button && !button.closest('[data-folded]')) button.scrollIntoView({ block: 'nearest' })
   }
   selectSection()
   requestAnimationFrame(selectSection)
@@ -324,15 +324,6 @@ function setupGuideShell(options) {
 
   const layer = document.createElement('div')
   layer.id = 'desktop-guide-layer'
-
-  const trigger = document.createElement('button')
-  trigger.type = 'button'
-  trigger.id = 'desktop-guide-trigger'
-  trigger.title = 'Feature Guides & Quick Tour'
-  trigger.setAttribute('aria-haspopup', 'dialog')
-  trigger.setAttribute('aria-controls', 'desktop-guides-popover')
-  trigger.setAttribute('aria-expanded', 'false')
-  trigger.innerHTML = `${GUIDE_ICON_SVG}<span>Guides</span>`
 
   const bell = document.createElement('button')
   bell.id = 'desktop-notification-toggle'
@@ -503,7 +494,7 @@ function setupGuideShell(options) {
   let activeTour = false
   let tourIndex = 0
   let tourImporting = Boolean(options?.importing)
-  let tourTarget = null
+  const tourResize = new ResizeObserver(positionTour)
   let activeLazyTip = null
   let pulseTimer = null
   let importDismissed = false
@@ -678,18 +669,21 @@ function setupGuideShell(options) {
       if (chatHistory) historyObserver.observe(chatHistory)
       updateFloatingOffsets()
     }
-    const bar = document.getElementById('desktop-titlebar')
-    if (bar && trigger.parentElement !== bar) {
-      bar.append(trigger, bell)
+    const statusBar = document.querySelector('.trk-sbar')
+    if (statusBar && statusBar.lastElementChild !== bell) {
+      statusBar.append(bell)
       updateFloatingOffsets()
     }
   }
 
   function closeGuides() {
     if (popover.hidden) return
-    if (popover.contains(document.activeElement)) trigger.focus()
+    const trigger = document.getElementById('desktop-guide-trigger')
+    if (popover.contains(document.activeElement) && trigger?.closest('#trk-mgmt-panel:not([data-folded])')) {
+      trigger.focus({ preventScroll: true })
+    }
     popover.hidden = true
-    trigger.setAttribute('aria-expanded', 'false')
+    trigger?.setAttribute('aria-expanded', 'false')
   }
 
   function openGuides() {
@@ -697,7 +691,7 @@ function setupGuideShell(options) {
     hideLazyTip()
     updateFloatingOffsets()
     popover.hidden = false
-    trigger.setAttribute('aria-expanded', 'true')
+    document.getElementById('desktop-guide-trigger')?.setAttribute('aria-expanded', 'true')
     popover.querySelector('.dg-close')?.focus()
   }
 
@@ -724,6 +718,7 @@ function setupGuideShell(options) {
 
   function runGuideAction(action) {
     closeGuides()
+    if (action.type !== 'settings') document.querySelector('.trk-settings-header button')?.click()
     if (action.type === 'left') {
       ensurePanel('left')
       requestAnimationFrame(() => showPulse(action.selector))
@@ -737,7 +732,7 @@ function setupGuideShell(options) {
     } else if (action.type === 'settings') {
       openSettingsSection(action.label)
     } else if (action.type === 'highlight') {
-      showPulse(action.selector)
+      requestAnimationFrame(() => showPulse(action.selector))
     }
   }
 
@@ -783,7 +778,7 @@ function setupGuideShell(options) {
     const step = TOUR_STEPS[tourIndex]
     const target = queryVisible(step.selector, step.fallback)
     if (!target) return
-    tourTarget = target
+    if (step.id === 'guides') target.scrollIntoView({ block: 'nearest' })
     const rect = target.getBoundingClientRect()
     const pad = step.id === 'threads' || step.id === 'composer' ? 2 : step.id === 'guides' ? 2 : 5
     const sx = clamp(rect.left - pad, 3, window.innerWidth - 6)
@@ -834,8 +829,13 @@ function setupGuideShell(options) {
     }
     tourIndex = index
     const step = TOUR_STEPS[tourIndex]
+    tourResize.disconnect()
     if (step.panel) ensurePanel(step.panel, openedPanels)
-    if (document.querySelector('.trk-settings-page')) {
+    if (step.id === 'guides') {
+      const guide = document.querySelector(step.selector)
+      if (guide) tourResize.observe(guide)
+      document.querySelector('.trk-rail-settings[aria-pressed="false"]')?.click()
+    } else if (document.querySelector('.trk-settings-page')) {
       document.querySelector('.trk-settings-header button')?.click()
     }
 
@@ -875,7 +875,8 @@ function setupGuideShell(options) {
   async function finishTour() {
     if (!activeTour) return
     activeTour = false
-    tourTarget = null
+    if (TOUR_STEPS[tourIndex].id === 'guides') document.querySelector('.trk-settings-header button')?.click()
+    tourResize.disconnect()
     tour.inert = true
     await Promise.allSettled(tour.getAnimations().map(anim => anim.finished))
     tour.hidden = true
@@ -887,7 +888,7 @@ function setupGuideShell(options) {
     checkLazyTips()
   }
 
-  trigger.onclick = () => {
+  function toggleGuides() {
     if (popover.hidden) openGuides()
     else closeGuides()
   }
@@ -939,7 +940,7 @@ function setupGuideShell(options) {
 
   window.addEventListener('mousedown', event => {
     if (popover.hidden) return
-    if (!popover.contains(event.target) && !trigger.contains(event.target)) closeGuides()
+    if (!popover.contains(event.target) && !event.target.closest('#desktop-guide-trigger')) closeGuides()
   })
 
   window.addEventListener('resize', () => {
@@ -965,8 +966,7 @@ function setupGuideShell(options) {
         return
       }
       if (activeTour) {
-        if (!tourTarget?.isConnected || !isVisible(tourTarget)) positionTour()
-        else positionTour()
+        positionTour()
       } else {
         checkLazyTips()
       }
@@ -989,7 +989,7 @@ function setupGuideShell(options) {
   if (document.body) attach()
   else window.addEventListener('DOMContentLoaded', attach, { once: true })
 
-  tourApi = { startTour, openGuides, renderImportProgress }
+  tourApi = { startTour, openGuides, toggleGuides, renderImportProgress }
 }
 
 ipcRenderer.on('tour', (_, payload) => setupGuideShell(payload))

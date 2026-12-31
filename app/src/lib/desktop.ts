@@ -5,7 +5,9 @@ declare global {
     octomateDesktop?: {
       isDesktop: boolean
       platform: string
+      toggleGuides?(): void
       config?: {
+        rediscoverAgents(): Promise<void>
         updateChannel?(value?: UpdateChannel): Promise<UpdateChannel>
         openFolder(): Promise<void>
         restart(): Promise<void>

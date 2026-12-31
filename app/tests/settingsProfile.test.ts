@@ -53,12 +53,15 @@ test('settings navigation has one Profile section for the account and linked cha
   assert.doesNotMatch(html, />Channels<\/span>/)
 })
 
-test('the status bar displays account status and leaves sign-out to Profiles', async () => {
+test('the status bar account menu offers Profile and Sign out alongside the Profiles page', async () => {
   const { StatusBar } = await server.ssrLoadModule('/src/features/shell/StatusBar.tsx')
   useAuth.getInitialState().user = profile.user
   const bar = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(StatusBar)))
   assert.match(bar, /@alice/)
-  assert.doesNotMatch(bar, /<button|<a |role="button"|habitats|sign out/i)
+  assert.match(bar, /aria-haspopup="menu"/)
+  assert.match(bar, />Profile<\/button>/)
+  assert.match(bar, />Sign out<\/button>/)
+  assert.doesNotMatch(bar, /habitats/i)
   useConsole.getInitialState().mgmtSec = 'profile'
   queryClient.setQueryData(['profile'], profile)
   const page = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
@@ -81,6 +84,50 @@ test('Config shows the saved update channel only when the app supports updates',
     assert.deepEqual(inputs.filter(input => input.includes('checked')).map(input => input.match(/value="([^"]+)"/)?.[1]), ['rc'])
     Reflect.deleteProperty(config, 'updateChannel')
     assert.doesNotMatch(renderToStaticMarkup(page), /name="update-channel"/)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'window', previous)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
+
+test('Guide is an app-only Help dialog and keeps the current settings page selected', () => {
+  const rail = createElement(SettingsRail)
+  assert.doesNotMatch(renderToStaticMarkup(rail), /trk-settings-cat-help/)
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true, value: { octomateDesktop: { isDesktop: true, toggleGuides() {} } },
+  })
+  try {
+    useConsole.getInitialState().mgmtSec = 'appearance'
+    const navigation = renderToStaticMarkup(rail)
+    assert.match(navigation, /aria-current="page"[^>]*>.*?>Appearance</)
+    assert.match(navigation, /id="trk-settings-cat-help"[^>]*>Help<.*id="desktop-guide-trigger"[^>]*aria-haspopup="dialog".*>Guide<.*>Docs</)
+    assert.equal(navigation.match(/aria-current="page"/g)?.length, 1)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'window', previous)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
+
+test('the app hides the actions when Telemetry is off', () => {
+  useConsole.getInitialState().mgmtSec = 'telemetry'
+  const rail = createElement(SettingsRail)
+  assert.doesNotMatch(renderToStaticMarkup(rail), /Observability|Telemetry/)
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true, value: { octomateDesktop: { isDesktop: true } },
+  })
+  try {
+    const navigation = renderToStaticMarkup(rail)
+    assert.match(navigation, />Preferences<.*>Observability<.*aria-current="page".*>Telemetry</)
+    queryClient.setQueryData(['desktop-telemetry'], {
+      mode: 'off', service_name: 'octomate', environment: 'development',
+      base_url: null, otlp_endpoint: null, has_logfire_token: false, has_otlp_headers: false,
+      instrument: { pydantic_ai: false, httpx: false, sqlalchemy: false }, restart_required: false,
+    })
+    const page = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
+    assert.match(page, /name="telemetry-mode"/)
+    assert.doesNotMatch(page, /trk-agent-actions|>Cancel<|>Save</)
   } finally {
     if (previous) Object.defineProperty(globalThis, 'window', previous)
     else Reflect.deleteProperty(globalThis, 'window')
@@ -457,4 +504,22 @@ test('permission selection and cycling share mode IDs and start from the configu
   await useConsole.getState().actions.cyclePermissionMode()
   assert.equal(useConsole.getState().ntPermissionMode, 'audit-only')
   useConsole.setState({ ntOn: false, ntAgent: '', ntPermissionMode: null })
+})
+
+test('rediscover appears alongside both tabs only in the local app', async () => {
+  const { AgentsPanel } = await server.ssrLoadModule('/src/features/settings/AgentsPanel.tsx')
+  const render = (view: string) => renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient },
+    createElement(AgentsPanel, { view, loading: false, error: false })))
+  assert.doesNotMatch(render('agents'), /Rediscover/)
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true, value: { octomateDesktop: { isDesktop: true, config: { rediscoverAgents: async () => {} } } },
+  })
+  try {
+    assert.match(render('agents'), /Rediscover/)
+    assert.match(render('providers'), /Rediscover/)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'window', previous)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
 })

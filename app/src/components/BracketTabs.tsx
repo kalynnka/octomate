@@ -6,40 +6,44 @@ export function BracketTabs<Id extends string>({
   tabs,
   current,
   onPick,
+  action,
   compact = false,
 }: {
   tabs: { id: Id; label: string }[]
   current: Id
   onPick: (id: Id) => void
+  action?: { label: string; title: string; disabled: boolean; onClick: () => void }
   compact?: boolean
 }) {
+  const items = action ? [...tabs, action] : tabs
   return (
     <div className="trk-bracket-tabs" style={{ display: 'flex', flexDirection: 'column' }}>
       <div style={{ display: 'flex' }}>
-        {tabs.map((tab) => {
-          const on = tab.id === current
+        {items.map((tab) => {
+          const on = 'id' in tab ? tab.id === current : undefined
           return (
             <button
-              key={tab.id}
+              key={'id' in tab ? tab.id : tab.label}
               type="button"
               aria-pressed={on}
-              onClick={() => onPick(tab.id)}
+              title={'title' in tab ? tab.title : undefined}
+              disabled={'disabled' in tab && tab.disabled}
+              onClick={'id' in tab ? () => onPick(tab.id) : tab.onClick}
               style={{
                 flex: 1,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: compact ? 2 : 4,
-                cursor: 'pointer',
+                cursor: 'disabled' in tab && tab.disabled ? 'default' : 'pointer',
                 ...(compact ? { padding: 0, minHeight: 30, ...label(9, '.03em') } : { paddingBottom: 10, ...label(10, '.16em') }),
                 border: 0,
                 background: 'transparent',
-                color: on ? 'var(--trk-settings-accent)' : 'var(--fg-3)',
               }}
             >
-              <span style={{ opacity: on ? 1 : 0 }}>[</span>
+              <span aria-hidden="true" style={{ opacity: on ? 1 : 0 }}>[</span>
               {tab.label}
-              <span style={{ opacity: on ? 1 : 0 }}>]</span>
+              <span aria-hidden="true" style={{ opacity: on ? 1 : 0 }}>]</span>
             </button>
           )
         })}
@@ -48,7 +52,7 @@ export function BracketTabs<Id extends string>({
         <span
           className="trk-tab-indicator"
           style={{
-            width: `${100 / tabs.length}%`,
+            width: `${100 / items.length}%`,
             transform: `translateX(${tabs.findIndex((tab) => tab.id === current) * 100}%)`,
           }}
         />

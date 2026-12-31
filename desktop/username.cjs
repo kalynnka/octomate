@@ -26,6 +26,7 @@ function agentBadge(id) {
 }
 
 let currentStep = 0
+let rediscover = false
 
 function scene(name) {
   const main = document.querySelector('main')
@@ -55,7 +56,7 @@ function show(page, step = 0) {
   const next = document.getElementById('continue')
   footer.hidden = !step
   if (!step) return
-  back.hidden = step <= 1
+  back.hidden = step <= (rediscover ? 2 : 1)
   skip.hidden = step !== 3
   next.textContent = step === 3 ? 'Import' : 'Continue'
   if (step === 1) {
@@ -172,11 +173,16 @@ function welcome() {
     }
   }
 
-  const headingTop = document.getElementById('stage').offsetTop
-  show('#welcome', 1)
-  form.style.setProperty('--entry-rise', `${headingTop - form.querySelector('h1').offsetTop}px`)
-  validate()
-  input.focus({ preventScroll: true })
+  if (rediscover) {
+    document.querySelector('.steps span').hidden = true
+    review()
+  } else {
+    const headingTop = document.getElementById('stage').offsetTop
+    show('#welcome', 1)
+    form.style.setProperty('--entry-rise', `${headingTop - form.querySelector('h1').offsetTop}px`)
+    validate()
+    input.focus({ preventScroll: true })
+  }
   input.addEventListener('input', validate)
   form.addEventListener('submit', event => {
     event.preventDefault()
@@ -193,7 +199,7 @@ function welcome() {
   }
   skip.onclick = () => submitAgents?.('skip')
   window.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && currentStep === 1) window.close()
+    if (event.key === 'Escape' && currentStep === (rediscover ? 2 : 1)) window.close()
     if (event.key === 'Enter' && currentStep > 1 && !event.isComposing) {
       if (document.activeElement?.tagName === 'BUTTON') return
       event.preventDefault()
@@ -203,13 +209,17 @@ function welcome() {
 }
 
 ipcRenderer.once('prompt-username', welcome)
+ipcRenderer.once('rediscover', () => {
+  rediscover = true
+  welcome()
+})
 
-ipcRenderer.once('review-agents', (_, agents) => {
+ipcRenderer.once('review-agents', (_, { agents, disabled = [] }) => {
   if (!waiting && document.getElementById('welcome').hidden) welcome()
   const list = document.querySelector('#agents ul')
   const detected = Object.values(agents).filter(status => status === 'credentials detected').length
   document.getElementById('summary').textContent = detected
-    ? 'Enable the agents you want to start with.'
+    ? (rediscover ? 'Choose which local agents to enable.' : 'Enable the agents you want to start with.')
     : 'No sign-ins found yet. You can still explore Octomate.'
   for (const [id, status] of Object.entries(agents)) {
     const row = document.createElement('li')
@@ -230,19 +240,19 @@ ipcRenderer.once('review-agents', (_, agents) => {
     toggle.type = 'checkbox'
     toggle.setAttribute('role', 'switch')
     toggle.value = id
-    toggle.checked = status === 'credentials detected'
-    toggle.disabled = !toggle.checked
+    toggle.disabled = status !== 'credentials detected'
+    toggle.checked = !toggle.disabled && !disabled.includes(id)
     label.append(detail, toggle)
     row.append(label)
     list.append(row)
   }
   document.getElementById('guidance').textContent = detected && detected === list.children.length
     ? 'Selected agents reuse their existing sign-ins and settings.'
-    : 'After installing or signing in, quit and reopen Octomate to check again.'
+    : 'After signing in, choose Settings → Agents → Rediscover.'
 
   const selected = () => Array.from(list.querySelectorAll('input:checked'), input => input.value)
   function submit(history) {
-    const username = document.getElementById('welcome').elements.username.value.trim()
+    const username = rediscover ? undefined : document.getElementById('welcome').elements.username.value.trim()
     progress('dependencies')
     ipcRenderer.send('review-agents', { username, agents: selected(), history })
   }

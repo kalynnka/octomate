@@ -519,8 +519,8 @@ export function SettingsPage() {
     <div className="trk-settings-page">
       <div id="trk-page" className="lt-entry trk-settings-card">
         <header className="trk-settings-header">
-          <Button variant="ghost" onClick={goChat} style={{ padding: '4px 9px', fontSize: 9 }}>
-            ← Back
+          <Button variant="ghost" onClick={goChat} style={{ marginLeft: -10, padding: '4px 9px', fontSize: 9, lineHeight: '12px' }}>
+            <span className="trk-settings-arrow" aria-hidden="true">←</span>Back
           </Button>
           <Masthead
             num={num}

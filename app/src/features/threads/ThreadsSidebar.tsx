@@ -11,6 +11,7 @@ import { updateThreadStatus } from '@/lib/api/client'
 import type { ApiProjectInfo, ApiThread } from '@/lib/api/events'
 import { useManagedProjects, useNestedSessions, useThreads, useThreadSummary } from '@/lib/api/hooks'
 import type { NestedSession, ThreadSummary } from '@/lib/api/types'
+import { isDesktopApp } from '@/lib/desktop'
 import { queryClient } from '@/lib/queryClient'
 import { useRailDrag } from '@/lib/useRailDrag'
 import { useAuth } from '@/state/auth'
@@ -789,7 +790,10 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
             })}
           </ThreadList>
           <footer className="trk-sidebar-footer">
-            <span style={ellipsis}>{branch ?? rows.find(t => t.on)?.project}</span><span style={ellipsis} title={summary}>{summary}</span>
+            {!isDesktopApp() && <>
+              <span style={ellipsis}>{branch ?? rows.find(t => t.on)?.project}</span>
+              <span style={ellipsis} title={summary}>{summary}</span>
+            </>}
           </footer>
         </div>}
       </div>

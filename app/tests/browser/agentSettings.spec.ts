@@ -86,11 +86,42 @@ test('agent execution choices preserve unrelated settings and require explicit r
       default: return route.fulfill({ json: [] })
     }
   })
+  await page.addInitScript(() => {
+    window.octomateDesktop = {
+      isDesktop: true, platform: 'darwin',
+      config: {
+        rediscoverAgents: () => new Promise<void>(resolve => {
+          window.addEventListener('close-rediscover', () => resolve(), { once: true })
+        }),
+        openFolder: async () => {}, restart: async () => {},
+      },
+    }
+  })
   await page.goto('/settings/agents')
   const table = page.locator('.trk-agent-list')
   const codex = table.getByRole('row', { name: /^Codex / })
   const external = table.getByRole('row', { name: /^External / })
   await expect(codex).toHaveAttribute('aria-expanded', 'false')
+  const rediscover = page.locator('.trk-bracket-tabs').getByRole('button', { name: 'Rediscover', exact: true })
+  await expect(page.locator('.trk-bracket-tabs button[aria-pressed]')).toHaveCount(2)
+  await expect(rediscover).not.toHaveAttribute('aria-pressed')
+  const selectedTab = page.locator('.trk-bracket-tabs button[aria-pressed=true]')
+  const idleColor = await rediscover.evaluate(el => getComputedStyle(el).color)
+  const tabAccent = await selectedTab.evaluate(el => getComputedStyle(el).color)
+  expect(idleColor).not.toBe(tabAccent)
+  await rediscover.hover()
+  await page.mouse.down()
+  await expect(rediscover).toHaveCSS('color', tabAccent)
+  await page.mouse.up()
+  await expect(rediscover).toBeDisabled()
+  await expect(rediscover).toHaveCSS('color', tabAccent)
+  await expect(selectedTab).toContainText('Agents')
+  await page.evaluate(() => window.dispatchEvent(new Event('close-rediscover')))
+  await expect(rediscover).toHaveCSS('color', idleColor)
+  const back = page.getByRole('button', { name: 'Back', exact: true })
+  const collapse = page.locator('#trk-mgmt-panel [title="Collapse"]')
+  await expect(back.locator('span')).toHaveText(await collapse.innerText())
+  await expect(back.locator('span')).toHaveCSS('font', await collapse.evaluate(el => getComputedStyle(el).font))
   await expect(page.locator('.trk-settings-header')).toContainText('Your default agent for new chats')
   await expect(table.getByRole('columnheader', { name: 'Agent', exact: true })).toHaveAttribute('title', /Drag an agent to the top/)
   await expect(codex.locator('.trk-agent-name i')).toHaveCount(0)
@@ -458,6 +489,10 @@ test('agent execution choices preserve unrelated settings and require explicit r
   expect(preferences.agent_order).toEqual(['codex', 'external', 'claude', 'writer', 'deepseek'])
   const agentHeight = await writer.evaluate(row => row.clientHeight)
   await tabs.getByRole('button', { name: /Providers/ }).click()
+  await rediscover.click()
+  await expect(rediscover).toHaveCSS('color', tabAccent)
+  await expect(selectedTab).toContainText('Providers')
+  await page.evaluate(() => window.dispatchEvent(new Event('close-rediscover')))
   await expect(page).toHaveURL(/\/settings\/agents$/)
   await expect(page.getByRole('columnheader', { name: 'Authentication' })).toBeVisible()
   const acpRow = page.locator('.trk-provider-list .trk-table-row').filter({ hasText: 'custom-acp(host)' })

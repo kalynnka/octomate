@@ -37,7 +37,6 @@ export function TelemetryPanel() {
   const [pydanticAi, setPydanticAi] = useState(false)
   const [httpx, setHttpx] = useState(false)
   const [sqlalchemy, setSqlalchemy] = useState(false)
-  const [savedBanner, setSavedBanner] = useState(false)
 
   const syncForm = (data: ApiTelemetrySettings) => {
     setMode(data.mode)
@@ -66,10 +65,10 @@ export function TelemetryPanel() {
         environment: environment.trim() || 'development',
         base_url: mode === 'logfire' && baseUrl.trim() ? baseUrl.trim() : null,
         otlp_endpoint: mode === 'otlp' && otlpEndpoint.trim() ? otlpEndpoint.trim() : null,
-        logfire_token: logfireToken.trim() ? logfireToken.trim() : null,
-        clear_logfire_token: clearLogfireToken,
-        otlp_headers: otlpHeaders.trim() ? otlpHeaders.trim() : null,
-        clear_otlp_headers: clearOtlpHeaders,
+        logfire_token: mode === 'logfire' && logfireToken.trim() ? logfireToken.trim() : null,
+        clear_logfire_token: mode === 'logfire' && clearLogfireToken,
+        otlp_headers: mode === 'otlp' && otlpHeaders.trim() ? otlpHeaders.trim() : null,
+        clear_otlp_headers: mode === 'otlp' && clearOtlpHeaders,
         instrument: {
           pydantic_ai: pydanticAi,
           httpx,
@@ -79,10 +78,6 @@ export function TelemetryPanel() {
     onSuccess: (updated) => {
       queryClient.setQueryData(['desktop-telemetry'], updated)
       syncForm(updated)
-      setSavedBanner(true)
-    },
-    onError: () => {
-      setSavedBanner(false)
     },
   })
 
@@ -104,33 +99,24 @@ export function TelemetryPanel() {
   }
 
   const current = query.data
+  const dirty = mode !== current.mode || serviceName !== current.service_name || environment !== current.environment
+    || (mode === 'logfire' && (baseUrl.trim() !== (current.base_url ?? '') || !!logfireToken.trim() || clearLogfireToken))
+    || (mode === 'otlp' && (otlpEndpoint.trim() !== (current.otlp_endpoint ?? '') || !!otlpHeaders.trim() || clearOtlpHeaders))
+    || pydanticAi !== current.instrument.pydantic_ai || httpx !== current.instrument.httpx
+    || sqlalchemy !== current.instrument.sqlalchemy
+  const expanded = mode !== 'off' || current.mode !== 'off'
+  const canSave = expanded && dirty && !save.isPending
 
   return (
     <form
       className="trk-settings-scroll trk-telemetry-form"
       onSubmit={(event) => {
         event.preventDefault()
-        setSavedBanner(false)
-        save.mutate()
+        if (canSave) save.mutate()
       }}
     >
-      <fieldset className="trk-setting" aria-labelledby="telemetry-exporter">
-        <legend className="trk-telemetry-actions">
-          <span id="telemetry-exporter" style={label(11)}>Exporter</span>
-          <Button type="submit" variant="accent" disabled={save.isPending} style={{ padding: '6px 14px', color: 'var(--trk-on-fill)' }}>
-            {save.isPending ? 'Saving…' : 'Save'}
-          </Button>
-        </legend>
-        {savedBanner && (
-          <p role="status" className="trk-telemetry-saved">
-            Saved to local config. Restart the app to apply tracing changes.
-          </p>
-        )}
-        {save.error && (
-          <div role="alert" style={{ marginBottom: 10 }}>
-            <Refusal>{refusalText(save.error) ?? 'Could not save telemetry settings.'}</Refusal>
-          </div>
-        )}
+      <fieldset className="trk-setting">
+        <legend style={label(11)}>Exporter</legend>
         <p className="trk-settings-note">
           Send traces from the app to Pydantic Logfire or your own OpenTelemetry collector.
           Secrets are stored locally in your Octomate <code>.env</code> file.
@@ -147,9 +133,11 @@ export function TelemetryPanel() {
                 name="telemetry-mode"
                 value={option.value}
                 checked={mode === option.value}
+                disabled={save.isPending}
                 onChange={() => {
+                  save.reset()
+                  if (option.value === 'off') syncForm(current)
                   setMode(option.value)
-                  setSavedBanner(false)
                 }}
               />
               <span style={mono(12, 700)}>{option.name}</span>
@@ -177,7 +165,6 @@ export function TelemetryPanel() {
                 onChange={(event) => {
                   setLogfireToken(event.target.value)
                   setClearLogfireToken(false)
-                  setSavedBanner(false)
                 }}
               />
               {current.has_logfire_token && !clearLogfireToken && (
@@ -199,10 +186,7 @@ export function TelemetryPanel() {
               type="url"
               placeholder="https://logfire-us.pydantic.dev (or EU / proxy URL)"
               value={baseUrl}
-              onChange={(event) => {
-                setBaseUrl(event.target.value)
-                setSavedBanner(false)
-              }}
+              onChange={(event) => setBaseUrl(event.target.value)}
             />
           </label>
         </fieldset>
@@ -218,10 +202,7 @@ export function TelemetryPanel() {
               required
               placeholder="http://127.0.0.1:4318/v1/traces"
               value={otlpEndpoint}
-              onChange={(event) => {
-                setOtlpEndpoint(event.target.value)
-                setSavedBanner(false)
-              }}
+              onChange={(event) => setOtlpEndpoint(event.target.value)}
             />
           </label>
           <label className="trk-telemetry-field">
@@ -239,7 +220,6 @@ export function TelemetryPanel() {
                 onChange={(event) => {
                   setOtlpHeaders(event.target.value)
                   setClearOtlpHeaders(false)
-                  setSavedBanner(false)
                 }}
               />
               {current.has_otlp_headers && !clearOtlpHeaders && (
@@ -269,10 +249,7 @@ export function TelemetryPanel() {
                   type="text"
                   required
                   value={serviceName}
-                  onChange={(event) => {
-                    setServiceName(event.target.value)
-                    setSavedBanner(false)
-                  }}
+                  onChange={(event) => setServiceName(event.target.value)}
                 />
               </label>
               <label className="trk-telemetry-field">
@@ -281,10 +258,7 @@ export function TelemetryPanel() {
                   type="text"
                   required
                   value={environment}
-                  onChange={(event) => {
-                    setEnvironment(event.target.value)
-                    setSavedBanner(false)
-                  }}
+                  onChange={(event) => setEnvironment(event.target.value)}
                 />
               </label>
             </div>
@@ -311,6 +285,28 @@ export function TelemetryPanel() {
             </div>
           </fieldset>
         </>
+      )}
+      {mode === 'off' && expanded && (
+        <p className="trk-settings-note">Save and restart the app to stop exporting traces.</p>
+      )}
+      {expanded && <div className="trk-agent-actions">
+        <Button variant="ghost" style={{ color: 'var(--fg-2)' }} disabled={!canSave} onClick={() => {
+          syncForm(current)
+          save.reset()
+        }}>Cancel</Button>
+        <Button type="submit" variant={canSave ? 'accent' : 'outline'} disabled={!canSave}>
+          {save.isPending ? 'Saving…' : 'Save'}
+        </Button>
+      </div>}
+      {save.isSuccess && !dirty && (
+        <p role="status" className="trk-telemetry-saved">
+          Saved to local config. Restart the app to apply tracing changes.
+        </p>
+      )}
+      {save.error && (
+        <div role="alert">
+          <Refusal>{refusalText(save.error) ?? 'Could not save telemetry settings.'}</Refusal>
+        </div>
       )}
     </form>
   )

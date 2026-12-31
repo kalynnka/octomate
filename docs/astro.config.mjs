@@ -238,9 +238,6 @@ function glossaryTooltipsIntegration() {
 export default defineConfig({
   site: 'https://kalynnka.github.io',
   base: siteBase || '/',
-  redirects: {
-    '/': `${siteBase}/en/`,
-  },
   vite: {
     plugins: [trunklineStylesPlugin()],
     resolve: {

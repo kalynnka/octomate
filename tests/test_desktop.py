@@ -939,6 +939,76 @@ async def test_desktop_selects_agents_before_installation(
         assert path.read_text() == original
 
 
+@pytest.mark.parametrize("choice", [None, "cancel-restart", "skip", "all"])
+async def test_rediscover_reviews_opt_outs_without_changing_owner_or_manual_agents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, choice: str | None
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    config_home().mkdir()
+    path = config_home() / "tentacles.yaml"
+    original = (
+        "tentacles:\n  ui: {type: web, static_dir: '@desktop'}\n"
+        "  codex: {type: codex, host_provider: true, enabled: false}\n"
+        "  deepseek: {type: deepseek, enabled: false}\n"
+    )
+    path.write_text(original)
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(auth=auth)
+    manual = config.tentacles["deepseek"].model_copy(deep=True)
+    parent, child = socket.socketpair()
+    results = {
+        name: AgentProbeResult("credentials detected", HostProvider(name))
+        for name in ("codex", "claude")
+    }
+    with (
+        parent,
+        child,
+        patch("desktop.host.probe_host_agents", return_value=results) as probe,
+        patch("desktop.host.install_dependencies") as install,
+    ):
+        history = None if choice == "skip" else "all"
+        if choice is not None:
+            parent.sendall(
+                Setup(agents={"codex"}, history=history).model_dump_json().encode()
+                + b"\n"
+            )
+        if choice in (None, "cancel-restart"):
+            parent.shutdown(socket.SHUT_WR)
+            with pytest.raises(SystemExit):
+                await prepare_launch(config, tmp_path, child, None, rediscover=True)
+            assert install.called is (choice == "cancel-restart")
+            assert path.read_text() == original
+            return
+        pending = asyncio.create_task(
+            prepare_launch(config, tmp_path, child, None, rediscover=True)
+        )
+        with parent.makefile("rb") as responses:
+            review = json.loads(await asyncio.to_thread(responses.readline))
+            assert json.loads(await asyncio.to_thread(responses.readline)) == {
+                "readyToRestart": True
+            }
+        install.assert_called_once_with(config, child)
+        assert path.read_text() == original
+        parent.sendall(b"restart\n")
+        setup, probes = await pending
+        assert set(probe.call_args.args[0]) == {"codex", "claude"}
+        assert review == {
+            "agents": {
+                "codex": "credentials detected",
+                "claude": "credentials detected",
+            },
+            "disabled": ["codex"],
+        }
+    assert setup == Setup(agents={"codex"}, history=history)
+    assert set(probes) == {"codex"}
+    reopened = OctomateConfig(auth=auth)
+    assert "codex" not in reopened.tentacles
+    assert not reopened.tentacles["claude"].enabled
+    assert reopened.tentacles["deepseek"] == manual
+
+
 async def test_desktop_installs_the_octomate_pack_only_once(
     in_memory_engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

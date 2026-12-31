@@ -12,6 +12,8 @@ export function SettingsRail() {
   const mgmtW = useConsole((s) => s.widths.mgmt)
   const { toggleSettings, setSettingsSection } = useConsole((s) => s.actions)
   const dragStart = useRailDrag('mgmt', 'trk-mgmt-panel', 180, 420)
+  const desktop = isDesktopApp()
+  const docsTitle = desktop ? 'Documentation (opens in your browser)' : 'Documentation (opens in a new tab)'
 
   return (
     <aside
@@ -27,7 +29,6 @@ export function SettingsRail() {
         minHeight: 0,
         position: 'relative',
         backgroundColor: 'var(--card-bg)',
-        boxShadow: 'inset -1px 0 0 var(--line-divider)',
       }}
     >
       <div
@@ -52,7 +53,7 @@ export function SettingsRail() {
         <span
           onClick={toggleSettings}
           title="Collapse"
-          className="trk-action hov-border-line"
+          className="trk-action trk-settings-arrow hov-border-line"
           style={{
             width: 20,
             height: 20,
@@ -61,9 +62,6 @@ export function SettingsRail() {
             alignItems: 'center',
             justifyContent: 'center',
             cursor: 'pointer',
-            color: 'var(--fg-2)',
-            fontFamily: 'var(--font-display)',
-            fontSize: 12,
             border: '1px solid transparent',
           }}
         >
@@ -72,6 +70,12 @@ export function SettingsRail() {
       </div>
       <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, paddingBottom: 8 }}>
         {settingsCategories.map((category, categoryIndex) => {
+          const sections = category.sections.filter(section =>
+            section.id !== 'channels' && (!section.desktopOnly || desktop)
+            && (section.id !== 'guide' || window.octomateDesktop?.toggleGuides)
+            && (section.id !== 'config' || window.octomateDesktop?.config),
+          )
+          if (!sections.length) return null
           const headingId = `trk-settings-cat-${category.id}`
           return (
             <div
@@ -97,18 +101,23 @@ export function SettingsRail() {
                 {category.label}
               </div>
               {categoryIndex === 0 && <div className="trk-settings-stripe" />}
-              {category.sections.map((section) => {
-                if (section.id === 'channels') return null
-                if (section.desktopOnly && !isDesktopApp()) return null
-                if (section.id === 'config' && !window.octomateDesktop?.config) return null
+              {sections.map((section) => {
+                const guide = section.id === 'guide'
                 const on = mgmtSec === section.id
                 const index = settingsOrder.indexOf(section.id) + 1
                 return (
                   <button
                     key={section.id}
+                    id={guide ? 'desktop-guide-trigger' : undefined}
+                    aria-haspopup={guide ? 'dialog' : undefined}
+                    aria-controls={guide ? 'desktop-guides-popover' : undefined}
+                    aria-expanded={guide ? false : undefined}
                     type="button"
                     aria-current={on ? 'page' : undefined}
-                    onClick={() => setSettingsSection(section.id)}
+                    onClick={() => {
+                      if (section.id === 'guide') window.octomateDesktop?.toggleGuides?.()
+                      else setSettingsSection(section.id)
+                    }}
                     className="hov-wash"
                     style={{
                       display: 'flex',
@@ -145,7 +154,7 @@ export function SettingsRail() {
                     </span>
                     <span style={{ flex: 1 }} />
                     <span style={{ ...mono(8), color: 'var(--fg-3)', ...ellipsis, minWidth: 0, flexShrink: 1 }}>
-                      {settingsHints[section.id]}
+                      {section.id === 'guide' ? 'feature tour' : settingsHints[section.id]}
                     </span>
                     {on && (
                       <i
@@ -166,11 +175,11 @@ export function SettingsRail() {
         })}
       </div>
       <a
-        href="https://kalynnka.github.io/octomate/"
+        href="https://kalynnka.github.io/octomate/en/"
         target="_blank"
         rel="noopener noreferrer"
-        title="Documentation (opens in a new tab)"
-        aria-label="Documentation (opens in a new tab)"
+        title={docsTitle}
+        aria-label={docsTitle}
         className="hov-wash"
         style={{
           display: 'flex',
@@ -202,7 +211,7 @@ export function SettingsRail() {
         </span>
         <span style={{ flex: 1 }} />
         <span style={{ ...mono(8), color: 'var(--fg-3)', ...ellipsis, minWidth: 0, flexShrink: 1 }}>
-          new tab <span aria-hidden="true">↗</span>
+          {desktop ? 'browser' : 'new tab'} <span aria-hidden="true">↗</span>
         </span>
       </a>
       <span

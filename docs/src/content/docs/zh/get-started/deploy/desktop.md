@@ -43,6 +43,14 @@ description: 开箱即用的 Tier 1 本地桌面部署 —— 自动探测本机
 
 后续再次打开 Octomate 会直接跳过向导进入 `Trunkline`。
 
+### 后续添加或调整 Agent
+
+安装受支持的 CLI 并登录后，在本地应用中点击 **Settings → Agents → Rescan**。应用会重新执行启动时的探测流程并安装缺少的依赖，期间可以继续使用工作台。如果发现了新 Agent，请在完成正在进行的任务和导入后点击 **Restart app**。
+
+重新扫描不会启用已禁用的 Agent，也不会修改手动配置。请在 `tentacles.yaml` 中配置 [ACP Agent](/zh/usage/agents/acp/)。
+
+使用 GLM 或 CC Switch 时，请参阅 [Claude Code Provider 配置说明](/zh/usage/agents/claude-code/#通过-claude-code-使用-glm)。
+
 ## 3. 内置引导、功能指南与预装 Skill Pack
 
 - **快速导览与功能指南：** 首次进入工作台会展示 5 步快速导览（`Threads & History`、`Ask Any Agent`、`Teleport & Summon`、`Files, Diffs & Timeline`、`Settings & Feature Guides`）。之后可随时点击顶部标题栏的 **Guides**（`⌘⇧/`）或菜单栏 **Help → Feature Guides** 查阅功能指南，或通过 **Help → Replay Quick Tour** 重播导览。首次访问 Octomate 专属设置页（`Projects`、`Habitats`、`Agents`、`Providers`、`MCP Servers`、`Skills`、`Telemetry`）时也会弹出简短提示。
