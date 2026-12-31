@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@assistant-ui/react": "^0.15.4",
+    "@iconify-icons/vscode-icons": "2.0.38",
     "@lezer/common": "^1.5.7",
     "@lezer/javascript": "^1.5.8",
     "@lezer/python": "^1.1.22",

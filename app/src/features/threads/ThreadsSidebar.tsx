@@ -372,7 +372,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   const catalog = projects.data?.pages.flatMap(page => page.items ?? []) ?? []
   const searchProjectIds = query ? catalog.filter(p => p.name.toLowerCase().includes(query.toLowerCase())).map(p => p.id) : []
   const sbFold = useConsole(s => s.sbFold)
-  const mac = window.octomateDesktop?.platform === 'darwin'
+  const mac = globalThis.window?.octomateDesktop?.platform === 'darwin'
   const [preview, setPreview] = useState(false)
   const folded = sbFold && !preview
   const watchProjects = !filtered && !folded && signedIn

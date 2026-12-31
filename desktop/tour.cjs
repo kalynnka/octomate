@@ -350,6 +350,7 @@ function setupGuideShell(options) {
     <div class="diw-head">
       <span class="diw-dot" aria-hidden="true"></span>
       <strong class="diw-title">Importing history</strong>
+      <strong class="diw-title diw-compact-title"></strong>
       <span class="diw-agent" hidden></span>
       <button type="button" class="diw-toggle">
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
@@ -359,7 +360,10 @@ function setupGuideShell(options) {
       <button type="button" class="diw-close" aria-label="Dismiss import status" hidden>×</button>
     </div>
     <div class="diw-body">
-      <div class="diw-counts"><span class="diw-conversations"></span><span class="diw-messages"></span></div>
+      <div class="diw-counts">
+        <span class="diw-conversations"><b></b> <span></span></span>
+        <span class="diw-messages"><b></b> <span></span></span>
+      </div>
       <div class="diw-bar"><div class="diw-fill"></div></div>
       <div class="diw-sub" hidden></div>
     </div>`
@@ -523,8 +527,13 @@ function setupGuideShell(options) {
     bell.disabled = !pendingImportProgress && lazyTip.hidden
     bell.title = bell.disabled ? 'No notifications' : expanded ? 'Hide notifications' : 'Show notifications'
     if (bell.ariaExpanded !== String(expanded)) bell.ariaExpanded = String(expanded)
-    const room = chatHistory?.getBoundingClientRect().height ?? 0
-    layer.toggleAttribute('data-above-composer', room >= importWidget.offsetHeight + 10)
+    const history = chatHistory?.getBoundingClientRect()
+    const sideRoom = history?.width ? window.innerWidth - history.right : 0
+    const besideComposer = sideRoom >= 192
+    layer.toggleAttribute('data-beside-composer', besideComposer)
+    layer.toggleAttribute('data-compact', besideComposer && sideRoom < 280)
+    layer.style.setProperty('--dg-side-room', `${sideRoom}px`)
+    layer.toggleAttribute('data-above-composer', (history?.height ?? 0) >= importWidget.offsetHeight + 10)
   }
 
   function clearImportTimers() {
@@ -593,6 +602,7 @@ function setupGuideShell(options) {
     importWidget.dataset.collapsed = importCollapsed ? 'true' : 'false'
 
     const titleEl = importWidget.querySelector('.diw-title')
+    const compactTitle = importWidget.querySelector('.diw-compact-title')
     const agentEl = importWidget.querySelector('.diw-agent')
     const conversationsEl = importWidget.querySelector('.diw-conversations')
     const messagesEl = importWidget.querySelector('.diw-messages')
@@ -607,34 +617,44 @@ function setupGuideShell(options) {
     agentEl.textContent = agentLabel
     agentEl.hidden = !agentLabel || done
 
-    const convWord = n => `${n} conversation${n === 1 ? '' : 's'}`
-    const msgWord = n => `${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'}`
+    const convLabel = n => n === 1 ? 'conversation' : 'conversations'
 
     const discovering = progress.type === 'discovering'
     const pct = done ? 100 : convTotal > 0 ? Math.min(100, convDone / convTotal * 100) : 0
     importWidget.classList.toggle('diw-indeterminate', discovering)
     importWidget.style.setProperty('--diw-progress', discovering ? '35%' : `${pct}%`)
     messagesEl.hidden = discovering || (done && !imported)
-    messagesEl.textContent = msgWord(msgs)
+    messagesEl.querySelector('b').textContent = msgs.toLocaleString('en-US')
+    messagesEl.querySelector('span').textContent = msgs === 1 ? 'message' : 'messages'
+    const count = conversationsEl.querySelector('b')
+    const label = conversationsEl.querySelector('span')
+    count.hidden = messagesEl.hidden
 
     if (discovering) {
       titleEl.textContent = 'Importing history'
-      conversationsEl.textContent = 'Scanning local conversations…'
+      compactTitle.textContent = importCollapsed ? 'Scanning' : 'Import'
+      label.textContent = 'Scanning local conversations…'
       subEl.hidden = true
     } else if (!done) {
       titleEl.textContent = importCollapsed
         ? `Importing · ${convDone}/${convTotal} · ${msgs.toLocaleString('en-US')} msgs`
         : 'Importing history'
-      conversationsEl.textContent = `${convDone} / ${convWord(convTotal)}`
+      compactTitle.textContent = importCollapsed ? `Import · ${convDone}/${convTotal}` : 'Import'
+      count.textContent = `${convDone} / ${convTotal}`
+      label.textContent = convLabel(convTotal)
       subEl.hidden = !failed
       if (failed) subEl.textContent = `${failed} skipped or failed (see logs/server.log)`
     } else {
       titleEl.textContent = imported > 0
         ? (importCollapsed ? `Imported ${imported} · ${msgs.toLocaleString('en-US')} msgs` : 'History imported')
         : 'History up to date'
-      conversationsEl.textContent = imported > 0
-        ? convWord(imported)
-        : (convTotal > 0 ? `${convWord(convTotal)} already synced` : 'No recent conversations found')
+      compactTitle.textContent = imported > 0
+        ? (importCollapsed ? `Imported ${imported}` : 'Imported')
+        : (failed ? 'Import failed' : 'Up to date')
+      count.textContent = String(imported)
+      label.textContent = imported > 0
+        ? convLabel(imported)
+        : (convTotal > 0 ? `${convTotal} ${convLabel(convTotal)} already synced` : 'No recent conversations found')
       subEl.hidden = !failed
       if (failed) subEl.textContent = `${failed} item${failed === 1 ? '' : 's'} failed (see logs/server.log)`
       if (!importAutoHideScheduled) {

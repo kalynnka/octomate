@@ -261,6 +261,6 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
       </p>}
     </div>
     {!picker && <SidebarOutline files={container} />}
-    {!picker && <div className="trk-workbench-sidebar-footer">{filter ? 'Filtering loaded folders' : 'File previews are read-only'}</div>}
+    {!picker && <div className="trk-workbench-sidebar-footer">{filter && 'Filtering loaded folders'}</div>}
   </>
 }

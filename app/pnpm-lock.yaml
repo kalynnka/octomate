@@ -11,6 +11,9 @@ importers:
       '@assistant-ui/react':
         specifier: ^0.15.4
         version: 0.15.4(@types/react-dom@19.2.4(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@iconify-icons/vscode-icons':
+        specifier: 2.0.38
+        version: 2.0.38
       '@lezer/common':
         specifier: ^1.5.7
         version: 1.5.7
@@ -174,6 +177,12 @@ packages:
 
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
+
+  '@iconify-icons/vscode-icons@2.0.38':
+    resolution: {integrity: sha512-rsaJebYReegnmkXaPMTltO1SKXJ1KRqMqxbze2cqCSIBuGLTebgabPxrt5DmIEYWIly9dejm/6wnMgZfqb31Xg==}
+
+  '@iconify/types@2.0.0':
+    resolution: {integrity: sha512-+wluvCrRhXrhyOmRDJ3q8mux9JkKy5SJ/v8ol2tu4FVjyYvtEzkc/3pK15ET6RKg4b4w4BmTk1+gsCUhf21Ykg==}
 
   '@lezer/common@1.5.7':
     resolution: {integrity: sha512-3+3PN+M/3xSjrlQz8/wBPOl+JYGJ+G37ZszHfnhphFwj41qPUPxsz4WEic3ZyVpL23rX1qefaGqz0lA7jGUqwg==}
@@ -1956,6 +1965,12 @@ snapshots:
       react-dom: 19.2.8(react@19.2.8)
 
   '@floating-ui/utils@0.2.12': {}
+
+  '@iconify-icons/vscode-icons@2.0.38':
+    dependencies:
+      '@iconify/types': 2.0.0
+
+  '@iconify/types@2.0.0': {}
 
   '@lezer/common@1.5.7': {}
 

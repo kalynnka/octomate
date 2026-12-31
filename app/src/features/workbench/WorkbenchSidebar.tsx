@@ -51,7 +51,6 @@ export function WorkbenchSidebar() {
       return { ...prev, [id]: true }
     })
   }, [])
-  const reviewWatchFailed = [...reviews].some(id => failedWatches[id])
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -99,11 +98,6 @@ export function WorkbenchSidebar() {
     <div className="trk-workbench-sidebar-head">
       {show && <SidebarToggle expanded />}
       <TextSwap className="trk-workbench-sidebar-title">{title}</TextSwap>
-      {sidebar === 'changes' && reviewWatchFailed && (
-        <p role="alert" className="trk-review-warning" title="Live Git updates stopped. Refresh to check for changes.">
-          Live Git updates stopped. Refresh to check for changes.
-        </p>
-      )}
       {threadId && (!project || sidebar === 'timeline') && <TextSwap data-testid="timeline-thread-key" className="trk-workbench-sidebar-key">{threadKey}</TextSwap>}
     </div>
     <div id="trk-sidebar-workspace" role="tabpanel" aria-labelledby="trk-sidebar-workspace-tab"
@@ -117,7 +111,8 @@ export function WorkbenchSidebar() {
     <div id="trk-sidebar-changes" role="tabpanel" aria-labelledby="trk-sidebar-changes-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'changes'}>
       {[...reviews].map(id => <ReviewWatch key={id} threadId={id} onFailureChange={onWatchFailure} />)}
-      {show && sidebar === 'changes' && <WorkspaceChanges key={target} threadId={target} actions={viewSwitch} />}
+      {show && sidebar === 'changes' && <WorkspaceChanges key={target} threadId={target} actions={viewSwitch}
+        watchFailed={!!failedWatches[target]} />}
     </div>
     <div id="trk-sidebar-timeline" role="tabpanel" aria-labelledby="trk-sidebar-timeline-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'timeline'}>

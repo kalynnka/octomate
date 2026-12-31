@@ -226,7 +226,11 @@ export function WorkspaceFile({ file, watchFailed }: { file: FileTab; watchFaile
     Unavailable: 'Couldn’t read this file from the workspace. Select Refresh to try again.', Closed: 'Lost connection to the workspace. Select Refresh to reconnect.' }
   const error = query.error
   const message = error instanceof WorkspaceError ? messages[error.code] ?? error.message : error?.message
-  const detail = error ? `${error instanceof WorkspaceError ? error.code : 'Error'}: ${error.message}\nFile: ${file.path}\nThread: ${file.threadId}` : ''
+  const details = error ? [
+    ['Error', error instanceof WorkspaceError && error.message !== error.code ? `${error.code}: ${error.message}` : error.message],
+    ['File', file.path],
+    ['Thread', file.threadId],
+  ] : []
   const pin = () => useWorkbench.getState().pin(file.id)
   const text = useMemo(() => (markdown || html) && contents?.kind === 'text' && !contents.next && contents.size <= 1024 * 1024
     ? rows.join('\n') : undefined, [markdown, html, contents, rows])
@@ -262,7 +266,7 @@ export function WorkspaceFile({ file, watchFailed }: { file: FileTab; watchFaile
       {review.button}
       {contents?.workspacePath && <CopyButton hideTitle text={contents.workspacePath} label="Copy file path" />}
       {contents && !error && <Download file={file} resource={contents.resource} />}
-      {error && <CopyButton hideTitle text={detail} label="Copy file error" />}
+      {error && <CopyButton hideTitle text={details.map(row => row.join(': ')).join('\n')} label="Copy file error" />}
       <button type="button" aria-label="Refresh file" disabled={query.isFetching} onClick={() => {
         if (watchFailed) useWorkbench.getState().resumeWorkspace()
         void query.refetch()
@@ -274,7 +278,12 @@ export function WorkspaceFile({ file, watchFailed }: { file: FileTab; watchFaile
     {stale && <p role="alert" className="trk-tree-notice">This match has changed. Search again to update the results.</p>}
     {error && <div className="trk-workbench-empty trk-workbench-file-failure">
       <p role="alert">{message}</p>
-      <details><summary>Error details</summary><pre className="trk-workbench-file-error">{detail}</pre></details>
+      <details>
+        <summary><span className="lt-disclose" aria-hidden="true">›</span>Error details</summary>
+        <dl className="trk-workbench-file-error">
+          {details.map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}
+        </dl>
+      </details>
     </div>}
     {contents ? <>
       <Suspense fallback={<FileSkeleton />}>
