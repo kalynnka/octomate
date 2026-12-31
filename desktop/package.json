@@ -2,7 +2,7 @@
   "name": "octomate-desktop",
   "productName": "Octomate",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0-beta.1",
   "main": "main.cjs",
   "scripts": {
     "start": "bash start.sh"
