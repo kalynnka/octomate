@@ -72,6 +72,12 @@ for (const streaming of [false, true]) {
         '/api/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
       return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
     })
+    if (!streaming) await page.addInitScript(() => {
+      window.octomateDesktop = {
+        isDesktop: true, platform: 'darwin', hasVSCode: async () => !sessionStorage.getItem('missing-vscode'),
+        showInFinder: async folder => { document.body.dataset.revealed = folder },
+      }
+    })
     await page.goto('/threads/thread-a')
     await expect(page).toHaveURL(/\/threads\/thread-a$/)
     await expect(page).toHaveTitle('Octomate')
@@ -81,6 +87,8 @@ for (const streaming of [false, true]) {
     await expect(page.locator('#trk-projstrip')).toContainText('/volumes/projects/project')
     const vscode = page.getByRole('button', { name: 'Open in VS Code', exact: true })
     await expect(vscode).toBeDisabled()
+    const choose = page.getByRole('button', { name: 'Choose workspace app' })
+    await expect(choose).toBeDisabled()
     const log = page.locator('#trk-chatlog')
     let reply: ElementHandle<HTMLElement | SVGElement> | null = null
     if (streaming) {
@@ -103,6 +111,27 @@ for (const streaming of [false, true]) {
     await expect(strip).not.toContainText(project.root)
     await expect(strip).not.toContainText('↳')
     await expect(vscode).toBeEnabled()
+    await choose.click()
+    const menu = page.getByRole('group', { name: 'Open workspace with' })
+    await expect(menu).toBeInViewport({ ratio: 1 })
+    const finder = menu.getByRole('button', { name: /Finder/ })
+    if (streaming) {
+      await expect(finder).toHaveCount(0)
+      await expect(menu.getByRole('link')).toHaveAttribute('href', 'https://code.visualstudio.com/Download')
+      await page.keyboard.press('Escape')
+    } else {
+      await expect(finder).toBeEnabled()
+      await expect(menu.getByRole('link')).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await page.evaluate(() => sessionStorage.setItem('missing-vscode', '1'))
+      await choose.click()
+      await expect(menu.getByRole('button', { name: /VS Code/ })).toBeDisabled()
+      await expect(menu.getByRole('link')).toHaveAttribute('href', 'https://code.visualstudio.com/Download')
+      await expect(page.getByRole('button', { name: 'Show in Finder' })).toBeEnabled()
+      await finder.click()
+      await expect(page.locator('body')).toHaveAttribute('data-revealed', project.root)
+    }
+    await expect(menu).toBeHidden()
     expect(historyReads).toBe(reads)
     if (streaming) {
       expect(await reply!.evaluate(element => element.isConnected)).toBe(true)

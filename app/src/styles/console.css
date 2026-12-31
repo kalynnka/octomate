@@ -1194,8 +1194,46 @@ html:not([data-theme='dark']) :is(.trk-sb, #trk-mgmt-panel) {
 #trk-chathead { line-height: 16px; background-color: var(--card-bg); }
 .trk-head-key .lt-text-swap { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trk-head-vscode { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0; height: var(--trk-btn, 22px); padding: 0 8px; box-sizing: border-box; border: 1px solid var(--info); background: transparent; color: var(--info-strong); font: var(--meta); white-space: nowrap; cursor: pointer; }
+.trk-open-workspace { anchor-name: --workspace-app; }
+.trk-head-operations { position: relative; }
+.trk-head-operations > button { background: var(--color-teal); color: var(--trk-on-fill); border: 1px solid var(--color-teal); }
+.trk-head-split { display: inline-grid; grid-template-columns: auto 23px; flex-shrink: 0; }
+.trk-head-split > button + button { width: auto; padding: 0; margin-left: 3px; }
+.trk-head-split:not(:hover, :has(:focus-visible, + :popover-open, > [aria-expanded=true])) {
+  & > button:first-of-type { border-right-color: transparent; border-radius: var(--radius-small) 0 0 var(--radius-small); }
+  & .trk-head-vscode > span, & .trk-operation-label > span { translate: 2.5px 0; }
+  & > button + button {
+    margin-left: -1px; padding-right: 6px;
+    border-left-color: transparent; border-radius: 0 var(--radius-small) var(--radius-small) 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .trk-head-vscode > span, .trk-operation-label > span { transition: translate var(--motion-fast) var(--ease-out); }
+  .trk-head-split > button {
+    transition-property: margin-left, padding-right, border-radius, border-color, background-color, color;
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--ease-out);
+  }
+}
 .trk-head-vscode:disabled { border-color: var(--line-divider); color: var(--fg-3); cursor: default; }
 .trk-head-vscode:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
+#trk-workspace-apps {
+  position: fixed; inset: calc(anchor(--workspace-app bottom, 44px) + 6px) clamp(8px, anchor(--workspace-app right, 8px), 100vw - 254px) auto auto;
+  margin: 0; padding: 0; width: min(244px, 100vw - 24px);
+  color: var(--fg-1); background: var(--surface-raised); border: 1px solid var(--line-divider); box-shadow: var(--shadow-card);
+}
+#trk-workspace-apps > * {
+  display: flex; width: 100%; align-items: center; gap: 10px; box-sizing: border-box; padding: 12px 14px;
+  font: 600 11px/1.4 var(--font-mono); text-align: left; background: transparent; border: 0; border-radius: 0;
+}
+#trk-workspace-apps > * + * { border-top: 1px solid var(--line-divider); }
+#trk-workspace-apps button { color: inherit; }
+#trk-workspace-apps button:disabled { color: var(--fg-3); cursor: default; }
+#trk-workspace-apps [aria-pressed=true] { background: color-mix(in srgb, var(--info) 8%, transparent); color: var(--info-strong); }
+#trk-workspace-apps [aria-pressed=true]::after { content: '✓'; margin-left: auto; }
+#trk-workspace-apps small { font: 400 10px/1.4 var(--font-mono); color: var(--fg-2); }
+#trk-workspace-apps :is(button:enabled, a):hover { background: var(--hover); }
+#trk-workspace-apps :focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
 .trk-vscode code { font: 12px/1.55 var(--font-mono); overflow-wrap: anywhere; user-select: text; }
 .trk-vscode [role="alert"] {
   padding: 10px 12px;
@@ -1291,7 +1329,7 @@ html:not([data-theme='dark']) :is(.trk-sb, #trk-mgmt-panel) {
 }
 .hov-info-fill:enabled:hover {
   background: var(--info);
-  color: var(--trk-on-fill);
+  color: var(--card-bg);
 }
 .hov-card-hover:hover {
   background: var(--card-bg-hover);
@@ -2171,7 +2209,6 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
     --trk-group-h: 40px;
     --trk-th-pad: 11px;
     --trk-head-h: 54px;
-    --trk-head-pad: 0 16px;
     --trk-comp-head-pad: 7px 8px 6px 12px;
     --trk-comp-placeholder-h: 63px;
     --trk-comp-pad: 9px 12px 10px;

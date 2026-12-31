@@ -1,5 +1,5 @@
 import { OAuthProtectedResourceMetadataSchema } from '@modelcontextprotocol/core'
-import { useQuery } from '@tanstack/react-query'
+import { skipToken, useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/Button'
 import { CopyButton } from '@/components/CopyButton'
@@ -11,27 +11,75 @@ import { closeDialog } from '@/lib/dialog'
 import { useDialogDrag } from '@/lib/useDialogDrag'
 import { useConsole } from '@/state/console'
 
-export function VsCodeButton({ target }: { target?: VsCodeTarget }) {
+export function VsCodeButton({ target, projectRoot }: { target?: VsCodeTarget; projectRoot?: string }) {
   const [open, setOpen] = useState(false)
+  const [preferFinder, setPreferFinder] = useState(false)
+  const menu = useRef<HTMLDivElement>(null)
   const launching = useConsole(s => s.vsLaunch)
   const vsOpen = useConsole(s => s.actions.vsOpen)
-  const title = target?.kind === 'local'
+  const desktop = globalThis.window?.octomateDesktop
+  const hasVSCode = desktop?.hasVSCode
+  const { data: installed, isLoading, refetch } = useQuery({
+    queryKey: ['vscode-available'],
+    queryFn: hasVSCode ? () => hasVSCode() : skipToken,
+    enabled: Boolean(target && hasVSCode),
+    networkMode: 'always',
+  })
+  // A live run's cwd can be inside the habitat. Only the project root is a host path.
+  const folder = target?.kind === 'local' ? target.dir : projectRoot
+  const finder = Boolean(desktop?.showInFinder && folder && (preferFinder || installed === false))
+  const title = finder ? `Show ${folder} in Finder`
+    : installed === false ? 'VS Code is unavailable. Choose Download VS Code in the menu.'
+    : target?.kind === 'local'
     ? `Open ${target.dir} in VS Code${target.session ? ' and reopen this session in its extension' : ''}`
     : target ? 'Open this workspace in VS Code' : 'No workspace is available to open in VS Code'
 
+  const launch = (useFinder: boolean) => {
+    menu.current?.hidePopover()
+    setPreferFinder(useFinder)
+    if (useFinder && folder) void desktop?.showInFinder?.(folder)
+    else if (target?.kind === 'workspace') setOpen(true)
+    else vsOpen()
+  }
+
   return <>
-    <button
-      type="button"
-      className="trk-head-vscode hov-info-fill"
-      aria-label={launching ? 'Opening in VS Code' : 'Open in VS Code'}
-      aria-haspopup={target?.kind === 'workspace' ? 'dialog' : undefined}
-      disabled={!target || launching}
-      onClick={target?.kind === 'workspace' ? () => setOpen(true) : vsOpen}
-      title={title}
-    >
-      <Icon name="code" size={12} />
-      <span>{launching ? 'Opening…' : 'VS Code'}</span>
-    </button>
+    <span className="trk-head-split trk-open-workspace">
+      <button
+        type="button"
+        className="trk-head-vscode hov-info-fill"
+        aria-label={finder ? 'Show in Finder' : launching ? 'Opening in VS Code' : 'Open in VS Code'}
+        aria-haspopup={!finder && target?.kind === 'workspace' ? 'dialog' : undefined}
+        disabled={!target || launching || isLoading || (!finder && installed === false)}
+        onClick={() => launch(finder)}
+        title={title}
+      >
+        <Icon name={finder ? 'folder' : 'code'} size={12} />
+        <span>{finder ? 'Finder' : launching ? 'Opening…' : 'VS Code'}</span>
+      </button>
+      <button type="button" className="trk-head-vscode hov-info-fill" disabled={!target || launching}
+        aria-label="Choose workspace app" title="Choose workspace app" popoverTarget="trk-workspace-apps">
+        <svg width="8" height="8" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="m2 4 4 5 4-5Z" /></svg>
+      </button>
+    </span>
+    <div id="trk-workspace-apps" ref={menu} popover="auto" role="group" aria-label="Open workspace with"
+      className="lt-menu" data-open="" onToggle={event => {
+        if (event.newState !== 'open') return
+        if (hasVSCode) void refetch()
+        event.currentTarget.querySelector<HTMLElement>('button:enabled, a')?.focus()
+      }}>
+      <button type="button" disabled={installed === false || isLoading} aria-pressed={!finder && installed !== false}
+        onClick={() => launch(false)}>
+        <Icon name="code" size={13} /> VS Code
+        {installed === false && <small>Not detected</small>}
+      </button>
+      {desktop?.showInFinder && <button type="button" disabled={!folder} aria-pressed={finder}
+        title={folder} onClick={() => launch(true)}>
+        <Icon name="folder" size={13} /> Finder
+        <small>{folder ? target?.kind === 'local' ? 'Session folder' : 'Project folder' : 'No local folder'}</small>
+      </button>}
+      {installed !== true && <a href="https://code.visualstudio.com/Download" target="_blank" rel="noopener noreferrer"
+        onClick={() => menu.current?.hidePopover()}>Download VS Code ↗</a>}
+    </div>
     {open && target?.kind === 'workspace' &&
       <WorkspaceEditor threadId={target.threadId} onClose={() => setOpen(false)} />}
   </>

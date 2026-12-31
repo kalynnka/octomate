@@ -5,6 +5,8 @@ declare global {
     octomateDesktop?: {
       isDesktop: boolean
       platform: string
+      hasVSCode?(): Promise<boolean>
+      showInFinder?(directory: string): Promise<void>
       toggleGuides?(): void
       config?: {
         rediscoverAgents(): Promise<void>

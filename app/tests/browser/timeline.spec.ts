@@ -94,18 +94,7 @@ for (const width of [1280, 390]) {
     await page.getByRole('button', { name: 'Choose thread operation', exact: true }).focus()
     const tab = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
     await page.keyboard.press(tab)
-    const theme = page.getByRole('button', { name: /^Switch to (light|dark)$/ })
-    await expect(theme).toBeFocused()
-    await expect(theme).toHaveAttribute('aria-label', 'Switch to dark')
-    await expect(theme).toHaveCSS('outline-style', 'solid')
-    expect(await theme.evaluate(el => parseFloat(getComputedStyle(el).outlineWidth))).toBeGreaterThan(0)
-    await page.keyboard.press('Enter')
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-    await expect(theme).toHaveAttribute('aria-label', 'Switch to light')
-    await page.screenshot({ path: `/private/tmp/inky-header-dark-${width}.png` })
-    await page.keyboard.press('Space')
-    await expect(page.locator('html')).not.toHaveAttribute('data-theme')
-    await expect(theme).toHaveAttribute('aria-label', 'Switch to dark')
+    await expect(page.getByRole('button', { name: 'Toggle theme' })).toBeFocused()
     await page.keyboard.press(tab)
     const toggle = page.getByRole('button', { name: 'Timeline panel', exact: true })
     await expect(toggle).toBeFocused()
@@ -229,8 +218,9 @@ for (const width of [1280, 390]) {
     expect(new Set(markers.map(dot => dot.color)).size).toBe(3)
     await expect(timeline.locator('[data-uid] > svg')).toHaveCount(0)
     await expect(timeline.locator('.trk-trace-hover-brackets, .trk-timeline-status')).toHaveCount(0)
-    for (const scheme of ['dark', 'light']) {
-      await page.getByRole('button', { name: `Switch to ${scheme}`, exact: true }).press('Enter')
+    for (const scheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await expect(page.locator('html')).toHaveCSS('color-scheme', scheme)
       await timeline.screenshot({ animations: 'disabled', path: `/private/tmp/inky-timeline-brief-${width}-${scheme}.png` })
     }
     if (width === 390) {

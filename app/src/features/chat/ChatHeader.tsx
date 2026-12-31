@@ -27,10 +27,9 @@ export function ChatHeader({ loading }: { loading: boolean }) {
   const pending = useConsole((s) => s.gatewayPending)
   const running = useConsole((s) => s.running)
   const traceOn = useConsole((s) => (s.traceOn ?? true) && !s.mgmtSec && !s.pvOpen)
-  const theme = useConsole((s) => s.theme)
-  const sysDark = useConsole((s) => s.sysDark)
   const gatewayMode = useConsole((s) => s.gatewayMode)
-  const { toggleTheme, setGatewayMode } = useConsole((s) => s.actions)
+  const dark = useConsole(s => s.theme === 'dark' || (s.theme === 'auto' && s.sysDark))
+  const { setGatewayMode, toggleTheme } = useConsole((s) => s.actions)
   const archived = detail?.reads?.thread.status === 'archived'
   const eligibility = useThreadOperations(selThreadId, false)
   // The op the composer is expanded for, when it was opened on this thread.
@@ -67,7 +66,6 @@ export function ChatHeader({ loading }: { loading: boolean }) {
     : operationOrder.find((value) => !unavailable[value]) ?? 'teleport')
   const selected = operations[operation]
   const disabledReason = unavailable[operation]
-  const isDark = theme === 'dark' || (theme === 'auto' && sysDark)
   const selectedConversation = detail?.reads?.conversations.find(conversation => conversation.id === conversationId)
   const { data: nested } = useNestedSessions(selThreadId, Boolean(selectedConversation?.subagent_id && !selectedConversation.name), 'latest')
   const sessionTitle = selectedConversation?.parent_conversation_id === null
@@ -77,8 +75,6 @@ export function ChatHeader({ loading }: { loading: boolean }) {
     ? ntTitle || 'untitled — new thread'
     : (conversationId ? selectedConversation?.name || sessionTitle || 'Subagent' : thread?.title) ?? ''
 
-  const themeLabel = isDark ? 'Switch to light' : 'Switch to dark'
-
   return (
     <div
       id="trk-chathead"
@@ -87,7 +83,7 @@ export function ChatHeader({ loading }: { loading: boolean }) {
         display: 'flex',
         alignItems: 'center',
         gap: 8,
-        padding: 'var(--trk-head-pad, 0 16px)',
+        padding: '0 8px 0 16px',
         height: 'var(--trk-head-h, 44px)',
         boxSizing: 'border-box',
         borderBottom: '1px solid var(--line-divider)',
@@ -124,7 +120,7 @@ export function ChatHeader({ loading }: { loading: boolean }) {
           {showingCopied && <span key={copied.version} role="status" className="trk-copy-confirm">✓ Copied</span>}
         </button>}
       </span>
-      {selThreadId && !ntOn && <VsCodeButton key={selThreadId} target={detail?.vscode} />}
+      {selThreadId && !ntOn && <VsCodeButton key={selThreadId} target={detail?.vscode} projectRoot={detail?.project?.path} />}
       {selThreadId && <span
         onKeyDown={(event) => {
           if (event.key === 'Escape' && openMenu) {
@@ -136,7 +132,7 @@ export function ChatHeader({ loading }: { loading: boolean }) {
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setMenu(null)
         }}
-        style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}
+        className="trk-head-split trk-head-operations"
       >
         {openMenu && (
           <span onClick={() => setMenu(null)} style={{ position: 'fixed', inset: 0, zIndex: 59 }} />
@@ -164,8 +160,7 @@ export function ChatHeader({ loading }: { loading: boolean }) {
           style={{
             display: 'inline-flex', alignItems: 'center', gap: 6,
             flexShrink: 0, justifyContent: 'center', whiteSpace: 'nowrap',
-            ...label(8.5, '.1em'), color: 'var(--trk-on-fill)',
-            background: 'var(--color-teal)', border: '1px solid var(--color-teal)',
+            ...label(8.5, '.1em'),
             padding: '0 9px', width: 'var(--trk-btn, 86px)', height: 'var(--trk-btn, 22px)', boxSizing: 'border-box',
             cursor: disabledReason ? 'not-allowed' : 'pointer',
             position: 'relative', zIndex: 60,
@@ -192,9 +187,7 @@ export function ChatHeader({ loading }: { loading: boolean }) {
           }}
           className="hov-teal-ghost trk-head-operation-toggle"
           style={{
-            ...label(8, '.1em'), color: 'var(--trk-on-fill)',
-            background: 'var(--color-teal)', border: '1px solid var(--color-teal)',
-            width: 20, marginLeft: 2, flexShrink: 0, padding: 0,
+            ...label(8, '.1em'), flexShrink: 0,
             height: 'var(--trk-btn, 22px)', boxSizing: 'border-box', cursor: 'pointer',
             position: 'relative', zIndex: 60,
           }}
@@ -256,8 +249,8 @@ export function ChatHeader({ loading }: { loading: boolean }) {
           </div>
         )}
       </span>}
-      <button type="button" title={themeLabel} aria-label={themeLabel} onClick={toggleTheme} className="hov-ink-wash trk-head-icon">
-        <Icon name={isDark ? 'moon' : 'sun'} size={13} />
+      <button type="button" className="hov-ink-wash trk-head-icon" onClick={toggleTheme} title="Toggle theme" aria-label="Toggle theme">
+        <Icon name={dark ? 'moon' : 'sun'} size={11} />
       </button>
       {!traceOn && <SidebarToggle expanded={false} />}
     </div>

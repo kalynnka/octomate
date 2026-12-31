@@ -3,6 +3,10 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('octomateDesktop', Object.freeze({
   isDesktop: true,
   platform: process.platform,
+  hasVSCode: () => ipcRenderer.invoke('vscode-available'),
+  showInFinder: process.platform === 'darwin' && process.argv.includes('--octomate-local')
+    ? directory => ipcRenderer.invoke('desktop-config', 'show-in-finder', directory)
+    : undefined,
   toggleGuides: () => tourApi?.toggleGuides(),
   config: process.argv.includes('--octomate-local') ? {
     rediscoverAgents: () => ipcRenderer.invoke('desktop-config', 'rediscover-agents'),
@@ -216,7 +220,7 @@ const LAZY_TIPS = [
 ]
 
 const PANELS = {
-  left: '.trk-sidebar-brand',
+  left: '[aria-controls="trk-channel-list"]',
   right: '[aria-controls="trk-trace-panel"]',
 }
 

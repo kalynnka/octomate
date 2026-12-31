@@ -129,15 +129,29 @@ for (const width of [1440, 390]) {
     const vscode = header.getByRole('button', { name: 'Open in VS Code', exact: true })
     await expect(vscode).toBeVisible()
     await expect(vscode).toBeEnabled()
-    for (const name of ['Open in VS Code', 'Teleport', 'Choose thread operation', /^Switch to (light|dark)$/]) {
-      await expect(header.getByRole('button', { name, exact: true })).toHaveCSS('border-radius', '2px')
+    await expect(header.getByRole('button', { name: 'Toggle theme' })).toHaveCSS('border-radius', '2px')
+    for (const [name, arrow] of [['Open in VS Code', 'Choose workspace app'], ['Teleport', 'Choose thread operation']]) {
+      const action = header.getByRole('button', { name, exact: true })
+      const toggle = header.getByRole('button', { name: arrow })
+      await expect(action).toHaveCSS('border-radius', '2px 0px 0px 2px')
+      await expect(toggle).toHaveCSS('border-radius', '0px 2px 2px 0px')
+      await expect(toggle).toHaveCSS('opacity', '1')
+      await action.hover()
+      await expect(action).toHaveCSS('border-radius', '2px')
+      await expect(toggle).toHaveCSS('border-radius', '2px')
+      await headerTitle.hover()
+      await expect(toggle).toHaveCSS('border-top-left-radius', '0px')
     }
     await firstTab.press('ArrowRight')
     expect(await firstTab.evaluate(node => node.matches(':focus-visible'))).toBe(true)
     await expect(firstTab).toHaveCSS('border-radius', '0px')
     await expect(firstTab).toHaveCSS('outline-style', 'solid')
-    expect(await firstTab.evaluate(node => parseFloat(getComputedStyle(node).outlineWidth))).toBeGreaterThan(0)
-    expect(await firstTab.evaluate(node => parseFloat(getComputedStyle(node).outlineOffset))).toBeCloseTo(-2, 1)
+    const outline = await firstTab.evaluate(node => {
+      const style = getComputedStyle(node)
+      return { width: parseFloat(style.outlineWidth), offset: parseFloat(style.outlineOffset) }
+    })
+    expect(outline.width).toBeGreaterThan(0)
+    expect(outline.offset).toBeCloseTo(-outline.width, 1)
     const projectLabel = (await page.locator('#trk-projstrip [data-text-current]').first().boundingBox())!
     const tabLabel = (await firstTab.locator('span').last().boundingBox())!
     expect(Math.abs(projectLabel.x - tabLabel.x)).toBeLessThan(1)

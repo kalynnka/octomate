@@ -372,6 +372,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   const catalog = projects.data?.pages.flatMap(page => page.items ?? []) ?? []
   const searchProjectIds = query ? catalog.filter(p => p.name.toLowerCase().includes(query.toLowerCase())).map(p => p.id) : []
   const sbFold = useConsole(s => s.sbFold)
+  const mac = window.octomateDesktop?.platform === 'darwin'
   const [preview, setPreview] = useState(false)
   const folded = sbFold && !preview
   const watchProjects = !filtered && !folded && signedIn
@@ -402,10 +403,9 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   const ntProject = useConsole(s => s.ntProjects[0])
   // Reuse Git information read by the Changes tab without opening a workspace for the sidebar.
   const branch = useChanges(selThreadId, false).data?.[0]?.repos?.find(repo => repo.repository === '.')?.branch
-  const dark = useConsole(s => s.theme === 'dark' || (s.theme === 'auto' && s.sysDark))
   const width = useConsole(s => s.widths.sb)
   const dragging = useConsole(s => s.railDrag === 'sb')
-  const { toggleSidebar, toggleSidebarItem, setSidebarOrder, toggleTheme, selectThread, startNewThread, closeOverlays } = useConsole(s => s.actions)
+  const { toggleSidebar, toggleSidebarItem, setSidebarOrder, selectThread, startNewThread, closeOverlays } = useConsole(s => s.actions)
   const dragStart = useRailDrag('sb', 'trk-sidebar-index', 220, 380)
   const [locked, setLocked] = useState(false)
   useEffect(() => {
@@ -601,31 +601,36 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
     if (matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) closeOverlays()
   }
 
+  const brand = <>Octomate <span>v0.4.1</span></>
+  const foldLabel = sbFold ? 'Show threads' : 'Hide threads'
+  const foldButton = (
+    <button type="button" className={mac && !folded ? 'trk-nav-button' : 'trk-nav-button trk-sidebar-brand'}
+      aria-controls="trk-channel-list" aria-expanded={!sbFold} title={foldLabel}
+      aria-label={!mac && sbFold ? 'Show channels' : foldLabel}
+      onClick={() => { setPreview(false); toggleSidebar() }}>
+      {mac || folded ? <Icon name="panelLeft" size={folded ? 13 : 11} /> : brand}
+    </button>
+  )
+
   return (
     <aside id="trk-sb-panel" className="trk-sb" aria-label="Threads" data-folded={folded ? '' : undefined}
       data-dragging={dragging ? '' : undefined} data-rail-expanded={locked && !folded ? '' : undefined}
       onPointerEnter={event => {
-        if (!sbFold || event.pointerType !== 'mouse') return
+        if (mac || !sbFold || event.pointerType !== 'mouse') return
         if (!matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) setPreview(true)
       }}
       onPointerLeave={() => setPreview(false)}
       style={{ width: folded ? 'var(--trk-rail-w)' : `calc(${width ?? 270}px + var(--rail-width))` }}>
-      {sbFold && <button type="button" aria-label="Show channels" className="trk-rail-tap trk-nav-button" onClick={toggleSidebar} />}
+      {sbFold && !mac && <button type="button" aria-label="Show channels" className="trk-rail-tap trk-nav-button" onClick={toggleSidebar} />}
       <header className="trk-sidebar-head">
-        <button type="button" className="trk-nav-button trk-sidebar-brand" aria-controls="trk-channel-list"
-          aria-label={sbFold ? 'Show channels' : 'Hide threads'} aria-expanded={!sbFold} title={sbFold ? 'Show threads' : 'Hide threads'}
-          onClick={() => { setPreview(false); toggleSidebar() }}>
-          {folded ? <Icon name="panelLeft" size={13} /> : <>Octomate <span>v0.4.1</span></>}
-        </button>
-        {!folded && <>
-          <button type="button" className="trk-nav-button" onClick={toggleTheme} title="Toggle theme" aria-label="Toggle theme">
-            <Icon name={dark ? 'moon' : 'sun'} size={11} />
-          </button>
+        {!mac && foldButton}
+        {mac && !folded && <span className="trk-sidebar-brand" style={{ display: 'flex', alignItems: 'center' }}>{brand}</span>}
+        {mac ? foldButton : !folded && (
           <button type="button" className="trk-nav-button" onClick={() => setLocked(!locked)}
             title="Lock expanded rail" aria-label="Lock expanded rail" aria-pressed={locked}>
             <Icon name="panelLeft" size={11} />
           </button>
-        </>}
+        )}
       </header>
       <div className="trk-sidebar-body">
         <ActivityRail signedIn={signedIn} rows={rows} projects={railProjects} filters={filters} live={live.length > 0}

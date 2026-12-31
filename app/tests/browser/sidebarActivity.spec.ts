@@ -601,7 +601,7 @@ for (const width of [1280, 390]) {
     const heading = sidebar.locator('[data-project="core"] .trk-project-heading')
     await expect(heading.getByRole('button')).toHaveCount(3)
     const newThread = heading.locator('.trk-project-actions + .trk-project-new')
-    await expect(button('Toggle theme')).toHaveCSS('border-radius', '2px')
+    await expect(button('Toggle theme')).toHaveCount(0)
     await expect(actions.locator('svg')).toHaveCSS('rotate', 'none')
     await expect(actions).toHaveCSS('opacity', '0')
     await expect(newThread).toHaveCSS('opacity', '0')

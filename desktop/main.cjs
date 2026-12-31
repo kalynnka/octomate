@@ -1,6 +1,6 @@
 const { execFile } = require('node:child_process')
-const { readFile } = require('node:fs/promises')
-const { join } = require('node:path')
+const { readFile, stat } = require('node:fs/promises')
+const { isAbsolute, join } = require('node:path')
 const { promisify } = require('node:util')
 const { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } = require('electron')
 const { launchLocal, themeBackground } = require('./local.cjs')
@@ -20,8 +20,9 @@ app.enableSandbox()
 
 app.on('web-contents-created', (_, contents) => {
   contents.setWindowOpenHandler(({ url }) => {
-    if (contents === mainWindow?.webContents && url === 'https://kalynnka.github.io/octomate/en/') {
-      shell.openExternal(url).catch(error => dialog.showErrorBox('Could not open documentation', error.message))
+    if (contents === mainWindow?.webContents &&
+        (url === 'https://kalynnka.github.io/octomate/en/' || url === 'https://code.visualstudio.com/Download')) {
+      shell.openExternal(url).catch(error => dialog.showErrorBox('Could not open browser', error.message))
       return { action: 'deny' }
     }
     // Trunkline opens a blank tab during the click, then supplies the authorization URL.
@@ -54,6 +55,12 @@ app.on('web-contents-created', (_, contents) => {
 let mainWindow
 let subscribeImportProgress = null
 let unsubscribeImportProgress = null
+
+ipcMain.handle('vscode-available', event => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame ||
+      event.senderFrame.origin !== startUrl.origin) return false
+  return Boolean(app.getApplicationNameForProtocol('vscode://file/'))
+})
 
 ipcMain.on('theme-change', (event, isDark) => {
   if (!mainWindow || mainWindow.isDestroyed()) return
@@ -112,7 +119,12 @@ function installConfigControls(service) {
       }
       return
     }
-    if (action === 'open') {
+    if (action === 'show-in-finder' && process.platform === 'darwin') {
+      if (typeof value !== 'string' || !isAbsolute(value)) throw new Error('Expected an absolute folder path')
+      const folder = await stat(value).catch(() => null)
+      if (!folder?.isDirectory()) return dialog.showErrorBox('Folder unavailable', `Cannot find a local folder at ${value}`)
+      shell.showItemInFolder(value)
+    } else if (action === 'open') {
       const error = await shell.openPath(service.configHome)
       if (error) dialog.showErrorBox('Could not open the config folder', error)
     } else if (action === 'restart') {
