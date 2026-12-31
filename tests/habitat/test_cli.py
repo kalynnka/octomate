@@ -14,6 +14,7 @@ from octomate_cli.installation import DeploymentTarget
 from octomate_cli.main import app
 from octomate_cli.wizard.agents import AGENTS
 from octomate_cli.wizard.habitat import habitat_step
+from rich.text import Text
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -171,7 +172,7 @@ def test_native_override_does_not_inherit_sbx() -> None:
 def test_install_only_applies_to_srt_setup(args: list[str]) -> None:
     result = runner.invoke(app, ["habitat", "setup", *args, "--install"])
     assert result.exit_code == 2
-    assert "Use --install only with SRT" in result.output
+    assert "Use --install only with SRT" in Text.from_ansi(result.output).plain
 
 
 def test_srt_install_and_recheck_without_global_node(
