@@ -3,7 +3,16 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('octomateDesktop', Object.freeze({
   isDesktop: true,
   platform: process.platform,
+  hasVSCode: () => ipcRenderer.invoke('vscode-available'),
+  showInFinder: process.platform === 'darwin' && process.argv.includes('--octomate-local')
+    ? directory => ipcRenderer.invoke('desktop-config', 'show-in-finder', directory)
+    : undefined,
+  toggleGuides: () => tourApi?.toggleGuides(),
   config: process.argv.includes('--octomate-local') ? {
+    rediscoverAgents: () => ipcRenderer.invoke('desktop-config', 'rediscover-agents'),
+    updateChannel: process.argv.includes('--octomate-updates')
+      ? (value) => ipcRenderer.invoke('desktop-config', 'update-channel', value)
+      : undefined,
     openFolder: () => ipcRenderer.invoke('desktop-config', 'open'),
     restart: () => ipcRenderer.invoke('desktop-config', 'restart'),
   } : undefined,
@@ -16,8 +25,6 @@ const AGENT_NAMES = {
   codex: 'Codex',
   deepseek: 'DeepSeek',
 }
-
-const GUIDE_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`
 
 const TOUR_STEPS = [
   {
@@ -55,9 +62,9 @@ const TOUR_STEPS = [
   {
     id: 'guides',
     selector: '#desktop-guide-trigger',
-    side: 'top-right',
-    title: 'Settings & Feature Guides',
-    text: 'Manage Habitats, Agents, Providers, MCP servers, and Skills in Settings — or open Guides here anytime for deeper walkthroughs.',
+    side: 'bottom',
+    title: 'Feature Guides',
+    text: 'In Settings, select Guide under Help to browse feature guides or replay this tour.',
   },
 ]
 
@@ -178,7 +185,6 @@ const LAZY_TIPS = [
     bullets: [
       ['Host', 'Auto-detected local CLI logins (Codex OAuth, Claude Code, DeepSeek) reused without copying credentials.'],
       ['Config', 'Deployment-level providers defined in your config files with custom base URLs or proxies.'],
-      ['Personal', 'Your own API keys scoped to your account, matched to agents by compatible API format.'],
     ],
     text: 'Check API format and Base URL here when binding a custom provider to an agent.',
   },
@@ -191,7 +197,7 @@ const LAZY_TIPS = [
       ['Provider & Habitat', 'Pair each agent with a compatible provider and execution mode (Host, Workspace, or Hosted).'],
       ['Approval posture', 'Tune whether commands ask for review, auto-review, or run with full access — and reset anytime.'],
     ],
-    text: 'Switch to the Providers tab above to inspect detected Host logins, API formats, and endpoints.',
+    text: 'Choose Rediscover to review local agents and import conversations. Use Providers to inspect API formats and endpoints.',
   },
   {
     id: 'settings-mcp',
@@ -214,7 +220,7 @@ const LAZY_TIPS = [
 ]
 
 const PANELS = {
-  left: '.trk-sidebar-brand',
+  left: '[aria-controls="trk-channel-list"]',
   right: '[aria-controls="trk-trace-panel"]',
 }
 
@@ -273,6 +279,7 @@ function openSettingsSection(label) {
       .find(node => node.textContent === label)
     const button = span?.closest('button')
     if (button && !button.hasAttribute('aria-current')) button.click()
+    if (button && !button.closest('[data-folded]')) button.scrollIntoView({ block: 'nearest' })
   }
   selectSection()
   requestAnimationFrame(selectSection)
@@ -322,15 +329,6 @@ function setupGuideShell(options) {
   const layer = document.createElement('div')
   layer.id = 'desktop-guide-layer'
 
-  const trigger = document.createElement('button')
-  trigger.type = 'button'
-  trigger.id = 'desktop-guide-trigger'
-  trigger.title = 'Feature Guides & Quick Tour'
-  trigger.setAttribute('aria-haspopup', 'dialog')
-  trigger.setAttribute('aria-controls', 'desktop-guides-popover')
-  trigger.setAttribute('aria-expanded', 'false')
-  trigger.innerHTML = `${GUIDE_ICON_SVG}<span>Guides</span>`
-
   const bell = document.createElement('button')
   bell.id = 'desktop-notification-toggle'
   bell.type = 'button'
@@ -352,6 +350,7 @@ function setupGuideShell(options) {
     <div class="diw-head">
       <span class="diw-dot" aria-hidden="true"></span>
       <strong class="diw-title">Importing history</strong>
+      <strong class="diw-title diw-compact-title"></strong>
       <span class="diw-agent" hidden></span>
       <button type="button" class="diw-toggle">
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
@@ -361,7 +360,10 @@ function setupGuideShell(options) {
       <button type="button" class="diw-close" aria-label="Dismiss import status" hidden>×</button>
     </div>
     <div class="diw-body">
-      <div class="diw-counts"><span class="diw-conversations"></span><span class="diw-messages"></span></div>
+      <div class="diw-counts">
+        <span class="diw-conversations"><b></b> <span></span></span>
+        <span class="diw-messages"><b></b> <span></span></span>
+      </div>
       <div class="diw-bar"><div class="diw-fill"></div></div>
       <div class="diw-sub" hidden></div>
     </div>`
@@ -500,7 +502,7 @@ function setupGuideShell(options) {
   let activeTour = false
   let tourIndex = 0
   let tourImporting = Boolean(options?.importing)
-  let tourTarget = null
+  const tourResize = new ResizeObserver(positionTour)
   let activeLazyTip = null
   let pulseTimer = null
   let importDismissed = false
@@ -525,8 +527,13 @@ function setupGuideShell(options) {
     bell.disabled = !pendingImportProgress && lazyTip.hidden
     bell.title = bell.disabled ? 'No notifications' : expanded ? 'Hide notifications' : 'Show notifications'
     if (bell.ariaExpanded !== String(expanded)) bell.ariaExpanded = String(expanded)
-    const room = chatHistory?.getBoundingClientRect().height ?? 0
-    layer.toggleAttribute('data-above-composer', room >= importWidget.offsetHeight + 10)
+    const history = chatHistory?.getBoundingClientRect()
+    const sideRoom = history?.width ? window.innerWidth - history.right : 0
+    const besideComposer = sideRoom >= 192
+    layer.toggleAttribute('data-beside-composer', besideComposer)
+    layer.toggleAttribute('data-compact', besideComposer && sideRoom < 280)
+    layer.style.setProperty('--dg-side-room', `${sideRoom}px`)
+    layer.toggleAttribute('data-above-composer', (history?.height ?? 0) >= importWidget.offsetHeight + 10)
   }
 
   function clearImportTimers() {
@@ -595,6 +602,7 @@ function setupGuideShell(options) {
     importWidget.dataset.collapsed = importCollapsed ? 'true' : 'false'
 
     const titleEl = importWidget.querySelector('.diw-title')
+    const compactTitle = importWidget.querySelector('.diw-compact-title')
     const agentEl = importWidget.querySelector('.diw-agent')
     const conversationsEl = importWidget.querySelector('.diw-conversations')
     const messagesEl = importWidget.querySelector('.diw-messages')
@@ -609,34 +617,44 @@ function setupGuideShell(options) {
     agentEl.textContent = agentLabel
     agentEl.hidden = !agentLabel || done
 
-    const convWord = n => `${n} conversation${n === 1 ? '' : 's'}`
-    const msgWord = n => `${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'}`
+    const convLabel = n => n === 1 ? 'conversation' : 'conversations'
 
     const discovering = progress.type === 'discovering'
     const pct = done ? 100 : convTotal > 0 ? Math.min(100, convDone / convTotal * 100) : 0
     importWidget.classList.toggle('diw-indeterminate', discovering)
     importWidget.style.setProperty('--diw-progress', discovering ? '35%' : `${pct}%`)
     messagesEl.hidden = discovering || (done && !imported)
-    messagesEl.textContent = msgWord(msgs)
+    messagesEl.querySelector('b').textContent = msgs.toLocaleString('en-US')
+    messagesEl.querySelector('span').textContent = msgs === 1 ? 'message' : 'messages'
+    const count = conversationsEl.querySelector('b')
+    const label = conversationsEl.querySelector('span')
+    count.hidden = messagesEl.hidden
 
     if (discovering) {
       titleEl.textContent = 'Importing history'
-      conversationsEl.textContent = 'Scanning local conversations…'
+      compactTitle.textContent = importCollapsed ? 'Scanning' : 'Import'
+      label.textContent = 'Scanning local conversations…'
       subEl.hidden = true
     } else if (!done) {
       titleEl.textContent = importCollapsed
         ? `Importing · ${convDone}/${convTotal} · ${msgs.toLocaleString('en-US')} msgs`
         : 'Importing history'
-      conversationsEl.textContent = `${convDone} / ${convWord(convTotal)}`
+      compactTitle.textContent = importCollapsed ? `Import · ${convDone}/${convTotal}` : 'Import'
+      count.textContent = `${convDone} / ${convTotal}`
+      label.textContent = convLabel(convTotal)
       subEl.hidden = !failed
       if (failed) subEl.textContent = `${failed} skipped or failed (see logs/server.log)`
     } else {
       titleEl.textContent = imported > 0
         ? (importCollapsed ? `Imported ${imported} · ${msgs.toLocaleString('en-US')} msgs` : 'History imported')
         : 'History up to date'
-      conversationsEl.textContent = imported > 0
-        ? convWord(imported)
-        : (convTotal > 0 ? `${convWord(convTotal)} already synced` : 'No recent conversations found')
+      compactTitle.textContent = imported > 0
+        ? (importCollapsed ? `Imported ${imported}` : 'Imported')
+        : (failed ? 'Import failed' : 'Up to date')
+      count.textContent = String(imported)
+      label.textContent = imported > 0
+        ? convLabel(imported)
+        : (convTotal > 0 ? `${convTotal} ${convLabel(convTotal)} already synced` : 'No recent conversations found')
       subEl.hidden = !failed
       if (failed) subEl.textContent = `${failed} item${failed === 1 ? '' : 's'} failed (see logs/server.log)`
       if (!importAutoHideScheduled) {
@@ -675,18 +693,21 @@ function setupGuideShell(options) {
       if (chatHistory) historyObserver.observe(chatHistory)
       updateFloatingOffsets()
     }
-    const bar = document.getElementById('desktop-titlebar')
-    if (bar && trigger.parentElement !== bar) {
-      bar.append(trigger, bell)
+    const statusBar = document.querySelector('.trk-sbar')
+    if (statusBar && statusBar.lastElementChild !== bell) {
+      statusBar.append(bell)
       updateFloatingOffsets()
     }
   }
 
   function closeGuides() {
     if (popover.hidden) return
-    if (popover.contains(document.activeElement)) trigger.focus()
+    const trigger = document.getElementById('desktop-guide-trigger')
+    if (popover.contains(document.activeElement) && trigger?.closest('#trk-mgmt-panel:not([data-folded])')) {
+      trigger.focus({ preventScroll: true })
+    }
     popover.hidden = true
-    trigger.setAttribute('aria-expanded', 'false')
+    trigger?.setAttribute('aria-expanded', 'false')
   }
 
   function openGuides() {
@@ -694,7 +715,7 @@ function setupGuideShell(options) {
     hideLazyTip()
     updateFloatingOffsets()
     popover.hidden = false
-    trigger.setAttribute('aria-expanded', 'true')
+    document.getElementById('desktop-guide-trigger')?.setAttribute('aria-expanded', 'true')
     popover.querySelector('.dg-close')?.focus()
   }
 
@@ -721,6 +742,7 @@ function setupGuideShell(options) {
 
   function runGuideAction(action) {
     closeGuides()
+    if (action.type !== 'settings') document.querySelector('.trk-settings-header button')?.click()
     if (action.type === 'left') {
       ensurePanel('left')
       requestAnimationFrame(() => showPulse(action.selector))
@@ -734,7 +756,7 @@ function setupGuideShell(options) {
     } else if (action.type === 'settings') {
       openSettingsSection(action.label)
     } else if (action.type === 'highlight') {
-      showPulse(action.selector)
+      requestAnimationFrame(() => showPulse(action.selector))
     }
   }
 
@@ -780,7 +802,7 @@ function setupGuideShell(options) {
     const step = TOUR_STEPS[tourIndex]
     const target = queryVisible(step.selector, step.fallback)
     if (!target) return
-    tourTarget = target
+    if (step.id === 'guides') target.scrollIntoView({ block: 'nearest' })
     const rect = target.getBoundingClientRect()
     const pad = step.id === 'threads' || step.id === 'composer' ? 2 : step.id === 'guides' ? 2 : 5
     const sx = clamp(rect.left - pad, 3, window.innerWidth - 6)
@@ -831,8 +853,13 @@ function setupGuideShell(options) {
     }
     tourIndex = index
     const step = TOUR_STEPS[tourIndex]
+    tourResize.disconnect()
     if (step.panel) ensurePanel(step.panel, openedPanels)
-    if (document.querySelector('.trk-settings-page')) {
+    if (step.id === 'guides') {
+      const guide = document.querySelector(step.selector)
+      if (guide) tourResize.observe(guide)
+      document.querySelector('.trk-rail-settings[aria-pressed="false"]')?.click()
+    } else if (document.querySelector('.trk-settings-page')) {
       document.querySelector('.trk-settings-header button')?.click()
     }
 
@@ -872,7 +899,8 @@ function setupGuideShell(options) {
   async function finishTour() {
     if (!activeTour) return
     activeTour = false
-    tourTarget = null
+    if (TOUR_STEPS[tourIndex].id === 'guides') document.querySelector('.trk-settings-header button')?.click()
+    tourResize.disconnect()
     tour.inert = true
     await Promise.allSettled(tour.getAnimations().map(anim => anim.finished))
     tour.hidden = true
@@ -884,7 +912,7 @@ function setupGuideShell(options) {
     checkLazyTips()
   }
 
-  trigger.onclick = () => {
+  function toggleGuides() {
     if (popover.hidden) openGuides()
     else closeGuides()
   }
@@ -936,7 +964,7 @@ function setupGuideShell(options) {
 
   window.addEventListener('mousedown', event => {
     if (popover.hidden) return
-    if (!popover.contains(event.target) && !trigger.contains(event.target)) closeGuides()
+    if (!popover.contains(event.target) && !event.target.closest('#desktop-guide-trigger')) closeGuides()
   })
 
   window.addEventListener('resize', () => {
@@ -962,8 +990,7 @@ function setupGuideShell(options) {
         return
       }
       if (activeTour) {
-        if (!tourTarget?.isConnected || !isVisible(tourTarget)) positionTour()
-        else positionTour()
+        positionTour()
       } else {
         checkLazyTips()
       }
@@ -986,7 +1013,7 @@ function setupGuideShell(options) {
   if (document.body) attach()
   else window.addEventListener('DOMContentLoaded', attach, { once: true })
 
-  tourApi = { startTour, openGuides, renderImportProgress }
+  tourApi = { startTour, openGuides, toggleGuides, renderImportProgress }
 }
 
 ipcRenderer.on('tour', (_, payload) => setupGuideShell(payload))

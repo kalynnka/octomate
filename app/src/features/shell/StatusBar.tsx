@@ -1,9 +1,13 @@
+import { useMutation } from '@tanstack/react-query'
+import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
 import { mono } from '@/components/text'
+import { refusalText } from '@/lib/api/auth'
 import { useHealth } from '@/lib/api/hooks'
 import { useClock } from '@/lib/useClock'
 import type { StatusChip } from '@/lib/api/types'
 import { useAuth } from '@/state/auth'
+import { useConsole } from '@/state/console'
 
 function Dot({ tone }: { tone: NonNullable<StatusChip['dot']> }) {
   return <i style={{ width: 5, height: 5, borderRadius: 9999, background: `var(--color-${tone})` }} />
@@ -20,6 +24,9 @@ function LocalTime() {
 
 export function StatusBar() {
   const user = useAuth((s) => s.user)
+  const signOut = useAuth((s) => s.actions.signOut)
+  const leave = useMutation({ mutationFn: signOut })
+  const openSettings = useConsole((s) => s.actions.openSettings)
   const { data: health, fetchStatus } = useHealth()
 
   const connection: StatusChip = !user
@@ -69,9 +76,37 @@ export function StatusBar() {
         <span role="status">{connection.t}</span>
       </span>
       <LocalTime />
-      {user && <span className="trk-sbar-meta" title={user.name}>
-        <Dot tone="teal" /><TextSwap>{`@${user.username}`}</TextSwap>
-      </span>}
+      {user && <>
+        <button type="button" className="trk-nav-button trk-sbar-meta hov-wash" title={`${user.name} · Account`}
+          popoverTarget="trk-account-menu" aria-haspopup="menu">
+          <Dot tone="teal" /><TextSwap>{`@${user.username}`}</TextSwap>
+          <span aria-hidden="true">▴</span>
+        </button>
+        <div id="trk-account-menu" popover="auto" role="menu" aria-label="Account" className="lt-menu" data-open=""
+          onToggle={event => {
+            if (event.newState === 'open') event.currentTarget.querySelector('button')?.focus()
+            else if (leave.isError) leave.reset()
+          }}
+          onKeyDown={event => {
+            event.stopPropagation()
+            if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+            event.preventDefault()
+            const items = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled')
+            const last = event.key === 'End' || (event.key !== 'Home' && event.target === items[0])
+            items[last ? items.length - 1 : 0]?.focus()
+          }}>
+          <div><Icon name="user" size={12} />{user.name}</div>
+          <button type="button" role="menuitem" className="trk-nav-button hov-wash"
+            popoverTarget="trk-account-menu" popoverTargetAction="hide" onClick={() => openSettings('profile')}>
+            <Icon name="idCard" size={12} />Profile
+          </button>
+          <button type="button" role="menuitem" className="trk-nav-button hov-wash"
+            disabled={leave.isPending} onClick={() => leave.mutate()}>
+            <Icon name="logOut" size={12} />{leave.isPending ? 'Signing out…' : 'Sign out'}
+          </button>
+          {leave.isError && <div role="alert">{refusalText(leave.error) ?? 'Sign-out failed. Try again.'}</div>}
+        </div>
+      </>}
     </div>
   )
 }

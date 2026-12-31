@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shlex
 import socket
 import sqlite3
 import subprocess
@@ -23,9 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from desktop.host import (
     ALEMBIC_INI,
+    APP_VERSION,
     DesktopDependencyError,
     DesktopServer,
     DesktopUpgradeError,
+    HabitatCheck,
     Setup,
     apply_desktop_defaults,
     install_dependencies,
@@ -48,7 +51,11 @@ from octomate.config.agents import AgentConfig
 from octomate.config.agents.common import public_host_url
 from octomate.config.channels import FastapiChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
-from octomate.config.habitat import NativeHabitatConfig
+from octomate.config.habitat import (
+    NativeHabitatConfig,
+    SbxHabitatConfig,
+    SrtHabitatConfig,
+)
 from octomate.config.tentacles import TentacleConfigVariant
 from octomate.config.trunkline import TrunklineConfig
 from octomate.habitat import NativeHabitat
@@ -56,6 +63,7 @@ from octomate.managers.files import FileManager
 from octomate.managers.storages import HostStorageManager
 from octomate.schemas.habitat import HabitatScope
 from octomate.schemas.thread import ThreadKey
+from octomate.schemas.user import HabitatPreferences
 from octomate.server import Server
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.fastapi import FastapiTentacle
@@ -909,7 +917,13 @@ async def test_desktop_selects_agents_before_installation(
             for name in agents
         }
 
-    with parent, child, patch("desktop.host.probe_host_agents", side_effect=discover):
+    with (
+        parent,
+        child,
+        patch("desktop.host.probe_host_agents", side_effect=discover),
+        patch("desktop.host.shutil.which", return_value=None),
+        patch("desktop.host.discover_reh_dir", return_value=tmp_path / "Mac's runtime"),
+    ):
         if "deepseek" in selected:
             with pytest.raises(ValueError, match="selection"):
                 await prepare_launch(config, tmp_path, child, None)
@@ -917,12 +931,42 @@ async def test_desktop_selects_agents_before_installation(
             return
         setup, probes = await prepare_launch(config, tmp_path, child, None)
         assert setup == Setup(username="alice", agents=set(selected), history="7")
-        assert json.loads(parent.recv(1024)) == {
+        review = json.loads(parent.recv(4096))
+        command = shlex.split(review["habitats"]["srt"].pop("command"))
+        assert command == [
+            sys.executable,
+            "-I",
+            "-B",
+            "-m",
+            "octomate_cli.main",
+            "habitat",
+            "setup",
+            "srt",
+            "--install",
+            "--reh-dir",
+            str(tmp_path / "Mac's runtime"),
+        ]
+        assert review == {
+            "habitats": {
+                "srt": {
+                    "installed": False,
+                    "ready": False,
+                    "configured": False,
+                    "modes": ["workspace", "hosted"],
+                },
+                "sbx": {
+                    "installed": False,
+                    "ready": False,
+                    "configured": False,
+                    "modes": ["workspace", "hosted"],
+                },
+            },
+            "agentModes": {"codex": "workspace", "claude": "hosted"},
             "agents": {
                 "codex": "credentials detected",
                 "claude": "credentials detected",
                 "deepseek": "signed out",
-            }
+            },
         }
     assert set(config.tentacles) == {"ui", "desktop", *selected}
     assert set(probes) == {"deepseek", *selected}
@@ -937,6 +981,308 @@ async def test_desktop_selects_agents_before_installation(
     assert "deepseek" not in reopened.tentacles
     if len(selected) == 2:
         assert path.read_text() == original
+
+
+async def test_desktop_checks_habitat_before_saving_workspace(
+    in_memory_engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    home = config_home()
+    home.mkdir()
+    image = "sandbox@sha256:" + "b" * 64
+    (home / "octomate.yaml").write_text(
+        f"port: 9012\nhabitats:\n  native: {{type: native}}\n  sbx: {{type: sbx, image: '{image}'}}\n"
+    )
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(auth=auth)
+    config.tentacles.update(
+        codex=CodexConfig(), claude=ClaudeCodeConfig(), deepseek=DeepseekConfig()
+    )
+    parent, child = socket.socketpair()
+    probes = {
+        name: AgentProbeResult("credentials detected", HostProvider(name))
+        for name in ("claude", "codex", "deepseek")
+    }
+    with (
+        parent,
+        child,
+        parent.makefile("rb") as stream,
+        patch("desktop.host.apply_desktop_defaults", return_value=probes),
+        patch(
+            "desktop.host.discover_reh_dir", side_effect=[None, None, None, tmp_path]
+        ),
+        patch("desktop.host.parse_reh_version", return_value=(1, 143, 17232)),
+        patch("desktop.host.shutil.which", return_value="/usr/local/bin/tool"),
+        patch("desktop.host.check_habitat") as check,
+    ):
+        parent.sendall(
+            b'{"check":"srt"}\nskip\n{"check":"srt"}\n'
+            b'{"username":"alice","agents":["codex","claude","deepseek"],'
+            b'"habitats":["srt","sbx"],"isolation":{'
+            b'"codex":{"name":"srt","mode":"workspace"},'
+            b'"claude":{"name":"srt","mode":"hosted"},'
+            b'"deepseek":{"name":"sbx","mode":"workspace"}}}\n'
+        )
+        setup, _ = await prepare_launch(config, tmp_path, child, None)
+        assert json.loads(stream.readline())["chooseUsername"]
+        review = json.loads(stream.readline())
+        command = shlex.split(review["habitats"]["srt"].pop("command"))
+        assert command[-4:] == ["habitat", "setup", "srt", "--install"]
+        assert review["habitats"] == {
+            "srt": {
+                "installed": True,
+                "ready": False,
+                "configured": False,
+                "modes": ["workspace", "hosted"],
+            },
+            "sbx": {
+                "installed": True,
+                "ready": True,
+                "configured": True,
+                "modes": ["hosted", "workspace"],
+            },
+        }
+        assert json.loads(stream.readline())["count"] == [1, 2]
+        assert "error" in json.loads(stream.readline())
+        assert json.loads(stream.readline())["count"] == [1, 2]
+        assert json.loads(stream.readline())["count"] == [2, 2]
+        assert json.loads(stream.readline()) == {"checked": "srt"}
+        assert check.call_count == 2
+        assert check.call_args_list[0].args == ("sbx",)
+        check.assert_called_with("srt", check=True, reh_dir=tmp_path)
+        reopened = OctomateConfig(auth=auth)
+        assert reopened.port == 9012
+        assert reopened.habitats == config.habitats
+        assert reopened.habitats["srt"] == SrtHabitatConfig(reh_dir=tmp_path)
+        assert reopened.habitats["sbx"] == SbxHabitatConfig(image=image)
+        app = Octomate(config=config)
+        for name, agent in config.tentacles.items():
+            app.connect(build_tentacle(name, agent, app))
+        for name, mode in review["agentModes"].items():
+            assert mode in app.agents[name].habitable
+        with (
+            patch.object(Server, "startup"),
+            patch.object(DesktopServer, "upgrade_bundle"),
+        ):
+            server = DesktopServer(app, child, setup)
+            await server.startup()
+            owner = await server.auth.local_owner()
+            assert owner is not None
+            saved = await app.users.saved_preferences(owner.id)
+            assert saved["agents"] == {
+                "codex": {"habitat": HabitatPreferences(name="srt", mode="workspace")},
+                "claude": {"habitat": HabitatPreferences(name="srt", mode="hosted")},
+                "deepseek": {
+                    "habitat": HabitatPreferences(name="sbx", mode="workspace")
+                },
+            }
+        await app.habitats.close()
+
+
+async def test_desktop_discovers_ready_habitats_without_installing(
+    in_memory_engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    config_home().mkdir()
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(auth=auth)
+    config.habitats = {"native": NativeHabitatConfig()}
+    digest = "sha256:" + "c" * 64
+    parent, child = socket.socketpair()
+    with (
+        parent,
+        child,
+        parent.makefile("rb") as stream,
+        patch("desktop.host.apply_desktop_defaults", return_value={}),
+        patch("desktop.host.shutil.which", return_value="/usr/local/bin/tool"),
+        patch("desktop.host.discover_reh_dir", return_value=tmp_path),
+        patch("desktop.host.parse_reh_version", return_value=(1, 143, 17232)),
+        patch("desktop.host.check_habitat") as check,
+        patch("desktop.host.platform.machine", return_value="arm64"),
+        patch("desktop.host.subprocess.run") as inspect,
+        patch("desktop.host.subprocess.Popen") as build,
+    ):
+        inspect.return_value.returncode = 0
+        inspect.return_value.stdout = f"linux/arm64 octomate-sandbox@{digest}\n"
+        parent.sendall(b'{"username":"alice","habitats":["sbx"]}\n')
+        await prepare_launch(config, tmp_path, child, None)
+        assert json.loads(stream.readline()) == {"chooseUsername": True}
+        choices = json.loads(stream.readline())["habitats"]
+        assert choices["srt"]["ready"]
+        assert choices["sbx"]["ready"]
+        assert check.call_count == 2
+        inspect.assert_called_once()
+        assert inspect.call_args.args[0][:3] == ["docker", "image", "inspect"]
+        build.assert_not_called()
+        assert "srt" not in config.habitats
+        assert config.habitats["sbx"] == SbxHabitatConfig(
+            image=f"octomate-sandbox:{APP_VERSION}@{digest}"
+        )
+
+
+async def test_app_sbx_discovery_requires_a_usable_local_image() -> None:
+    configured = SbxHabitatConfig(image="octomate-sandbox:0.0.0@sha256:" + "a" * 64)
+    with (
+        patch("desktop.host.shutil.which", return_value="/usr/local/bin/tool"),
+        patch("desktop.host.check_habitat"),
+        patch("desktop.host.platform.machine", return_value="arm64"),
+        patch("desktop.host.subprocess.run") as inspect,
+        patch("desktop.host.subprocess.Popen") as build,
+    ):
+        inspect.return_value.returncode = 0
+        inspect.return_value.stdout = "linux/amd64 octomate-sandbox@sha256:" + "a" * 64
+        assert await HabitatCheck(check="sbx").discover(None) is None
+        inspect.return_value.returncode = 1
+        assert await HabitatCheck(check="sbx").discover(configured) is None
+        build.assert_not_called()
+
+
+def test_app_sbx_setup_reuses_configured_image() -> None:
+    configured = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
+    parent, child = socket.socketpair()
+    with parent, child, patch("desktop.host.check_habitat") as check:
+        assert HabitatCheck(check="sbx").prepare(child, configured) is configured
+        check.assert_called_once_with("sbx", check=True)
+        assert json.loads(parent.recv(1024))["count"] == [1, 1]
+
+
+def test_app_sbx_setup_stops_before_build_if_docker_is_offline() -> None:
+    parent, child = socket.socketpair()
+    with (
+        parent,
+        child,
+        patch("desktop.host.check_habitat"),
+        patch("desktop.host.shutil.which", return_value="docker"),
+        patch("desktop.host.subprocess.run") as run,
+    ):
+        run.return_value.returncode = 1
+        with pytest.raises(ValueError, match="Start the Docker engine"):
+            HabitatCheck(check="sbx").prepare(child)
+        assert [args.args[0][1] for args in run.call_args_list] == ["image", "info"]
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_app_sbx_build_pins_manifest_digest(tmp_path: Path, skip: bool) -> None:
+    digest = "sha256:" + "b" * 64
+    parent, child = socket.socketpair()
+    with (
+        parent,
+        child,
+        patch("desktop.host.check_habitat") as check,
+        patch("desktop.host.shutil.which", return_value="docker"),
+        patch("desktop.host.TemporaryDirectory") as directory,
+        patch("desktop.host.subprocess.run") as engine,
+        patch("desktop.host.subprocess.Popen") as build,
+    ):
+        directory.return_value.__enter__.return_value = tmp_path
+        (tmp_path / "image.json").write_text(
+            json.dumps({"containerimage.digest": digest})
+        )
+        engine.return_value.returncode = 0
+        engine.return_value.stdout = ""
+        process = build.return_value.__enter__.return_value
+        process.returncode = 0
+        output = tmp_path / "build.log"
+        output.write_text(
+            "#5 [stage-2  7/16] RUN uv sync --locked\n"
+            "#5 1.1 private output\n"
+            "#6 [stage-2 10/16] COPY private files\n"
+            "#7 exporting to image\n"
+        )
+        with output.open() as process.stdout:
+            if skip:
+                parent.sendall(b"skip\n")
+                with pytest.raises(ValueError, match="skipped"):
+                    HabitatCheck(check="sbx").prepare(child)
+                process.terminate.assert_called_once()
+                return
+            sbx = HabitatCheck(check="sbx").prepare(child)
+        child.shutdown(socket.SHUT_WR)
+        with parent.makefile("rb") as stream:
+            events = [json.loads(line) for line in stream]
+        assert [event["count"] for event in events] == [[1, 4], [2, 4]] + [
+            [3, 4]
+        ] * 4 + [[4, 4]]
+        assert "7/16 · Installing Python packages" in events[3]["detail"]
+        assert "private" not in json.dumps(events)
+        check.assert_called_once_with("sbx", check=True)
+        assert "images/sandbox/Dockerfile" in build.call_args.args[0]
+        assert isinstance(sbx, SbxHabitatConfig)
+        assert sbx.image.endswith("@" + digest)
+
+
+@pytest.mark.parametrize("choice", [None, "cancel-restart", "skip", "all"])
+async def test_rediscover_reviews_opt_outs_without_changing_owner_or_manual_agents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, choice: str | None
+) -> None:
+    monkeypatch.setenv("OCTOMATE_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("OCTOMATE_HOME")
+    config_home().mkdir()
+    path = config_home() / "tentacles.yaml"
+    original = (
+        "tentacles:\n  ui: {type: web, static_dir: '@desktop'}\n"
+        "  codex: {type: codex, host_provider: true, enabled: false}\n"
+        "  deepseek: {type: deepseek, enabled: false}\n"
+    )
+    path.write_text(original)
+    auth = auth_config()
+    auth.local.enabled = True
+    config = OctomateConfig(auth=auth)
+    manual = config.tentacles["deepseek"].model_copy(deep=True)
+    parent, child = socket.socketpair()
+    results = {
+        name: AgentProbeResult("credentials detected", HostProvider(name))
+        for name in ("codex", "claude")
+    }
+    with (
+        parent,
+        child,
+        patch("desktop.host.probe_host_agents", return_value=results) as probe,
+        patch("desktop.host.install_dependencies") as install,
+    ):
+        history = None if choice == "skip" else "all"
+        if choice is not None:
+            parent.sendall(
+                Setup(agents={"codex"}, history=history).model_dump_json().encode()
+                + b"\n"
+            )
+        if choice in (None, "cancel-restart"):
+            parent.shutdown(socket.SHUT_WR)
+            with pytest.raises(SystemExit):
+                await prepare_launch(config, tmp_path, child, None, rediscover=True)
+            assert install.called is (choice == "cancel-restart")
+            assert path.read_text() == original
+            return
+        pending = asyncio.create_task(
+            prepare_launch(config, tmp_path, child, None, rediscover=True)
+        )
+        with parent.makefile("rb") as responses:
+            review = json.loads(await asyncio.to_thread(responses.readline))
+            assert json.loads(await asyncio.to_thread(responses.readline)) == {
+                "readyToRestart": True
+            }
+        install.assert_called_once_with(config, child)
+        assert path.read_text() == original
+        parent.sendall(b"restart\n")
+        setup, probes = await pending
+        assert set(probe.call_args.args[0]) == {"codex", "claude"}
+        assert review == {
+            "agents": {
+                "codex": "credentials detected",
+                "claude": "credentials detected",
+            },
+            "disabled": ["codex"],
+        }
+    assert setup == Setup(agents={"codex"}, history=history)
+    assert set(probes) == {"codex"}
+    reopened = OctomateConfig(auth=auth)
+    assert "codex" not in reopened.tentacles
+    assert not reopened.tentacles["claude"].enabled
+    assert reopened.tentacles["deepseek"] == manual
 
 
 async def test_desktop_installs_the_octomate_pack_only_once(

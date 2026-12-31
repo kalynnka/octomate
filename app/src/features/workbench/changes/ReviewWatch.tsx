@@ -8,7 +8,7 @@ export function ReviewWatch({
   onFailureChange,
 }: {
   threadId: string
-  onFailureChange?: (threadId: string, failed: boolean) => void
+  onFailureChange: (threadId: string, failed: boolean) => void
 }) {
   const client = useQueryClient()
   const revision = useWorkbench(s => s.workspaceRevision)
@@ -16,11 +16,11 @@ export function ReviewWatch({
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
-    onFailureChange?.(threadId, failed)
+    onFailureChange(threadId, failed)
   }, [threadId, failed, onFailureChange])
 
   useEffect(() => () => {
-    onFailureChange?.(threadId, false)
+    onFailureChange(threadId, false)
   }, [threadId, onFailureChange])
 
   useEffect(() => {
@@ -57,6 +57,5 @@ export function ReviewWatch({
     }
   }, [client, threadId, revision])
 
-  if (onFailureChange) return null
-  return failed ? <p role="alert" className="trk-review-warning">Live Git updates stopped. Refresh to check for changes.</p> : null
+  return null
 }

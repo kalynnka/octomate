@@ -420,16 +420,25 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
     next.splice(target, 0, id)
     reorder.mutate(next)
   }
+  const desktop = globalThis.window?.octomateDesktop?.config
+  const discovery = useMutation({ mutationFn: async () => desktop?.rediscoverAgents() })
   const toolbar = (
-    <div className="trk-agent-toolbar">
-      <BracketTabs tabs={[{ id: 'agents', label: 'Agents' }, { id: 'providers', label: 'Providers' }]}
-        current={view} onPick={onView} />
-      {view === 'agents' && <span className="trk-agent-legend">
-        <span><i data-default="current" /> New chat default</span>
-        <span><i data-default="server" /> Server default</span>
-        <span><i className="trk-agent-unsaved" /> Unsaved</span>
-      </span>}
-    </div>
+    <>
+      <div className="trk-agent-toolbar">
+        <BracketTabs tabs={[{ id: 'agents', label: 'Agents' }, { id: 'providers', label: 'Providers' }]}
+          current={view} onPick={onView}
+          action={desktop?.rediscoverAgents && {
+            label: 'Rediscover', title: 'Choose local agents and import conversations',
+            disabled: discovery.isPending, onClick: () => discovery.mutate(),
+          }} />
+        {view === 'agents' && <span className="trk-agent-legend">
+          <span><i data-default="current" /> New chat default</span>
+          <span><i data-default="server" /> Server default</span>
+          <span><i className="trk-agent-unsaved" /> Unsaved</span>
+        </span>}
+      </div>
+      {discovery.isError && <p className="trk-agent-notice" role="alert">Could not rediscover agents. Try again.</p>}
+    </>
   )
   if (view === 'providers') {
     return (
@@ -447,7 +456,7 @@ export function AgentsPanel({ view, onView, agents, providers, options, preferen
     const { id } = info
     const saved = preferences?.agents?.[id]
     const config = preferences && options?.[id]
-    const agentProvider = config?.agent_provider ? `${config.agent_provider}(host)` : 'Not detected'
+    const agentProvider = config?.agent_provider ? `${config.agent_provider}(host)` : 'Agent-managed'
     const draft = { ...saved, ...drafts[id] }
     const provider = draft.provider ?? config?.default.provider
     const catalog = config && catalogFor(config, provider)

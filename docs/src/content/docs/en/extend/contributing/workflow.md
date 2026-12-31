@@ -39,11 +39,11 @@ The [Release workflow](https://github.com/kalynnka/octomate/blob/main/.github/wo
 | CLI | `cli/` | `octomate-cli-v0.0.8` |
 | Protocol | `protocol/` | `octomate-protocol-v0.0.6` |
 | Web app | `app/` | `octomate-web-v0.1.0` |
-| Mac app | `desktop/` and bundled changes from `app/` | `octomate-app-v0.1.0-beta.1` |
+| Mac app | `desktop/`, bundled Web UI and Python core | `octomate-app-v0.1.0-beta.1` |
 
 Before `1.0.0`, the Python packages and web app increment the minor version for breaking changes and the patch version for features and fixes.
 
-The Mac app bundles the web UI. A web fix therefore goes into both changelogs, while a Mac-only fix leaves the web version unchanged. A commit touching both paths appears once per changelog. A web-only `Release-As` affects just the web version.
+Web fixes and core changes under `octomate/`, `tentacles/`, `pyproject.toml` or `uv.lock` also trigger a Mac release. A Mac-only fix leaves the web and core versions unchanged. Each commit appears once per changelog. A `Release-As` footer for a bundled component applies only to that component.
 
 The workflow runs `uv lock` on the release PR. After merge, Release Please creates the tags and GitHub releases. Once checks pass, CI publishes the selected Python distributions to PyPI and attaches the web `.tar.gz` and Apple silicon `.dmg` to their respective [GitHub releases](https://github.com/kalynnka/octomate/releases), each with a `.sha256` checksum.
 

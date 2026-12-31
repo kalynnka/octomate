@@ -120,15 +120,25 @@
 .trk-workbench-markdown .trk-md { font: 400 12px/1.6 'Noto Serif SC', serif; }
 .trk-workbench-file-panel:not(:has(.trk-workbench-file-footer))::after { content: ''; flex: 0 0 var(--trk-footer-h); margin-top: auto; background: var(--trk-footer-bg); }
 .trk-workbench-file-footer, .trk-workbench-sidebar-footer { display: flex; align-items: center; flex-shrink: 0; box-sizing: border-box; height: var(--trk-footer-h); background: var(--trk-footer-bg); padding: 0 10px; color: var(--fg-3); font: 400 8px var(--font-mono); }
+.trk-workbench-sidebar-footer { font-weight: 700; }
 .trk-workbench-file-footer { margin-top: auto; justify-content: space-between; flex-wrap: wrap; align-content: center; gap: 2px 6px; }
 .trk-workbench-file-failure {
   grid-template: minmax(0, 1fr) auto minmax(5lh, 1fr) / min(100%, 64ch);
   min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges;
 }
-.trk-workbench-file-failure > p { grid-row: 2; margin: 0 0 10px; text-align: center; }
+.trk-workbench-file-failure > p { grid-row: 2; margin: 0 0 10px; color: var(--fg-1); font: 600 13px/1.5 var(--font-sans); }
 .trk-workbench-file-failure > details { grid-row: 3; min-width: 0; }
-.trk-workbench-file-failure summary { width: fit-content; margin-inline: auto; cursor: pointer; }
-.trk-workbench-file-error { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; user-select: text; }
+.trk-workbench-file-failure summary { display: flex; align-items: center; gap: 6px; width: fit-content; cursor: pointer; list-style: none; }
+.trk-workbench-file-failure summary:hover { color: var(--fg-1); }
+.trk-workbench-file-failure summary:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+.trk-workbench-file-failure .lt-disclose { font: 500 14px/1 var(--font-mono); }
+.trk-workbench-file-failure details[open] .lt-disclose { transform: rotate(90deg); }
+.trk-workbench-file-error {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px;
+  margin: 10px 0 0; padding-block: 10px; border-top: 1px solid var(--line-divider); user-select: text;
+}
+.trk-workbench-file-error dt { font-weight: 600; }
+.trk-workbench-file-error dd { margin: 0; color: var(--fg-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 .trk-workbench-file-skeleton { padding: 10px 0; overflow: hidden; }
 .trk-workbench-file-skeleton > div { display: flex; align-items: center; height: 19px; }
 .trk-workbench-file-skeleton > div > span:first-child { width: 10px; height: 7px; margin: 0 15px; flex-shrink: 0; }
@@ -221,6 +231,7 @@
 .trk-workbench-tree { flex: 1; min-height: 0; overflow: auto; position: relative; }
 .trk-workbench-tree:focus-visible { outline: 1px solid var(--fg-2); outline-offset: -1px; }
 .trk-workbench-tree-row { position: absolute; inset-inline: 0; display: flex; align-items: center; gap: 6px; box-sizing: border-box; padding-right: 10px; cursor: pointer; color: var(--fg-2); font: 400 10px var(--font-mono); }
+[data-theme="dark"] [data-file-icon="markdown"] { filter: brightness(2); }
 .trk-workbench-tree-row > .lt-disclose { width: 8px; flex-shrink: 0; text-align: center; }
 .trk-workbench-tree-row > svg { flex-shrink: 0; }
 .trk-workbench-tree-row[aria-expanded] > svg { color: var(--color-accent); }
@@ -283,8 +294,9 @@
   .trk-workbench-panes[data-split] > .trk-workbench-thread, .trk-workbench-resizer, .trk-workbench-split-target { display: none; }
 }
 
-#trk-sidebar-changes .trk-outline-heading { width: 100%; padding-right: 10px; border-top: 1px solid var(--line-divider); }
+#trk-sidebar-changes .trk-outline-heading { width: 100%; gap: 7px; padding-inline: 10px; border-top: 1px solid var(--line-divider); }
 .trk-repositories-heading { padding: 0; gap: 0; }
+#trk-sidebar-changes .trk-outline-heading .lt-disclose { flex-basis: 13px; }
 #trk-sidebar-changes .trk-repositories-heading .trk-outline-heading { flex: 1; height: 100%; min-width: 0; border-top: 0; background: transparent; }
 #trk-sidebar-changes .trk-repositories-heading .trk-outline-heading:enabled:hover { background: var(--hover); }
 .trk-repositories-heading .trk-outline-heading:disabled { cursor: default; }
@@ -293,16 +305,6 @@
 #trk-sidebar-changes > .trk-outline-heading[aria-expanded=false]:not(:hover) { background: var(--trk-footer-bg); }
 #trk-sidebar-changes .trk-outline-heading small { font-weight: 700; font-size: 9px; color: var(--fg-2); }
 #trk-sidebar-changes .trk-review-row .trk-outline-heading small { min-width: 3ch; padding: 2px 5px; border-radius: 10px; background: var(--hover); text-align: center; letter-spacing: normal; }
-.trk-review-warning { margin: 0; padding: 6px 10px; font: var(--meta); color: var(--color-red); }
-.trk-workbench-sidebar-head .trk-review-warning {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 0 4px;
-  font: 500 9px/1.2 var(--font-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .trk-review-list { flex: 1; min-height: 0; overflow: auto; color: var(--fg-2); font: 400 10px/1.5 var(--font-mono); }
 .trk-review-list p, .trk-review-list .trk-workbench-tree-skeleton { margin: 0; padding: 12px; overflow-wrap: anywhere; }
 #trk-sidebar-changes > .trk-review-list { flex-basis: auto; max-height: 100%; }

@@ -7,13 +7,14 @@ from unittest.mock import Mock
 import pytest
 import typer
 import yaml
-from octomate_cli import habitat
+from octomate_cli import habitat, srt
 from octomate_cli import sbx as sbx_cli
 from octomate_cli.habitat import HabitatProvider
 from octomate_cli.installation import DeploymentTarget
 from octomate_cli.main import app
 from octomate_cli.wizard.agents import AGENTS
 from octomate_cli.wizard.habitat import habitat_step
+from rich.text import Text
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -167,6 +168,66 @@ def test_native_override_does_not_inherit_sbx() -> None:
     ) == ({"claude": HabitatProvider.native, "codex": HabitatProvider.sbx}, image)
 
 
+@pytest.mark.parametrize("args", [["srt", "--check"], ["sbx"]])
+def test_install_only_applies_to_srt_setup(args: list[str]) -> None:
+    result = runner.invoke(app, ["habitat", "setup", *args, "--install"])
+    assert result.exit_code == 2
+    assert "Use --install only with SRT" in Text.from_ansi(result.output).plain
+
+
+def test_srt_install_and_recheck_without_global_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", "/nonexistent")
+    monkeypatch.setattr(habitat.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(habitat.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(srt, "discover_reh_dir", lambda: None)
+    reh = tmp_path / "Mac's runtime"
+    local = tmp_path / ".local"
+    entry = local / "bin/srt"
+    sdk = local / "bin/index.js"
+
+    def extract(url: str, directory: Path, algorithm: str, digest: str) -> None:
+        if algorithm == "sha256":
+            assert "vscodium-reh-darwin-arm64" in url
+            assert digest == srt.REH_DIGESTS["arm64"]
+            (directory / "out").mkdir(parents=True)
+            (directory / "out/server-main.js").touch()
+            (directory / "node").touch(mode=0o755)
+            (directory / "product.json").write_text(
+                f'{{"version":"{srt.REH_VERSION}"}}'
+            )
+        else:
+            assert "registry.npmjs.org/npm" in url
+            assert digest == srt.NPM_DIGEST
+
+    def run(
+        command: list[str | Path], **kwargs: str | bool | dict[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        if "install" in command:
+            assert command[0] == str(reh / "node")
+            assert str(command[1]).endswith("/npm-cli.js")
+            assert "--ignore-scripts" in command
+            entry.parent.mkdir(parents=True)
+            entry.touch(mode=0o755)
+            sdk.touch()
+        else:
+            assert command[-1] == sdk.as_uri()
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    unpack = Mock(side_effect=extract)
+    monkeypatch.setattr(srt, "extract_verified", unpack)
+    execute = Mock(side_effect=run)
+    monkeypatch.setattr(habitat.subprocess, "run", execute)
+    args = ["habitat", "setup", "srt", "--install", "--reh-dir", str(reh)]
+    for _ in range(2):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+    assert unpack.call_count == 2
+    assert execute.call_count == 3
+
+
 @pytest.mark.parametrize("missing", ["srt", "reh_dir", "node", "sdk", None])
 def test_srt_setup_checks_runtime_installation(
     tmp_path: Path,
@@ -184,11 +245,12 @@ def test_srt_setup_checks_runtime_installation(
         entry.with_name("index.js").touch()
     lookup = Mock(return_value=None if missing == "srt" else str(entry))
     monkeypatch.setattr(habitat.shutil, "which", lookup)
+    monkeypatch.setattr(srt, "discover_reh_dir", lambda: None)
     args = ["habitat", "setup", "srt", "--check"]
     if missing != "reh_dir":
         args.extend(["--reh-dir", str(tmp_path)])
     result = runner.invoke(app, args)
-    lookup.assert_called_once_with("srt")
+    assert lookup.call_args_list[0].args == ("srt",)
     assert result.exit_code == (0 if missing is None else 2), result.output
     if missing is None:
         assert "Runtime isolation is checked when a habitat starts" in result.output

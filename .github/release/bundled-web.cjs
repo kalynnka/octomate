@@ -6,9 +6,13 @@ const versionFooter = /^release-as:.*$/gim;
 class BundledWeb extends ManifestPlugin {
   async preconfigure(strategies, commits) {
     const included = new Set(commits.desktop.map((commit) => commit.sha));
-    for (const commit of commits.app) {
+    const core = commits["."].filter((commit) =>
+      commit.files?.some((file) => /^(octomate\/|tentacles\/|pyproject\.toml$|uv\.lock$)/.test(file)),
+    );
+    for (const commit of [...commits.app, ...core]) {
       if (included.has(commit.sha)) continue;
-      // The app embeds web changes, but a web-only Release-As belongs to the web version.
+      included.add(commit.sha);
+      // Each bundled component keeps its own Release-As override.
       const { message, pullRequest } = commit;
       commits.desktop.push({
         ...commit,

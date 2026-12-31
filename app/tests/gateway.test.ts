@@ -753,7 +753,7 @@ for (const [text, disabled] of [['A message', true], ['/effort high', true], ['/
       return createElement(AssistantRuntimeProvider, { runtime }, createElement(Composer))
     }
     const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(NativeComposer)))
-    assert.match(html, /placeholder="synced session · read-only · \/ for gateway operations"/)
+    assert.match(html, /placeholder="synced session · \/ for gateway operations"/)
     assert.match(html, /<button[^>]*disabled=""[^>]*aria-label="Permission mode"/)
     assert.equal(/<button[^>]*disabled=""[^>]*>Send ↵<\/button>/.test(html), disabled)
   })

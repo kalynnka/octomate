@@ -14,6 +14,10 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 })
     await page.clock.install()
     await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' })
+    const setTheme = async (colorScheme: 'light' | 'dark') => {
+      await page.emulateMedia({ colorScheme })
+      await expect(page.locator('html')).toHaveCSS('color-scheme', colorScheme)
+    }
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     const timestamp = '2026-11-04T02:00:00Z'
     const thread: ApiThread = {
@@ -228,8 +232,8 @@ for (const width of [1280, 390]) {
     if (width === 1280) await page.getByRole('button', { name: 'Timeline panel', exact: true }).press('Enter')
     await expect(thought).toBeVisible()
     await read.getByRole('button').press('Enter')
-    for (const theme of ['dark', 'light']) {
-      await page.getByRole('button', { name: `Switch to ${theme}`, exact: true }).press('Enter')
+    for (const theme of ['dark', 'light'] as const) {
+      await setTheme(theme)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       await log.locator('.trk-ledger-col').screenshot({ animations: 'disabled', path: `/private/tmp/trunkline-bars-${width}-${theme}-folded.png` })
       await thought.getByRole('button').press('Enter')
@@ -299,8 +303,8 @@ for (const width of [1280, 390]) {
     await expect(liveGroup.locator('summary')).toHaveText('Verifying visibility')
     await expect(liveGroup.locator('.trk-tool-toggle')).toHaveCount(3)
     await expect(liveThought.locator('.trk-tool-status > span').first()).toHaveCSS('width', '5px')
-    for (const theme of ['dark', 'light']) {
-      await page.getByRole('button', { name: `Switch to ${theme}`, exact: true }).press('Enter')
+    for (const theme of ['dark', 'light'] as const) {
+      await setTheme(theme)
       await expect(liveGroup.locator('.trk-trace-title')).toHaveCSS('animation-name', 'trk-text-shimmer')
       await expect(liveTool.locator('.trk-tool-name > .trk-trace-label')).toHaveCSS('animation-name', 'trk-text-shimmer')
       await expect(liveGroup.locator('.trk-tool-name > .trk-trace-label').first()).toHaveCSS('animation-name', 'none')
@@ -382,7 +386,7 @@ for (const width of [1280, 390]) {
     await failedTool.getByRole('button').press('Enter')
     await expect(failedTool.locator('pre').last()).toHaveText('UI inspection denied.')
     await failedTool.screenshot({ animations: 'disabled', path: `/private/tmp/trunkline-tool-group-${width}-failed-light.png` })
-    await page.getByRole('button', { name: 'Switch to dark', exact: true }).press('Enter')
+    await setTheme('dark')
     await failedTool.screenshot({ animations: 'disabled', path: `/private/tmp/trunkline-tool-group-${width}-failed-dark.png` })
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await expect(log.locator('.trk-activity-group')).toHaveCount(0)
@@ -461,8 +465,8 @@ for (const width of [1280, 390]) {
         await expect(identity.getByRole('img')).not.toHaveCSS('mask-image', 'none')
       }
       if (agentId === 'codex') {
-        for (const theme of ['light', 'dark']) {
-          await page.getByRole('button', { name: `Switch to ${theme}`, exact: true }).press('Enter')
+        for (const theme of ['light', 'dark'] as const) {
+          await setTheme(theme)
           await log.locator('.trk-ledger-col').screenshot({ animations: 'disabled', path: `/private/tmp/trunkline-agent-identity-${width}-${theme}.png` })
         }
       }

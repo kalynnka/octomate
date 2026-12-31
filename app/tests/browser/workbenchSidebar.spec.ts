@@ -2,6 +2,35 @@ import { threadDetail } from './threadDetail'
 import { expect, test } from '@playwright/test'
 import { decodeWorkspaceFrame, encodeWorkspaceFrame } from '../../src/lib/api/workspaceProtocol'
 
+test('the Mac sidebar button folds only the thread list', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.octomateDesktop = { isDesktop: true, platform: 'darwin' }
+  })
+  await page.routeWebSocket(/\/api\/live/, () => {})
+  await page.route(url => url.pathname.startsWith('/api/'), route => {
+    const path = new URL(route.request().url()).pathname
+    const user = { id: 'owner', username: 'owner', name: 'Owner' }
+    if (path === '/api/auth/me') return route.fulfill({ json: user })
+    if (path === '/api/system/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
+    if (path === '/api/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+    return route.fulfill({ json: [] })
+  })
+  await page.goto('/')
+  const toggle = page.locator('.trk-sidebar-head [aria-controls="trk-channel-list"]')
+  const rail = page.locator('.trk-activity-rail')
+  await expect(toggle).toHaveAccessibleName('Hide threads')
+  const theme = page.locator('#trk-chathead').getByRole('button', { name: 'Toggle theme' })
+  await expect(theme).toBeVisible()
+  await toggle.click()
+  await expect(toggle).toHaveAccessibleName('Show threads')
+  await expect(theme).toBeVisible()
+  await rail.hover()
+  await expect(page.locator('#trk-sidebar-index')).toBeHidden()
+  await expect(rail.getByRole('button', { name: 'Settings' })).toBeVisible()
+  await toggle.click()
+  await expect(page.locator('#trk-sidebar-index')).toBeVisible()
+})
+
 for (const width of [1440, 390]) {
   test(`workspace and timeline share the sidebar at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
@@ -206,6 +235,8 @@ for (const width of [1440, 390]) {
       const gear = page.locator('#trk-sb-panel button[aria-label="Settings"]')
       const footer = (await panel.locator('.trk-workbench-sidebar-footer').boundingBox())!
       const row = { y: footer.y, height: footer.height }
+      await expect(panel.locator('.trk-workbench-sidebar-footer')).toHaveCSS('font-weight',
+        await page.locator('[title="owning route"]').evaluate(el => getComputedStyle(el).fontWeight))
       expect(await gear.boundingBox()).toMatchObject(row)
       expect(await page.locator('#trk-thread-pane > :has([title="owning route"])').boundingBox()).toMatchObject(row)
       await gear.click()
@@ -214,10 +245,11 @@ for (const width of [1440, 390]) {
       await expect(page.locator('#trk-sb-panel')).not.toHaveAttribute('data-rail-expanded')
       const count = (await page.locator('.trk-sidebar-count').boundingBox())!
       expect(await page.locator('#trk-settings-cat-overview').boundingBox()).toMatchObject({ y: count.y, height: count.height })
-      const settingsResize = page.locator('#trk-mgmt-panel > .hov-resize')
-      const shadow = await settingsResize.evaluate(el => getComputedStyle(el).boxShadow)
-      await settingsResize.hover()
-      await expect(settingsResize).not.toHaveCSS('box-shadow', shadow)
+      const settings = page.locator('#trk-mgmt-panel')
+      const divider = await page.locator('#trk-sb-panel').evaluate(el => getComputedStyle(el).borderRight)
+      await expect(settings).toHaveCSS('border-right', divider)
+      await settings.locator('.hov-resize').hover()
+      await expect(settings).not.toHaveCSS('border-right', divider)
       const docs = page.getByRole('link', { name: 'Documentation (opens in a new tab)' })
       await expect(docs).toBeVisible()
       expect(await docs.boundingBox()).toMatchObject(row)

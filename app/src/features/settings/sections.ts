@@ -3,7 +3,7 @@ import type { SettingsSection } from '@/state/console'
 export type ActiveSettingsSection = Exclude<SettingsSection, ''>
 
 export interface SettingsSectionDef {
-  id: ActiveSettingsSection
+  id: ActiveSettingsSection | 'guide'
   label: string
   desktopOnly?: boolean
 }
@@ -60,13 +60,26 @@ export const settingsCategories: SettingsCategory[] = [
     sections: [
       { id: 'appearance', label: 'Appearance' },
       { id: 'composer', label: 'Composer' },
-      { id: 'telemetry', label: 'Telemetry', desktopOnly: true },
       { id: 'config', label: 'Config', desktopOnly: true },
+    ],
+  },
+  {
+    id: 'observability',
+    label: 'Observability',
+    sections: [
+      { id: 'telemetry', label: 'Telemetry', desktopOnly: true },
+    ],
+  },
+  {
+    id: 'help',
+    label: 'Help',
+    sections: [
+      { id: 'guide', label: 'Guide', desktopOnly: true },
     ],
   },
 ]
 
-export const settingsOrder: ActiveSettingsSection[] = settingsCategories.flatMap((category) =>
+export const settingsOrder = settingsCategories.flatMap((category) =>
   category.sections.map((section) => section.id),
 )
 

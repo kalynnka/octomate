@@ -13,6 +13,8 @@
       <nav class="steps" hidden aria-label="Setup progress">
         <span aria-label="Welcome"></span>
         <span aria-label="Agents"></span>
+        <span id="habitat-step" aria-label="Habitat"></span>
+        <span id="isolation-step" aria-label="Isolation"></span>
         <span aria-label="History"></span>
       </nav>
     </header>
@@ -46,6 +48,74 @@
         <p class="subtitle" id="summary"></p>
         <ul aria-label="Agent discovery"></ul>
         <p class="footnote" id="guidance"></p>
+      </div>
+      <div id="habitat" hidden>
+        <img class="brand compact" src="Octomate-hard-hat.svg" width="76" height="76" alt="">
+        <h1>Choose habitats</h1>
+        <p class="subtitle">Choose which habitats to set up alongside Native.</p>
+        <ul aria-label="Habitats">
+          <li>
+            <label>
+              <span>Native<small>Run directly on this computer.</small></span>
+              <span class="status">Included</span>
+              <input type="checkbox" role="switch" value="native" checked disabled>
+            </label>
+          </li>
+          <li>
+            <label>
+              <span>Anthropic Sandbox Runtime (SRT)<small>Lightweight isolation using the macOS sandbox.</small></span>
+              <span class="status"></span>
+              <input type="checkbox" role="switch" value="srt">
+            </label>
+            <button class="secondary" data-setup="srt"></button>
+          </li>
+          <li>
+            <label>
+              <span>Docker Sandboxes (SBX)<small>Stronger isolation in a VM. Uses more resources.</small></span>
+              <span class="status"></span>
+              <input type="checkbox" role="switch" value="sbx">
+            </label>
+            <button class="secondary" data-setup="sbx"></button>
+          </li>
+        </ul>
+      </div>
+      <div id="isolation" hidden>
+        <img class="brand compact" src="Octomate.svg" width="68" height="68" alt="">
+        <h1>Default isolation</h1>
+        <p class="subtitle">Choose a default habitat for each agent.</p>
+        <ul aria-label="Default habitat per agent"></ul>
+        <p class="footnote" id="isolation-note">You can change habitats and modes later in Settings → Agents. <a href="https://kalynnka.github.io/octomate/en/concepts/architecture/habitats-and-volumes/#2-agent--habitat-execution--test-coverage-matrix" target="_blank">Docs ↗</a></p>
+      </div>
+      <div id="habitat-setup" hidden>
+        <img class="brand compact" src="Octomate-hard-hat.svg" width="76" height="76" alt="">
+        <h1></h1>
+        <div id="srt-setup" hidden>
+          <p>Run in Terminal to install SRT, VSCodium REH, and Node.js.</p>
+          <div class="setup-command">
+            <code id="srt-command"></code>
+            <button type="button" class="secondary" id="copy-srt" aria-label="Copy command" title="Copy command">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <g><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1"/></g>
+                <path d="m5 12 4 4L19 6"/>
+              </svg>
+            </button>
+          </div>
+          <p class="footnote">REH includes Node.js. Your system Node.js stays unchanged.</p>
+        </div>
+        <div id="sbx-setup" hidden>
+          <p id="sbx-install">Install <a href="https://github.com/docker/sbx-releases/releases/tag/v0.51.0" target="_blank">Docker Sandboxes 0.51.0 ↗</a> on Apple Silicon with macOS 14 or newer.</p>
+          <p>Run <code>sbx login</code> privately in Terminal and keep SSH agent forwarding off.</p>
+          <p id="sbx-build">Start Docker with Buildx. Octomate will download dependencies and build its sandbox image locally. This can take several minutes.</p>
+          <p>Workspace mode needs no agent sign-in inside the VM. You can change the image later in Settings → Config.</p>
+        </div>
+        <p class="footnote" id="check-result" role="status"></p>
+      </div>
+      <div id="habitat-progress" hidden>
+        <img class="brand" src="Octomate-hard-hat.svg" width="88" height="88" alt="">
+        <h1 id="habitat-title"></h1>
+        <p class="subtitle" role="status"></p>
+        <div id="habitat-bar" role="progressbar" aria-labelledby="habitat-title"></div>
+        <div class="footnote"><span></span><time></time></div>
       </div>
       <div id="history" hidden>
         <div class="brand book-runner" aria-hidden="true">

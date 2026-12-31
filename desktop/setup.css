@@ -271,8 +271,68 @@ li + li::before {
   overflow-wrap: anywhere;
 }
 
-#agents label:has(:enabled) { cursor: pointer; }
-#agents label:has(:enabled):hover { background: var(--hover); }
+:is(#agents, #habitat) label:has(:enabled) { cursor: pointer; }
+:is(#agents, #habitat) label:has(:enabled):hover { background: var(--hover); }
+
+[data-theme="light"] :is(#habitat, #habitat-setup, #isolation) { --card-elevated: var(--color-surface); }
+:is(#habitat, #isolation) ul { margin-top: 14px; }
+#habitat li:not([hidden]), #habitat label, #isolation li { display: flex; align-items: center; gap: 12px; }
+#habitat li + li::before { left: 16px; }
+#habitat label, #isolation li { flex: 1; min-height: 54px; padding: 0 16px; font-weight: 550; }
+#habitat small { margin-top: 1px; font-weight: 400; color: var(--fg-2); }
+#habitat label, #habitat label > span:first-child { min-width: 0; }
+#habitat .status { flex-shrink: 0; }
+#habitat small, .footnote, #hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#habitat button { font-size: 12px; height: 28px; padding-inline: 12px; margin-right: 16px; }
+#isolation .srt-warning { display: none; }
+#isolation li:has(.srt-warning):has([value=srt]:checked) {
+  display: grid;
+  grid-template-columns: 30px 1fr auto;
+  grid-template-rows: 50px auto;
+  row-gap: 0;
+}
+#isolation li:has([value=srt]:checked) .srt-warning {
+  display: block;
+  grid-column: 2 / -1;
+  margin: 0 0 9px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--primary) 56%, var(--fg-1));
+}
+#isolation fieldset { margin: 0 0 0 auto; width: 246px; text-align: center; font-size: 13px; }
+#isolation fieldset:has(:last-child:nth-child(2)) { grid-template-columns: repeat(2, 1fr); }
+#isolation fieldset:has(:last-child:nth-child(2))::before { width: calc((100% - 6px) / 2); }
+[data-theme="light"] #isolation fieldset { --seg-thumb: var(--page-bg); }
+#habitat-setup > div { text-align: left; color: var(--fg-2); }
+:is(#habitat-setup, #isolation) a { color: var(--fg-1); text-decoration-color: var(--primary); text-underline-offset: 3px; white-space: nowrap; }
+#habitat-setup code { color: var(--fg-1); font-size: 12px; user-select: text; }
+.setup-command { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 12px; background: var(--card-elevated); border-radius: 8px; }
+.setup-command code { flex: 1; overflow-wrap: anywhere; white-space: pre-wrap; }
+#copy-srt { display: grid; place-items: center; min-width: 32px; height: 32px; padding: 0; border-radius: 7px; }
+#copy-srt svg > * { transform-origin: center; }
+#copy-srt:not(.copied) svg > path, #copy-srt.copied g { opacity: 0; transform: scale(.6); }
+#copy-srt.copied { color: var(--primary); }
+@media (prefers-reduced-motion: no-preference) {
+  #copy-srt svg > * { transition: opacity 140ms, transform 180ms ease-out; }
+}
+#check-result { color: var(--fg-1); }
+#habitat-progress .subtitle { max-width: none; }
+#habitat-bar, #habitat-progress .footnote {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  width: 320px;
+  margin-inline: auto;
+}
+#habitat-bar { margin-top: 24px; }
+#habitat-bar span { flex: 1; height: 5px; margin: 0; background: var(--seg-track); border-radius: 5px; }
+#habitat-bar .done { background: var(--primary-fill); }
+#habitat-progress .footnote { margin-top: 8px; font-variant-numeric: tabular-nums; }
 
 .agent-badge {
   width: 30px;
@@ -316,7 +376,7 @@ li .status {
   color: var(--fg-2);
 }
 
-#agents label:has(:checked) .status, .done .status {
+:is(#agents, #habitat) label:has(:checked) .status, .done .status {
   color: color-mix(in srgb, var(--color-sage) 75%, var(--color-ink));
   font-weight: 550;
 }
@@ -324,7 +384,7 @@ li .status {
 .failed .status { color: var(--color-red); font-weight: 550; }
 
 /* Apple macOS Toggle Switch */
-#agents input[type="checkbox"] {
+input[role="switch"] {
   appearance: none;
   position: relative;
   flex-shrink: 0;
@@ -337,7 +397,7 @@ li .status {
   cursor: pointer;
 }
 
-#agents input[type="checkbox"]::after {
+input[role="switch"]::after {
   content: '';
   position: absolute;
   top: 2px;
@@ -349,20 +409,20 @@ li .status {
   box-shadow: 0 1px 2.5px rgb(0 0 0 / 22%), 0 0.5px 1px rgb(0 0 0 / 12%);
 }
 
-#agents input[type="checkbox"]:checked {
+input[role="switch"]:checked {
   background: var(--primary-fill);
 }
 
-#agents input[type="checkbox"]:checked::after {
+input[role="switch"]:checked::after {
   translate: 15px 0;
 }
 
-#agents input[type="checkbox"]:disabled {
+input[role="switch"]:disabled {
   opacity: .38;
   cursor: default;
 }
 
-#agents input[type="checkbox"]:focus-visible {
+input[role="switch"]:focus-visible {
   outline: none;
   box-shadow: 0 0 0 3px var(--focus-ring);
 }
@@ -412,8 +472,8 @@ fieldset::before {
   box-shadow: 0 1px 3px rgb(0 0 0 / 12%), 0 0.5px 1px rgb(0 0 0 / 8%);
 }
 
-fieldset:has([value="30"]:checked)::before { translate: 100%; }
-fieldset:has([value="all"]:checked)::before { translate: 200%; }
+fieldset:has(label:nth-child(2) :checked)::before { translate: 100%; }
+fieldset:has(label:nth-child(3) :checked)::before { translate: 200%; }
 
 fieldset label {
   position: relative;
@@ -543,8 +603,8 @@ button:focus-visible {
   .book-runner img { transition: opacity var(--motion-fast) var(--ease-in-out), transform var(--motion-base) var(--ease-out); }
   fieldset label { transition: color var(--motion-fast); }
   fieldset::before { transition: translate var(--motion-base) var(--ease-out); }
-  #agents input[type="checkbox"] { transition: background var(--motion-fast) var(--ease-out); }
-  #agents input[type="checkbox"]::after { transition: translate var(--motion-fast) var(--ease-out); }
+  input[role="switch"] { transition: background var(--motion-fast) var(--ease-out); }
+  input[role="switch"]::after { transition: translate var(--motion-fast) var(--ease-out); }
   button { transition: scale var(--motion-fast) var(--ease-out), filter var(--motion-fast), background var(--motion-fast); }
   button:enabled:active { scale: .97; transition-duration: 65ms; }
 }

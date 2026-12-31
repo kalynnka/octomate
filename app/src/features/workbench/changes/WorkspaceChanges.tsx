@@ -221,7 +221,7 @@ const RepositoryChanges = memo(function RepositoryChanges({ root, threadId, repo
   </section>
 })
 
-export function WorkspaceChanges({ threadId, actions }: { threadId: string; actions: ReactNode }) {
+export function WorkspaceChanges({ threadId, actions, watchFailed }: { threadId: string; actions: ReactNode; watchFailed: boolean }) {
   const [filter, setFilter] = useState('')
   const [activityFilter, setActivityFilter] = useState('')
   const [activityState, setActivityState] = useState<'closed' | 'open' | 'closing'>('closed')
@@ -273,6 +273,7 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
     </div>
     <div className="trk-review-list" data-folded={activity || undefined} aria-busy={query.isFetching}>
       {current && <>
+        {watchFailed && !activity && !query.error && <p role="alert">Live Git updates stopped. Refresh to check for changes.</p>}
         <Fold open={reposOpen}><div className="trk-review-group trk-review-repos" inert={!reposOpen} aria-hidden={!reposOpen}>
           {repositories.map(({ id, name, repo }) => <button key={id} type="button" aria-pressed={id === current.id}
             title={name + ' · ' + repo.branch} onClick={() => setRepository(id)}>

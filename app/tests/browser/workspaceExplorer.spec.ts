@@ -195,6 +195,8 @@ const test = base.extend<{ workspace: Fixture }>({
           return
         }
         if (command === 'stat' || command === 'readFileStream') {
+          const code = fixture.failures.get(path)
+          if (code) return reply([command === 'stat' ? 202 : 204, id], { code, message: code })
           const metadata: Record<string, string> = fixture.includeWorkspacePath ? { workspacePath: path.replace(root.path, '/volumes/project') } : {}
           if (command === 'stat' && fixture.directories.has(path)) { reply([201, id], { ...metadata, type: 2, size: 0, mtime: 1, ctime: 1 }); return }
           const bytes = fixture.files.get(path) ?? (path.includes('/file-') ? new TextEncoder().encode('file content') : undefined)
@@ -469,6 +471,53 @@ test('selecting a Markdown result again returns from preview to the matched sour
   expect(workspace.requests.filter(request => request.command === 'readFileStream')).toHaveLength(2)
 })
 
+test('workspace supports file creation and Git actions', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  const tree = page.getByRole('tree', { name: 'Workspace files' })
+  await tree.getByRole('treeitem', { name: 'src', exact: true }).click()
+  const file = tree.getByRole('treeitem', { name: 'main.ts', exact: true })
+  await expect(file.locator('[data-file-icon="typescript"]')).toHaveAttribute('viewBox', '0 0 32 32')
+  await file.click()
+  await expect(page.getByRole('region', { name: 'main.ts source' })).toContainText('answer = 42')
+  await expect(tree.getByRole('button', { name: 'New folder' })).toBeEnabled()
+  await tree.getByRole('button', { name: 'New file' }).click()
+  const name = tree.getByRole('textbox', { name: 'New file name' })
+  await name.fill('created.ts')
+  await name.press('Enter')
+  await expect(tree.getByRole('treeitem', { name: 'created.ts' })).toBeVisible()
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('staged · Modified · src/main.ts').hover()
+  await expect(button('Unstage src/main.ts')).toBeEnabled()
+  await button('unstaged · Modified · src/main.ts').hover()
+  await expect(button('Discard changes to src/main.ts')).toBeEnabled()
+  const repo = page.locator('.trk-review-repos button[aria-pressed=true] span')
+  const heading = page.locator('.trk-review-row .trk-outline-heading').filter({ hasText: 'unstaged' })
+  const left = await heading.evaluate(node => {
+    const range = document.createRange()
+    range.selectNodeContents(node.childNodes[1])
+    return range.getBoundingClientRect().x
+  })
+  expect(left).toBeCloseTo((await repo.boundingBox())!.x, 0)
+  await button('Stage src/main.ts').click()
+  await expect.poll(() => workspace.updates).toEqual([
+    { repository: '.', action: 'stage', scope: 'unstaged', paths: ['src/main.ts'] },
+  ])
+})
+
+test('a workspace refusal is the only Git alert in the repository list', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const reason = 'Files from external sessions are not available in Trunkline.'
+  workspace.startupFailure = { code: 4409, reason }
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  const sidebar = page.getByRole('complementary', { name: 'Workbench sidebar' })
+  await expect(sidebar.getByRole('alert')).toHaveText('Could not inspect Git changes. ' + reason)
+  await expect(sidebar.locator('.trk-review-list')).toContainText(reason)
+})
+
 test('a reconnected Git comparison catches up and continues receiving changes', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`/threads/${first}`)
@@ -477,11 +526,14 @@ test('a reconnected Git comparison catches up and continues receiving changes', 
   const patch = page.getByRole('region', { name: 'main.ts diff' })
   await expect(patch).toContainText('const answer = 42')
   workspace.connections[0].socket.close({ code: 1011, reason: 'Disconnected' })
-  await expect(page.getByText(/Live Git updates stopped/)).toBeVisible()
+  const warning = page.locator('.trk-review-list').getByText(/Live Git updates stopped/)
+  await expect(warning).toBeVisible()
+  await expect(page.getByText(/Live Git updates stopped/)).toHaveCount(1)
+  expect(await warning.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   workspace.answer = 43
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
   await expect(patch).toContainText('const answer = 43')
-  await expect(page.getByText(/Live Git updates stopped/)).toHaveCount(0)
+  await expect(warning).toHaveCount(0)
   workspace.answer = 44
   workspace.change(root.path, root.path + '/src/main.ts')
   await expect(patch).toContainText('const answer = 44')
@@ -2090,26 +2142,31 @@ test('Dockerfile previews accept metadata before and after path copying was adde
 for (const width of [1440, 390]) {
   test(`file errors stay anchored when details open at ${width}px`, async ({ page, workspace }) => {
     await page.setViewportSize({ width, height: 900 })
-    workspace.directories.set(root.path, [['Dockerfile', 1]])
+    workspace.directories.set(root.path, [['.env', 1]])
+    workspace.failures.set(`${root.path}/.env`, 'NoPermissions')
     await page.goto(`/threads/${first}`)
     const toggle = page.locator('[aria-controls="trk-trace-panel"]')
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
-    await page.getByRole('treeitem', { name: 'Dockerfile' }).click()
+    await page.getByRole('treeitem', { name: '.env' }).click()
     if (width === 390) await toggle.click()
     const panel = page.locator('#trk-file-panel')
     const message = panel.getByRole('alert')
     const toggleDetails = panel.locator('summary')
-    await expect(message).toHaveText('This file no longer exists.')
+    await expect(message).toContainText('access was denied')
     const before = [(await message.boundingBox())!, (await toggleDetails.boundingBox())!]
+    expect(before[1].x).toBeCloseTo(before[0].x, 0)
     expect(before[1].y).toBeGreaterThan(before[0].y + before[0].height)
     await toggleDetails.click()
-    await expect(panel.locator('pre')).toBeVisible()
+    const details = panel.locator('.trk-workbench-file-error')
+    await expect(details.locator('dd')).toHaveText(['NoPermissions', `${root.path}/.env`, first])
+    expect((await details.boundingBox())!.x).toBeCloseTo(before[0].x, 0)
+    expect(await details.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
     await page.screenshot({ animations: 'disabled', path: `/private/tmp/inky-file-error-${width}.png` })
     expect([await message.boundingBox(), await toggleDetails.boundingBox()]).toEqual(before)
     expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
     await toggleDetails.press('Enter')
-    await expect(panel.locator('pre')).toBeHidden()
+    await expect(details).toBeHidden()
     expect([await message.boundingBox(), await toggleDetails.boundingBox()]).toEqual(before)
   })
 }

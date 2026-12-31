@@ -302,10 +302,10 @@ function PermissionChip() {
   const agent = ntOn ? ntAgent : session?.agent
   const postures = agent ? vocabularies?.[agent] : undefined
   const vocabulary = postures?.modes ?? []
-  const nativeReadOnly = !ntOn && detail?.kind === 'native_thread'
-  const switchable = !nativeReadOnly && vocabulary.length > 0
+  const externalSession = !ntOn && detail?.kind === 'native_thread'
+  const switchable = !externalSession && vocabulary.length > 0
   const declared = ntOn ? ntPermissionMode : (session?.mode ?? null)
-  const preferred = agent && !nativeReadOnly ? preferences?.agents?.[agent]?.permission_mode : undefined
+  const preferred = agent && !externalSession ? preferences?.agents?.[agent]?.permission_mode : undefined
   const mode = declared ?? preferred ?? postures?.default ?? null
   if (mode === null) return null
   const selected = vocabulary.find((option) => option.value === mode)
@@ -341,7 +341,7 @@ function PermissionChip() {
             right: Math.max(16, Math.min(window.innerWidth - rect.right, window.innerWidth - 318)),
           })
         }}
-        title={nativeReadOnly ? 'Synced native sessions are read-only.' : selected?.description ?? 'Permission mode — ⇧⇥ to switch'}
+        title={externalSession ? 'Change permissions in the original session.' : selected?.description ?? 'Permission mode — ⇧⇥ to switch'}
         className={switchable ? 'hov-border' : undefined}
         style={{
           ...composerControl,
@@ -480,8 +480,8 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
   // The channel list is the connected tentacles only, so a native channel is not
   // in it; its display name is the same table the sidebar reads.
   const channel = channelMeta(selChannel)
-  const nativeReadOnly = !ntOn && detail?.kind === 'native_thread'
-  const canInterrupt = running && !ntOn && !selConversationId && detail?.live && !nativeReadOnly
+  const externalSession = !ntOn && detail?.kind === 'native_thread'
+  const canInterrupt = running && !ntOn && !selConversationId && detail?.live && !externalSession
   const routeChip = `${channel.label.toLowerCase()}/${detail?.key ?? (thread?.key || thread?.tag) ?? '—'}`
   const modelChip = ntOn ? `${ntAgent} · ${ntModel}[${ntEffort}]` : (lastSes?.route ?? '')
   const [sesAgent, sesModel] = (lastSes?.route ?? '').split(' · ')
@@ -497,7 +497,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
   // brief or Teleport's prompt, and the op's controls replace the send row.
   const mode = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
   const reviews = useWorkbench(s => s.reviews[selThreadId])
-  const reviewing = !mode && !nativeReadOnly && !ntOn && !selConversationId && Boolean(detail?.sendKey && reviews?.length)
+  const reviewing = !mode && !externalSession && !ntOn && !selConversationId && Boolean(detail?.sendKey && reviews?.length)
   const followUp = running && canMessage
   const copy = mode ? GATEWAY_MODES[mode] : null
   const [hidden, setHidden] = useState(false)
@@ -594,7 +594,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
   const commandsId = useId()
   // The agent's own commands answer on the surface the conversation is on, and
   // are only discovered once a line starts naming one.
-  const context: CommandContextBody | null = nativeReadOnly ? null
+  const context: CommandContextBody | null = externalSession ? null
     : ntOn ? newRoute && userId ? {
       agent_id: newRoute.agent,
       address: { channel_tentacle_id: selChannel, chat_type: 'thread', chat_id: userId, user_id: userId, channel_thread_id: null, shared: false },
@@ -613,7 +613,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
   const agentName = ntOn ? ntAgent : lastSes?.agent ?? 'agent'
   const waiting = eligibility.isError ? eligibility.error.message : 'Checking available destinations…'
   const nativeNote = !ntOn && !lastSes ? null
-    : nativeReadOnly ? 'Synced native sessions are read-only. Only gateway operations are available here.'
+    : externalSession ? 'Run agent commands in the original session. Gateway commands are available here.'
       : !context ? ntOn ? 'Choose an agent to discover its commands.' : waiting
         : catalog.isError ? catalog.error.message
           : !catalog.data || catalog.data.status === 'loading' ? <Skeleton label={`Discovering ${agentName} commands`} style={{ width: 140 }} />
@@ -629,7 +629,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
   const closed: Partial<Record<GatewayOp, string>> = {
     summon: ntOn ? 'Start a conversation before handing it to another agent.' : operations ? operations.summon.reason ?? undefined : waiting,
     teleport: ntOn ? 'Start a conversation before moving it to another destination.' : operations ? operations.teleport.reason ?? undefined : waiting,
-    effort: nativeReadOnly ? 'Synced native sessions are read-only.'
+    effort: externalSession ? 'Change reasoning effort in the original session.'
       : !ntOn && !lastSes ? 'This thread has no conversation to set it on.'
       : !agents ? 'Reading the levels this route takes…'
         : !sessionRoute ? 'The runtime model is not available in the model catalog.'
@@ -638,7 +638,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
   const line = findingCommand ? readCommand(composerText, commands, closed) : null
   const pickedCommand = line?.phase === 'name' ? line.matches[0]?.command : line?.command
   const commandReason = pickedCommand?.unavailable ?? (pickedCommand && !pickedCommand.native ? closed[pickedCommand.name] : undefined)
-  const canSubmit = (canSend || reviewing) && !uploadsBlocked && !commandReason && (!nativeReadOnly || Boolean(pickedCommand && !pickedCommand.native))
+  const canSubmit = (canSend || reviewing) && !uploadsBlocked && !commandReason && (!externalSession || Boolean(pickedCommand && !pickedCommand.native))
   const submitDirective = () => {
     if (!canSubmit || (running && !followUp)) return
     const pasted = pastes.flatMap(a => a.content ?? []).filter(p => p.type === 'text').map(p => p.text)
@@ -787,7 +787,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
 
   const placeholder = ntOn
     ? 'first directive — registers the thread on send'
-    : nativeReadOnly ? 'synced session · read-only · / for gateway operations'
+    : externalSession ? 'synced session · / for gateway operations'
     : reviewing ? 'Add instructions or send the review as is…'
     : followUp ? 'Steer this turn…'
     : isReview
@@ -1065,7 +1065,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
                 maxRows={inputRows ?? 8}
                 maxLength={copy?.max}
                 placeholder={copy?.placeholder ?? placeholder}
-                submitMode={running || reviewing || mode || line || nativeReadOnly || uploadsBlocked ? 'none' : sized ? 'ctrlEnter' : 'enter'}
+                submitMode={running || reviewing || mode || line || externalSession || uploadsBlocked ? 'none' : sized ? 'ctrlEnter' : 'enter'}
                 cancelOnEscape={false}
                 unstable_focusOnScrollToBottom={false}
                 onPaste={async event => {
@@ -1076,7 +1076,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
                   }
                   const version = ++pasteVersion.current
                   const pasted = event.clipboardData.getData('text/plain')
-                  if (!mode && !nativeReadOnly && (ntOn || detail?.sendKey) && (pasted.length >= 1000 || pasted.split('\n').length >= 10)) {
+                  if (!mode && !externalSession && (ntOn || detail?.sendKey) && (pasted.length >= 1000 || pasted.split('\n').length >= 10)) {
                     event.preventDefault()
                     const input = event.currentTarget
                     const start = input.selectionStart
@@ -1323,7 +1323,7 @@ export function Composer({ canMessage, addFiles }: { canMessage: boolean; addFil
               onClick={() => canInterrupt ? void interruptRun() : line ? runCommand() : reviewing ? submitDirective() : aui.composer.send()}
               disabled={canInterrupt ? !harnessReady || interrupting : running || !canSubmit}
               aria-label={canInterrupt ? interrupting ? 'Interrupt requested' : harnessReady ? 'Interrupt run' : 'Waiting for agent' : undefined}
-              title={canInterrupt ? harnessReady ? 'Stop the current run' : 'Waiting for the agent to start' : commandReason ?? (nativeReadOnly && !canSubmit ? 'Synced native sessions are read-only. Use gateway operations to continue elsewhere.' : undefined)}
+              title={canInterrupt ? harnessReady ? 'Stop the current run' : 'Waiting for the agent to start' : commandReason ?? (externalSession && !canSubmit ? 'Reply in the original session or use Teleport to continue elsewhere.' : undefined)}
               className={followUp ? 'trk-follow-up trk-stop' : 'hov-panel'}
               style={followUp ? undefined : {
                 ...composerControl,

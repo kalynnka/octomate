@@ -4,6 +4,7 @@ import os
 import platform
 import shutil
 import subprocess
+import tarfile
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal
@@ -12,7 +13,7 @@ import typer
 from rich.console import Console
 from rich.prompt import Confirm
 
-from octomate_cli import sbx
+from octomate_cli import sbx, srt
 from octomate_cli.ssh import ssh_config, ssh_proxy
 
 console = Console(stderr=True)
@@ -59,20 +60,45 @@ def setup(
     reh_dir: Annotated[
         Path | None, typer.Option(help="VSCodium REH installation directory for SRT.")
     ] = None,
+    install: Annotated[
+        bool,
+        typer.Option(
+            "--install",
+            help="Install missing SRT and VSCodium REH dependencies on macOS.",
+        ),
+    ] = False,
 ) -> None:
-    """Check SRT installation or sbx host access independently of credentials."""
+    """Prepare SRT or check sbx host access independently of credentials."""
+    if install and (check or backend != "srt"):
+        raise typer.BadParameter("Use --install only with SRT, without --check.")
     if backend == "srt":
         if platform.system() != "Darwin":
             raise typer.BadParameter(
                 "Octomate's SRT habitat is currently qualified for macOS only."
             )
-        executable = shutil.which("srt")
+        executable = shutil.which("srt") or shutil.which(
+            "srt", path=str(Path.home() / ".local/bin")
+        )
+        reh_dir = reh_dir or srt.discover_reh_dir()
+        if install:
+            reh_dir = (
+                reh_dir or Path.home() / ".local/share/octomate/reh" / srt.REH_VERSION
+            )
+            try:
+                srt.install(reh_dir.expanduser().resolve(), executable)
+            except (OSError, tarfile.TarError, subprocess.CalledProcessError) as error:
+                raise typer.BadParameter(f"SRT installation failed: {error}") from error
+            executable = executable or shutil.which(
+                "srt", path=str(Path.home() / ".local/bin")
+            )
         if executable is None:
             raise typer.BadParameter(
-                "Install @anthropic-ai/sandbox-runtime with npm and put srt on the service account's PATH."
+                "Missing SRT. Run octomate habitat setup srt --install."
             )
         if reh_dir is None:
-            raise typer.BadParameter("SRT requires --reh-dir.")
+            raise typer.BadParameter(
+                "Missing VSCodium REH. Specify --reh-dir or use --install."
+            )
         node = reh_dir.expanduser().resolve() / "node"
         if not node.is_file() or not os.access(node, os.X_OK):
             raise typer.BadParameter(

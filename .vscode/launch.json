@@ -55,7 +55,7 @@
       "type": "node",
       "request": "launch",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["start"],
+      "runtimeArgs": ["start", "--reload"],
       "cwd": "${workspaceFolder}/desktop"
     },
     {

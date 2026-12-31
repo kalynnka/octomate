@@ -41,6 +41,10 @@ else
   cp desktop/{main.cjs,local.cjs,username.cjs,setup.html,setup.css,tour.cjs,tour.css,package.json,host.py} desktop/Octomate*.svg "$resources/app/"
   cp app/src/styles/{lonetrail,motion}.css "$resources/app/src/styles/"
   cp desktop/config/auth.yaml "$resources/app/config/"
+  # Build only the local SBX base image on demand, using the shipped dependency locks.
+  rsync -aR --exclude=__pycache__ --exclude=.venv --exclude=node_modules \
+    pyproject.toml .dockerignore images/sandbox/{Dockerfile,package*.json,pyproject.toml,uv.lock} \
+    cli/{LICENSE,README.md,pyproject.toml,octomate_cli} protocol/{LICENSE,README.md,pyproject.toml,octomate_protocol} "$resources/"
   cp -R desktop/skills "$resources/app/"
   cp -R app/dist "$resources/app/"
   cp "$python" "$interpreter"

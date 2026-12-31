@@ -8,6 +8,7 @@ require("./scoped-python.cjs");
 
 const versions = {
   ...require("../../.release-please-manifest.json"),
+  ".": "0.1.0",
   app: "0.1.0",
   desktop: "0.1.0-beta.4",
 };
@@ -25,6 +26,13 @@ for (const [name, files, footer, expected, previous = versions] of [
     { ...versions, desktop: "0.0.0" },
   ],
   ["app only", [app], "", nextApp],
+  ["core only", ["octomate/server.py"], "", { octomate: "0.1.1", ...nextApp }],
+  [
+    "core and web",
+    ["octomate/server.py", web],
+    "",
+    { octomate: "0.1.1", "octomate-web": "0.1.1", ...nextApp },
+  ],
   ["web only", [web], "", { "octomate-web": "0.1.1", ...nextApp }],
   ["shared", [web, app], "", { "octomate-web": "0.1.1", ...nextApp }],
   [
@@ -37,6 +45,9 @@ for (const [name, files, footer, expected, previous = versions] of [
   test(name, async () => {
     const github = {
       repository: { owner: "test", repo: "octomate" },
+      async findFilesByFilenameAndRef() {
+        return [];
+      },
       async getFileJson(file) {
         return file === "release-please-config.json" ? config : previous;
       },

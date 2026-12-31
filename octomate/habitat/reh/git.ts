@@ -59,9 +59,10 @@ async function checkRepository(repository: string) {
   const marker = join(repository, '.git');
   const info = lstatSync(marker, { throwIfNoEntry: false });
   let common = marker;
+  let admin = marker;
   if (repository === '.' && checkout === 'worktree' && info?.isFile()) {
     common = resolve('../../.git');
-    const admin = metadataPath(marker, 'gitdir: ');
+    admin = metadataPath(marker, 'gitdir: ');
     if (dirname(admin) !== join(common, 'worktrees')
         || metadataPath(join(admin, 'commondir'), '') !== common) throw denied;
     for (const name of ['HEAD', 'index']) {
@@ -74,8 +75,14 @@ async function checkRepository(repository: string) {
     if (lstatSync(join(common, name), { throwIfNoEntry: false })?.isSymbolicLink()) throw denied;
   }
   if (lstatSync(join(common, 'objects/info/alternates'), { throwIfNoEntry: false })) throw denied;
-  const keys = await git(repository, ['config', '--file', resolve(common, 'config'), '--no-includes', '--name-only', '--list']);
-  if (/^(filter\.|include(if)?\.|extensions\.worktreeconfig$)/im.test(keys)) throw denied;
+  for (const file of [resolve(common, 'config'), resolve(admin, 'config.worktree')]) {
+    const config = lstatSync(file, { throwIfNoEntry: false });
+    if (!config) continue;
+    if (!config.isFile()) throw denied;
+    const keys = await git(repository, ['config', '--file', file, '--no-includes', '--name-only', '--list']);
+    if (/^(filter\.|include(if)?\.)/im.test(keys)) throw denied;
+    if (!/^extensions\.worktreeconfig$/im.test(keys)) break;
+  }
 }
 
 async function status(repository: string, paths: string[] = []) {

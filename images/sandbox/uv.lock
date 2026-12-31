@@ -760,6 +760,7 @@ source = { directory = "../../cli" }
 dependencies = [
     { name = "httpx2" },
     { name = "octomate-protocol" },
+    { name = "packaging" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyyaml" },
@@ -777,6 +778,7 @@ requires-dist = [
     { name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = ">=0.2.200" },
     { name = "httpx2", specifier = ">=2" },
     { name = "octomate-protocol", editable = "../../protocol" },
+    { name = "packaging", specifier = ">=24" },
     { name = "pydantic", specifier = ">=2.12.5" },
     { name = "pydantic-settings", specifier = ">=2.14.1" },
     { name = "pyyaml", specifier = ">=6" },

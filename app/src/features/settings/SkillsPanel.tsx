@@ -121,9 +121,8 @@ export function SkillsPanel({ packs, loading, error, packId, onPackChange }: {
       ? item.skills.reduce((total, skill) => total + Object.keys(skill.manifest.files).length, 0)
       : Object.keys(item.manifest.files).length },
     { key: 'installed', label: 'Installed', mono: true, width: 184, render: item => <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time> },
-    { key: 'actions', label: '', ariaLabel: 'Actions', width: 144, render: item => (
+    { key: 'actions', label: '', ariaLabel: 'Actions', width: 80, render: item => (
       <div className="trk-table-actions">
-        <Button onClick={() => inspect(item)}>Manage</Button>
         <SkillRemoval compact skill={item} onRemoved={() => setSelectedId(null)} />
       </div>
     ) },

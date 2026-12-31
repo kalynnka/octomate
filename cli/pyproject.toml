@@ -11,6 +11,7 @@ requires-python = ">=3.14"
 dependencies = [
     "httpx2>=2",
     "octomate-protocol>=0.0.1,<0.1",
+    "packaging>=24",
     "pydantic>=2.12.5",
     "pydantic-settings>=2.14.1",
     "pyyaml>=6",

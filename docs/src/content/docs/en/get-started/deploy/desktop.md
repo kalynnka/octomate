@@ -43,6 +43,14 @@ After your selections, Desktop installs only the locked Python SDK wheels requir
 
 Repeat launches skip setup completely and open directly into `Trunkline`.
 
+### Add or change agents later
+
+After installing and signing in to a supported CLI, choose **Settings → Agents → Rescan** in the local app. This repeats startup discovery and installs missing dependencies while you work. If the app finds a new agent, choose **Restart app** when you're ready to interrupt active runs and imports.
+
+Rescan leaves disabled agents and manual entries unchanged. Configure [ACP agents](/en/usage/agents/acp/) in `tentacles.yaml`.
+
+If you use GLM or CC Switch, follow the [Claude Code provider instructions](/en/usage/agents/claude-code/#use-glm-through-claude-code).
+
 ## 3. Built-in tour, guides, and bundled skills
 
 - **Quick Tour & Feature Guides:** Your first visit runs a brief 5-step Quick Tour (`Threads & History`, `Ask Any Agent`, `Teleport & Summon`, `Files, Diffs & Timeline`, `Settings & Feature Guides`). Reopen **Feature Guides** anytime from the title bar (**Guides**, `⌘⇧/`) or **Help → Feature Guides**, or select **Help → Replay Quick Tour**. Brief first-visit tips also appear for Octomate-specific Settings sections (`Projects`, `Habitats`, `Agents`, `Providers`, `MCP Servers`, `Skills`, `Telemetry`).
@@ -82,6 +90,22 @@ OCTOMATE_DATA_ROOT="$HOME/.octomate-work" /Applications/Octomate.app/Contents/Ma
 | `app-version` | Tracks bundled `Octomate` Skill Pack updates across app releases |
 
 ### Upgrading Desktop
+
+On Apple silicon, choose **Settings → Config → Updates** to set the release channel. The default follows your installed version until you make a choice. The app and CLI remember your choice across upgrades. **Stable** accepts stable releases only, **RC** also accepts release candidates, and **Beta** accepts all three.
+
+Choose **Help → Check for Updates** to find the newest eligible version. If you switch from beta to stable and the latest stable version is older, you keep your current build until a newer stable release appears. Choose **Download** to verify the disk image against its SHA-256 checksum and reveal it in Finder.
+
+The terminal uses the same preference. For example, to leave beta without starting a download, run `octomate app channel stable`.
+
+| Command | Result |
+|---|---|
+| `octomate app channel` | Show the current channel without contacting GitHub. |
+| `octomate app upgrade --check` | Check the current channel without downloading. |
+| `octomate app upgrade --check --channel rc` | Preview RC and stable releases once, keeping your saved channel. |
+| `octomate app upgrade --channel stable` | Save Stable and download a newer stable version if available. |
+| `octomate app upgrade` | Download and verify the newest eligible image in `~/Downloads`. |
+
+Both commands look for `/Applications/Octomate.app` by default. For another location, add `--path ~/Applications/Octomate.app`. The app and its bundled Python core update together.
 
 Quit Octomate, back up `~/.octomate` (see [Upgrades & Backups](/en/get-started/operations/upgrading/)), and replace `/Applications/Octomate.app` with the newer `.dmg` release. On next launch, Desktop holds the single-replica lock, automatically migrates `octomate.db` forward to the bundled schema revision (refusing unknown or newer database versions without modifying the file), and refreshes the bundled `Octomate` Skill Pack.
 

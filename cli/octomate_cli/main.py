@@ -12,6 +12,7 @@ from typing import Annotated
 
 import typer
 
+from octomate_cli.app import app_typer
 from octomate_cli.auth import login, logout
 from octomate_cli.cli import upgrade
 from octomate_cli.config import configure
@@ -28,6 +29,7 @@ app.command("upgrade")(upgrade)
 app.command("configure")(configure)
 app.command("login")(login)
 app.command("logout")(logout)
+app.add_typer(app_typer, name="app")
 app.add_typer(service_typer, name="service")
 app.add_typer(habitat_typer, name="habitat")
 app.add_typer(mcp_typer, name="mcp")
