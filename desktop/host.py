@@ -4,7 +4,11 @@ import asyncio
 import hashlib
 import json
 import os
+import platform
+import re
 import secrets
+import select
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -20,6 +24,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Literal
 
+import typer
 import uvicorn
 import yaml
 from alembic import command
@@ -28,9 +33,11 @@ from alembic.script import ScriptDirectory
 from fastapi import Response
 from fastmcp import Skill
 from octomate_cli.config import CLISettings
+from octomate_cli.habitat import setup as check_habitat
+from octomate_cli.srt import REH_VERSION, discover_reh_dir, parse_reh_version
 from octomate_protocol.config import config_home, data_root
 from packaging.version import Version
-from pydantic import UUID7, BaseModel, Field
+from pydantic import UUID7, BaseModel, Field, TypeAdapter
 from sqlalchemy.engine import make_url
 from starlette.datastructures import URL
 
@@ -44,12 +51,18 @@ from octomate.config import (
     OctomateConfig,
 )
 from octomate.config.database import database_settings
-from octomate.config.habitat import NativeHabitatConfig
+from octomate.config.habitat import (
+    HabitatConfig,
+    NativeHabitatConfig,
+    SbxHabitatConfig,
+    SrtHabitatConfig,
+)
 from octomate.config.trunkline import TrunklineConfig
 from octomate.managers.auth import AuthManager
 from octomate.providers import probe_host_agents
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.skills import PreparedSkillSource
+from octomate.schemas.user import HabitatPreferences
 from octomate.server import ReplicaAlreadyRunning, Server, single_replica
 from octomate.types.json import JsonObject
 from octomate.types.providers import AgentProbeResult
@@ -62,15 +75,187 @@ APP_VERSION: str = json.loads(Path(__file__).with_name("package.json").read_text
     "version"
 ]
 BUNDLED_SKILLS = Path(__file__).with_name("skills") / "octomate"
-MINIMUM_REH_VERSION = (1, 143, 17232)
 
 
-class Setup(BaseModel):
+class Setup(BaseModel, extra="forbid"):
     """Local agent and import choices. Only first-run setup supplies a username."""
 
     username: str | None = None
     agents: set[str] = Field(default_factory=set)
     history: Literal["7", "30", "all"] | None = None
+    habitats: set[Literal["srt", "sbx"]] = Field(default_factory=set)
+    isolation: dict[str, HabitatPreferences] = Field(default_factory=dict)
+
+
+class HabitatCheck(BaseModel, extra="forbid"):
+    check: Literal["srt", "sbx"]
+
+    async def discover(
+        self, configured: HabitatConfig | None
+    ) -> SrtHabitatConfig | SbxHabitatConfig | None:
+        try:
+            async with asyncio.timeout(5):
+                return await asyncio.to_thread(self.probe, configured)
+        except typer.BadParameter, OSError, ValueError, subprocess.TimeoutExpired:
+            return None
+
+    @staticmethod
+    def report(pipe: socket.socket | None, step: int, total: int, detail: str) -> None:
+        if pipe is None:
+            return
+        message = {"stage": "habitat", "count": [step, total], "detail": detail}
+        pipe.sendall(json.dumps(message).encode() + b"\n")
+
+    def probe(
+        self, configured: HabitatConfig | None, pipe: socket.socket | None = None
+    ) -> SrtHabitatConfig | SbxHabitatConfig | None:
+        if configured and configured.type != self.check:
+            raise ValueError("The habitat name is already in use.")
+        if isinstance(configured, (SrtHabitatConfig, SbxHabitatConfig)) and (
+            shutil.which(configured.executable) != shutil.which(self.check)
+        ):
+            raise ValueError("The configured executable differs from the one on PATH.")
+        if self.check == "srt":
+            self.report(pipe, 1, 2, "Locating the VSCodium runtime…")
+            reh = (
+                configured.reh_dir
+                if isinstance(configured, SrtHabitatConfig)
+                else discover_reh_dir()
+            )
+            if not reh or parse_reh_version(reh) is None:
+                raise ValueError(
+                    f"VSCodium REH {REH_VERSION} or newer is missing or incomplete."
+                )
+            self.report(pipe, 2, 2, "Checking Node.js and the SRT dependencies…")
+            check_habitat("srt", check=True, reh_dir=reh)
+            return (
+                configured
+                if isinstance(configured, SrtHabitatConfig)
+                else SrtHabitatConfig(reh_dir=reh)
+            )
+        self.report(
+            pipe, 1, 1 if configured else 4, "Checking SBX access and SSH forwarding…"
+        )
+        check_habitat("sbx", check=True)
+        image = f"octomate-sandbox:{APP_VERSION}"
+        if isinstance(configured, SbxHabitatConfig):
+            if not configured.image.startswith("octomate-sandbox:"):
+                return configured
+            image = configured.image
+        else:
+            self.report(pipe, 2, 4, "Checking the local Docker image…")
+        if not shutil.which("docker"):
+            raise ValueError("Install Docker with Buildx and start the local engine.")
+        inspect = subprocess.run(
+            [
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                '{{.Os}}/{{.Architecture}} {{join .RepoDigests " "}}',
+                image,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        arch = "arm64" if platform.machine() in {"arm64", "aarch64"} else "amd64"
+        if not inspect.returncode and inspect.stdout.startswith(f"linux/{arch} "):
+            if isinstance(configured, SbxHabitatConfig):
+                return configured
+            digest = re.search(
+                r" octomate-sandbox@(sha256:[0-9a-f]{64})\b", inspect.stdout
+            )
+            if digest:
+                return SbxHabitatConfig(image=f"{image}@{digest[1]}")
+        if configured:
+            raise ValueError("The configured sandbox image is unavailable in Docker.")
+        return None
+
+    def prepare(
+        self, pipe: socket.socket, configured: HabitatConfig | None = None
+    ) -> SrtHabitatConfig | SbxHabitatConfig:
+        if ready := self.probe(configured, pipe):
+            return ready
+        engine = subprocess.run(
+            ["docker", "info", "--format", "{{.ServerVersion}}"],
+            timeout=5,
+            stdout=subprocess.DEVNULL,
+            check=False,
+        )
+        if engine.returncode:
+            raise ValueError(
+                "Cannot reach Docker. Start the Docker engine, then retry."
+            )
+        with TemporaryDirectory() as directory:
+            metadata = Path(directory) / "image.json"
+            self.report(pipe, 3, 4, "Preparing the sandbox image with Docker…")
+            with subprocess.Popen(
+                [
+                    "docker",
+                    "buildx",
+                    "build",
+                    "--progress=plain",
+                    "--load",
+                    "--metadata-file",
+                    str(metadata),
+                    "--tag",
+                    "octomate-sandbox:" + APP_VERSION,
+                    "--file",
+                    "images/sandbox/Dockerfile",
+                    ".",
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            ) as build:
+                if build.stdout is None:
+                    raise RuntimeError("Missing Docker build output")
+                while True:
+                    if pipe in select.select([pipe, build.stdout], [], [])[0]:
+                        build.terminate()
+                        raise ValueError("Sandbox build skipped.")
+                    line = build.stdout.readline()
+                    if not line:
+                        break
+                    print(line, end="", file=sys.stderr)
+                    if detail := self.build_detail(line):
+                        self.report(pipe, 3, 4, detail)
+            if build.returncode:
+                raise ValueError(
+                    "Could not build the sandbox image. Check Docker and logs/server.log."
+                )
+            self.report(pipe, 4, 4, "Checking the sandbox image digest…")
+            digest = json.loads(metadata.read_text()).get("containerimage.digest")
+            if not digest:
+                raise ValueError("Docker did not return a sandbox image digest.")
+            return SbxHabitatConfig(image=f"octomate-sandbox:{APP_VERSION}@{digest}")
+
+    @staticmethod
+    def build_detail(line: str) -> str | None:
+        if re.match(r"^#\d+ exporting to (?:image|docker image format)", line):
+            return "Exporting the sandbox image…"
+        step = re.match(r"^#\d+ \[(?:stage-\d+ +)?(\d+/\d+)\] (.+)", line)
+        if not step:
+            return None
+        number, instruction = step.groups()
+        # Build output can contain private URLs and command arguments.
+        for marker, label in (
+            ("apt-get", "Installing system packages"),
+            ("npm ci", "Installing Node.js packages"),
+            ("uv sync", "Installing Python packages"),
+            ("COPY ", "Copying sandbox files"),
+            ("FROM ", "Loading the base image"),
+        ):
+            if marker in instruction:
+                return f"Docker {number} · {label}…"
+        return f"Docker {number} · Configuring the sandbox…"
+
+
+SETUP_REPLY = TypeAdapter(Setup | HabitatCheck)
 
 
 @dataclass
@@ -83,49 +268,6 @@ class AgentImportState:
     messages: int = 0
     failed: int = 0
     finished: bool = False
-
-
-def parse_reh_version(directory: Path) -> tuple[int, ...] | None:
-    """Return the parsed VSCodium REH version tuple if `directory` is runnable."""
-    node = directory / "node"
-    product = directory / "product.json"
-    if not node.is_file() or not os.access(node, os.X_OK) or not product.is_file():
-        return None
-    try:
-        data = json.loads(product.read_text(encoding="utf-8"))
-        raw = data.get("version") if isinstance(data, dict) else None
-        if not isinstance(raw, str):
-            return None
-        parts = tuple(int(piece) for piece in raw.split("-")[0].split("."))
-    except OSError, ValueError:
-        return None
-    return parts if parts >= MINIMUM_REH_VERSION else None
-
-
-def discover_reh_dir() -> Path | None:
-    """Locate the newest installed VSCodium REH runtime on this machine."""
-    roots = (
-        data_root() / "reh",
-        Path.home() / ".local/share/octomate/reh",
-        Path("/opt/vscodium-reh"),
-    )
-    candidates: list[tuple[tuple[int, ...], Path]] = []
-    for root in roots:
-        if not root.is_dir():
-            continue
-        if (ver := parse_reh_version(root)) is not None:
-            candidates.append((ver, root))
-        try:
-            children = sorted(root.iterdir())
-        except OSError:
-            continue
-        for child in children:
-            if child.is_dir() and (ver := parse_reh_version(child)) is not None:
-                candidates.append((ver, child))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    return candidates[0][1]
 
 
 class DesktopUpgradeError(RuntimeError):
@@ -337,6 +479,25 @@ def save_agent_selection(disabled: set[str], enabled: set[str]) -> None:
     Path(pending.name).replace(path)
 
 
+def save_habitats(
+    config: OctomateConfig, additions: dict[str, SrtHabitatConfig | SbxHabitatConfig]
+) -> None:
+    path = config_home() / "octomate.yaml"
+    settings = (yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
+    habitats = settings.setdefault("habitats", {"native": {"type": "native"}})
+    for name, habitat in additions.items():
+        if name in habitats:
+            raise ValueError("Habitat configuration changed during setup.")
+        habitats[name] = {
+            "type": habitat.type,
+            **habitat.model_dump(mode="json", exclude_defaults=True),
+        }
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as pending:
+        yaml.safe_dump(settings, pending, sort_keys=False)
+    Path(pending.name).replace(path)
+    config.habitats.update(additions)
+
+
 async def prepare_launch(
     config: OctomateConfig,
     static_dir: Path,
@@ -372,18 +533,98 @@ async def prepare_launch(
     if not prompt and not rediscover:
         return Setup(username=username) if username else None, probes
 
-    statuses = {name: result.status for name, result in probes.items()}
-    review = (
-        {"agents": statuses, "disabled": sorted(opted_out)}
-        if rediscover
-        else {"agents": statuses}
+    review: JsonObject = {
+        "agents": {name: result.status for name, result in probes.items()}
+    }
+    if rediscover:
+        review["disabled"] = [*sorted(opted_out)]
+    managed = (
+        prompt
+        and config_home() == data_root() / "config"
+        and "native" in config.habitats
     )
+    prepared: dict[str, SrtHabitatConfig | SbxHabitatConfig] = {}
+    # The optional agent SDKs are installed only after the user finishes setup.
+    agent_modes: JsonObject = {
+        name: "hosted" if isinstance(agent, ClaudeCodeConfig) else "workspace"
+        for name in probes
+        if isinstance(
+            agent := config.tentacles.get(name),
+            (CodexConfig, DeepseekConfig, ClaudeCodeConfig),
+        )
+    }
+    choices: dict[str, JsonObject] = {}
+    if managed:
+        checks = {}
+        async with asyncio.TaskGroup() as tasks:
+            for check in (HabitatCheck(check="srt"), HabitatCheck(check="sbx")):
+                name = check.check
+                habitat = config.habitats.get(name)
+                if habitat and habitat.type != name:
+                    continue
+                configured = isinstance(habitat, (SrtHabitatConfig, SbxHabitatConfig))
+                if shutil.which(habitat.executable if configured else name):
+                    checks[name] = tasks.create_task(check.discover(habitat))
+                choices[name] = {
+                    "installed": name in checks,
+                    "configured": configured,
+                    "ready": False,
+                    "modes": list(habitat.modes)
+                    if configured
+                    else ["workspace", "hosted"],
+                }
+        for name, task in checks.items():
+            if ready := task.result():
+                prepared[name] = ready
+                choices[name]["ready"] = True
+        if "srt" in choices and "srt" not in prepared:
+            command = [
+                sys.executable,
+                "-I",
+                "-B",
+                "-m",
+                "octomate_cli.main",
+                "habitat",
+                "setup",
+                "srt",
+                "--install",
+            ]
+            if isinstance(srt := config.habitats.get("srt"), SrtHabitatConfig):
+                command.extend(["--reh-dir", str(srt.reh_dir.resolve())])
+            elif reh := discover_reh_dir():
+                command.extend(["--reh-dir", str(reh.resolve())])
+            choices["srt"]["command"] = shlex.join(command)
+        review["habitats"] = {**choices}
+        review["agentModes"] = agent_modes
     pipe.sendall(json.dumps(review).encode() + b"\n")
     with pipe.makefile("rb") as stream:
-        reply = await asyncio.to_thread(stream.readline)
-    if not reply:
-        raise SystemExit(0)
-    setup = Setup.model_validate_json(reply)
+        while True:
+            reply = await asyncio.to_thread(stream.readline)
+            if not reply:
+                raise SystemExit(0)
+            if reply == b"skip\n":
+                continue
+            setup = SETUP_REPLY.validate_json(reply)
+            if isinstance(setup, Setup):
+                break
+            if not managed or setup.check not in choices:
+                raise ValueError("Choose an available habitat during first-run setup.")
+            result = {"checked": setup.check}
+            try:
+                prepared[setup.check] = await asyncio.to_thread(
+                    setup.prepare, pipe, config.habitats.get(setup.check)
+                )
+            except typer.BadParameter:
+                result["error"] = (
+                    "Check the SRT installation and dependencies."
+                    if setup.check == "srt"
+                    else "Check sbx 0.51.0, Docker sign-in and SSH agent forwarding."
+                )
+            except subprocess.TimeoutExpired:
+                result["error"] = "Docker did not respond. Check the engine and retry."
+            except (OSError, ValueError) as error:
+                result["error"] = str(error)
+            pipe.sendall(json.dumps(result).encode() + b"\n")
     if prompt:
         AuthManager.validate_username(setup.username or "")
     elif setup.username is not None:
@@ -391,6 +632,23 @@ async def prepare_launch(
     detected = {name for name, result in probes.items() if result.provider is not None}
     if not setup.agents <= detected:
         raise ValueError("Expected a selection of detected agents")
+    if not setup.habitats <= prepared.keys():
+        raise ValueError("Check the selected habitats before continuing.")
+    for agent, choice in setup.isolation.items():
+        if (
+            agent not in setup.agents
+            or choice.name not in setup.habitats
+            or choice.mode != agent_modes.get(agent)
+            or choice.mode not in prepared[choice.name].modes
+        ):
+            raise ValueError("Choose a supported habitat for each selected agent.")
+    additions: dict[str, SrtHabitatConfig | SbxHabitatConfig] = {
+        name: prepared[name]
+        for name in sorted(setup.habitats)
+        if name not in config.habitats
+    }
+    if additions:
+        save_habitats(config, additions)
     disabled = detected - setup.agents
     for name in disabled:
         del config.tentacles[name]
@@ -754,6 +1012,13 @@ class DesktopServer(Server):
             and (path := agent.config.profile_path) is not None
         }
         tokens = await self.auth.login(local=True)
+        if first_setup and self.setup and self.setup.isolation:
+            users = self.octomate.users
+            preferences = await users.saved_preferences(tokens.user_id)
+            agents = preferences.setdefault("agents", {})
+            for name, habitat in self.setup.isolation.items():
+                agents.setdefault(name, {})["habitat"] = habitat
+            await users.update_preferences(tokens.user_id, preferences)
         await self.upgrade_bundle(tokens.user_id, first_setup=first_setup)
         self.octomate.habitats.grant_host_profiles(tokens.user_id, profiles)
 

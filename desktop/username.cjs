@@ -55,10 +55,15 @@ function show(page, step = 0) {
   const skip = document.getElementById('skip')
   const next = document.getElementById('continue')
   footer.hidden = !step
+  next.hidden = page === '#habitat-progress'
   if (!step) return
-  back.hidden = step <= (rediscover ? 2 : 1)
-  skip.hidden = step !== 3
-  next.textContent = step === 3 ? 'Import' : 'Continue'
+  back.hidden = next.hidden || step <= (rediscover ? 2 : 1)
+  skip.hidden = step < 3
+  skip.disabled = false
+  skip.textContent = page === '#habitat-setup' || page === '#habitat-progress'
+    ? 'Skip ' + document.getElementById('habitat-setup').dataset.name.toUpperCase()
+    : 'Skip'
+  next.textContent = page === '#history' ? 'Import' : page === '#habitat-setup' ? 'Check setup' : 'Continue'
   if (step === 1) {
     const input = document.querySelector('#welcome').elements.username
     const tooLong = [...input.value].length > 100
@@ -166,9 +171,9 @@ function welcome() {
     if (currentStep === 1) {
       if (next.disabled) return
       review()
-    } else if (currentStep === 2) {
+    } else if (currentStep >= 2 && currentStep <= 4) {
       submitAgents?.('next')
-    } else if (currentStep === 3) {
+    } else if (currentStep === 5) {
       submitAgents?.('import')
     }
   }
@@ -193,7 +198,12 @@ function welcome() {
     if (currentStep === 2) {
       show('#welcome', 1)
       input.focus({ preventScroll: true })
-    } else if (currentStep === 3) {
+    } else if (currentStep === 5 && !document.getElementById('isolation-step').hidden) {
+      show('#isolation', 4)
+    } else if (!document.getElementById('habitat-setup').hidden ||
+      (currentStep > 3 && !document.getElementById('habitat-step').hidden)) {
+      show('#habitat', 3)
+    } else {
       review()
     }
   }
@@ -201,7 +211,7 @@ function welcome() {
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && currentStep === (rediscover ? 2 : 1)) window.close()
     if (event.key === 'Enter' && currentStep > 1 && !event.isComposing) {
-      if (document.activeElement?.tagName === 'BUTTON') return
+      if (next.disabled || document.activeElement?.matches('button, a')) return
       event.preventDefault()
       advance()
     }
@@ -214,7 +224,7 @@ ipcRenderer.once('rediscover', () => {
   welcome()
 })
 
-ipcRenderer.once('review-agents', (_, { agents, disabled = [] }) => {
+ipcRenderer.once('review-agents', (_, { agents, disabled = [], habitats, agentModes = {} }) => {
   if (!waiting && document.getElementById('welcome').hidden) welcome()
   const list = document.querySelector('#agents ul')
   const detected = Object.values(agents).filter(status => status === 'credentials detected').length
@@ -251,20 +261,204 @@ ipcRenderer.once('review-agents', (_, { agents, disabled = [] }) => {
     : 'After signing in, choose Settings → Agents → Rediscover.'
 
   const selected = () => Array.from(list.querySelectorAll('input:checked'), input => input.value)
+  const habitat = document.getElementById('habitat')
+  const setup = document.getElementById('habitat-setup')
+  const result = document.getElementById('check-result')
+  const isolation = document.querySelector('#isolation ul')
+  const isolationStep = document.getElementById('isolation-step')
+  const command = document.getElementById('srt-command')
+  const copy = document.getElementById('copy-srt')
+  command.textContent = habitats?.srt?.command ?? ''
+  let resetCopy
+  copy.onclick = async () => {
+    clearTimeout(resetCopy)
+    try {
+      await navigator.clipboard.writeText(command.textContent)
+      copy.classList.add('copied')
+      copy.title = copy.ariaLabel = 'Copied'
+    } catch {
+      window.getSelection().selectAllChildren(command)
+      result.textContent = 'Copy failed. Press ⌘C to copy the selected command.'
+    }
+    resetCopy = setTimeout(() => {
+      copy.classList.remove('copied')
+      copy.title = copy.ariaLabel = 'Copy command'
+    }, 1800)
+  }
+  const options = Array.from(habitat.querySelectorAll('input:enabled'))
+  const chosen = () => options.filter(input => input.checked).map(input => input.value)
+  const next = document.getElementById('continue')
+  const back = document.getElementById('back')
+  document.getElementById('habitat-step').hidden = !habitats
+  isolationStep.hidden = true
+
+  function updateHabitats() {
+    isolationStep.hidden = !chosen().length || !selected().length
+    for (const input of options) {
+      const state = habitats?.[input.value]
+      const row = input.closest('li')
+      row.hidden = !state
+      if (!state) continue
+      const button = row.querySelector('button')
+      input.disabled = input.hidden = !state.ready
+      button.hidden = state.ready
+      button.textContent = state.installed ? 'Set up' : 'Install & Setup'
+      row.querySelector('.status').textContent = state.ready ? 'Ready' : ''
+    }
+  }
+
+  function showSetup(name) {
+    setup.dataset.name = name
+    setup.querySelector('h1').textContent = 'Set up ' + name.toUpperCase()
+    document.getElementById('srt-setup').hidden = name !== 'srt'
+    document.getElementById('sbx-setup').hidden = name !== 'sbx'
+    result.textContent = result.title = ''
+    show('#habitat-setup', 3)
+    if (name === 'sbx') {
+      document.getElementById('sbx-install').hidden = habitats.sbx.installed
+      document.getElementById('sbx-build').hidden = habitats.sbx.configured
+      if (!habitats.sbx.configured) next.textContent = 'Build & Check'
+    }
+  }
+
+  habitat.onchange = updateHabitats
+  for (const button of habitat.querySelectorAll('[data-setup]')) {
+    button.onclick = () => showSetup(button.dataset.setup)
+  }
+
+  const skip = document.getElementById('skip')
+  const progressPanel = document.getElementById('habitat-progress')
+  const bar = document.getElementById('habitat-bar')
+  const detail = progressPanel.querySelector('.subtitle')
+  const step = progressPanel.querySelector('.footnote span')
+  const elapsed = progressPanel.querySelector('time')
+  ipcRenderer.on('habitat-progress', (_, [current, total], message) => {
+    detail.textContent = message
+    step.textContent = `Step ${current} of ${total}`
+    bar.setAttribute('aria-valuemax', total)
+    bar.setAttribute('aria-valuenow', current - 1)
+    bar.setAttribute('aria-valuetext', step.textContent + ' · ' + message)
+    if (bar.children.length !== total) {
+      bar.replaceChildren(...Array.from({ length: total }, () => document.createElement('span')))
+    }
+    Array.from(bar.children).forEach((segment, i) => {
+      segment.className = i + 1 < current ? 'done' : i + 1 === current ? 'lt-scanbar' : ''
+    })
+  })
+
+  function verifyHabitat(name) {
+    show('#habitat-progress', 3)
+    next.disabled = back.disabled = true
+    document.getElementById('habitat-title').textContent = 'Setting up ' + name.toUpperCase()
+    detail.textContent = 'Starting checks…'
+    step.textContent = ''
+    bar.replaceChildren()
+    elapsed.textContent = '0:00 elapsed'
+    const start = performance.now()
+    const timer = setInterval(() => {
+      const seconds = Math.floor((performance.now() - start) / 1000)
+      elapsed.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} elapsed`
+    }, 1000)
+    ipcRenderer.once('review-agents', (_, reply) => {
+      clearInterval(timer)
+      next.disabled = back.disabled = false
+      if (skip.disabled) return show('#habitat', 3)
+      if (reply.error) {
+        showSetup(name)
+        result.textContent = result.title = reply.error
+        next.textContent = 'Retry'
+        return
+      }
+      habitats[name].ready = true
+      options.find(input => input.value === name).checked = true
+      updateHabitats()
+      show('#habitat', 3)
+    })
+    ipcRenderer.send('review-agents', { check: name })
+  }
+
+  function showIsolation() {
+    const previous = new Map(Array.from(isolation.querySelectorAll(':checked'), input => [input.name, input.value]))
+    isolation.replaceChildren()
+    for (const id of selected()) {
+      const choices = chosen().filter(name => habitats[name].modes.includes(agentModes[id]))
+      const row = document.createElement('li')
+      row.append(agentBadge(id), names[id])
+      isolation.append(row)
+      if (!choices.length) {
+        const fixed = document.createElement('span')
+        fixed.className = 'status'
+        fixed.textContent = 'Native'
+        row.append(fixed)
+        continue
+      }
+      const group = document.createElement('fieldset')
+      group.setAttribute('aria-label', names[id])
+      row.append(group)
+      const saved = previous.get(id)
+      const preferred = choices.includes(saved) ? saved : 'native'
+      for (const name of ['native', ...choices]) {
+        const label = document.createElement('label')
+        const input = document.createElement('input')
+        input.type = 'radio'
+        input.name = id
+        input.value = name
+        input.checked = name === preferred
+        if (name === 'srt' && agentModes[id] === 'hosted') {
+          const warning = document.createElement('p')
+          warning.id = 'srt-warning-' + id
+          warning.className = 'srt-warning'
+          warning.textContent = 'Hosted mode selected. Shell tool calls may expose login credentials.'
+          input.setAttribute('aria-describedby', warning.id)
+          row.append(warning)
+        }
+        label.append(input, name === 'native' ? 'Native' : name.toUpperCase())
+        group.append(label)
+      }
+    }
+    show('#isolation', 4)
+  }
+
   function submit(history) {
     const username = rediscover ? undefined : document.getElementById('welcome').elements.username.value.trim()
+    const defaults = {}
+    if (!isolationStep.hidden) {
+      for (const input of isolation.querySelectorAll(':checked')) {
+        if (input.value !== 'native') defaults[input.name] = { name: input.value, mode: agentModes[input.name] }
+      }
+    }
     progress('dependencies')
-    ipcRenderer.send('review-agents', { username, agents: selected(), history })
+    ipcRenderer.send('review-agents', { username, agents: selected(), history, habitats: chosen(), isolation: defaults })
   }
   submitAgents = action => {
-    if (action === 'next') {
-      if (!selected().length) return submit(null)
-      show('#history', 3)
-    } else if (action === 'skip') {
-      submit(null)
-    } else if (action === 'import') {
-      submit(document.querySelector('#history input:checked').value)
+    if (action === 'skip') {
+      if (currentStep === 5) return submit(null)
+      if (!progressPanel.hidden) {
+        skip.disabled = true
+        skip.textContent = 'Skipping…'
+        ipcRenderer.send('skip-habitat')
+        return
+      }
+      if (!setup.hidden) return show('#habitat', 3)
+      if (currentStep === 3) {
+        for (const input of options) input.checked = false
+        updateHabitats()
+      } else {
+        for (const input of isolation.querySelectorAll('[value=native]')) input.checked = true
+      }
     }
+    if (action === 'import') return submit(document.querySelector('#history input:checked').value)
+    if (currentStep === 2 && habitats) {
+      updateHabitats()
+      show('#habitat', 3)
+      return
+    }
+    if (currentStep === 3) {
+      if (!setup.hidden) return verifyHabitat(setup.dataset.name)
+      if (!isolationStep.hidden) return showIsolation()
+    }
+    if (!selected().length) return submit(null)
+    show('#history', 5)
   }
   ready = true
   if (waiting) review()

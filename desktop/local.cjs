@@ -2,10 +2,10 @@ const { spawn } = require('node:child_process')
 const { once } = require('node:events')
 const { closeSync, mkdirSync, openSync, realpathSync } = require('node:fs')
 const { homedir } = require('node:os')
-const { isAbsolute, join } = require('node:path')
+const { delimiter, isAbsolute, join } = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { createInterface } = require('node:readline')
-const { app, BrowserWindow, dialog, nativeTheme, session } = require('electron')
+const { app, BrowserWindow, dialog, nativeTheme, session, shell } = require('electron')
 
 const themeBackground = () => (nativeTheme.shouldUseDarkColors ? '#2B2925' : '#EDE6D6')
 
@@ -29,12 +29,10 @@ async function launchLocal({ username, previous }) {
     : join(process.resourcesPath, 'python', 'bin', 'python3')
   const args = [join(__dirname, 'host.py')]
   const env = { ...process.env, OCTOMATE_DATA_ROOT: root }
-  if (!process.defaultApp) {
-    args.unshift('-I', '-B')
-    // Finder doesn't inherit the interactive shell's tool paths.
-    env.PATH = [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local', 'bin')]
-      .filter(Boolean).join(':')
-  }
+  if (!process.defaultApp) args.unshift('-I', '-B')
+  // Finder and IDE launches don't always inherit the interactive shell's tool paths.
+  env.PATH = [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local', 'bin')]
+    .filter(Boolean).join(delimiter)
   if (previous) args.push('--rediscover-agents')
   else if (username) args.push(username)
   let child
@@ -57,7 +55,8 @@ async function launchLocal({ username, previous }) {
     while (true) {
       const message = JSON.parse((await messages.next()).value)
       if (!message.stage) return message
-      contents?.send('progress', message.stage, message.ids, message.count)
+      if (message.stage === 'habitat') contents?.send('habitat-progress', message.count, message.detail)
+      else contents?.send('progress', message.stage, message.ids, message.count)
     }
   }
   let reply = firstLaunch || previous ? null : await nextReply()
@@ -75,7 +74,19 @@ async function launchLocal({ username, previous }) {
       },
     })
     const contents = setup.webContents
+    contents.ipc.on('skip-habitat', event => {
+      if (event.senderFrame === contents.mainFrame && event.senderFrame.url === page) {
+        pipe.write('skip\n')
+      }
+    })
     contents.on('will-navigate', event => event.preventDefault())
+    contents.setWindowOpenHandler(({ url }) => {
+      if (['https://github.com/docker/sbx-releases/releases/tag/v0.51.0',
+        'https://kalynnka.github.io/octomate/en/concepts/architecture/habitats-and-volumes/#2-agent--habitat-execution--test-coverage-matrix'].includes(url)) {
+        void shell.openExternal(url)
+      }
+      return { action: 'deny' }
+    })
     const closed = new AbortController()
     async function ask(stage, data) {
       const show = () => {
@@ -107,10 +118,10 @@ async function launchLocal({ username, previous }) {
         contents.send('prompt-username')
         reply = await nextReply(contents)
       }
-      if (reply.agents) {
+      while (reply.agents || reply.checked) {
         const choices = await ask('review-agents', reply)
         pipe.write(JSON.stringify(choices) + '\n')
-        contents.send('progress', 'dependencies')
+        if (!choices.check) contents.send('progress', 'dependencies')
         reply = await nextReply(contents)
       }
       while (reply.installing) {

@@ -349,7 +349,11 @@ def test_discover_reh_dir_picks_newest_valid_runtime(
         node.write_text("#!/bin/sh\n")
         node.chmod(0o755)
         (folder / "product.json").write_text(json.dumps({"version": version}))
+        (folder / "out").mkdir()
+        (folder / "out/server-main.js").touch()
     assert discover_reh_dir() == newer
+    (newer / "out/server-main.js").unlink()
+    assert discover_reh_dir() == new
 
 
 def test_current_trace_id_is_none_without_active_span() -> None:
