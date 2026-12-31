@@ -157,7 +157,7 @@ test('agent execution choices preserve unrelated settings and require explicit r
   const controls = await actions.boundingBox()
   expect(controls!.y).toBeGreaterThan(permissions!.y + permissions!.height)
   expect(controls!.x + controls!.width).toBeCloseTo(permissions!.x + permissions!.width, 0)
-  const tops = await actions.getByRole('button').evaluateAll(buttons => buttons.map(button => button.offsetTop))
+  const tops = await actions.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().top))
   expect(new Set(tops).size).toBe(1)
   const tools = panel.getByRole('group', { name: 'tools', exact: true })
   const hostedChoice = tools.getByRole('radio', { name: /Hosted/ })
